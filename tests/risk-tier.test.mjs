@@ -833,3 +833,58 @@ test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixe
     fs.rmSync(repo, { recursive: true, force: true });
   }
 });
+
+test('PR 200 finding 1: a .txt file is not docs, whatever its directory; the named docs files keep any extension', () => {
+  for (const p of ['requirements/prod.txt', 'runtime.txt', 'constraints.txt', 'docs/notes.txt', 'app/data/words.txt', 'robots.txt']) {
+    assert.deepEqual(riskTier(file(p, { add: ['django==3.0'], del: ['django==4.2'] })), { tier: 1, reasons: [] }, p);
+  }
+  for (const p of ['LICENSE', 'LICENSE.txt', 'NOTICE.txt', 'CHANGELOG.txt', 'docs/README.txt', 'README.md', 'docs/guide.rst', 'docs/guide.adoc']) {
+    assert.equal(riskTier(file(p, { add: ['words'] })).tier, 0, p);
+  }
+  assert.equal(grade(riskTier(file('docs/notes.txt', { add: ['Never add `|| true`.'] }), { readFile: () => 'Never add `|| true`.' })), 1);
+});
+
+test('PR 200 finding 4: a file is docs only when both its old and its new path are', () => {
+  for (const headers of [false, true]) {
+    assert.equal(riskTier(renamed('app/payments.py', 'docs/payments.md', [], { headers })).tier, 1, `code to docs, headers=${headers}`);
+    assert.equal(riskTier(renamed('docs/payments.md', 'app/payments.py', [], { headers })).tier, 1, `docs to code, headers=${headers}`);
+    assert.equal(riskTier(renamed('docs/a.md', 'docs/b.md', ['+words'], { headers })).tier, 0, `docs to docs, headers=${headers}`);
+  }
+});
+
+test('PR 200 finding 2: a weakened-check reason is never cut from the reasons, the others stop at twelve', () => {
+  const skip = file('tests/test_billing.py', { add: ['@pytest.mark.skip(reason="flaky")'] });
+  const suppressions = Array.from({ length: 15 }, (_, i) => file(`src/s${i}.py`, { add: ['x = f()  # noqa'] }));
+  const configs = Array.from({ length: 14 }, (_, i) => file(`packages/p${String(i).padStart(2, '0')}/package.json`, { add: ['  "left-pad": "1.3.0"'] }));
+  const r = riskTier([...configs, ...suppressions, skip].join('\n'));
+  assert.equal(r.tier, 1);
+  const weakened = r.reasons.filter(x => x.startsWith('weakened check: '));
+  assert.equal(weakened.length, 16, r.reasons.join('; '));
+  assert.ok(weakened.includes('weakened check: test skipped: tests/test_billing.py'));
+  assert.deepEqual(r.reasons.filter(x => !x.startsWith('weakened check: ')), configs.slice(0, 12).map((_, i) => `config or CI: packages/p${String(i).padStart(2, '0')}/package.json`));
+  const data = Array.from({ length: 7 }, (_, i) => file(`app/repo_${i}.py`, { add: ['cur.execute("UPDATE t SET x = 1")', 'requests.post(url)'] }));
+  const internal = riskTier([...data, skip].join('\n'), { exposure: 'internal' });
+  assert.deepEqual(internal.reasons.filter(x => x.startsWith('weakened check: ')), ['weakened check: test skipped: tests/test_billing.py']);
+  assert.equal(internal.reasons.length, 13);
+});
+
+const DELETES = [
+  ['app/users.py', 'session.delete(user)'],
+  ['app/users.py', 'client.delete(f"/users/{id}")'],
+  ['app/users.py', 'requests.delete(url)'],
+  ['src/api.rs', 'let req = client.request(Method::DELETE, url);'],
+  ['server/hook.mjs', "await fetch(url, { method: 'DELETE' })"],
+  ['server/hook.mjs', '  method: "DELETE",'],
+];
+
+test('PR 200 finding 3: a call that deletes is its own reason and stays tier 2 with internal exposure', () => {
+  for (const [p, line] of DELETES) {
+    for (const exposure of ['external', 'internal']) {
+      assert.deepEqual(riskTier(file(p, { add: [line] }), { exposure }), { tier: 2, reasons: [`call that deletes: ${p}`] }, `${line} ${exposure}`);
+    }
+  }
+  for (const line of ["fetch('/items/1', {method:'DELETE'})", 'await fetch(`/items/${id}/vote`, { method: "DELETE" });']) {
+    assert.deepEqual(riskTier(file('static/app.js', { add: [line] })), { tier: 1, reasons: [] }, line);
+  }
+  assert.deepEqual(riskTier(file('app/notify.py', { add: ['session.post(url)'] }), { exposure: 'internal' }), { tier: 1, reasons: ['outbound call with side effects: app/notify.py'] });
+});

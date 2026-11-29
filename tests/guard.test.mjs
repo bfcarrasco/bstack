@@ -2828,3 +2828,30 @@ test('#197: no-authoring agents run the risk-tier script the plugin ships, for a
     refused(shell('node /plugins/other/scripts/risk-tier.mjs --pr 5'), LINUX_PLUGIN);
   }
 });
+
+test('PR 200 findings 1 and 4: a dependency pin in a .txt file and code renamed to a docs path do not merge unchecked', () => {
+  const FAILED = [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const pin = 'diff --git a/requirements/prod.txt b/requirements/prod.txt\n--- a/requirements/prod.txt\n+++ b/requirements/prod.txt\n@@ -1,1 +1,1 @@\n-django==4.2\n+django==3.0\n';
+  const moved = ['diff --git a/app/payments.py b/docs/payments.md', 'similarity index 100%', 'rename from app/payments.py', 'rename to docs/payments.md', ''].join('\n');
+  for (const diff of [pin, moved]) {
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } })) ?? '', /^CI is not green on aaaaaaa/);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1: no reviewer verdict for head aaaaaaa/);
+    allowed(shell('gh pr merge 5 --squash'), deps({ diff, pr: { comments: [verdict('PASS')] } }));
+  }
+});
+
+test('PR 200 finding 5: a PR diff with no files fails closed, with or without green checks and a verdict', () => {
+  for (const diff of ['', '\n', 'garbage that is not a diff\n', '{"message":"Server Error"}']) {
+    for (const pr of [{}, { statusCheckRollup: [] }, { comments: [verdict('PASS'), interrogate(0)] }]) {
+      assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff, pr })) ?? '', /PR diff .*names no file.*fails closed/, JSON.stringify([diff, pr]));
+    }
+  }
+});
+
+test('PR 200 parent 6: the not-green message names the local checks script and the workflow route', () => {
+  const reason = decide(shell('gh pr merge 5 --squash'), deps({ pr: { statusCheckRollup: [], comments: [verdict('PASS')] } })) ?? '';
+  assert.match(reason, /^CI is not green on aaaaaaa: /);
+  assert.match(reason, /node ".*[\\/]scripts[\\/]checks\.mjs" posts the status/);
+  assert.match(reason, /a workflow is watched with gh pr checks https:\/\/github\.com\/o\/r\/pull\/5 --watch/);
+  assert.ok(fs.existsSync(/node "(.*?)"/.exec(reason)[1]), reason);
+});

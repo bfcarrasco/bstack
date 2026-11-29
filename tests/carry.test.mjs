@@ -386,3 +386,13 @@ test('a verdict saved after a merge-in is dropped once the head moves again', ()
   assert.match(merge(github), /no reviewer verdict/);
   assert.equal(github.posted.length, 0);
 });
+
+test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a docs path compare strictly in the carry check', () => {
+  const txt = pre => ['diff --git a/requirements/prod.txt b/requirements/prod.txt', `index ${pre}..4444444 100644`, '--- a/requirements/prod.txt', '+++ b/requirements/prod.txt', '@@ -1,3 +1,4 @@', ' a', '+django==3.0', ' b'].join('\n');
+  const pins = sameChange(diffOf(txt('3333333')), diffOf(txt('7777777')), docs);
+  assert.deepEqual(pins.overlap, ['requirements/prod.txt']);
+  const moved = (pre, context) => ['diff --git a/app/pay.py b/docs/pay.md', 'similarity index 90%', 'rename from app/pay.py', 'rename to docs/pay.md', `index ${pre}..4444444 100644`, '--- a/app/pay.py', '+++ b/docs/pay.md', '@@ -1,3 +1,4 @@', ` ${context}`, '+x = 1', ' b'].join('\n');
+  const renamedCode = sameChange(diffOf(moved('3333333', 'a')), diffOf(moved('7777777', 'changed on main')), docs);
+  assert.equal(renamedCode.same, false);
+  assert.deepEqual(renamedCode.overlap, ['docs/pay.md']);
+});
