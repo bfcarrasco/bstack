@@ -888,3 +888,82 @@ test('PR 200 finding 3: a call that deletes is its own reason and stays tier 2 w
   }
   assert.deepEqual(riskTier(file('app/notify.py', { add: ['session.post(url)'] }), { exposure: 'internal' }), { tier: 1, reasons: ['outbound call with side effects: app/notify.py'] });
 });
+
+const tierOf = diff => riskTier(diff).tier;
+const edited = p => file(p, { add: ['words'], del: ['old'] });
+
+test('PR 200 round 2, finding 1: tier 0 is a strict allowlist of docs names and extensions', () => {
+  for (const p of ['src/components/Notice.tsx', 'app/license.py', 'src/routes/changelog.ts', 'src/readme.js', 'README.sh', 'LICENSE.py', 'bin/notice', 'app/license', 'Changelog', 'README.json', 'README.txt.py', 'docs/README.html', 'xREADME', 'README.md.sh', 'docs/guide.mdx', 'docs/guide.md~', 'docs/x.markdown']) {
+    assert.equal(tierOf(edited(p)), 1, p);
+  }
+  for (const p of ['LICENSE', 'LICENSE.txt', 'docs/README.rst', 'NOTICE', 'NOTICE.txt', 'CHANGELOG', 'CHANGELOG.md', 'README', 'README.md', 'README.adoc', 'pkg/README.txt', 'docs/guide.md', 'docs/Guide.MD', 'docs/readme.md', 'docs/a.rst', 'docs/a.adoc']) {
+    assert.equal(tierOf(edited(p)), 0, p);
+  }
+});
+
+test('PR 200 round 2, finding 2: agent instruction files are not docs', () => {
+  for (const p of ['GEMINI.md', '.github/copilot-instructions.md', 'CLAUDE.local.md', 'pkg/AGENTS.override.md', '.github/instructions/api.instructions.md', '.github/prompts/review.prompt.md', '.claude/output-styles/terse.md', '.cursor/rules/style.md', 'AGENTS.md', 'sub/CLAUDE.md', 'plugins/x/skills/y/SKILL.md', 'agents/a.md', 'rules/core.md']) {
+    assert.equal(tierOf(edited(p)), 1, p);
+  }
+  for (const p of ['docs/gemini-setup.md', 'docs/agents-overview.md', '.github/PULL_REQUEST_TEMPLATE.md']) assert.equal(tierOf(edited(p)), 0, p);
+});
+
+test('PR 200 round 2, finding 3: a file renamed out of a risk-paths glob is still listed', () => {
+  for (const headers of [false, true]) {
+    const r = riskTier(renamed('src/payments/charge.py', 'src/billing/charge.py', ['+x = 1'], { headers }), { extraPaths: ['src/payments/**'] });
+    assert.deepEqual(r, { tier: 2, reasons: ['listed in .github/risk-paths.txt: src/payments/charge.py'] }, `headers=${headers}`);
+    const docs = riskTier(renamed('docs/pay/a.md', 'docs/b.md', ['+words'], { headers }), { extraPaths: ['docs/pay/**'] });
+    assert.equal(docs.tier, 2, `docs, headers=${headers}`);
+  }
+});
+
+const entry = (from, to, ...lines) => [`diff --git a/${from} b/${to}`, ...lines].join('\n');
+const NOT_TIER_0 = {
+  'a copy of code to a docs path': entry('app/pay.py', 'docs/pay.md', 'similarity index 100%', 'copy from app/pay.py', 'copy to docs/pay.md'),
+  'a copy of code to a docs path, with edits': entry('app/pay.py', 'docs/pay.md', 'similarity index 90%', 'copy from app/pay.py', 'copy to docs/pay.md', 'index 1111111..2222222 100644', '--- a/app/pay.py', '+++ b/docs/pay.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a rename of code to a docs path named only in the header': entry('app/pay.py', 'docs/pay.md'),
+  'a binary file with a docs name': entry('docs/guide.md', 'docs/guide.md', 'index 1111111..2222222 100644', 'Binary files a/docs/guide.md and b/docs/guide.md differ'),
+  'a new binary file with a docs name': entry('README.md', 'README.md', 'new file mode 100644', 'index 0000000..2222222', 'Binary files /dev/null and b/README.md differ'),
+  'a git binary patch with a docs name': entry('LICENSE', 'LICENSE', 'index 1111111..2222222 100644', 'GIT binary patch', 'literal 5', 'Mcmd-Ua'),
+  'a mode-only change to executable': entry('README.md', 'README.md', 'old mode 100644', 'new mode 100755'),
+  'a new executable docs-named file': entry('docs/run.md', 'docs/run.md', 'new file mode 100755', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/run.md', '@@ -0,0 +1 @@', '+#!/bin/sh'),
+  'an edited executable docs-named file': entry('docs/run.md', 'docs/run.md', 'index 1111111..2222222 100755', '--- a/docs/run.md', '+++ b/docs/run.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a new symlink with a docs name': entry('docs/guide.md', 'docs/guide.md', 'new file mode 120000', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/guide.md', '@@ -0,0 +1 @@', '+../../app/secrets.py', '\\ No newline at end of file'),
+  'a retargeted symlink with a docs name': entry('README.md', 'README.md', 'index 1111111..2222222 120000', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', '-a.md', '+b.py'),
+  'a file turned into a symlink': entry('README.md', 'README.md', 'old mode 100644', 'new mode 120000'),
+  'a new submodule with a docs name': entry('LICENSE', 'LICENSE', 'new file mode 160000', 'index 0000000..2222222', '--- /dev/null', '+++ b/LICENSE', '@@ -0,0 +1 @@', '+Subproject commit 2222222222222222222222222222222222222222'),
+  'a moved submodule pointer with a docs name': entry('docs/vendor.md', 'docs/vendor.md', 'index 1111111..2222222 160000', '--- a/docs/vendor.md', '+++ b/docs/vendor.md', '@@ -1 +1 @@', '-Subproject commit 1111111111111111111111111111111111111111', '+Subproject commit 2222222222222222222222222222222222222222'),
+  'a deleted submodule with a docs name': entry('NOTICE', 'NOTICE', 'deleted file mode 160000', 'index 1111111..0000000'),
+  'a docs file with a header and nothing else': entry('README.md', 'README.md'),
+  'a docs file with an index line and no hunk': entry('README.md', 'README.md', 'index 1111111..2222222 100644'),
+  'a docs file whose hunk shows no changed line': entry('README.md', 'README.md', 'index 1111111..2222222 100644', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', ' same'),
+  'a combined diff entry after a docs file': [edited('README.md'), 'diff --cc app/main.py', 'index 1111111,2222222..3333333', '--- a/app/main.py', '+++ b/app/main.py', '@@@ -1,1 -1,1 +1,1 @@@', '++x = 1'].join('\n'),
+  'a diff header the parser cannot read after a docs file': [edited('README.md'), 'diff --git "a/app/x.py b/app/x.py', '--- a/app/x.py', '+++ b/app/x.py', '@@ -1 +1 @@', '+x = 1'].join('\n'),
+  'a diff --combined entry alone': ['diff --combined README.md', 'index 1111111,2222222..3333333', '@@@ -1,1 -1,1 +1,1 @@@', '++words'].join('\n'),
+  'a path with a backslash that hides a code extension': edited('app\\main.py\\README.md'),
+  'a docs file next to a code file': [edited('README.md'), edited('app/main.py')].join('\n'),
+  'a code file whose content carries a docs diff header': entry('app/main.py', 'app/main.py', 'index 1111111..2222222 100644', '--- a/app/main.py', '+++ b/app/main.py', '@@ -1 +1,3 @@', ' x', '+diff --git a/README.md b/README.md', '++++ b/README.md'),
+  'a code file whose removed line reads as a docs patch side before any hunk marker is trusted': entry('app/main.py', 'app/main.py', '--- a/app/main.py', '+++ b/app/main.py', '@@ -1,2 +1 @@', '--- a/README.md', ' x'),
+};
+
+for (const [name, diff] of Object.entries(NOT_TIER_0)) {
+  test(`PR 200 round 2, own attack: ${name} is not tier 0`, () => {
+    const r = riskTier(diff);
+    assert.ok(r.tier >= 1, JSON.stringify(parseDiff(diff)));
+    assert.ok(riskTier(diff, { exposure: 'internal' }).tier >= 1);
+    assert.ok(riskTier(diff.replace(/\n/g, '\r\n')).tier >= 1, 'CRLF');
+  });
+}
+
+const STILL_TIER_0 = {
+  'an edited docs file with an index line': entry('README.md', 'README.md', 'index 1111111..2222222 100644', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a new empty docs file': entry('docs/new.md', 'docs/new.md', 'new file mode 100644', 'index 0000000..e69de29'),
+  'a new docs file': entry('docs/new.md', 'docs/new.md', 'new file mode 100644', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/new.md', '@@ -0,0 +1 @@', '+words'),
+  'a deleted docs file': entry('docs/old.md', 'docs/old.md', 'deleted file mode 100644', 'index 1111111..0000000', '--- a/docs/old.md', '+++ /dev/null', '@@ -1 +0,0 @@', '-words'),
+  'a pure rename between docs paths': entry('docs/a.md', 'docs/b.md', 'similarity index 100%', 'rename from docs/a.md', 'rename to docs/b.md'),
+  'a quoted docs path': ['diff --git "a/docs/s\\303\\246t.md" "b/docs/s\\303\\246t.md"', 'index 1111111..2222222 100644', '--- "a/docs/s\\303\\246t.md"', '+++ "b/docs/s\\303\\246t.md"', '@@ -1 +1 @@', '-a', '+b'].join('\n'),
+};
+
+for (const [name, diff] of Object.entries(STILL_TIER_0)) {
+  test(`PR 200 round 2, own attack: ${name} stays tier 0`, () => assert.deepEqual(riskTier(diff), { tier: 0, reasons: [] }));
+}

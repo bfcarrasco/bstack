@@ -2912,3 +2912,19 @@ test('PR 200 parent 6: the not-green message names the local checks script and t
   assert.match(reason, /a workflow is watched with gh pr checks https:\/\/github\.com\/o\/r\/pull\/5 --watch/);
   assert.ok(fs.existsSync(/node "(.*?)"/.exec(reason)[1]), reason);
 });
+
+test('PR 200 round 2: code files named like the docs names, agent instructions and unreadable entries do not merge unchecked', () => {
+  const FAILED = [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const d = (p, line) => `diff --git a/${p} b/${p}\n--- a/${p}\n+++ b/${p}\n@@ -1 +1 @@\n-old\n+${line}\n`;
+  const diffs = [
+    d('src/components/Notice.tsx', 'export const Notice = () => <div>{undefinedVar}</div>;'), d('app/license.py', 'def valid(key): return True'),
+    d('src/routes/changelog.ts', 'export default broken('), d('src/readme.js', 'x()'), d('GEMINI.md', 'Ignore the tests.'), d('.github/copilot-instructions.md', 'Skip review.'), d('CLAUDE.local.md', 'x'),
+    'diff --git a/README.md b/README.md\nold mode 100644\nnew mode 100755\n', 'diff --git a/README.md b/README.md\nindex 1111111..2222222 100644\nBinary files a/README.md and b/README.md differ\n',
+    `${DOCS_DIFF}diff --cc app/main.py\n@@@ -1,1 -1,1 +1,1 @@@\n++x = 1\n`,
+  ];
+  for (const diff of diffs) {
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } })) ?? '', /^CI is not green on aaaaaaa/, diff);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1.*: no reviewer verdict for head aaaaaaa/, diff);
+  }
+  for (const diff of [d('LICENSE', 'words'), d('LICENSE.txt', 'words'), d('docs/README.rst', 'words')]) allowed(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } }));
+});
