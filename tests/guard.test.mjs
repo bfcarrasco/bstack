@@ -479,6 +479,63 @@ test('clean interrogate rounds do not count toward the cap', () => {
   assert.match(merge([interrogate(1)]) ?? '', /3 interrogate rounds.*report to the user/s);
 });
 
+test('#195: an agent cannot write the commit status or check run the merge gate reads as green CI', () => {
+  const GATE_READS_IT = /merge gate reads/;
+  for (const command of [
+    'gh api repos/o/r/statuses/' + SHA + ' -f state=success -f context=ci',
+    'gh api repos/o/r/statuses/$(git rev-parse HEAD) -f state=success',
+    'gh api -X POST repos/o/r/check-runs -f name=ci -f head_sha=' + SHA + ' -f conclusion=success',
+    'gh api -XPATCH repos/o/r/check-runs/7 -f conclusion=success',
+    'gh api -X POST repos/o/r/check-suites -f head_sha=' + SHA,
+    "gh api graphql -f query='mutation { createCheckRun(input:{}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { updateCheckRun(input:{}) { clientMutationId } }'",
+  ]) assert.match(decide(shell(command), deps()) ?? '', GATE_READS_IT, command);
+  assert.match(decide(ps('gh api repos/o/r/statuses/' + SHA + ' -f state=success'), onHost(GIT_BASH_HOST)) ?? '', GATE_READS_IT);
+  for (const tool of ['mcp__github__create_commit_status', 'mcp__github__create_check_run', 'mcp__github__update_check_run', 'mcp__gh__set_commit_status']) {
+    assert.match(decide({ tool_name: tool, tool_input: { sha: SHA, state: 'success' } }, deps()) ?? '', GATE_READS_IT, tool);
+  }
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/statuses'));
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/check-runs'));
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/status'));
+  allowed(shell('gh api -X POST repos/o/r/actions/runs/1/rerun-failed-jobs'));
+  allowed({ tool_name: 'mcp__github__get_commit_status', tool_input: { sha: SHA } });
+  allowed({ tool_name: 'mcp__github__list_check_runs', tool_input: { sha: SHA } });
+});
+
+test('#195: reading check runs with query fields, rerunning a workflow and status tools of other servers still pass', () => {
+  for (const command of [
+    'gh api repos/o/r/commits/' + SHA + '/check-runs -X GET -f check_name=ci',
+    'gh api -X GET repos/o/r/commits/' + SHA + '/check-runs -F per_page=100',
+    'gh api --method GET repos/o/r/commits/' + SHA + '/check-suites -f app_id=1',
+    'gh api -X GET repos/o/r/check-runs/7/annotations -F per_page=50',
+    'gh api -X GET repos/o/r/commits/' + SHA + '/statuses -F per_page=100',
+    'gh api -X POST repos/o/r/actions/runs/1/rerun',
+  ]) assert.equal(decide(shell(command), deps()), null, command);
+  for (const tool of ['mcp__slack__set_status', 'mcp__linear__update_status', 'mcp__mastodon__post_status', 'mcp__statuspage__create_status_page']) {
+    assert.equal(decide({ tool_name: tool, tool_input: {} }, deps()), null, tool);
+  }
+  const GATE_READS_IT = /merge gate reads/;
+  assert.match(decide(shell('gh api -X GET -X POST repos/o/r/statuses/' + SHA + ' -f state=success'), deps()) ?? '', GATE_READS_IT);
+  for (const command of [
+    "gh api 'repos/o/r/statuses/" + SHA + "?x=/rerequest' -f state=success -f context=ci",
+    'gh api "repos/o/r/check-runs?/rerequest" -f name=ci -f head_sha=' + SHA + ' -f conclusion=success',
+    'gh api repos/o/r/statuses/' + SHA + '#/rerequest -f state=success',
+    'gh api repos/o/r/check-runs/7/rerequest/../../statuses/' + SHA + ' -f state=success',
+    'gh api -X POST repos/o/r/check-runs/7/rerequest',
+    'gh api repos/o/r/STATUSES/' + SHA + ' -f state=success',
+    'gh api repos/o/r/%73tatuses/' + SHA + ' -f state=success',
+    'gh api repos/o/r/check%2Druns -f name=ci -f conclusion=success',
+  ]) assert.match(decide(shell(command), deps()) ?? '', GATE_READS_IT, command);
+  for (const tool of ['mcp__github__create_status', 'mcp__github__checks_create', 'mcp__github__checks_update', 'mcp__claude_ai_GitHub__add_check_run']) {
+    assert.match(decide({ tool_name: tool, tool_input: {} }, deps()) ?? '', GATE_READS_IT, tool);
+  }
+  for (const tool of ['mcp__github__get_check_run', 'mcp__github__list_commit_statuses', 'mcp__github__update_issue', 'mcp__github__create_pull_request']) {
+    assert.equal(decide({ tool_name: tool, tool_input: {} }, deps()), null, tool);
+  }
+  assert.match(decide({ tool_name: 'mcp__github__statuses_create', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
+  assert.match(decide({ tool_name: 'mcp__github__check_runs_update', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));
@@ -552,7 +609,7 @@ test('a gh body built by a substitution or variable is refused; literal bodies a
   allowed(ps('gh pr comment 5 --body "costs `$5"'));
   allowed(shell('gh run list -b "$(git branch --show-current)"'));
   allowed(shell('gh pr checkout 5 -b "$NAME"'));
-  allowed(shell('gh api repos/o/r/statuses/$(git rev-parse HEAD) -f state=success -f description="$MSG"'));
+  allowed(shell('gh api repos/o/r/commits/$(git rev-parse HEAD)/comments -f path=app.py -f description="$MSG"'));
 });
 
 test('reviewer and adversary agents do not author', () => {
