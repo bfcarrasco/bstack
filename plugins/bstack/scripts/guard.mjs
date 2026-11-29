@@ -1104,6 +1104,8 @@ function apiWords(args) {
   return { methods, endpoint };
 }
 
+const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
+
 function apiRule(args) {
   const { endpoint } = apiWords(args);
   const writes = hasWriteFields(args);
@@ -1111,7 +1113,9 @@ function apiRule(args) {
   if (endpoint === 'graphql' && /mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/.test(text)) {
     return 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   }
+  if (endpoint === 'graphql' && /(create|update)Check(Run|Suite)/.test(text)) return GREEN_BY_HAND;
   if (!writes) return null;
+  if (/(^|\/)(statuses\/|check-runs\b|check-suites\b)/.test(endpoint)) return GREEN_BY_HAND;
   if (/\/pulls\/\d+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
@@ -1403,6 +1407,7 @@ export function ciState(rollup) {
 
 // --- MCP and file writes ----------------------------------------------------------------------------
 function mcpRule(tool, input) {
+  if (/(create|update|set|post|write)_?(commit_?)?(status|check_?(run|suite))/i.test(tool)) return GREEN_BY_HAND;
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
