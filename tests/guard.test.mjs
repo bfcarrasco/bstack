@@ -497,22 +497,27 @@ test('#195: an agent cannot write the commit status or check run the merge gate 
   allowed({ tool_name: 'mcp__github__list_check_runs', tool_input: { sha: SHA } });
 });
 
-test('#195: reading check runs with query fields, rerunning them and status tools of other servers still pass', () => {
+test('#195: reading check runs with query fields, rerunning a workflow and status tools of other servers still pass', () => {
   for (const command of [
     'gh api repos/o/r/commits/' + SHA + '/check-runs -X GET -f check_name=ci',
     'gh api -X GET repos/o/r/commits/' + SHA + '/check-runs -F per_page=100',
     'gh api --method GET repos/o/r/commits/' + SHA + '/check-suites -f app_id=1',
     'gh api -X GET repos/o/r/check-runs/7/annotations -F per_page=50',
     'gh api -X GET repos/o/r/commits/' + SHA + '/statuses -F per_page=100',
-    'gh api -X POST repos/o/r/check-suites/9/rerequest',
-    'gh api -X POST repos/o/r/check-runs/7/rerequest',
+    'gh api -X POST repos/o/r/actions/runs/1/rerun',
   ]) assert.equal(decide(shell(command), deps()), null, command);
   for (const tool of ['mcp__slack__set_status', 'mcp__linear__update_status', 'mcp__mastodon__post_status', 'mcp__statuspage__create_status_page']) {
     assert.equal(decide({ tool_name: tool, tool_input: {} }, deps()), null, tool);
   }
   const GATE_READS_IT = /merge gate reads/;
   assert.match(decide(shell('gh api -X GET -X POST repos/o/r/statuses/' + SHA + ' -f state=success'), deps()) ?? '', GATE_READS_IT);
-  assert.match(decide(shell('gh api repos/o/r/check-runs/7/rerequest/../../statuses/' + SHA + ' -f state=success'), deps()) ?? '', GATE_READS_IT);
+  for (const command of [
+    "gh api 'repos/o/r/statuses/" + SHA + "?x=/rerequest' -f state=success -f context=ci",
+    'gh api "repos/o/r/check-runs?/rerequest" -f name=ci -f head_sha=' + SHA + ' -f conclusion=success',
+    'gh api repos/o/r/statuses/' + SHA + '#/rerequest -f state=success',
+    'gh api repos/o/r/check-runs/7/rerequest/../../statuses/' + SHA + ' -f state=success',
+    'gh api -X POST repos/o/r/check-runs/7/rerequest',
+  ]) assert.match(decide(shell(command), deps()) ?? '', GATE_READS_IT, command);
   assert.match(decide({ tool_name: 'mcp__github__statuses_create', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
   assert.match(decide({ tool_name: 'mcp__github__check_runs_update', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
 });
