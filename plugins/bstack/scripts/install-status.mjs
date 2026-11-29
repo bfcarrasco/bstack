@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const PLUGIN = 'bstack@bstack';
 const MARKETPLACE = 'bstack';
-const REPO_URL = 'https://github.com/benjamin-carrasco-inno/bstack.git';
+const REPO_URL = 'https://github.com/bfcarrasco/bstack.git';
 
 const readJson = file => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }

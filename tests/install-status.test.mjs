@@ -18,7 +18,7 @@ function profile({ installed, autoUpdate, settings = true } = {}) {
     fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), JSON.stringify({ version: 2, plugins }));
   }
   if (settings) {
-    const source = { source: 'git', url: 'https://github.com/benjamin-carrasco-inno/bstack.git' };
+    const source = { source: 'git', url: 'https://github.com/bfcarrasco/bstack.git' };
     const bstack = autoUpdate === undefined ? { source } : { source, autoUpdate };
     fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ extraKnownMarketplaces: { bstack } }));
   }

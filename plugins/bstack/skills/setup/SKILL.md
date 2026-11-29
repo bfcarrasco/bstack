@@ -11,7 +11,7 @@ In every Claude config dir (`~/.claude`, and each `~/.claude*` used through `CLA
 {
   "attribution": { "commit": "", "pr": "", "sessionUrl": false },
   "extraKnownMarketplaces": {
-    "bstack": { "source": { "source": "github", "repo": "benjamin-carrasco-inno/bstack" }, "autoUpdate": true }
+    "bstack": { "source": { "source": "github", "repo": "bfcarrasco/bstack" }, "autoUpdate": true }
   },
   "enabledPlugins": { "bstack@bstack": true }
 }
