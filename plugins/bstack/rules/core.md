@@ -12,11 +12,11 @@ Change
 - Make the smallest change the evidence supports. Delete before adding. Revert what only "might help".
 - A comment that explains your own code means rename or extract instead (`bstack:comments`; the guard ratchets comment lines down).
 - One pull request is one change.
-- Each push to a PR branch is a billed CI run and a new head to review: commit freely, push when the head is ready to be judged.
+- Each push to a PR branch is a new head to check and review: commit freely, push when the head is ready to be judged.
 - Never weaken a check to get green: no deleted or skipped tests, no new suppressions, no loosened CI, unless that is the task and the PR says why.
 
 Independence
-- Whoever wrote a change never judges it. Merging needs green CI plus a bstack:reviewer verdict for the head SHA, or carried over merges of main that kept the PR diff; the guard enforces it.
+- Whoever wrote a change never judges it. Merging needs green checks plus a bstack:reviewer verdict for the head SHA, or carried over merges of main that kept the PR diff; the guard enforces it.
 - Findings go back to whoever built the change, all of a head's findings in one round. Each changed head gets a fresh judge.
 
 Autonomy

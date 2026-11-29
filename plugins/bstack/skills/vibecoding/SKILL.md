@@ -17,14 +17,14 @@ description: Try an idea out fast as a prototype or proof of concept, skipping t
 
 ## Skipped
 
-Plan and grill, ticket, the playbook steps (trace, two shapes, tests, browser check), the frontend skill, comment cleanup, PR, CI, reviewer, interrogate and worker subagents. The always-on rules on smallest change, one PR per change and comments do not bind a vibe branch.
+Plan and grill, ticket, the playbook steps (trace, two shapes, tests, browser check), the frontend skill, comment cleanup, PR, checks, reviewer, interrogate and worker subagents. The always-on rules on smallest change, one PR per change and comments do not bind a vibe branch.
 
 ## Kept
 
 - The guard, unchanged.
 - The stop-and-ask list: deploys, real or existing data, mail and posts, credentials and access. Use test data and mocks.
 - One proof per iteration on the running thing (a request, a page, a command's output), shown to the user. That proof is the point.
-- Commit locally as you go. Push only when the user wants to share the branch or back it up: a push can start billed CI.
+- Commit locally as you go. Push only when the user wants to share the branch or back it up.
 
 ## Exits
 
@@ -33,4 +33,4 @@ The user chooses. Ask once the idea is shown running, or when the user stops.
 - **Discard**: remove the worktree and delete the branch. From a `plan:prototype` ticket, write the conclusion as a comment there and close it.
 - **Harden**: write a ticket (`bstack:plan`) whose acceptance criteria are what the prototype showed. Then continue the same branch as that ticket through the feature playbook from tests on: tests, proof on the running app, ship. A prototype without a repo gets its GitHub repo first.
 
-Vibe code reaches the default branch only through ship: CI, a reviewer verdict, and interrogate on tier 2. The gate never relaxes.
+Vibe code reaches the default branch only through ship: checks, a reviewer verdict, and interrogate on tier 2. The gate never relaxes.
