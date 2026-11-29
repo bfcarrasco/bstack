@@ -12,14 +12,20 @@ import { fileURLToPath } from 'node:url';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 
-const DOCS = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.[a-z]+)?$|\.(md|rst|adoc)$/i;
+const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
+const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
 const BUILD_TXT = /(^|\/)(CMakeLists|requirements[^/]*)\.txt$/i;
 const COMMANDS = /(^|\/)commands\//i;
-const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE)\.md$|(^|\/)(skills|agents|rules)\//i;
+const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE|GEMINI)(\.[\w-]+)*\.md$|(^|\/)copilot-instructions\.md$|\.(instructions|prompt)\.md$|(^|\/)(skills|agents|rules|\.claude|\.cursor)\//i;
 const CONFIG = /(^|\/)(\.github\/workflows\/|\.claude\/)|(^|\/)(pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|pyrightconfig\.json|eslint\.config\.[cm]?js|\.eslintrc[^/]*|Cargo\.toml|clippy\.toml|rustfmt\.toml|package\.json|tsconfig[^/]*\.json|Dockerfile|docker-compose[^/]*\.ya?ml|\.pre-commit-config\.yaml)$/i;
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
 const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|go|sql|sh|ps1|html|css|vue|svelte)$/i;
-export const isDocs = p => DOCS.test(p) && !NOT_DOCS.test(p) && !COMMANDS.test(p);
+export const isDocs = p => (DOCS_EXTENSION.test(p) || DOCS_NAME.test(p)) && !p.includes('\\') && !NOT_DOCS.test(p) && !COMMANDS.test(p);
+const PLAIN_FILE_MODE = '100644';
+const MODE = /^(?:old mode|new mode|new file mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) (\d{6})$/;
+const BINARY = /^(Binary files |GIT binary patch)/;
+const showsWhatChanged = f => f.added.length > 0 || f.removed.length > 0 || f.created || f.deleted || Boolean(f.oldPath);
+const docsChange = f => !f.unparsed && !f.binary && f.modes.every(m => m === PLAIN_FILE_MODE) && showsWhatChanged(f) && [f.path, f.oldPath].filter(Boolean).every(isDocs);
 const runnableTest = p => TEST_PATH.test(p) && CODE.test(p);
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
@@ -186,11 +192,14 @@ export function parseDiff(diff) {
   let f = null;
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
-    if (header) {
-      f = { header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], side: null, created: false, deleted: false };
+    if (header || line.startsWith('diff ')) {
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
+    const mode = !f.inHunk && MODE.exec(line)?.[1];
+    if (mode) f.modes.push(mode);
+    if (!f.inHunk && BINARY.test(line)) f.binary = true;
     const before = f.side;
     f.side = null;
     const rename = RENAME.exec(line);
@@ -261,8 +270,9 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
     const paths = f.oldPath ? [p, f.oldPath.replace(/\\/g, '/')] : [p];
-    if (!paths.every(isDocs)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
-    if (extra(p)) raise(2, `listed in .github/risk-paths.txt: ${p}`);
+    if (!docsChange(f)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
+    if (f.unparsed) continue;
+    for (const q of paths) if (extra(q)) raise(2, `listed in .github/risk-paths.txt: ${q}`);
     const fixture = paths.every(q => FIXTURE.test(q));
     const isTest = TEST_PATH.test(p);
     const testOnly = paths.every(q => TEST_PATH.test(q));
