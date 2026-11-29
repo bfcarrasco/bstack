@@ -18,6 +18,21 @@ export const KINDS = {
   },
 };
 
+export function kindOf(agentType) {
+  if (/(^|:)reviewer$/.test(agentType)) return 'verdict';
+  if (/(^|:)adversary$/.test(agentType)) return 'interrogate';
+  return null;
+}
+
+const REPO = String.raw`[\w.-]+\/[\w.-]*\w`;
+const PR_REFS = [
+  { re: new RegExp(String.raw`\bPR\s*#?(\d+)\s+in\s+(${REPO})`, 'gi'), pr: 1, repo: 2 },
+  { re: new RegExp(String.raw`\b(${REPO})#(\d+)\b`, 'g'), pr: 2, repo: 1 },
+  { re: new RegExp(String.raw`github\.com\/(${REPO})\/pull\/(\d+)`, 'gi'), pr: 2, repo: 1 },
+];
+
+export const prRefs = text => PR_REFS.flatMap(ref => [...String(text ?? '').matchAll(ref.re)].map(m => ({ pr: m[ref.pr], repo: m[ref.repo] })));
+
 export const INTERROGATE_ROUNDS = 3;
 
 const findings = m => ({ confirmed: Number(m[1]), blocking: Number(m.groups.blocking ?? m[1]) });

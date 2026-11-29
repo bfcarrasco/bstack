@@ -3,8 +3,8 @@
 // cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
 // merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
 // of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), forged verdicts, commits that add comment lines over a repo's comment baseline, and
-// cargo builds on a shared CARGO_TARGET_DIR outside the target lock.
+// (gh api, MCP), forged verdicts, commits that add comment lines over a repo's comment baseline,
+// cargo builds on a shared CARGO_TARGET_DIR outside the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, ESCAPE, UNRESOLVED, closingBacktick, closingParen, commandsIn, endsInRedirect, loopBodies, parseGit, redirectTargets, tokenize, withoutHeredocBodies, words } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, MARKER, blockingRounds, latestFor, shaOf, timeOf, userOkFor } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, MARKER, blockingRounds, kindOf, latestFor, prRefs, shaOf, timeOf, userOkFor } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -24,12 +24,14 @@ import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, riskTier, tie
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
 const NO_AUTHORING_AGENTS = /(^|:)(reviewer|adversary|comment-critic)$/;
+const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 
 export function decide(input, deps) {
   const tool = String(input.tool_name ?? '');
   const cwd = input.cwd || process.cwd();
   const agent = String(input.agent_type ?? '');
   if (tool.startsWith('mcp__')) return mcpRule(tool, input.tool_input ?? {});
+  if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(input.tool_input ?? {}, cwd, deps);
   const host = withPaths(deps.host ?? REAL_HOST);
   const root = host.paths.resolvePath(cwd);
   const noAuthoring = NO_AUTHORING_AGENTS.test(agent);
@@ -48,6 +50,22 @@ export function decide(input, deps) {
     if (reason) return reason;
   }
   return null;
+}
+
+// Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
+function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
+  const kind = typeof type === 'string' ? kindOf(type) : null;
+  if (!kind || typeof prompt !== 'string') return null;
+  const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
+  if (named.size !== 1) return null;
+  const [{ pr, repo }] = named.values();
+  try {
+    const { headRefOid, comments } = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'headRefOid,comments']));
+    const result = headRefOid ? latestFor(kind, comments, headRefOid) : null;
+    return result ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
+  } catch {
+    return null;
+  }
 }
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -703,7 +721,12 @@ function browserCheckRule(c, ctx) {
   return localOnly(ctx, origin) ?? (away ? refuse(ctx.agent, `the browser check on ${away}, which is not a path on the origin`, 'Pass paths such as / or /settings.') : null);
 }
 
-const PLUGIN_SCRIPTS = { 'skills/verify/browser-check-run.mjs': browserCheckRule };
+function riskTierRule(c, ctx) {
+  const [, option, number, ...more] = c.args;
+  return option === '--pr' && /^\d+$/.test(number ?? '') && !more.length ? null : refuse(ctx.agent, 'the risk-tier script with anything but --pr <number>');
+}
+
+const PLUGIN_SCRIPTS = { 'skills/verify/browser-check-run.mjs': browserCheckRule, 'scripts/risk-tier.mjs': riskTierRule };
 
 function pluginScript(c, ctx) {
   const root = ctx.host.pluginRoot;
@@ -1188,9 +1211,6 @@ function mergeGate(args, cwd, deps, c, line) {
   const unposted = postSaved(pr, cwd, deps);
   if (unposted) return unposted;
 
-  const ci = ciState(pr.statusCheckRollup);
-  if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. Watch it with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
-
   let diff;
   try { diff = deps.gh(cwd, ['pr', 'diff', pr.url, ...(repo ? ['-R', repo] : [])]); }
   catch (e) { return `bstack could not read the PR diff to compute the risk tier (${String(e.message ?? e).split('\n')[0]}). The gate fails closed.`; }
@@ -1200,26 +1220,32 @@ function mergeGate(args, cwd, deps, c, line) {
   let extraPaths;
   try { extraPaths = policyLines(readPolicy(RISK_PATHS)); }
   catch (e) { return unreadable(RISK_PATHS, e); }
-  const risk = riskTier(diff, { extraPaths, readFile: ghFileReader(args => deps.gh(cwd, args), prRepo, sha) });
+  const readFile = ghFileReader(args => deps.gh(cwd, args), prRepo, sha);
+  let exposure = 'external';
+  let risk = riskTier(diff, { extraPaths, readFile });
+  if (risk.tier === 2) {
+    try { exposure = exposureOf(readPolicy(EXPOSURE)); }
+    catch (e) { return unreadable(EXPOSURE, e); }
+    if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
+  }
   if (risk.tier === 0) return null;
 
+  const ci = ciState(pr.statusCheckRollup);
+  if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. Watch it with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
+
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
-  const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths });
+  const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:reviewer again.`;
   if (risk.tier === 2) {
-    let plan = gatePlan(diff, 2, { extraPaths, exposure: 'internal' });
-    if (plan.flow === 'internal') {
-      try { plan = gatePlan(diff, 2, { extraPaths, exposure: exposureOf(readPolicy(EXPOSURE)) }); }
-      catch (e) { return unreadable(EXPOSURE, e); }
-    }
+    const plan = gatePlan(diff, 2, { extraPaths });
     const rounds = blockingRounds(pr.comments);
     if (rounds >= INTERROGATE_ROUNDS) {
       if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
       return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     }
-    if (plan.flow === 'internal') return internalInterrogate(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
+    if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
     const inter = judged('interrogate');
     if (!inter.result) return `Tier 2${why}: run bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
     if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, then review again.`;
@@ -1229,10 +1255,10 @@ function mergeGate(args, cwd, deps, c, line) {
   return postCarried(pr, risk, [verdict], cwd, deps);
 }
 
-// Internal exposure: a result on any commit of the PR counts. A blocking result stays open until a
+// Flow once: a result on any commit of the PR counts. A blocking result stays open until a
 // later clean result on the head, or until a PR commit outside the merge-in chain of the head follows
 // it and a verdict is posted after it. A blocking result on a commit not in the PR stays open.
-function internalInterrogate(pr, verdict, why, { cwd, deps, repo }) {
+function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const head = pr.headRefOid;
   const results = (pr.comments ?? []).filter(c => shaOf('interrogate', c.body));
   let commits = [];
@@ -1262,7 +1288,7 @@ const LABELS = {
 const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
 const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
 
-function carrier(pr, risk, { cwd, deps, repo, extraPaths }) {
+function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
   const head = pr.headRefOid;
   const base = pr.baseRefName;
   const api = args => deps.gh(cwd, ['api', ...args]);
@@ -1283,7 +1309,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths }) {
     const change = sameChange(diffAt(from), diffAt(head), tierZeroDocs(extraPaths));
     if (change.binary.length) return { refused: `the PR diff has binary files (${shortList(change.binary)})` };
     if (!change.same) return { refused: `the PR diff changed${change.changed.length ? ` in ${shortList(change.changed)}` : ''}` };
-    const tierBefore = riskTier(diffAt(from), { extraPaths, readFile: ghFileReader(args => deps.gh(cwd, args), repo, from) }).tier;
+    const tierBefore = riskTier(diffAt(from), { extraPaths, exposure, readFile: ghFileReader(args => deps.gh(cwd, args), repo, from) }).tier;
     if (risk.tier > tierBefore) return { refused: `the risk tier rose from ${tierBefore} to ${risk.tier}` };
     if (risk.tier === 2 && change.overlap.length) return { refused: `${base} changed ${shortList(change.overlap)}, which this tier 2 PR also changes` };
     return { merges, fingerprint: change.fingerprint, tierBefore };

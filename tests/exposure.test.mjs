@@ -19,6 +19,8 @@ const MAIN_TIP = '1'.repeat(40);
 const MERGE_IN = '2'.repeat(40);
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n+conn.execute("DELETE FROM orders")\n';
+const OUTBOUND_DIFF = 'diff --git a/app/notify.py b/app/notify.py\n--- a/app/notify.py\n+++ b/app/notify.py\n+httpx.post(url, json=payload)\n';
+const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
 const fileDiff = (p, line) => `diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n+${line}\n`;
 const EXPOSURE_ON_HEAD = fileDiff('.github/bstack-exposure.txt', 'internal') + DATA_DIFF;
 const RISK_PATHS_CHANGED = fileDiff('.github/risk-paths.txt', 'docs/**') + DATA_DIFF;
@@ -66,120 +68,152 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
 
 const merge = (g, command = 'gh pr merge 5 --squash') => decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo' }, g.deps);
 const internal = { 'o/r': { exposure: 'internal\n' } };
+const mergeIn = (opts, command) => {
+  const [external, inInternal] = [{}, internal].map(policy => merge(github({ policy, ...opts }), command));
+  assert.equal(inInternal, external);
+  return external;
+};
 const HEAD_INTERROGATE = /run bstack:interrogate on head aaaaaaa/;
 
-test('internal tier 2 merges with a verdict for the head and an interrogate result for the head', () => {
-  assert.equal(merge(github({ policy: internal, comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })), null);
+test('tier 2 merges with a verdict for the head and an interrogate result for the head', () => {
+  assert.equal(mergeIn({ comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] }), null);
 });
 
-test('internal tier 2 accepts an interrogate result for an earlier commit of the same PR', () => {
-  assert.equal(merge(github({ policy: internal, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })), null);
+test('tier 2 accepts an interrogate result for an earlier commit of the same PR', () => {
+  assert.equal(mergeIn({ comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] }), null);
 });
 
-test('internal tier 2 refuses an interrogate result for a commit outside the PR', () => {
-  assert.match(merge(github({ policy: internal, comments: [interrogate(FOREIGN, 1), verdict(HEAD, 2)] })) ?? '', /interrogate/);
+test('tier 2 refuses an interrogate result for a commit outside the PR', () => {
+  assert.match(mergeIn({ comments: [interrogate(FOREIGN, 1), verdict(HEAD, 2)] }) ?? '', /interrogate/);
 });
 
-test('internal tier 2 still needs a verdict for the head and an interrogate result', () => {
-  assert.match(merge(github({ policy: internal, comments: [interrogate(HEAD, 1)] })) ?? '', /no reviewer verdict/);
-  assert.match(merge(github({ policy: internal, comments: [verdict(HEAD, 1)] })) ?? '', /interrogate/);
+test('tier 2 still needs a verdict for the head and an interrogate result', () => {
+  assert.match(mergeIn({ comments: [interrogate(HEAD, 1)] }) ?? '', /no reviewer verdict/);
+  assert.match(mergeIn({ comments: [verdict(HEAD, 1)] }) ?? '', /interrogate/);
 });
 
-test('internal tier 2 with blocking findings needs them on an earlier commit and a newer verdict', () => {
-  assert.equal(merge(github({ policy: internal, comments: [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)] })), null);
-  assert.match(merge(github({ policy: internal, comments: [verdict(HEAD, 1), interrogate(EARLIER, 2, 2)] })) ?? '', /blocking/);
-  assert.match(merge(github({ policy: internal, comments: [verdict(HEAD, 1), interrogate(HEAD, 2, 1)] })) ?? '', /blocking/);
-  assert.match(merge(github({ policy: internal, comments: [interrogate(HEAD, 1, 1), verdict(HEAD, 2)] })) ?? '', /blocking/);
+test('tier 2 with blocking findings needs them on an earlier commit and a newer verdict', () => {
+  assert.equal(mergeIn({ comments: [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)] }), null);
+  assert.match(mergeIn({ comments: [verdict(HEAD, 1), interrogate(EARLIER, 2, 2)] }) ?? '', /blocking/);
+  assert.match(mergeIn({ comments: [verdict(HEAD, 1), interrogate(HEAD, 2, 1)] }) ?? '', /blocking/);
+  assert.match(mergeIn({ comments: [interrogate(HEAD, 1, 1), verdict(HEAD, 2)] }) ?? '', /blocking/);
 });
 
-test('internal tier 2 does not let a merge-in of main stand in for a fix of blocking findings', () => {
+test('tier 2 does not let a merge-in of main stand in for a fix of blocking findings', () => {
   const findings = [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)];
   const mergedOnly = [FIRST, EARLIER, [HEAD, EARLIER, MAIN_TIP]];
-  assert.match(merge(github({ policy: internal, commits: mergedOnly, comments: findings })) ?? '', /blocking/);
+  assert.match(mergeIn({ commits: mergedOnly, comments: findings }) ?? '', /blocking/);
   const carried = [interrogate(EARLIER, 1, 2), verdict(EARLIER, 2)];
   const sameBase = DATA_DIFF.replace('\n---', '\nindex 1111111..2222222 100644\n---');
-  assert.match(merge(github({ policy: internal, diff: sameBase, commits: mergedOnly, comments: carried })) ?? '', /blocking/);
+  assert.match(mergeIn({ diff: sameBase, commits: mergedOnly, comments: carried }) ?? '', /blocking/);
   const mergedTwice = [FIRST, EARLIER, [MERGE_IN, EARLIER, MAIN_TIP], [HEAD, MERGE_IN, BASE]];
-  assert.match(merge(github({ policy: internal, commits: mergedTwice, comments: findings })) ?? '', /blocking/);
+  assert.match(mergeIn({ commits: mergedTwice, comments: findings }) ?? '', /blocking/);
   const fixedAfterMerge = [FIRST, EARLIER, [MERGE_IN, EARLIER, MAIN_TIP], [HEAD, MERGE_IN]];
-  assert.equal(merge(github({ policy: internal, commits: fixedAfterMerge, comments: findings })), null);
+  assert.equal(mergeIn({ commits: fixedAfterMerge, comments: findings }), null);
 });
 
-test('internal tier 2 does not let a later clean result on an older commit hide blocking findings', () => {
+test('tier 2 does not let a later clean result on an older commit hide blocking findings', () => {
   const headBlockedThenOldClean = [verdict(HEAD, 1), interrogate(HEAD, 2, 2), interrogate(EARLIER, 3)];
   const mergedOnly = [FIRST, EARLIER, [HEAD, EARLIER, MAIN_TIP]];
   for (const commits of [[FIRST, EARLIER, HEAD], mergedOnly]) {
-    assert.match(merge(github({ policy: internal, commits, comments: headBlockedThenOldClean })) ?? '', /blocking/);
+    assert.match(mergeIn({ commits, comments: headBlockedThenOldClean }) ?? '', /blocking/);
   }
   const fix = [FIRST, EARLIER, HEAD];
-  assert.equal(merge(github({ policy: internal, commits: fix, comments: [interrogate(EARLIER, 1, 2), interrogate(FIRST, 2), verdict(HEAD, 3)] })), null);
+  assert.equal(mergeIn({ commits: fix, comments: [interrogate(EARLIER, 1, 2), interrogate(FIRST, 2), verdict(HEAD, 3)] }), null);
   const sideCommit = [FIRST, [EARLIER, FIRST], [HEAD, FIRST, EARLIER]];
-  assert.equal(merge(github({ policy: internal, commits: sideCommit, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })), null);
-  assert.equal(merge(github({ policy: internal, commits: fix, comments: [interrogate(FIRST, 1, 2), interrogate(EARLIER, 2), verdict(HEAD, 3)] })), null);
-  assert.equal(merge(github({ policy: internal, commits: fix, comments: [interrogate(EARLIER, 1), interrogate(FIRST, 2, 2), verdict(HEAD, 3)] })), null);
+  assert.equal(mergeIn({ commits: sideCommit, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] }), null);
+  assert.equal(mergeIn({ commits: fix, comments: [interrogate(FIRST, 1, 2), interrogate(EARLIER, 2), verdict(HEAD, 3)] }), null);
+  assert.equal(mergeIn({ commits: fix, comments: [interrogate(EARLIER, 1), interrogate(FIRST, 2, 2), verdict(HEAD, 3)] }), null);
 });
 
-test('internal tier 2 judges the newest interrogate result, not an older clean one', () => {
-  assert.match(merge(github({ policy: internal, comments: [interrogate(FIRST, 1), verdict(HEAD, 2), interrogate(EARLIER, 3, 1)] })) ?? '', /blocking/);
-  assert.equal(merge(github({ policy: internal, comments: [interrogate(FIRST, 1, 1), interrogate(EARLIER, 2), verdict(HEAD, 3)] })), null);
+test('tier 2 judges the newest interrogate result, not an older clean one', () => {
+  assert.match(mergeIn({ comments: [interrogate(FIRST, 1), verdict(HEAD, 2), interrogate(EARLIER, 3, 1)] }) ?? '', /blocking/);
+  assert.equal(mergeIn({ comments: [interrogate(FIRST, 1, 1), interrogate(EARLIER, 2), verdict(HEAD, 3)] }), null);
 });
 
-test('internal tier 2 refuses a blocking result on a commit no longer in the PR', () => {
+test('tier 2 refuses a blocking result on a commit no longer in the PR', () => {
   const GONE = '3'.repeat(40);
   const amended = [FIRST, HEAD];
   const comments = [interrogate(FIRST, 1), verdict(HEAD, 2), interrogate(GONE, 3, 2)];
-  assert.match(merge(github({ policy: internal, commits: amended, comments })) ?? '', /blocking/);
-  assert.match(merge(github({ policy: internal, commits: amended, comments: [interrogate(GONE, 1, 2), verdict(HEAD, 2)] })) ?? '', /blocking/);
-  assert.equal(merge(github({ policy: internal, commits: amended, comments: [...comments, interrogate(HEAD, 4)] })), null);
+  assert.match(mergeIn({ commits: amended, comments }) ?? '', /blocking/);
+  assert.match(mergeIn({ commits: amended, comments: [interrogate(GONE, 1, 2), verdict(HEAD, 2)] }) ?? '', /blocking/);
+  assert.equal(mergeIn({ commits: amended, comments: [...comments, interrogate(HEAD, 4)] }), null);
 });
 
-test('internal tier 2 refuses a blocking result on a side-branch commit of the PR without a newer verdict', () => {
+test('tier 2 refuses a blocking result on a side-branch commit of the PR without a newer verdict', () => {
   const sideBranch = [FIRST, [EARLIER, FIRST], [HEAD, FIRST, EARLIER]];
   const comments = [interrogate(FIRST, 1), verdict(HEAD, 2), interrogate(EARLIER, 3, 2)];
-  assert.match(merge(github({ policy: internal, commits: sideBranch, comments })) ?? '', /blocking/);
-  assert.match(merge(github({ policy: internal, comments })) ?? '', /blocking/);
+  assert.match(mergeIn({ commits: sideBranch, comments }) ?? '', /blocking/);
+  assert.match(mergeIn({ comments }) ?? '', /blocking/);
 });
 
-test('internal tier 2 fails closed when the commits of the PR cannot be read', () => {
-  assert.match(merge(github({ policy: internal, failCommits: true, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })) ?? '', /could not read the commits/);
+test('tier 2 fails closed when the commits of the PR cannot be read', () => {
+  assert.match(mergeIn({ failCommits: true, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] }) ?? '', /could not read the commits/);
 });
 
-test('any exposure value other than exactly internal takes the external flow', () => {
-  const comments = [interrogate(EARLIER, 1), verdict(HEAD, 2)];
+test('#197: an external tier 2 PR merges with one clean interrogate result on an earlier PR commit', () => {
+  assert.equal(merge(github({ comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })), null);
+  assert.equal(merge(github({ diff: OUTBOUND_DIFF, comments: [interrogate(FIRST, 1), verdict(HEAD, 2)] })), null);
+  assert.match(merge(github({ diff: OUTBOUND_DIFF, comments: [verdict(HEAD, 1)] })) ?? '', HEAD_INTERROGATE);
+});
+
+test('#197: a blocking result needs a later commit and a newer verdict, in an external repo too', () => {
+  for (const diff of [DATA_DIFF, OUTBOUND_DIFF]) {
+    assert.equal(merge(github({ diff, comments: [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)] })), null);
+    assert.match(merge(github({ diff, comments: [verdict(HEAD, 1), interrogate(EARLIER, 2, 2)] })) ?? '', /blocking/);
+    assert.match(merge(github({ diff, comments: [interrogate(HEAD, 1, 1), verdict(HEAD, 2)] })) ?? '', /blocking/);
+    assert.match(merge(github({ diff, commits: [FIRST, EARLIER, [HEAD, EARLIER, MAIN_TIP]], comments: [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)] })) ?? '', /blocking/);
+  }
+});
+
+test('#197: internal exposure lowers a tier 2 PR without schema or deletions to tier 1: a verdict is enough', () => {
+  const comments = [verdict(HEAD, 1)];
   for (const value of ['', 'external\n', 'Internal\n', 'internal junk\n', 'internal # note\n', 'internal\ninternal\n', 'internal\nexternal\n', 'internally\n']) {
-    assert.match(merge(github({ policy: { 'o/r': { exposure: value } }, comments })) ?? '', HEAD_INTERROGATE, JSON.stringify(value));
+    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments })) ?? '', HEAD_INTERROGATE, JSON.stringify(value));
   }
   for (const value of ['internal', '  internal  \r\n', '# exposure of this repo\n\ninternal\n']) {
-    assert.equal(merge(github({ policy: { 'o/r': { exposure: value } }, comments })), null, JSON.stringify(value));
+    assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments })), null, JSON.stringify(value));
+    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments: [] })) ?? '', /Tier 1 \(outbound call with side effects: app\/notify\.py\): no reviewer verdict/, JSON.stringify(value));
+    assert.match(merge(github({ policy: { 'o/r': { exposure: value } }, comments })) ?? '', HEAD_INTERROGATE, JSON.stringify(value));
   }
 });
 
 test('a missing exposure file is external and an unreadable one fails closed', () => {
-  assert.match(merge(github({ comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })) ?? '', HEAD_INTERROGATE);
+  assert.match(merge(github({ diff: OUTBOUND_DIFF, comments: [verdict(HEAD, 1)] })) ?? '', HEAD_INTERROGATE);
   const unreadable = { 'o/r': { exposure: () => { throw new Error('gh: Server Error (HTTP 502)'); } } };
-  assert.match(merge(github({ policy: unreadable, comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })) ?? '', /could not read \.github\/bstack-exposure\.txt from main in o\/r/);
+  for (const diff of [DATA_DIFF, OUTBOUND_DIFF]) {
+    assert.match(merge(github({ diff, policy: unreadable, comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })) ?? '', /could not read \.github\/bstack-exposure\.txt from main in o\/r/);
+  }
 });
 
-test('external tier 2 is unchanged: an interrogate result for the head', () => {
-  assert.equal(merge(github({ comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })), null);
-  assert.match(merge(github({ comments: [interrogate(HEAD, 1, 1), verdict(HEAD, 2)] })) ?? '', /blocking/);
+test('#197: the exposure is read only for a PR that is tier 2 as external', () => {
+  const unreadable = { 'o/r': { exposure: () => { throw new Error('gh: Server Error (HTTP 502)'); } } };
+  const g = github({ diff: CODE_DIFF, policy: unreadable, comments: [verdict(HEAD, 1)] });
+  assert.equal(merge(g), null);
+  assert.ok(!g.calls.some(a => /bstack-exposure/.test(String(a.at(-1)))), JSON.stringify(g.calls));
 });
 
-test('a path listed in risk-paths.txt takes the external flow in an internal repo', () => {
-  const policy = { 'o/r': { exposure: 'internal\n', riskPaths: 'app/db.py\n' } };
-  assert.match(merge(github({ policy, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })) ?? '', HEAD_INTERROGATE);
-  assert.equal(merge(github({ policy, comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })), null);
+test('#197: a path listed in risk-paths.txt still needs a clean result for the head, in both exposures', () => {
+  for (const exposure of [undefined, 'internal\n']) {
+    for (const [diff, riskPaths] of [[DATA_DIFF, 'app/db.py\n'], [OUTBOUND_DIFF, 'app/*.py\n'], [CODE_DIFF, 'app/**\n']]) {
+      const policy = { 'o/r': { exposure, riskPaths } };
+      assert.match(merge(github({ diff, policy, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2)] })) ?? '', HEAD_INTERROGATE);
+      assert.match(merge(github({ diff, policy, comments: [interrogate(EARLIER, 1, 2), verdict(HEAD, 2)] })) ?? '', HEAD_INTERROGATE);
+      assert.match(merge(github({ diff, policy, comments: [verdict(HEAD, 1), interrogate(HEAD, 2, 1)] })) ?? '', /1 blocking finding\(s\) on aaaaaaa/);
+      assert.equal(merge(github({ diff, policy, comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] })), null);
+    }
+  }
 });
 
 test('an exposure file only on the PR head is never read: the base decides', () => {
-  const g = github({ diff: EXPOSURE_ON_HEAD, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2), userOk(HEAD, 3)] });
-  assert.match(merge(g) ?? '', HEAD_INTERROGATE);
+  const g = github({ diff: EXPOSURE_ON_HEAD + OUTBOUND_DIFF, comments: [verdict(HEAD, 2), interrogate(HEAD, 3), userOk(HEAD, 4)] });
+  assert.equal(merge(g), null);
   const reads = g.calls.map(a => String(a.at(-1))).filter(e => /bstack-exposure/.test(e));
-  assert.ok(reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
+  assert.ok(reads.length > 0 && reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
   assert.ok(!g.calls.some(a => a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
 });
 
-test('a PR that changes a policy file takes the external flow and needs the owner OK for the head', () => {
+test('a PR that changes a policy file keeps rounds until clean and needs the owner OK for the head', () => {
   for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
     for (const policy of [{}, internal]) {
       const clean = [verdict(HEAD, 1), interrogate(HEAD, 2)];
@@ -193,12 +227,12 @@ test('a PR that changes a policy file takes the external flow and needs the owne
 
 test('the exposure comes from the repo the merge names, not the checkout', () => {
   const pr = { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0' };
-  const comments = [interrogate(EARLIER, 1), verdict(HEAD, 2)];
-  const other = github({ policy: internal, pr, comments });
+  const comments = [verdict(HEAD, 2)];
+  const other = github({ diff: OUTBOUND_DIFF, policy: internal, pr, comments });
   assert.match(merge(other, 'gh pr merge 7 -R x/y --squash') ?? '', HEAD_INTERROGATE);
   assert.ok(other.calls.some(a => a.at(-1) === 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0'), JSON.stringify(other.calls));
   assert.ok(!other.calls.some(a => String(a.at(-1)).startsWith('repos/o/r/')), JSON.stringify(other.calls));
-  assert.equal(merge(github({ policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), 'gh pr merge 7 -R x/y --squash'), null);
+  assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), 'gh pr merge 7 -R x/y --squash'), null);
 });
 
 test('exposureOf reads exactly one internal line, everything else is external', () => {
@@ -207,36 +241,40 @@ test('exposureOf reads exactly one internal line, everything else is external', 
   for (const v of [undefined, '', 'external', 'internal x', 'internal\ninternal', 'INTERNAL']) assert.equal(exposureOf(v), 'external', String(v));
 });
 
-test('gatePlan lists the steps the gate requires per tier and exposure', () => {
-  const external = gatePlan(DATA_DIFF, 2, { exposure: 'external' });
-  const plain = gatePlan(DATA_DIFF, 2, { exposure: 'internal' });
-  assert.equal(external.flow, 'external');
-  assert.equal(plain.flow, 'internal');
-  assert.notDeepEqual(external.steps, plain.steps);
-  assert.ok(gatePlan(DATA_DIFF, 2, { exposure: 'internal', extraPaths: ['app/**'] }).flow === 'external');
-  const policy = gatePlan(EXPOSURE_ON_HEAD, 2, { exposure: 'internal' });
-  assert.equal(policy.flow, 'external');
-  assert.ok(policy.steps.some(s => /bstack-user-ok/.test(s)), policy.steps.join('; '));
-  assert.deepEqual(gatePlan(DATA_DIFF, 1, { exposure: 'internal' }).steps, gatePlan(DATA_DIFF, 1, { exposure: 'external' }).steps);
-  assert.deepEqual(gatePlan('', 0).steps, ['CI green']);
+test('#197: gatePlan gives rounds to policy files and risk-paths, once to every other tier 2 PR, and no flow below tier 2', () => {
+  const once = gatePlan(DATA_DIFF, 2);
+  assert.equal(once.flow, 'once');
+  assert.deepEqual(once.steps.slice(0, 2), ['checks green', 'reviewer verdict for the head']);
+  assert.match(once.steps[2], /^one interrogate result on a commit of this PR/);
+  assert.deepEqual(gatePlan(DATA_DIFF, 2, { extraPaths: ['docs/**'] }), once);
+  const listed = gatePlan(DATA_DIFF, 2, { extraPaths: ['app/**'] });
+  assert.equal(listed.flow, 'rounds');
+  assert.match(listed.steps[2], /^interrogate for the head without blocking findings/);
+  assert.equal(listed.steps.length, 3);
+  for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
+    const policy = gatePlan(diff, 2);
+    assert.equal(policy.flow, 'rounds');
+    assert.equal(policy.policyChange, true);
+    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>']);
+  }
+  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, steps: ['checks green', 'reviewer verdict for the head'] });
+  assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, steps: [] });
 });
 
-test('risk-tier.mjs prints the exposure of the base ref and the steps the gate requires', () => {
+test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and the steps the gate requires', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-exposure-cli-'));
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const cli = () => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], { cwd: repo, encoding: 'utf8' }));
   try {
     git('init', '-q', '-b', 'main');
     fs.mkdirSync(path.join(repo, 'app'));
-    fs.writeFileSync(path.join(repo, 'app', 'db.py'), 'x = 0\n');
+    fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'x = 0\n');
     git('add', '.');
     git('commit', '-q', '-m', 'base');
     git('checkout', '-q', '-b', 'feat');
-    fs.writeFileSync(path.join(repo, 'app', 'db.py'), 'conn.execute("DELETE FROM orders")\n');
+    fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'httpx.post(url, json=payload)\n');
     const external = cli();
-    assert.equal(external.exposure, 'external');
-    assert.equal(external.tier, 2);
-    assert.ok(external.steps.length > 2, external.steps.join('; '));
+    assert.deepEqual([external.exposure, external.tier, external.flow, external.steps.length], ['external', 2, 'once', 3]);
     git('checkout', '-q', 'main');
     fs.mkdirSync(path.join(repo, '.github'));
     fs.writeFileSync(path.join(repo, '.github', 'bstack-exposure.txt'), 'internal\n');
@@ -245,9 +283,9 @@ test('risk-tier.mjs prints the exposure of the base ref and the steps the gate r
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.equal(plain.exposure, 'internal');
-    assert.equal(plain.flow, 'internal');
-    assert.notDeepEqual(plain.steps, external.steps);
+    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'reviewer verdict for the head'] });
+    fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
+    assert.deepEqual([cli().tier, cli().flow], [2, 'once']);
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }

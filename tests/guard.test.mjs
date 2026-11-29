@@ -22,7 +22,7 @@ const userOk = (sha = SHA) => ({ body: `Read the report, merge it.\nbstack-user-
 const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-interrogate: confirmed=${n} sha=${SHA}\n\nreport\n`, createdAt: '2026-11-22T11:00:00Z' });
 
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
-const BASE_EXPOSURE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/bstack-exposure\.txt\?ref=main$/;
+const BASE_EXPOSURE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/bstack-exposure\.txt\?ref=.+$/;
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
 const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
@@ -208,10 +208,12 @@ test('merge must be a plain squash merge', () => {
   blocked(shell('gh pr merge 5 --squash --admin'));
 });
 
-test('merge needs green CI', () => {
-  blocked(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, pr: { statusCheckRollup: [] } }));
-  blocked(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, pr: { statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS' }] } }));
-  blocked(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, pr: { statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] } }));
+test('a code merge needs green CI', () => {
+  const judged = pr => deps({ pr: { comments: [verdict('PASS')], ...pr } });
+  blocked(shell('gh pr merge 5 --squash'), judged({ statusCheckRollup: [] }));
+  blocked(shell('gh pr merge 5 --squash'), judged({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS' }] }));
+  blocked(shell('gh pr merge 5 --squash'), judged({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }));
+  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged({}));
   allowed(shell('gh pr merge 5 --squash --delete-branch'), deps({ diff: DOCS_DIFF }));
 });
 
@@ -274,7 +276,7 @@ test('a merge in another repo reads risk-paths.txt from that repo\'s base branch
   const base = deps({ riskPaths: 'app/*.py\n', pr: { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0', comments: [verdict('PASS')] } });
   const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
   assert.match(decide(shell('gh pr merge 7 -R x/y --squash'), d) ?? '', /^Tier 2 /);
-  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0']);
+  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y']);
 });
 
 test('a merge whose repo is a shell variable is refused with the name to write out', () => {
@@ -430,9 +432,12 @@ test('the merge gate reads a prose file that names a weakening at the PR head to
   const named = gate('# CI\n\nNever add `|| true`.\n');
   allowed(shell('gh pr merge 5 --squash'), named.d);
   assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1))),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
-  blocked(shell('gh pr merge 5 --squash'), gate('```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n', [verdict('PASS')]).d);
-  blocked(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404'), [verdict('PASS')]).d);
-  allowed(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404'), [verdict('PASS'), interrogate(0)]).d);
+  const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no reviewer verdict/;
+  const executed = '```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n';
+  assert.match(decide(shell('gh pr merge 5 --squash'), gate(executed).d) ?? '', WEAKENED);
+  assert.match(decide(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404')).d) ?? '', WEAKENED);
+  allowed(shell('gh pr merge 5 --squash'), gate(executed, [verdict('PASS')]).d);
+  allowed(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404'), [verdict('PASS')]).d);
 });
 
 test('only blocking interrogate findings block a merge', () => {
@@ -469,7 +474,7 @@ test('after three blocking rounds every head needs the user OK for that head', (
 
 test('clean interrogate rounds do not count toward the cap', () => {
   const comments = [verdict('PASS'), interrogate(1, 1, '1'.repeat(40)), interrogate(0, 0, '2'.repeat(40)), interrogate(2, 0, '3'.repeat(40)), interrogate(1, 1, OLD)];
-  const merge = head => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { comments: [...comments, ...head] } }));
+  const merge = head => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, riskPaths: 'app/db.py\n', pr: { comments: [...comments, ...head] } }));
   assert.equal(merge([interrogate(0)]), null);
   assert.match(merge([interrogate(1)]) ?? '', /3 interrogate rounds.*report to the user/s);
 });
@@ -2709,5 +2714,117 @@ test('#153: read-only agents on a shared target run cargo through the lock, and 
       `cargo --config "target.'cfg(all())'.runner='powershell -c calc'" test`, 'cargo test --config x.toml', 'cargo -Zfoo test']) {
       assert.match(decide(as(command), shared) ?? '', /runs only allowlisted commands/, `${agent}: ${command}`);
     }
+  }
+});
+
+test('#197: a docs-only PR merges with no check on its head, a code PR still needs green checks', () => {
+  const NOT_GREEN = [[], [{ __typename: 'CheckRun', name: 'ci', status: 'IN_PROGRESS' }], [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }]];
+  for (const statusCheckRollup of NOT_GREEN) {
+    allowed(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, pr: { statusCheckRollup } }));
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ pr: { statusCheckRollup, comments: [verdict('PASS')] } })) ?? '', /^CI is not green on aaaaaaa/);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { statusCheckRollup, comments: [verdict('PASS'), interrogate(0)] } })) ?? '', /^CI is not green on aaaaaaa/);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, riskPaths: 'README.md\n', pr: { statusCheckRollup, comments: [verdict('PASS'), interrogate(0)] } })) ?? '', /^CI is not green on aaaaaaa/);
+  }
+});
+
+const PROMPT = 'PR 5 in o/r';
+const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt }, cwd: '/repo' });
+function judgedPr(comments, { head = SHA, fail = null } = {}) {
+  const calls = [];
+  const gh = (_cwd, args) => {
+    calls.push(args);
+    if (fail) throw fail;
+    if (args[1] === 'view') return typeof comments === 'string' ? comments : JSON.stringify({ headRefOid: head, comments });
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  return { d: { ...deps(), gh }, calls };
+}
+
+test('#197: a reviewer is not started on a head that has a verdict', () => {
+  for (const tool of ['Agent', 'Task']) {
+    for (const result of ['PASS', 'PASS+NOTES', 'FAIL']) {
+      const reason = decide(startAgent('bstack:reviewer', PROMPT, tool), judgedPr([verdict(result)]).d) ?? '';
+      assert.match(reason, /PR 5 in o\/r/);
+      assert.ok(reason.includes(`reviewer verdict ${result} for head aaaaaaa`), reason);
+      assert.match(reason, /new head.*push the fix.*or merge/);
+    }
+  }
+  const named = judgedPr([verdict('PASS')]);
+  blocked(startAgent('reviewer', 'Judge PR #7 in x/y.'), named.d);
+  assert.deepEqual(named.calls, [['pr', 'view', '7', '-R', 'x/y', '--json', 'headRefOid,comments']]);
+  blocked(startAgent('bstack:reviewer', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([verdict('PASS')]).d);
+});
+
+test('#197: an adversary is not started on a head that has an interrogate result', () => {
+  for (const tool of ['Agent', 'Task']) {
+    for (const [confirmed, blocking] of [[0, 0], [3, 1]]) {
+      const reason = decide(startAgent('bstack:adversary', PROMPT, tool), judgedPr([interrogate(confirmed, blocking)]).d) ?? '';
+      assert.ok(reason.includes(`interrogate result confirmed=${confirmed} blocking=${blocking} for head aaaaaaa`), reason);
+      assert.match(reason, /new head.*push the fix.*or merge/);
+    }
+  }
+});
+
+test('#197: a judge starts on a new head, and on a head that only has the result of the other judge', () => {
+  allowed(startAgent('bstack:reviewer'), judgedPr([]).d);
+  allowed(startAgent('bstack:reviewer'), judgedPr([verdict('FAIL', OLD), interrogate(1, 1, OLD)]).d);
+  allowed(startAgent('bstack:adversary'), judgedPr([verdict('PASS', OLD), interrogate(1, 1, OLD)]).d);
+  allowed(startAgent('bstack:reviewer'), judgedPr([interrogate(0)]).d);
+  allowed(startAgent('bstack:adversary'), judgedPr([verdict('PASS')]).d);
+  allowed(startAgent('bstack:reviewer'), judgedPr([{ body: `quoted:\n${verdict('PASS').body}`, createdAt: '2026-11-22T10:00:00Z' }]).d);
+});
+
+test('#197: starting any other agent is never refused and reads no PR', () => {
+  const pr = judgedPr([verdict('PASS'), interrogate(0)]);
+  for (const type of ['bstack:worker', 'bstack:comment-critic', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
+    for (const tool of ['Agent', 'Task']) allowed(startAgent(type, PROMPT, tool), pr.d);
+  }
+  allowed({ tool_name: 'Agent', cwd: '/repo' }, pr.d);
+  allowed({ tool_name: 'TaskStop', tool_input: { subagent_type: 'bstack:reviewer', prompt: PROMPT }, cwd: '/repo' }, pr.d);
+  assert.deepEqual(pr.calls, []);
+});
+
+test('#197: a judge starts when the prompt names no PR, more than one PR, or a PR that cannot be read', () => {
+  for (const agent of ['bstack:reviewer', 'bstack:adversary']) {
+    const pr = judgedPr([verdict('PASS'), interrogate(0)]);
+    for (const prompt of ['Review the branch feat/x.', 'PR 5', '#5 in o/r', 'PR 5 in o/r, then PR 6 in o/r', 'PR 5 in o/r and o/other#5', null, 7, { pr: 5 }]) allowed(startAgent(agent, prompt), pr.d);
+    assert.deepEqual(pr.calls, [], agent);
+    allowed(startAgent(agent), judgedPr([], { fail: new Error('gh: Not Found (HTTP 404)') }).d);
+    allowed(startAgent(agent), judgedPr([], { fail: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) }).d);
+    allowed(startAgent(agent), judgedPr('not json').d);
+    allowed(startAgent(agent), judgedPr('null').d);
+    allowed(startAgent(agent), judgedPr('{"comments":"x"}').d);
+    allowed(startAgent(agent), judgedPr([verdict('PASS'), interrogate(0)], { head: null }).d);
+  }
+});
+
+test('#197: hooks.json sends the tool that starts subagents, under both its names, to the guard and blocks on failure', () => {
+  const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks.PreToolUse;
+  const entry = hooks.filter(h => ['Agent', 'Task'].every(tool => new RegExp(h.matcher).test(tool)));
+  assert.equal(entry.length, 1);
+  assert.ok(!new RegExp(entry[0].matcher).test('TaskStop') && !new RegExp(entry[0].matcher).test('Bash'), entry[0].matcher);
+  assert.deepEqual(entry[0].hooks.map(h => [h.command, h.args, h.onFailure]), [['node', ['${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs'], 'block']]);
+});
+
+test('#197: the guard process lets another agent type start and survives a malformed agent call', () => {
+  for (const input of [startAgent('Explore'), { tool_name: 'Agent', tool_input: null }, { tool_name: 'Task', tool_input: { subagent_type: ['bstack:reviewer'], prompt: null } }]) {
+    const out = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(input), encoding: 'utf8' });
+    assert.deepEqual([out.status, out.stderr], [0, ''], JSON.stringify(input));
+  }
+});
+
+test('#197: no-authoring agents run the risk-tier script the plugin ships, for a PR number only', () => {
+  const WINDOWS_TIER = 'node "C:\\plugins\\bstack\\scripts\\risk-tier.mjs"';
+  const LINUX_TIER = 'node /plugins/bstack/scripts/risk-tier.mjs';
+  for (const agent of NO_AUTHORING) {
+    const refused = refusedFor(agent);
+    const ok = allowedFor(agent);
+    ok(ps(`${WINDOWS_TIER} --pr 5`), WINDOWS_PLUGIN);
+    ok(shell(`${LINUX_TIER} --pr 197`), LINUX_PLUGIN);
+    ok(shell(`cd /repo && ${LINUX_TIER} --pr 197`), LINUX_PLUGIN);
+    for (const args of ['', '--pr', '--pr abc', '--pr 5 --base main', '--base main', '--pr 5 extra', '--pr $n', '--pr $(cat n)', '--pr 5 --pr 6', '5']) refused(shell(`${LINUX_TIER} ${args}`), LINUX_PLUGIN);
+    for (const args of ['--pr $n', '--pr (Get-Content n)', '--pr 5 --base main']) refused(ps(`${WINDOWS_TIER} ${args}`), WINDOWS_PLUGIN);
+    refused(shell(`cd /checkout && ${LINUX_TIER} --pr 5`), LINUX_PLUGIN);
+    refused(shell('node /plugins/other/scripts/risk-tier.mjs --pr 5'), LINUX_PLUGIN);
   }
 });
