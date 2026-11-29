@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// Runs the commands in .github/bstack-checks.txt from the repo root and, when the tree is the clean,
+// pushed head of an open PR, posts the result as the commit status `bstack/checks` that the merge
+// gate reads. Usage: checks.mjs [--pr <n>] [-R owner/repo]
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { repoOfUrl } from './lib/pending.mjs';
+
+export const CHECKS_FILE = '.github/bstack-checks.txt';
+export const CONTEXT = 'bstack/checks';
+const DESCRIPTION_MAX = 140;
+const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,state';
+const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
+const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo]';
+
+const firstLine = err => String(err?.stderr || err?.message || err).trim().split(/\r?\n/)[0];
+const short = sha => String(sha).slice(0, 7);
+
+export const commandsOf = text => text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+
+function parseArgs(argv) {
+  const opts = { pr: null, repo: null };
+  for (let i = 0; i < argv.length; i += 2) {
+    const value = argv[i + 1];
+    if (argv[i] === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
+    else if (argv[i] === '-R' && /^[\w.-]+\/[\w.-]+$/.test(value ?? '')) opts.repo = value;
+    else return null;
+  }
+  return opts;
+}
+
+export function describe(results) {
+  const failed = results.filter(r => r.status !== 0);
+  const text = failed.length
+    ? `${failed.length} of ${results.length} failed: ${failed[0].command}`
+    : `${results.length} command${results.length === 1 ? '' : 's'} passed`;
+  return text.slice(0, DESCRIPTION_MAX);
+}
+
+export function checks(argv, { git, gh, run, readFile, env, log }) {
+  const opts = parseArgs(argv);
+  if (!opts) { log(USAGE); return 2; }
+
+  let root;
+  try { root = git(['rev-parse', '--show-toplevel']).trim(); } catch (err) { log(`not a git repository: ${firstLine(err)}`); return 2; }
+
+  let commands = [];
+  try { commands = commandsOf(readFile(path.join(root, CHECKS_FILE))); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${CHECKS_FILE}: ${firstLine(err)}`); return 2; } }
+  if (!commands.length) { log(`no commands in ${CHECKS_FILE}: add the file with the commands that gate a PR, one per line`); return 2; }
+
+  const snapshot = () => {
+    const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
+    try {
+      state.pr = JSON.parse(gh(['pr', 'view', ...(opts.pr ? [opts.pr] : []), ...(opts.repo ? ['-R', opts.repo] : []), '--json', PR_FIELDS]));
+    } catch (err) {
+      state.prError = firstLine(err);
+    }
+    return state;
+  };
+  const blocker = ({ head, dirty, pr, prError }) => {
+    if (!pr) return `no PR (${prError})`;
+    if (pr.state !== 'OPEN') return `no open PR (#${pr.number} is ${String(pr.state).toLowerCase()})`;
+    if (!repoOfUrl(pr.url)) return `no repo in the PR url ${pr.url}`;
+    if (head !== pr.headRefOid) return `head ${short(head)} differs from the PR head ${short(pr.headRefOid)}`;
+    if (dirty) return 'uncommitted or untracked changes';
+    return null;
+  };
+
+  const mergeBase = branch => { try { return git(['merge-base', 'HEAD', `origin/${branch}`]).trim(); } catch { return null; } };
+
+  const before = snapshot();
+  const childEnv = { ...env };
+  for (const name of PR_VARS) delete childEnv[name];
+  if (before.pr) {
+    childEnv.BSTACK_PR = String(before.pr.number);
+    childEnv.BSTACK_PR_TITLE = before.pr.title;
+    childEnv.BSTACK_HEAD_SHA = before.head;
+    const base = mergeBase(before.pr.baseRefName);
+    if (base) childEnv.BSTACK_BASE_SHA = base;
+  }
+
+  const results = [];
+  for (const command of commands) {
+    log(`$ ${command}`);
+    const status = run(command, { cwd: root, env: childEnv });
+    if (status !== 0) log(`FAILED (exit ${status}): ${command}`);
+    results.push({ command, status });
+  }
+  const passed = results.every(r => r.status === 0);
+  const description = describe(results);
+  log(`${CONTEXT}: ${description}`);
+
+  const after = snapshot();
+  const reason = blocker(before) ?? (after.dirty ? 'a check changed the tree' : blocker(after));
+  if (reason) {
+    log(`not posted: ${reason}`);
+    return passed ? 0 : 1;
+  }
+  const state = passed ? 'success' : 'failure';
+  const repo = repoOfUrl(after.pr.url);
+  try {
+    gh(['api', `repos/${repo}/statuses/${after.head}`, '-f', `state=${state}`, '-f', `context=${CONTEXT}`, '-f', `description=${description}`]);
+  } catch (err) {
+    log(`could not post ${CONTEXT} on ${after.head}: ${String(err?.stderr || err?.message || err).trim()}`);
+    return 2;
+  }
+  log(`posted: ${state} on ${repo}#${after.pr.number} at ${after.head}`);
+  return passed ? 0 : 1;
+}
+
+function main() {
+  const capture = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+  process.exitCode = checks(process.argv.slice(2), {
+    git: args => capture('git', args),
+    gh: args => capture('gh', args),
+    run: (command, { cwd, env }) => spawnSync(command, { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
+    readFile: file => fs.readFileSync(file, 'utf8'),
+    env: process.env,
+    log: line => console.log(line),
+  });
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

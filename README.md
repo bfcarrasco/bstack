@@ -1,6 +1,6 @@
 # bstack
 
-A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook with evidence gates, proves behaviour on the running app, gets an independent verdict bound to the exact head SHA, and can only merge when CI is green and that verdict exists. Hooks enforce what prose cannot hold.
+A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook with evidence gates, proves behaviour on the running app, gets an independent verdict bound to the exact head SHA, and can only merge when the checks are green and that verdict exists. Hooks enforce what prose cannot hold.
 
 Before the build, a planning layer turns ideas and bug reports into GitHub issues with acceptance criteria, so work survives between sessions and machines and an agent can take the next ticket without asking.
 
@@ -40,11 +40,12 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 | `bstack:adversary` agent | Opus agent (Fable for large architecture changes) that tries to break tier 2 changes and reproduces what it finds. |
 | `bstack:comment-critic` agent | Classifies each comment and suppression with proof; has only Read, Grep and Glob. |
 | `bstack:worker` agent | Its own context for one scoped change, and for the fix rounds on it. |
+| `scripts/checks.mjs` | Runs the repo's check commands on the builder's machine and posts the result on the PR head. See [Checks](#checks). |
 
 ## From idea to merge
 
 ```
-idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> CI + reviewer verdict -> merge -> deploy (your OK)
+idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> checks + reviewer verdict -> merge -> deploy (your OK)
 ```
 
 - **One PR, clear**: no plan, straight to a playbook.
@@ -61,7 +62,7 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
 - No direct push to `main` or `master`, no `--all` or `--mirror` pushes.
 - No `--no-verify`. No plain force-push (only `--force-with-lease`). No rebase of a branch that is already pushed.
 - `gh pr merge` only as `--squash`, never `--auto` or `--admin`, and only when:
-  - CI is green on the head SHA (no checks, or only skipped checks, is not green),
+  - the checks are green on the head SHA (no checks, or only skipped checks, is not green),
   - the risk tier, computed by `risk-tier.mjs` from the PR diff, is 0 (docs only), or
   - a reviewer verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the interrogate result the repo's [exposure](#exposure) asks for.
 - No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools.
@@ -72,10 +73,20 @@ A new commit changes the head SHA, so an old verdict no longer counts, with one 
 
 - every commit after the judged head is a merge of the base branch,
 - the PR's own diff is the same on both heads (code files line for line, ignoring only index lines and hunk headers; docs files such as `CHANGELOG.md`, unless `.github/risk-paths.txt` lists them, by their added and removed lines),
-- CI is green and the risk tier is not higher on the current head, and
+- the checks are green and the risk tier is not higher on the current head, and
 - at tier 2, the base branch changed none of the code files the PR changes.
 
-The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. CI on the merged head is the only guard against that.
+The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The checks on the merged head are the only guard against that.
+
+### Checks
+
+What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
+
+- `.github/bstack-checks.txt` lists the commands, one per line (format, lint, types, tests). Blank lines and lines that start with `#` are ignored.
+- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails, and exits 0 when all passed, 1 when one failed and 2 when the checks file is missing or empty. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
+- It posts the commit status `bstack/checks` (`success`, or `failure` naming the first failing command) only when an open PR exists, `HEAD` is that PR's head, and the tree is clean, before and after the commands ran. Otherwise it prints `not posted: <reason>`. The merge gate reads the status like any other check.
+- [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
+- A repo without the checks file is gated by whatever its workflows post. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
 
 ### Risk tiers
 
