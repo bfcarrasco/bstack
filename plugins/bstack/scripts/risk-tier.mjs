@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Derives the risk tier of a change from its unified diff, so the tier is computed, not chosen.
-//   0  docs only                      -> CI
-//   1  code, config, CI, instructions -> CI + reviewer verdict
-//   2  data, schema, side effects, auth, concurrency, importers, weakened checks -> + interrogate
+//   0  docs only                                        -> nothing
+//   1  code, config, CI, instructions, weakened checks  -> checks + reviewer verdict
+//   2  data, schema, side effects, auth, concurrency, importers -> + interrogate (the adversary runs)
 // Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
@@ -12,32 +12,38 @@ import { fileURLToPath } from 'node:url';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 
-const DOCS = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.[a-z]+)?$|\.(md|rst|txt|adoc)$/i;
+const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
+const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
 const BUILD_TXT = /(^|\/)(CMakeLists|requirements[^/]*)\.txt$/i;
 const COMMANDS = /(^|\/)commands\//i;
-const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE)\.md$|(^|\/)\.github\/[^/]+\.txt$|(^|\/)(skills|agents|rules)\//i;
+const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE|GEMINI)(\.[\w-]+)*\.md$|(^|\/)copilot-instructions\.md$|\.(instructions|prompt)\.md$|(^|\/)(skills|agents|rules|\.claude|\.cursor)\//i;
 const CONFIG = /(^|\/)(\.github\/workflows\/|\.claude\/)|(^|\/)(pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|pyrightconfig\.json|eslint\.config\.[cm]?js|\.eslintrc[^/]*|Cargo\.toml|clippy\.toml|rustfmt\.toml|package\.json|tsconfig[^/]*\.json|Dockerfile|docker-compose[^/]*\.ya?ml|\.pre-commit-config\.yaml)$/i;
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
 const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|go|sql|sh|ps1|html|css|vue|svelte)$/i;
-export const isDocs = p => DOCS.test(p) && !NOT_DOCS.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
+export const isDocs = p => (DOCS_EXTENSION.test(p) || DOCS_NAME.test(p)) && !p.includes('\\') && !NOT_DOCS.test(p) && !COMMANDS.test(p);
+const PLAIN_FILE_MODE = '100644';
+const MODE = /^(?:old mode|new mode|new file mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) (\d{6})$/;
+const BINARY = /^(Binary files |GIT binary patch)/;
+const showsWhatChanged = f => f.added.length > 0 || f.removed.length > 0 || f.created || f.deleted || Boolean(f.oldPath);
+const docsChange = f => !f.unparsed && !f.binary && f.modes.every(m => m === PLAIN_FILE_MODE) && showsWhatChanged(f) && [f.path, f.oldPath].filter(Boolean).every(isDocs);
 const runnableTest = p => TEST_PATH.test(p) && CODE.test(p);
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
 const STYLESHEET = /\.(css|scss|sass|less)$/i;
 
-const AUTH_TEST_LIST_ITEM = /^\s*(["'`][^"'`]*["'`]|-?\d[\d_.]*)?\s*,?\s*$/;
-const AUTH_TEST_BYPASS = /^\s*(?:if\b.*[):]\s*)?return\s*;?\s*$|\bdependency_overrides\b/;
-const listItems = lines => lines.filter(l => l.trim() && AUTH_TEST_LIST_ITEM.test(l)).length;
-const authTestExempt = f => f.removed.every(l => AUTH_TEST_LIST_ITEM.test(l)) && listItems(f.removed) <= listItems(f.added) && !f.added.some(l => AUTH_TEST_BYPASS.test(l));
 export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
+const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
+const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
+const OTHER_REASONS_SHOWN = 12;
+const WEAKENED = 'weakened check: ';
 const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
   [SCHEMA_FILE, 'schema or migration file'],
   [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', (q, f) => STYLESHEET.test(q) || (runnableTest(q) && authTestExempt(f))],
-  [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code'],
+  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q)],
+  [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
 ];
 
 const APP_BASE_EXPRESSIONS = ['base', 'crate::b()'];
@@ -79,10 +85,13 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
-  [/\bDELETE\s+FROM\b|\bTRUNCATE\b|\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
+  [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
+  [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
-  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch|delete)\s*\(|Method::(POST|PUT|PATCH|DELETE)/i, 'outbound call with side effects'],
-  [/method\s*[:=]\s*['"](POST|PUT|PATCH|DELETE)['"]/i, 'outbound call with side effects', withoutAppWrites],
+  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i, 'call that deletes'],
+  [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', withoutAppWrites],
+  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch)\s*\(|Method::(POST|PUT|PATCH)/i, 'outbound call with side effects'],
+  [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', withoutAppWrites],
   [/\b(smtplib|sendmail|send_mail|lettre|nodemailer|webhook)\b/i, 'mail or webhook'],
   [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
 ];
@@ -183,11 +192,14 @@ export function parseDiff(diff) {
   let f = null;
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
-    if (header) {
-      f = { header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], side: null, created: false, deleted: false };
+    if (header || line.startsWith('diff ')) {
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
+    const mode = !f.inHunk && MODE.exec(line)?.[1];
+    if (mode) f.modes.push(mode);
+    if (!f.inHunk && BINARY.test(line)) f.binary = true;
     const before = f.side;
     f.side = null;
     const rename = RENAME.exec(line);
@@ -227,71 +239,76 @@ export const tierZeroDocs = extraPaths => {
 export const exposureOf = text => (policyLines(text).join('\n') === 'internal' ? 'internal' : 'external');
 
 const OWNER_OK = 'the owner comments bstack-user-ok sha=<head>';
+const JUDGED = ['checks green', 'reviewer verdict for the head'];
 const STEPS = {
-  0: ['CI green'],
-  1: ['CI green', 'reviewer verdict for the head'],
-  external: ['CI green', 'reviewer verdict for the head', 'interrogate for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
-  internal: ['CI green', 'reviewer verdict for the head', 'interrogate for a commit of this PR; blocking findings only on an earlier commit, judged before the verdict'],
+  0: [],
+  1: JUDGED,
+  once: [...JUDGED, 'one interrogate result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
+  rounds: [...JUDGED, 'interrogate for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
 };
 
-// A policy file change or a path in risk-paths.txt keeps the external flow.
-export function gatePlan(diff, tier, { extraPaths = [], exposure = 'external' } = {}) {
+// flow is null below tier 2: no adversary runs.
+export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
   const policyChange = tier === 2 && paths.some(p => POLICY_FILES.includes(p));
-  const listed = riskPathsMatcher(extraPaths);
-  const flow = tier === 2 && exposure === 'internal' && !policyChange && !paths.some(listed) ? 'internal' : 'external';
+  const flow = tier !== 2 ? null : policyChange || paths.some(riskPathsMatcher(extraPaths)) ? 'rounds' : 'once';
   const steps = tier === 2 ? [...STEPS[flow], ...(policyChange ? [OWNER_OK] : [])] : STEPS[tier];
-  return { exposure, flow, policyChange, steps };
+  return { flow, policyChange, steps };
 }
 
 const readOrNull =(readFile, p) => { try { return readFile?.(p) ?? null; } catch { return null; } };
 
-export function riskTier(diff, { extraPaths = [], readFile } = {}) {
+export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external' } = {}) {
   const files = parseDiff(diff);
   const reasons = new Set();
   let tier = 0;
   const raise = (t, why) => { if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
+  const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
+  const weakened = why => raise(1, WEAKENED + why);
   const extra = riskPathsMatcher(extraPaths);
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
-    if (!isDocs(p)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
-    if (extra(p)) raise(2, `listed in .github/risk-paths.txt: ${p}`);
     const paths = f.oldPath ? [p, f.oldPath.replace(/\\/g, '/')] : [p];
+    if (!docsChange(f)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
+    if (f.unparsed) continue;
+    for (const q of paths) if (extra(q)) raise(2, `listed in .github/risk-paths.txt: ${q}`);
     const fixture = paths.every(q => FIXTURE.test(q));
     const isTest = TEST_PATH.test(p);
     const testOnly = paths.every(q => TEST_PATH.test(q));
     const sqlLines = [...f.added, ...f.removed];
     const testFixtureSql = testOnly && fixture && paths.every(q => /\.sql$/i.test(q)) && sqlLines.length > 0;
-    if (testFixtureSql && sqlLines.some(l => SCHEMA_STATEMENT.test(l))) raise(2, `SQL schema statement: ${p}`);
-    for (const q of paths) for (const [re, why, exempt] of PATH_RULES) if (re.test(q) && !exempt?.(q, f) && !(testFixtureSql && re === SCHEMA_FILE)) raise(2, `${why}: ${q}`);
+    if (testFixtureSql && sqlLines.some(l => SCHEMA_STATEMENT.test(l))) risky('SQL schema statement', p);
+    for (const q of paths) for (const [re, why, exempt] of PATH_RULES) if (re.test(q) && !exempt?.(q) && !(testFixtureSql && re === SCHEMA_FILE)) risky(why, q);
 
-    if (isTest && f.deleted) raise(2, `test file deleted: ${p}`);
-    if (f.oldPath && runnableTest(paths[1]) && !runnableTest(p)) raise(2, `test file renamed out of the suite: ${paths[1]} -> ${p}`);
-    if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) raise(2, `test removed: ${p}`);
+    if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
+    if (f.oldPath && runnableTest(paths[1]) && !runnableTest(p)) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
+    if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) weakened(`test removed: ${p}`);
     if (isTest) {
       const lost = f.removed.filter(l => ASSERT.test(l)).length - f.added.filter(l => ASSERT.test(l)).length;
-      if (lost > 0) raise(2, `fewer assertions: ${p}`);
+      if (lost > 0) weakened(`fewer assertions: ${p}`);
     }
     const prose = isProse(p);
     let head;
     const executes = (l, re) => !prose || executedMatch(head === undefined ? (head = readOrNull(readFile, p)) : head, l, re);
-    for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) raise(2, `${why}: ${p}`);
-    if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) raise(2, `new lint or type suppression: ${p}`);
-    if (/(^|\/)\.github\/workflows\//.test(p) && f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) raise(2, `CI step removed or changed: ${p}`);
+    for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) weakened(`${why}: ${p}`);
+    if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
+    if (/(^|\/)\.github\/workflows\//.test(p) && f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
+    if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
     if (CODE.test(p) && !isTest) {
       for (const block of f.blocks) {
         let appOnlyLines;
         block.forEach((l, i) => {
           if (COMMENT_OR_DECORATOR.test(l)) return;
-          for (const [re, why, appOnly] of ADDED_OR_REMOVED) if (re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(block))[i]))) raise(2, `${why}: ${p}`);
+          for (const [re, why, appOnly] of ADDED_OR_REMOVED) if (re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(block))[i]))) risky(why, p);
         });
       }
     }
   }
   if (!files.length) reasons.add('empty diff');
-  return { tier, reasons: [...reasons].slice(0, 12) };
+  let others = 0;
+  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
 }
 
 export const ghFileReader = (gh, repo, sha) => p =>
@@ -316,15 +333,16 @@ function main() {
     if (!base) {
       try { base = run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim(); } catch { base = 'origin/main'; }
     }
-    diff = run('git', ['diff', '--no-color', `${base}...HEAD`]) + run('git', ['diff', '--no-color', 'HEAD']);
+    const gitDiff = range => run('git', ['-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', 'diff', '--no-color', range]);
+    diff = gitDiff(`${base}...HEAD`) + gitDiff('HEAD');
     const atBase = file => (run('git', ['ls-tree', '--full-tree', '--name-only', base, '--', file]).trim() ? run('git', ['show', `${base}:${file}`]) : '');
     policy = atBase(RISK_PATHS);
     exposure = atBase(EXPOSURE);
   }
   const extraPaths = policyLines(policy);
-  const risk = riskTier(diff, { extraPaths, readFile });
-  const plan = gatePlan(diff, risk.tier, { extraPaths, exposure: exposureOf(exposure) });
-  console.log(JSON.stringify({ ...risk, exposure: plan.exposure, flow: plan.flow, steps: plan.steps }, null, 2));
+  const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
+  const plan = gatePlan(diff, risk.tier, { extraPaths });
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps }, null, 2));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

@@ -8,15 +8,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseReport, commentBody } from './lib/verdicts.mjs';
+import { commentBody, kindOf, parseReport, prRefs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 
-export function kindOf(agentType) {
-  if (/(^|:)reviewer$/.test(agentType)) return 'verdict';
-  if (/(^|:)adversary$/.test(agentType)) return 'interrogate';
-  return null;
-}
 
 const LAST_LINE = {
   verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL> pr=<number> sha=<40-char head sha>',
@@ -86,18 +81,10 @@ function promptedPr(entries) {
   return /\bPR\s*#?\d+(?:\s+in\s+[\w.-]+\/[\w.-]*\w)?/i.exec(promptText(entries))?.[0] ?? 'its PR';
 }
 
-const REPO = String.raw`[\w.-]+\/[\w.-]*\w`;
-const PR_REFS = [
-  { re: new RegExp(String.raw`\bPR\s*#?(\d+)\s+in\s+(${REPO})`, 'gi'), pr: 1, repo: 2 },
-  { re: new RegExp(String.raw`\b(${REPO})#(\d+)\b`, 'g'), pr: 2, repo: 1 },
-  { re: new RegExp(String.raw`github\.com\/(${REPO})\/pull\/(\d+)`, 'gi'), pr: 2, repo: 1 },
-];
-
 function repoFor(pr, texts) {
   for (const text of texts) {
-    for (const ref of PR_REFS) {
-      for (const m of String(text).matchAll(ref.re)) if (m[ref.pr] === pr) return m[ref.repo];
-    }
+    const named = prRefs(text).find(ref => ref.pr === pr);
+    if (named) return named.repo;
   }
   return null;
 }

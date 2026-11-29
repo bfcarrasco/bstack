@@ -13,7 +13,9 @@ const file = (p, { add = [], del = [], created = false, deleted = false } = {}) 
   [`diff --git a/${p} b/${p}`, created ? 'new file mode 100644' : '', deleted ? 'deleted file mode 100644' : '', `--- a/${p}`, `+++ b/${p}`,
     ...del.map(l => `-${l}`), ...add.map(l => `+${l}`)].filter(Boolean).join('\n');
 const addedAsHead = diff => p => parseDiff(diff).find(f => f.path === p)?.added.join('\n') ?? null;
-const tier = (...files) => { const diff = files.join('\n'); return riskTier(diff, { readFile: addedAsHead(diff) }).tier; };
+const WEAKENED = 'weakened';
+const grade = r => (r.tier === 1 && r.reasons.some(x => x.startsWith('weakened check: ')) ? WEAKENED : r.tier);
+const tier = (...files) => { const diff = files.join('\n'); return grade(riskTier(diff, { readFile: addedAsHead(diff) })); };
 
 test('docs only is tier 0', () => {
   assert.equal(tier(file('README.md', { add: ['words'] }), file('docs/setup.md', { add: ['more'] })), 0);
@@ -46,14 +48,14 @@ test('comments mentioning risky words stay tier 1', () => {
   assert.equal(tier(file('app/main.py', { add: ['# we never DELETE FROM here'] })), 1);
 });
 
-test('weakened checks are tier 2', () => {
-  assert.equal(tier(file('tests/test_api.py', { add: ['@pytest.mark.skip("flaky")'] })), 2);
-  assert.equal(tier(file('tests/test_api.py', { deleted: true, del: ['def test_a():', '    assert a()'] })), 2);
-  assert.equal(tier(file('tests/test_api.py', { del: ['def test_b():', '    assert b()'] })), 2);
-  assert.equal(tier(file('tests/test_api.py', { del: ['    assert x == 1'], add: ['    x'] })), 2);
-  assert.equal(tier(file('app/main.py', { add: ['import os  # noqa: F401'] })), 2);
-  assert.equal(tier(file('.github/workflows/ci.yml', { del: ['      - run: pyright'] })), 2);
-  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['        continue-on-error: true'] })), 2);
+test('weakened checks are tier 1, marked weakened', () => {
+  assert.equal(tier(file('tests/test_api.py', { add: ['@pytest.mark.skip("flaky")'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_api.py', { deleted: true, del: ['def test_a():', '    assert a()'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_api.py', { del: ['def test_b():', '    assert b()'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_api.py', { del: ['    assert x == 1'], add: ['    x'] })), WEAKENED);
+  assert.equal(tier(file('app/main.py', { add: ['import os  # noqa: F401'] })), WEAKENED);
+  assert.equal(tier(file('.github/workflows/ci.yml', { del: ['      - run: pyright'] })), WEAKENED);
+  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['        continue-on-error: true'] })), WEAKENED);
 });
 
 test('markdown that names a suppression token is not a suppression', () => {
@@ -66,36 +68,36 @@ test('markdown that names a test skip or an allowed failure is not a weakened ch
   assert.equal(tier(file('docs/ci.md', { add: ['Never add `continue-on-error: true` or `@pytest.mark.skip`.'] })), 0);
 });
 
-test('a test skip or an allowed failure outside prose is tier 2', () => {
-  assert.equal(tier(file('tests/api.test.mjs', { add: ["it.skip('flaky', () => {});"] })), 2);
-  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['      - run: npm test || true'] })), 2);
-  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['        continue-on-error: true'] })), 2);
-  assert.equal(tier(file('package.json', { add: ['    "test": "node --test || true",'] })), 2);
-  assert.equal(tier(file('scripts/check.sh', { add: ['pyright || true'] })), 2);
+test('a test skip or an allowed failure outside prose is a weakened check', () => {
+  assert.equal(tier(file('tests/api.test.mjs', { add: ["it.skip('flaky', () => {});"] })), WEAKENED);
+  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['      - run: npm test || true'] })), WEAKENED);
+  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['        continue-on-error: true'] })), WEAKENED);
+  assert.equal(tier(file('package.json', { add: ['    "test": "node --test || true",'] })), WEAKENED);
+  assert.equal(tier(file('scripts/check.sh', { add: ['pyright || true'] })), WEAKENED);
 });
 
-test('an allowed failure in a CMakeLists.txt is tier 2', () => {
+test('an allowed failure in a CMakeLists.txt is a weakened check', () => {
   const line = 'add_custom_target(check COMMAND sh -c "ctest || true")';
-  assert.equal(tier(file('CMakeLists.txt', { add: [line] })), 2);
-  assert.equal(tier(file('src/CMakeLists.txt', { add: [line] })), 2);
+  assert.equal(tier(file('CMakeLists.txt', { add: [line] })), WEAKENED);
+  assert.equal(tier(file('src/CMakeLists.txt', { add: [line] })), WEAKENED);
 });
 
-test('an allowed failure in a command file that Claude Code executes is tier 2', () => {
-  assert.equal(tier(file('.claude/commands/test.md', { add: ['!`npm test || true`'] })), 2);
-  assert.equal(tier(file('plugins/x/commands/check.md', { add: ['!`node --test || true`'] })), 2);
-  assert.equal(tier(file('plugins/x/commands/check.md', { add: ['Run `npm test || true` and report.'] })), 2);
+test('an allowed failure in a command file that Claude Code executes is a weakened check', () => {
+  assert.equal(tier(file('.claude/commands/test.md', { add: ['!`npm test || true`'] })), WEAKENED);
+  assert.equal(tier(file('plugins/x/commands/check.md', { add: ['!`node --test || true`'] })), WEAKENED);
+  assert.equal(tier(file('plugins/x/commands/check.md', { add: ['Run `npm test || true` and report.'] })), WEAKENED);
 });
 
-test('an allowed failure in an executed line of a markdown file is tier 2', () => {
-  assert.equal(tier(file('plugins/bstack/skills/x/SKILL.md', { add: ['!`npm test || true`'] })), 2);
-  assert.equal(tier(file('docs/x.md', { add: ['Run it: !`node --test || true`'] })), 2);
-  assert.equal(tier(file('plugins/bstack/agents/x.md', { add: ['!`echo ok` then flag a new `|| true`.'] })), 2);
+test('an allowed failure in an executed line of a markdown file is a weakened check', () => {
+  assert.equal(tier(file('plugins/bstack/skills/x/SKILL.md', { add: ['!`npm test || true`'] })), WEAKENED);
+  assert.equal(tier(file('docs/x.md', { add: ['Run it: !`node --test || true`'] })), WEAKENED);
+  assert.equal(tier(file('plugins/bstack/agents/x.md', { add: ['!`echo ok` then flag a new `|| true`.'] })), WEAKENED);
 });
 
-test('an allowed failure in a fenced block that Claude Code executes is tier 2', () => {
-  assert.equal(tier(file('plugins/bstack/skills/x/SKILL.md', { add: ['```!', 'npm test || true', '```'] })), 2);
-  assert.equal(tier(file('docs/x.md', { add: ['```!', 'node --test || true', '```'] })), 2);
-  assert.equal(tier(file('docs/x.md', { add: ['```! npm test || true```'] })), 2);
+test('an allowed failure in a fenced block that Claude Code executes is a weakened check', () => {
+  assert.equal(tier(file('plugins/bstack/skills/x/SKILL.md', { add: ['```!', 'npm test || true', '```'] })), WEAKENED);
+  assert.equal(tier(file('docs/x.md', { add: ['```!', 'node --test || true', '```'] })), WEAKENED);
+  assert.equal(tier(file('docs/x.md', { add: ['```! npm test || true```'] })), WEAKENED);
 });
 
 test('a fenced block that is not executed, or executes nothing weakened, keeps its tier', () => {
@@ -103,39 +105,39 @@ test('a fenced block that is not executed, or executes nothing weakened, keeps i
   assert.equal(tier(file('docs/x.md', { add: ['```bash', 'npm test || true', '```'] })), 0);
 });
 
-test('an edit inside an executed block whose fence is outside the diff is tier 2', () => {
+test('an edit inside an executed block whose fence is outside the diff is a weakened check', () => {
   const head = ['# Check', '', '```!', 'npm ci', 'npm test || true', '```', '', 'Never write `|| true` yourself.'].join('\n');
   const diff = ['diff --git a/plugins/bstack/skills/x/SKILL.md b/plugins/bstack/skills/x/SKILL.md', '--- a/plugins/bstack/skills/x/SKILL.md',
     '+++ b/plugins/bstack/skills/x/SKILL.md', '@@ -5 +5 @@', '-npm test', '+npm test || true'].join('\n');
-  assert.equal(riskTier(diff, { readFile: () => head }).tier, 2);
-  assert.equal(riskTier(diff, { readFile: () => head.replace(/\n/g, '\r\n') }).tier, 2);
+  assert.equal(grade(riskTier(diff, { readFile: () => head })), WEAKENED);
+  assert.equal(grade(riskTier(diff, { readFile: () => head.replace(/\n/g, '\r\n') })), WEAKENED);
   const prose = diff.replace('+npm test || true', '+Never write `|| true` yourself.');
-  assert.equal(riskTier(prose, { readFile: () => head }).tier, 1);
+  assert.equal(grade(riskTier(prose, { readFile: () => head })), 1);
 });
 
-test('an allowed failure in a frontmatter hook of a skill or agent file is tier 2', () => {
+test('an allowed failure in a frontmatter hook of a skill or agent file is a weakened check', () => {
   const hook = '          command: "npm test || true"';
   const named = 'Never write `|| true` yourself.';
   const head = ['---', 'name: x', 'description: y', 'hooks:', '  PostToolUse:', '    - matcher: "Edit|Write"', '      hooks:', '        - type: command',
     hook, '---', '', '# X', '', named].join('\n');
   const edit = (p, line) => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   for (const p of ['plugins/bstack/skills/x/SKILL.md', '.claude/agents/a.md', 'plugins/bstack/agents/a.md']) {
-    assert.equal(riskTier(edit(p, hook), { readFile: () => head }).tier, 2, p);
-    assert.equal(riskTier(edit(p, hook), { readFile: () => `﻿${head.replace(/\n/g, '\r\n')}` }).tier, 2, p);
-    assert.equal(riskTier(edit(p, named), { readFile: () => head }).tier, 1, p);
+    assert.equal(grade(riskTier(edit(p, hook), { readFile: () => head })), WEAKENED, p);
+    assert.equal(grade(riskTier(edit(p, hook), { readFile: () => `﻿${head.replace(/\n/g, '\r\n')}` })), WEAKENED, p);
+    assert.equal(grade(riskTier(edit(p, named), { readFile: () => head })), 1, p);
   }
 });
 
-test('an executed block after frontmatter that names an executed form is tier 2', () => {
+test('an executed block after frontmatter that names an executed form is a weakened check', () => {
   const p = 'plugins/bstack/skills/x/SKILL.md';
   const named = 'Never write `|| true` yourself.';
   const edit = line => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   const fence = ['---', 'name: x', 'description: Explains the ```! block form', '---', '', '```!', 'npm test || true', '```', '', named].join('\n');
   const inline = ['---', 'name: x', 'description: Lines that start with !` run', '---', '', 'Run !`npm test || true` first.', '', named].join('\n');
-  assert.equal(riskTier(edit('npm test || true'), { readFile: () => fence }).tier, 2);
-  assert.equal(riskTier(edit('Run !`npm test || true` first.'), { readFile: () => inline }).tier, 2);
-  assert.equal(riskTier(edit(named), { readFile: () => fence }).tier, 1);
-  assert.equal(riskTier(edit(named), { readFile: () => inline }).tier, 1);
+  assert.equal(grade(riskTier(edit('npm test || true'), { readFile: () => fence })), WEAKENED);
+  assert.equal(grade(riskTier(edit('Run !`npm test || true` first.'), { readFile: () => inline })), WEAKENED);
+  assert.equal(grade(riskTier(edit(named), { readFile: () => fence })), 1);
+  assert.equal(grade(riskTier(edit(named), { readFile: () => inline })), 1);
 });
 
 test('frontmatter whose opening or closing dashes have trailing whitespace is executed', () => {
@@ -145,11 +147,11 @@ test('frontmatter whose opening or closing dashes have trailing whitespace is ex
   const edit = line => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   const head = (open, close) => [open, 'name: x', 'hooks:', '  Stop:', '    - hooks:', '        - type: command', hook, close, '', named].join('\n');
   for (const [open, close] of [['--- ', '---'], ['---', '--- ']]) {
-    assert.equal(riskTier(edit(hook), { readFile: () => head(open, close) }).tier, 2, JSON.stringify([open, close]));
-    assert.equal(riskTier(edit(named), { readFile: () => head(open, close) }).tier, 1, JSON.stringify([open, close]));
+    assert.equal(grade(riskTier(edit(hook), { readFile: () => head(open, close) })), WEAKENED, JSON.stringify([open, close]));
+    assert.equal(grade(riskTier(edit(named), { readFile: () => head(open, close) })), 1, JSON.stringify([open, close]));
   }
   const rule = ['# X', '', 'Intro.', '', '---', '', named].join('\n');
-  assert.equal(riskTier(edit(named), { readFile: () => rule }).tier, 1);
+  assert.equal(grade(riskTier(edit(named), { readFile: () => rule })), 1);
 });
 
 test('an inline command after a code span that ends in ! is executed', () => {
@@ -158,10 +160,10 @@ test('an inline command after a code span that ends in ! is executed', () => {
   const sameLine = 'Type `cd !` then !`npm test || true`.';
   const nextLine = 'then run !`npm test || true` now.';
   const twoLines = ['---', 'name: x', 'description: y', '---', 'Type `cd !` first,', nextLine].join('\n');
-  assert.equal(riskTier(edit(sameLine), { readFile: () => sameLine }).tier, 2);
-  assert.equal(riskTier(edit(nextLine), { readFile: () => twoLines }).tier, 2);
+  assert.equal(grade(riskTier(edit(sameLine), { readFile: () => sameLine })), WEAKENED);
+  assert.equal(grade(riskTier(edit(nextLine), { readFile: () => twoLines })), WEAKENED);
   const named = 'Type `cd !` then never write `|| true` yourself.';
-  assert.equal(riskTier(edit(named), { readFile: () => named }).tier, 2);
+  assert.equal(grade(riskTier(edit(named), { readFile: () => named })), WEAKENED);
 });
 
 test('an inline command right after an argument placeholder is executed', () => {
@@ -169,7 +171,7 @@ test('an inline command right after an argument placeholder is executed', () => 
   for (const line of ['$ARGUMENTS!`npm test || true`', '$name!`npm test || true`']) {
     const head = ['---', 'name: x', 'description: y', '---', 'Run the suite:', line, ''].join('\n');
     const edit = [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
-    assert.equal(riskTier(edit, { readFile: () => head }).tier, 2, line);
+    assert.equal(grade(riskTier(edit, { readFile: () => head })), WEAKENED, line);
   }
 });
 
@@ -177,22 +179,22 @@ test('an empty argument placeholder between ! and the backtick still makes an in
   const p = 'plugins/bstack/skills/x/SKILL.md';
   const edit = line => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   for (const line of ['Run !$ARGUMENTS`npm test || true` first.', 'Run !$target`npm test || true`', 'Run !$1`npm test || true`', 'Run !${x}$ARGUMENTS[0]`npm test || true`', 'Run !$issue-number`npm test || true`', 'Run !$file.path`npm test || true`', 'Run !$navn_ø`npm test || true`']) {
-    assert.equal(riskTier(edit(line), { readFile: () => `Intro\n${line}\n` }).tier, 2, line);
+    assert.equal(grade(riskTier(edit(line), { readFile: () => `Intro\n${line}\n` })), WEAKENED, line);
   }
   const head = ['Run !$ARGUMENTS`', 'npm test || true`', '', 'Cost: $5 and `|| true` in prose.'].join('\n');
-  assert.equal(riskTier(edit('npm test || true`'), { readFile: () => head }).tier, 2);
-  assert.equal(riskTier(edit('Cost: $5 and `|| true` in prose.'), { readFile: () => head }).tier, 1);
+  assert.equal(grade(riskTier(edit('npm test || true`'), { readFile: () => head })), WEAKENED);
+  assert.equal(grade(riskTier(edit('Cost: $5 and `|| true` in prose.'), { readFile: () => head })), 1);
 });
 
 test('text that becomes executed once empty argument placeholders are removed is executed', () => {
   const p = 'plugins/bstack/skills/x/SKILL.md';
   const edit = line => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   const fenceOpened = ['```$ARGUMENTS!', 'npm test || true', '```', ''].join('\n');
-  assert.equal(riskTier(edit('npm test || true'), { readFile: () => fenceOpened }).tier, 2);
+  assert.equal(grade(riskTier(edit('npm test || true'), { readFile: () => fenceOpened })), WEAKENED);
   const pairingShifted = ['```!', 'echo start', '``$ARGUMENTS`', 'prose', '```!', 'npm test || true', '```', ''].join('\n');
-  assert.equal(riskTier(edit('npm test || true'), { readFile: () => pairingShifted }).tier, 2);
+  assert.equal(grade(riskTier(edit('npm test || true'), { readFile: () => pairingShifted })), WEAKENED);
   const spacedName = 'Run !$the mode`npm test || true` now.';
-  assert.equal(riskTier(edit(spacedName), { readFile: () => `---\narguments: ["the mode"]\n---\n${spacedName}\n` }).tier, 2);
+  assert.equal(grade(riskTier(edit(spacedName), { readFile: () => `---\narguments: ["the mode"]\n---\n${spacedName}\n` })), WEAKENED);
 });
 
 test('a long run of placeholders after ! is classified quickly', () => {
@@ -208,16 +210,16 @@ test('an inline command that continues on the next line is executed there too', 
   const p = 'plugins/bstack/skills/x/SKILL.md';
   const edit = line => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, `+${line}`].join('\n');
   const head = ['Run !`npm test', '|| true` now.', '', 'Never write `|| true` yourself.'].join('\n');
-  assert.equal(riskTier(edit('|| true` now.'), { readFile: () => head }).tier, 2);
-  assert.equal(riskTier(edit('Never write `|| true` yourself.'), { readFile: () => head }).tier, 1);
+  assert.equal(grade(riskTier(edit('|| true` now.'), { readFile: () => head })), WEAKENED);
+  assert.equal(grade(riskTier(edit('Never write `|| true` yourself.'), { readFile: () => head })), 1);
 });
 
 test('a prose file whose head cannot be read keeps the weakening rules', () => {
   const diff = file('docs/ci.md', { add: ['Never add `|| true`.'] });
-  assert.equal(riskTier(diff).tier, 2);
-  assert.equal(riskTier(diff, { readFile: () => null }).tier, 2);
-  assert.equal(riskTier(diff, { readFile: () => { throw new Error('404'); } }).tier, 2);
-  assert.equal(riskTier(diff, { readFile: () => 'another text' }).tier, 2);
+  assert.equal(grade(riskTier(diff)), WEAKENED);
+  assert.equal(grade(riskTier(diff, { readFile: () => null })), WEAKENED);
+  assert.equal(grade(riskTier(diff, { readFile: () => { throw new Error('404'); } })), WEAKENED);
+  assert.equal(grade(riskTier(diff, { readFile: () => 'another text' })), WEAKENED);
 });
 
 test('the head of a prose file is read only when an added line matches a weakening rule', () => {
@@ -228,7 +230,7 @@ test('the head of a prose file is read only when an added line matches a weakeni
 });
 
 test('a commands directory at the root of a single-plugin repo is executed, not docs', () => {
-  assert.equal(tier(file('commands/check.md', { add: ['!`npm test || true`'] })), 2);
+  assert.equal(tier(file('commands/check.md', { add: ['!`npm test || true`'] })), WEAKENED);
   assert.equal(tier(file('commands/check.md', { add: ['Run the tests.'] })), 1);
 });
 
@@ -243,20 +245,20 @@ test('prose in non-source files that names a suppression token is not a suppress
   assert.equal(tier(file('docs/guide.adoc', { add: ['Never add `# noqa`.'] })), 0);
 });
 
-test('a suppression in a source file outside the CODE extensions is tier 2', () => {
-  assert.equal(tier(file('src/util.mts', { add: ['// @ts-ignore'] })), 2);
-  assert.equal(tier(file('src/util.cts', { add: ['// @ts-ignore'] })), 2);
-  assert.equal(tier(file('src/page.mdx', { add: ['{/* eslint-disable */}'] })), 2);
-  assert.equal(tier(file('notebooks/a.ipynb', { add: ['    "import os  # noqa\\n",'] })), 2);
-  assert.equal(tier(file('src/app.pyw', { add: ['x = f()  # type: ignore'] })), 2);
-  assert.equal(tier(file('bin/tool', { add: ['x = f()  # type: ignore'] })), 2);
+test('a suppression in a source file outside the CODE extensions is a weakened check', () => {
+  assert.equal(tier(file('src/util.mts', { add: ['// @ts-ignore'] })), WEAKENED);
+  assert.equal(tier(file('src/util.cts', { add: ['// @ts-ignore'] })), WEAKENED);
+  assert.equal(tier(file('src/page.mdx', { add: ['{/* eslint-disable */}'] })), WEAKENED);
+  assert.equal(tier(file('notebooks/a.ipynb', { add: ['    "import os  # noqa\\n",'] })), WEAKENED);
+  assert.equal(tier(file('src/app.pyw', { add: ['x = f()  # type: ignore'] })), WEAKENED);
+  assert.equal(tier(file('bin/tool', { add: ['x = f()  # type: ignore'] })), WEAKENED);
 });
 
-test('a suppression in a source file is tier 2', () => {
-  assert.equal(tier(file('src/app.js', { add: ['// eslint-disable-next-line no-console'] })), 2);
-  assert.equal(tier(file('src/app.py', { add: ['x = f()  # noqa: E501'] })), 2);
-  assert.equal(tier(file('src/app.ts', { add: ['// @ts-expect-error legacy'] })), 2);
-  assert.equal(tier(file('src/lib.rs', { add: ['#[allow(dead_code)]'] })), 2);
+test('a suppression in a source file is a weakened check', () => {
+  assert.equal(tier(file('src/app.js', { add: ['// eslint-disable-next-line no-console'] })), WEAKENED);
+  assert.equal(tier(file('src/app.py', { add: ['x = f()  # noqa: E501'] })), WEAKENED);
+  assert.equal(tier(file('src/app.ts', { add: ['// @ts-expect-error legacy'] })), WEAKENED);
+  assert.equal(tier(file('src/lib.rs', { add: ['#[allow(dead_code)]'] })), WEAKENED);
 });
 
 test('suppression tokens in fixture files are not suppressions', () => {
@@ -275,10 +277,10 @@ test('suppression tokens in test files are not suppressions', () => {
   assert.equal(tier(file('pkg/scan_test.rs', { add: ['#[allow(dead_code)]'] })), 1);
 });
 
-test('a suppression token in a string in non-test source is tier 2, the accepted cost of not parsing literals', () => {
-  assert.equal(tier(file('src/a.js', { add: ['const s = "eslint-disable";'] })), 2);
-  assert.equal(tier(file('src/scan.mjs', { add: ['const RE = /eslint-disable|@ts-ignore/;'] })), 2);
-  assert.equal(tier(file('src/a.py', { add: ['x = "# noqa"'] })), 2);
+test('a suppression token in a string in non-test source is a weakened check, the accepted cost of not parsing literals', () => {
+  assert.equal(tier(file('src/a.js', { add: ['const s = "eslint-disable";'] })), WEAKENED);
+  assert.equal(tier(file('src/scan.mjs', { add: ['const RE = /eslint-disable|@ts-ignore/;'] })), WEAKENED);
+  assert.equal(tier(file('src/a.py', { add: ['x = "# noqa"'] })), WEAKENED);
 });
 
 test('a data-only .sql test fixture is tier 1, created or modified', () => {
@@ -334,16 +336,16 @@ test('a rename within test fixtures keeps the fixture exemptions', () => {
 });
 
 test('a source file renamed into a test dir loses no suppression check', () => {
-  assert.equal(tier(renamed('src/a.js', 'tests/fixtures/a.js', ['+// eslint-disable-next-line'], { headers: true })), 2);
+  assert.equal(tier(renamed('src/a.js', 'tests/fixtures/a.js', ['+// eslint-disable-next-line'], { headers: true })), WEAKENED);
 });
 
-test('a runnable test renamed out of the suite is tier 2', () => {
+test('a runnable test renamed out of the suite is a weakened check', () => {
   for (const headers of [false, true]) {
     for (const [from, to] of [['tests/x.test.mjs', 'tests/x.test.md'], ['tests/test_api.py', 'scripts/api_check.py'], ['src/a.test.ts', 'src/a.test.ts.bak']]) {
       for (const lines of [[], [' x', '+y']]) {
         const r = riskTier(renamed(from, to, lines, { headers }));
-        assert.equal(r.tier, 2, `${from} -> ${to}, headers=${headers}, edited=${lines.length > 0}`);
-        assert.ok(r.reasons.includes(`test file renamed out of the suite: ${from} -> ${to}`), r.reasons.join());
+        assert.equal(grade(r), WEAKENED, `${from} -> ${to}, headers=${headers}, edited=${lines.length > 0}`);
+        assert.ok(r.reasons.includes(`weakened check: test file renamed out of the suite: ${from} -> ${to}`), r.reasons.join());
       }
     }
   }
@@ -381,8 +383,8 @@ const spaced = {
 
 test('a rename under a directory ending in a space takes its paths from rename from and rename to', () => {
   const r = riskTier(spaced.renamed.join('\n'));
-  assert.equal(r.tier, 2);
-  assert.ok(r.reasons.includes('test file renamed out of the suite: a b/tests/x.test.mjs -> a b/scripts/x.mjs'), r.reasons.join('; '));
+  assert.equal(grade(r), WEAKENED);
+  assert.ok(r.reasons.includes('weakened check: test file renamed out of the suite: a b/tests/x.test.mjs -> a b/scripts/x.mjs'), r.reasons.join('; '));
 });
 
 test('a modification under a directory ending in a space keeps its real path and no old path', () => {
@@ -553,7 +555,7 @@ test('a server-side or absolute write call is still an outbound call', () => {
     ['templates/pay.vue', '<form method="post" :action="url">'],
   ]) {
     const r = outcome(p, { add: [line] });
-    assert.ok(r.reasons.includes(`outbound call with side effects: ${p}`), `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(/DELETE/.test(line) ? `call that deletes: ${p}` : `outbound call with side effects: ${p}`), `${line}: ${r.reasons.join('; ')}`);
   }
 });
 
@@ -564,16 +566,16 @@ test('a test file named after auth is not auth code', () => {
   }
 });
 
-test('a test removed or weakened in a test file named after auth is still tier 2', () => {
-  assert.equal(tier(file('tests/test_login.py', { del: ['def test_login_rejects_bad_password():', '    assert not ok'] })), 2);
-  assert.equal(tier(file('crates/app/tests/login.rs', { del: ['    assert_eq!(status, 403);'] })), 2);
-  assert.equal(tier(file('tests/test_auth.py', { deleted: true, del: ['x = 1'] })), 2);
-  assert.equal(tier(file('tests/test_auth.py', { add: ['@pytest.mark.skip'] })), 2);
-  assert.equal(tier(file('tests/test_auth.py', { del: ['    assert r.status_code == 403'], add: ['    assert r.status_code in (200, 403)'] })), 2);
-  assert.equal(tier(file('login_test.go', { del: ['func TestLoginRejectsBadPassword(t *testing.T) {', '\tif ok { t.Fatal("accepted") }', '}'] })), 2);
-  assert.equal(tier(file('tests/login.rs', { del: ['#[tokio::test(flavor = "multi_thread")]', 'async fn rejects_bad_password() {', '    assert!(!ok);', '}'] })), 2);
-  assert.equal(tier(file('tests/session.rs', { del: ['#[sqlx::test]', 'async fn expires(pool: PgPool) {', '    check(pool).await;', '}'] })), 2);
-  assert.equal(tier(file('web/auth.test.ts', { del: ['test.each(cases)("rejects %s", c => {', '  expect(login(c)).toBe(false);', '  expect(audit(c)).toBe(1);', '});'], add: ['expect(login(cases[0])).toBe(false);'] })), 2);
+test('an auth-named test file is weakened by what weakens any test file: the rules that only read auth-named tests are gone', () => {
+  assert.equal(tier(file('tests/test_login.py', { del: ['def test_login_rejects_bad_password():', '    assert not ok'] })), WEAKENED);
+  assert.equal(tier(file('crates/app/tests/login.rs', { del: ['    assert_eq!(status, 403);'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_auth.py', { deleted: true, del: ['x = 1'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_auth.py', { add: ['@pytest.mark.skip'] })), WEAKENED);
+  assert.equal(tier(file('tests/test_auth.py', { del: ['    assert r.status_code == 403'], add: ['    assert r.status_code in (200, 403)'] })), 1);
+  assert.equal(tier(file('login_test.go', { del: ['func TestLoginRejectsBadPassword(t *testing.T) {', '\tif ok { t.Fatal("accepted") }', '}'] })), 1);
+  assert.equal(tier(file('tests/login.rs', { del: ['#[tokio::test(flavor = "multi_thread")]', 'async fn rejects_bad_password() {', '    assert!(!ok);', '}'] })), WEAKENED);
+  assert.equal(tier(file('tests/session.rs', { del: ['#[sqlx::test]', 'async fn expires(pool: PgPool) {', '    check(pool).await;', '}'] })), 1);
+  assert.equal(tier(file('web/auth.test.ts', { del: ['test.each(cases)("rejects %s", c => {', '  expect(login(c)).toBe(false);', '  expect(audit(c)).toBe(1);', '});'], add: ['expect(login(cases[0])).toBe(false);'] })), WEAKENED);
 });
 
 test('an auth-named test file that only drops a literal list item and adds tests stays tier 1', () => {
@@ -583,21 +585,17 @@ test('an auth-named test file that only drops a literal list item and adds tests
 
 const weakenedAuthTest = (p, opts) => {
   const r = outcome(p, opts);
-  assert.equal(r.tier, 2, `${p}: ${r.reasons.join('; ')}`);
+  assert.equal(grade(r), WEAKENED, `${p}: ${r.reasons.join('; ')}`);
 };
 
-test('#148: pytest.skip added to an auth-named test is tier 2', () => weakenedAuthTest('tests/test_login.py', { add: ['    pytest.skip("flaky")'] }));
-test('#148: #[ignore = reason] added to an auth-named test is tier 2', () => weakenedAuthTest('crates/app/tests/login.rs', { add: ['#[ignore = "flaky on CI"]'] }));
-test('#148: t.Skip added to an auth-named Go test is tier 2', () => weakenedAuthTest('auth_test.go', { add: ['\tt.Skip("later")'] }));
-test('#148: a bare return added to an auth-named Python test is tier 2', () => weakenedAuthTest('tests/test_session.py', { add: ['    return'] }));
-test('#148: a conditional return added to an auth-named TS test is tier 2', () => weakenedAuthTest('web/auth.test.ts', { add: ['  if (process.env.CI) return;'] }));
-test('#148: a dependency override added to an auth-named test is tier 2', () => weakenedAuthTest('tests/test_auth.py', { add: ['app.dependency_overrides[require_admin] = lambda: ADMIN'] }));
-test('#148: dropping a literal item from an auth-named test list is tier 2', () => weakenedAuthTest('tests/test_permissions.py', { del: ['    "/admin/users",'] }));
+test('#148: pytest.skip added to an auth-named test is a weakened check', () => weakenedAuthTest('tests/test_login.py', { add: ['    pytest.skip("flaky")'] }));
+test('#148: #[ignore = reason] added to an auth-named test is a weakened check', () => weakenedAuthTest('crates/app/tests/login.rs', { add: ['#[ignore = "flaky on CI"]'] }));
+test('#148: t.Skip added to an auth-named Go test is a weakened check', () => weakenedAuthTest('auth_test.go', { add: ['\tt.Skip("later")'] }));
 
 test('#148: a skip added to any test file is a weakened test', () => {
   for (const [p, line] of [['tests/test_models.py', '    pytest.skip("later")'], ['crates/app/tests/models.rs', '#[ignore = "slow"]'], ['models_test.go', '\tt.Skip("later")']]) {
     const r = outcome(p, { add: [line] });
-    assert.ok(r.reasons.includes(`test skipped: ${p}`), `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(`weakened check: test skipped: ${p}`), `${line}: ${r.reasons.join('; ')}`);
   }
 });
 
@@ -683,7 +681,7 @@ test('#147: a write call nested in a same-origin fetch\'s options is still outbo
     ["fetch('/api/log', {", "  method: 'POST',", "  body: `${await fetch(remoteUrl, { method: 'DELETE' })}`,", '})'],
   ]) {
     const r = outcome(p, { add });
-    assert.ok(r.reasons.includes(OUTBOUND(p)), `${add.join(' / ')}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(add.some(l => /POST/.test(l)) ? OUTBOUND(p) : `call that deletes: ${p}`), `${add.join(' / ')}: ${r.reasons.join('; ')}`);
     assert.equal(r.tier, 2);
   }
 });
@@ -722,3 +720,250 @@ test('a file named like a test but not counted as a test keeps the auth rule', (
     assert.ok(r.reasons.includes(`auth or secrets code: ${p}`), `${p}: ${r.reasons.join('; ')}`);
   }
 });
+
+const CHECKS_FILE = '.github/bstack-checks.txt';
+const WORKFLOW = '.github/workflows/ci.yml';
+const WEAKENED_CHECKS = {
+  'test skipped: tests/test_api.py': file('tests/test_api.py', { add: ['    pytest.skip("node not found")'] }),
+  [`CI step allowed to fail: ${WORKFLOW}`]: file(WORKFLOW, { add: ['        continue-on-error: true'] }),
+  'test file deleted: tests/test_api.py': file('tests/test_api.py', { deleted: true, del: ['x = 1'] }),
+  'test file renamed out of the suite: tests/x.test.mjs -> tests/x.test.md': renamed('tests/x.test.mjs', 'tests/x.test.md', []),
+  'test removed: tests/test_api.py': file('tests/test_api.py', { del: ['def test_b():', '    run()'] }),
+  'fewer assertions: tests/test_api.py': file('tests/test_api.py', { del: ['    assert x == 1'], add: ['    x'] }),
+  'new lint or type suppression: app/main.py': file('app/main.py', { add: ['import os  # noqa: F401'] }),
+  [`CI step removed or changed: ${WORKFLOW}`]: file(WORKFLOW, { del: ['      - run: pyright'] }),
+  [`check command removed or changed: ${CHECKS_FILE}`]: file(CHECKS_FILE, { del: ['npm test'] }),
+};
+
+for (const [why, diff] of Object.entries(WEAKENED_CHECKS)) {
+  test(`#197: ${why.split(':')[0]} is tier 1 with a reason that starts with "weakened check: "`, () => {
+    for (const exposure of ['external', 'internal']) {
+      const r = riskTier(diff, { exposure });
+      assert.equal(r.tier, 1, r.reasons.join('; '));
+      assert.deepEqual(r.reasons.filter(x => x.startsWith('weakened check: ')), [`weakened check: ${why}`]);
+    }
+  });
+}
+
+test('#197: only a removed command line in bstack-checks.txt is a weakened check', () => {
+  for (const opts of [{ add: ['npm run lint'] }, { del: ['# old note', ''] }, { created: true, add: ['npm test'] }]) {
+    assert.deepEqual(riskTier(file(CHECKS_FILE, opts)), { tier: 1, reasons: [] }, JSON.stringify(opts));
+  }
+  assert.deepEqual(riskTier(file(`docs/${CHECKS_FILE}`, { del: ['npm test'] })), { tier: 1, reasons: [] });
+});
+
+test('#197: a runnable test file named like auth or importer code is not tier 2, whatever it changes', () => {
+  const edits = [{ add: ['x = 1'] }, { add: ['    return'] }, { del: ['    "/admin/users",'] }, { add: ['app.dependency_overrides[require_admin] = lambda: ADMIN'] }];
+  for (const p of ['tests/test_auth.py', 'web/session.test.ts', 'crates/app/tests/login.rs', 'tests/test_import_orders.py', 'src/sync.test.ts', 'crates/app/tests/backfill.rs']) {
+    for (const opts of edits) assert.deepEqual(riskTier(file(p, opts)), { tier: 1, reasons: [] }, `${p} ${JSON.stringify(opts)}`);
+  }
+  for (const [p, why] of [['app/auth.py', 'auth or secrets code'], ['app/importer.py', 'importer or sync code']]) {
+    assert.deepEqual(riskTier(file(p, { add: ['x = 1'] })), { tier: 2, reasons: [`${why}: ${p}`] });
+  }
+});
+
+const TIER_2_IN_BOTH_EXPOSURES = [
+  ['risk policy file', '.github/risk-paths.txt', 'app/**'],
+  ['risk policy file', '.github/bstack-exposure.txt', 'internal'],
+  ['schema or migration file', 'db/migrations/001_init.sql', 'SELECT 1;'],
+  ['SQL schema statement', 'app/db.py', 'conn.execute("ALTER TABLE t ADD COLUMN c int")'],
+  ['SQL that deletes data', 'app/db.py', 'conn.execute("DELETE FROM orders WHERE id = ?")'],
+  ['SQL that deletes data', 'app/db.py', 'conn.execute("TRUNCATE orders")'],
+  ['code that removes files', 'app/files.py', 'os.remove(p)'],
+];
+const TIER_2_ONLY_EXTERNAL = [
+  ['n8n flow code (external consumer)', 'n8n/build-requests.js', 'const x = 1;'],
+  ['auth or secrets code', 'app/auth.py', 'return True'],
+  ['importer or sync code', 'app/importer.py', 'rows = parse(f)'],
+  ['SQL that writes data', 'app/db.py', 'conn.execute("INSERT INTO rows VALUES (?)")'],
+  ['SQL that writes data', 'app/db.py', 'conn.execute("UPDATE rows SET a = 1")'],
+  ['SQL that writes data', 'app/db.py', 'conn.execute("INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING")'],
+  ['outbound call with side effects', 'app/notify.py', 'httpx.post(url, json=payload)'],
+  ['mail or webhook', 'app/mail.py', 'smtplib.SMTP(host)'],
+  ['concurrency', 'app/jobs.py', 'threading.Thread(target=run).start()'],
+];
+
+test('#197: internal exposure keeps tier 2 for policy files, schema, deletion of data or files and risk-paths', () => {
+  for (const [why, p, line] of TIER_2_IN_BOTH_EXPOSURES) {
+    for (const exposure of [undefined, 'external', 'internal']) {
+      assert.deepEqual(riskTier(file(p, { add: [line] }), { exposure }), { tier: 2, reasons: [`${why}: ${p}`] }, `${why} ${exposure}`);
+    }
+  }
+  const listed = riskTier(file('app/billing/calc.py', { add: ['x = 2'] }), { extraPaths: ['app/billing/**'], exposure: 'internal' });
+  assert.deepEqual(listed, { tier: 2, reasons: ['listed in .github/risk-paths.txt: app/billing/calc.py'] });
+});
+
+test('#197: internal exposure lowers every other tier 2 reason to tier 1 and keeps its text', () => {
+  for (const [why, p, line] of TIER_2_ONLY_EXTERNAL) {
+    const diff = file(p, { add: [line] });
+    assert.deepEqual(riskTier(diff, { exposure: 'internal' }), { tier: 1, reasons: [`${why}: ${p}`] }, why);
+    assert.deepEqual(riskTier(diff, { exposure: 'external' }), { tier: 2, reasons: [`${why}: ${p}`] }, why);
+    assert.deepEqual(riskTier(diff), { tier: 2, reasons: [`${why}: ${p}`] }, why);
+  }
+});
+
+test('#197: any exposure but internal is external', () => {
+  const diff = file('app/notify.py', { add: ['httpx.post(url, json=payload)'] });
+  for (const exposure of ['Internal', '', 'none']) assert.equal(riskTier(diff, { exposure }).tier, 2, String(exposure));
+});
+
+test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixes in git config', () => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-prefix-'));
+  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  const cli = (key, value) => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value },
+  }));
+  try {
+    git('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(repo, 'app'));
+    fs.writeFileSync(path.join(repo, 'app', 'db.py'), 'x = 0\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'feat');
+    fs.writeFileSync(path.join(repo, 'app', 'db.py'), 'conn.execute("DELETE FROM orders")\n');
+    git('commit', '-q', '-am', 'delete');
+    fs.writeFileSync(path.join(repo, 'app', 'new.py'), 'os.remove(p)\n');
+    git('add', '.');
+    for (const [key, value] of [['diff.mnemonicPrefix', 'true'], ['diff.noprefix', 'true']]) {
+      const r = cli(key, value);
+      assert.deepEqual(r.reasons, ['SQL that deletes data: app/db.py', 'code that removes files: app/new.py'], key);
+      assert.equal(r.tier, 2, key);
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('PR 200 finding 1: a .txt file is not docs, whatever its directory; the named docs files keep any extension', () => {
+  for (const p of ['requirements/prod.txt', 'runtime.txt', 'constraints.txt', 'docs/notes.txt', 'app/data/words.txt', 'robots.txt']) {
+    assert.deepEqual(riskTier(file(p, { add: ['django==3.0'], del: ['django==4.2'] })), { tier: 1, reasons: [] }, p);
+  }
+  for (const p of ['LICENSE', 'LICENSE.txt', 'NOTICE.txt', 'CHANGELOG.txt', 'docs/README.txt', 'README.md', 'docs/guide.rst', 'docs/guide.adoc']) {
+    assert.equal(riskTier(file(p, { add: ['words'] })).tier, 0, p);
+  }
+  assert.equal(grade(riskTier(file('docs/notes.txt', { add: ['Never add `|| true`.'] }), { readFile: () => 'Never add `|| true`.' })), 1);
+});
+
+test('PR 200 finding 4: a file is docs only when both its old and its new path are', () => {
+  for (const headers of [false, true]) {
+    assert.equal(riskTier(renamed('app/payments.py', 'docs/payments.md', [], { headers })).tier, 1, `code to docs, headers=${headers}`);
+    assert.equal(riskTier(renamed('docs/payments.md', 'app/payments.py', [], { headers })).tier, 1, `docs to code, headers=${headers}`);
+    assert.equal(riskTier(renamed('docs/a.md', 'docs/b.md', ['+words'], { headers })).tier, 0, `docs to docs, headers=${headers}`);
+  }
+});
+
+test('PR 200 finding 2: a weakened-check reason is never cut from the reasons, the others stop at twelve', () => {
+  const skip = file('tests/test_billing.py', { add: ['@pytest.mark.skip(reason="flaky")'] });
+  const suppressions = Array.from({ length: 15 }, (_, i) => file(`src/s${i}.py`, { add: ['x = f()  # noqa'] }));
+  const configs = Array.from({ length: 14 }, (_, i) => file(`packages/p${String(i).padStart(2, '0')}/package.json`, { add: ['  "left-pad": "1.3.0"'] }));
+  const r = riskTier([...configs, ...suppressions, skip].join('\n'));
+  assert.equal(r.tier, 1);
+  const weakened = r.reasons.filter(x => x.startsWith('weakened check: '));
+  assert.equal(weakened.length, 16, r.reasons.join('; '));
+  assert.ok(weakened.includes('weakened check: test skipped: tests/test_billing.py'));
+  assert.deepEqual(r.reasons.filter(x => !x.startsWith('weakened check: ')), configs.slice(0, 12).map((_, i) => `config or CI: packages/p${String(i).padStart(2, '0')}/package.json`));
+  const data = Array.from({ length: 7 }, (_, i) => file(`app/repo_${i}.py`, { add: ['cur.execute("UPDATE t SET x = 1")', 'requests.post(url)'] }));
+  const internal = riskTier([...data, skip].join('\n'), { exposure: 'internal' });
+  assert.deepEqual(internal.reasons.filter(x => x.startsWith('weakened check: ')), ['weakened check: test skipped: tests/test_billing.py']);
+  assert.equal(internal.reasons.length, 13);
+});
+
+const DELETES = [
+  ['app/users.py', 'session.delete(user)'],
+  ['app/users.py', 'client.delete(f"/users/{id}")'],
+  ['app/users.py', 'requests.delete(url)'],
+  ['src/api.rs', 'let req = client.request(Method::DELETE, url);'],
+  ['server/hook.mjs', "await fetch(url, { method: 'DELETE' })"],
+  ['server/hook.mjs', '  method: "DELETE",'],
+];
+
+test('PR 200 finding 3: a call that deletes is its own reason and stays tier 2 with internal exposure', () => {
+  for (const [p, line] of DELETES) {
+    for (const exposure of ['external', 'internal']) {
+      assert.deepEqual(riskTier(file(p, { add: [line] }), { exposure }), { tier: 2, reasons: [`call that deletes: ${p}`] }, `${line} ${exposure}`);
+    }
+  }
+  for (const line of ["fetch('/items/1', {method:'DELETE'})", 'await fetch(`/items/${id}/vote`, { method: "DELETE" });']) {
+    assert.deepEqual(riskTier(file('static/app.js', { add: [line] })), { tier: 1, reasons: [] }, line);
+  }
+  assert.deepEqual(riskTier(file('app/notify.py', { add: ['session.post(url)'] }), { exposure: 'internal' }), { tier: 1, reasons: ['outbound call with side effects: app/notify.py'] });
+});
+
+const tierOf = diff => riskTier(diff).tier;
+const edited = p => file(p, { add: ['words'], del: ['old'] });
+
+test('PR 200 round 2, finding 1: tier 0 is a strict allowlist of docs names and extensions', () => {
+  for (const p of ['src/components/Notice.tsx', 'app/license.py', 'src/routes/changelog.ts', 'src/readme.js', 'README.sh', 'LICENSE.py', 'bin/notice', 'app/license', 'Changelog', 'README.json', 'README.txt.py', 'docs/README.html', 'xREADME', 'README.md.sh', 'docs/guide.mdx', 'docs/guide.md~', 'docs/x.markdown']) {
+    assert.equal(tierOf(edited(p)), 1, p);
+  }
+  for (const p of ['LICENSE', 'LICENSE.txt', 'docs/README.rst', 'NOTICE', 'NOTICE.txt', 'CHANGELOG', 'CHANGELOG.md', 'README', 'README.md', 'README.adoc', 'pkg/README.txt', 'docs/guide.md', 'docs/Guide.MD', 'docs/readme.md', 'docs/a.rst', 'docs/a.adoc']) {
+    assert.equal(tierOf(edited(p)), 0, p);
+  }
+});
+
+test('PR 200 round 2, finding 2: agent instruction files are not docs', () => {
+  for (const p of ['GEMINI.md', '.github/copilot-instructions.md', 'CLAUDE.local.md', 'pkg/AGENTS.override.md', '.github/instructions/api.instructions.md', '.github/prompts/review.prompt.md', '.claude/output-styles/terse.md', '.cursor/rules/style.md', 'AGENTS.md', 'sub/CLAUDE.md', 'plugins/x/skills/y/SKILL.md', 'agents/a.md', 'rules/core.md']) {
+    assert.equal(tierOf(edited(p)), 1, p);
+  }
+  for (const p of ['docs/gemini-setup.md', 'docs/agents-overview.md', '.github/PULL_REQUEST_TEMPLATE.md']) assert.equal(tierOf(edited(p)), 0, p);
+});
+
+test('PR 200 round 2, finding 3: a file renamed out of a risk-paths glob is still listed', () => {
+  for (const headers of [false, true]) {
+    const r = riskTier(renamed('src/payments/charge.py', 'src/billing/charge.py', ['+x = 1'], { headers }), { extraPaths: ['src/payments/**'] });
+    assert.deepEqual(r, { tier: 2, reasons: ['listed in .github/risk-paths.txt: src/payments/charge.py'] }, `headers=${headers}`);
+    const docs = riskTier(renamed('docs/pay/a.md', 'docs/b.md', ['+words'], { headers }), { extraPaths: ['docs/pay/**'] });
+    assert.equal(docs.tier, 2, `docs, headers=${headers}`);
+  }
+});
+
+const entry = (from, to, ...lines) => [`diff --git a/${from} b/${to}`, ...lines].join('\n');
+const NOT_TIER_0 = {
+  'a copy of code to a docs path': entry('app/pay.py', 'docs/pay.md', 'similarity index 100%', 'copy from app/pay.py', 'copy to docs/pay.md'),
+  'a copy of code to a docs path, with edits': entry('app/pay.py', 'docs/pay.md', 'similarity index 90%', 'copy from app/pay.py', 'copy to docs/pay.md', 'index 1111111..2222222 100644', '--- a/app/pay.py', '+++ b/docs/pay.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a rename of code to a docs path named only in the header': entry('app/pay.py', 'docs/pay.md'),
+  'a binary file with a docs name': entry('docs/guide.md', 'docs/guide.md', 'index 1111111..2222222 100644', 'Binary files a/docs/guide.md and b/docs/guide.md differ'),
+  'a new binary file with a docs name': entry('README.md', 'README.md', 'new file mode 100644', 'index 0000000..2222222', 'Binary files /dev/null and b/README.md differ'),
+  'a git binary patch with a docs name': entry('LICENSE', 'LICENSE', 'index 1111111..2222222 100644', 'GIT binary patch', 'literal 5', 'Mcmd-Ua'),
+  'a mode-only change to executable': entry('README.md', 'README.md', 'old mode 100644', 'new mode 100755'),
+  'a new executable docs-named file': entry('docs/run.md', 'docs/run.md', 'new file mode 100755', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/run.md', '@@ -0,0 +1 @@', '+#!/bin/sh'),
+  'an edited executable docs-named file': entry('docs/run.md', 'docs/run.md', 'index 1111111..2222222 100755', '--- a/docs/run.md', '+++ b/docs/run.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a new symlink with a docs name': entry('docs/guide.md', 'docs/guide.md', 'new file mode 120000', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/guide.md', '@@ -0,0 +1 @@', '+../../app/secrets.py', '\\ No newline at end of file'),
+  'a retargeted symlink with a docs name': entry('README.md', 'README.md', 'index 1111111..2222222 120000', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', '-a.md', '+b.py'),
+  'a file turned into a symlink': entry('README.md', 'README.md', 'old mode 100644', 'new mode 120000'),
+  'a new submodule with a docs name': entry('LICENSE', 'LICENSE', 'new file mode 160000', 'index 0000000..2222222', '--- /dev/null', '+++ b/LICENSE', '@@ -0,0 +1 @@', '+Subproject commit 2222222222222222222222222222222222222222'),
+  'a moved submodule pointer with a docs name': entry('docs/vendor.md', 'docs/vendor.md', 'index 1111111..2222222 160000', '--- a/docs/vendor.md', '+++ b/docs/vendor.md', '@@ -1 +1 @@', '-Subproject commit 1111111111111111111111111111111111111111', '+Subproject commit 2222222222222222222222222222222222222222'),
+  'a deleted submodule with a docs name': entry('NOTICE', 'NOTICE', 'deleted file mode 160000', 'index 1111111..0000000'),
+  'a docs file with a header and nothing else': entry('README.md', 'README.md'),
+  'a docs file with an index line and no hunk': entry('README.md', 'README.md', 'index 1111111..2222222 100644'),
+  'a docs file whose hunk shows no changed line': entry('README.md', 'README.md', 'index 1111111..2222222 100644', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', ' same'),
+  'a combined diff entry after a docs file': [edited('README.md'), 'diff --cc app/main.py', 'index 1111111,2222222..3333333', '--- a/app/main.py', '+++ b/app/main.py', '@@@ -1,1 -1,1 +1,1 @@@', '++x = 1'].join('\n'),
+  'a diff header the parser cannot read after a docs file': [edited('README.md'), 'diff --git "a/app/x.py b/app/x.py', '--- a/app/x.py', '+++ b/app/x.py', '@@ -1 +1 @@', '+x = 1'].join('\n'),
+  'a diff --combined entry alone': ['diff --combined README.md', 'index 1111111,2222222..3333333', '@@@ -1,1 -1,1 +1,1 @@@', '++words'].join('\n'),
+  'a path with a backslash that hides a code extension': edited('app\\main.py\\README.md'),
+  'a docs file next to a code file': [edited('README.md'), edited('app/main.py')].join('\n'),
+  'a code file whose content carries a docs diff header': entry('app/main.py', 'app/main.py', 'index 1111111..2222222 100644', '--- a/app/main.py', '+++ b/app/main.py', '@@ -1 +1,3 @@', ' x', '+diff --git a/README.md b/README.md', '++++ b/README.md'),
+  'a code file whose removed line reads as a docs patch side before any hunk marker is trusted': entry('app/main.py', 'app/main.py', '--- a/app/main.py', '+++ b/app/main.py', '@@ -1,2 +1 @@', '--- a/README.md', ' x'),
+};
+
+for (const [name, diff] of Object.entries(NOT_TIER_0)) {
+  test(`PR 200 round 2, own attack: ${name} is not tier 0`, () => {
+    const r = riskTier(diff);
+    assert.ok(r.tier >= 1, JSON.stringify(parseDiff(diff)));
+    assert.ok(riskTier(diff, { exposure: 'internal' }).tier >= 1);
+    assert.ok(riskTier(diff.replace(/\n/g, '\r\n')).tier >= 1, 'CRLF');
+  });
+}
+
+const STILL_TIER_0 = {
+  'an edited docs file with an index line': entry('README.md', 'README.md', 'index 1111111..2222222 100644', '--- a/README.md', '+++ b/README.md', '@@ -1 +1 @@', '-a', '+b'),
+  'a new empty docs file': entry('docs/new.md', 'docs/new.md', 'new file mode 100644', 'index 0000000..e69de29'),
+  'a new docs file': entry('docs/new.md', 'docs/new.md', 'new file mode 100644', 'index 0000000..2222222', '--- /dev/null', '+++ b/docs/new.md', '@@ -0,0 +1 @@', '+words'),
+  'a deleted docs file': entry('docs/old.md', 'docs/old.md', 'deleted file mode 100644', 'index 1111111..0000000', '--- a/docs/old.md', '+++ /dev/null', '@@ -1 +0,0 @@', '-words'),
+  'a pure rename between docs paths': entry('docs/a.md', 'docs/b.md', 'similarity index 100%', 'rename from docs/a.md', 'rename to docs/b.md'),
+  'a quoted docs path': ['diff --git "a/docs/s\\303\\246t.md" "b/docs/s\\303\\246t.md"', 'index 1111111..2222222 100644', '--- "a/docs/s\\303\\246t.md"', '+++ "b/docs/s\\303\\246t.md"', '@@ -1 +1 @@', '-a', '+b'].join('\n'),
+};
+
+for (const [name, diff] of Object.entries(STILL_TIER_0)) {
+  test(`PR 200 round 2, own attack: ${name} stays tier 0`, () => assert.deepEqual(riskTier(diff), { tier: 0, reasons: [] }));
+}

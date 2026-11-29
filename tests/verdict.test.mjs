@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { commentArgs, deliver, handle, kindOf, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
+import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
-import { commentBody, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, kindOf, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
 
 const SHA = 'c'.repeat(40);

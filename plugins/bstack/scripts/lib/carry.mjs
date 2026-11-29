@@ -44,7 +44,7 @@ function fileShape(lines, isDocs) {
   const firstHunk = lines.findIndex(l => l.startsWith('@@'));
   const header = firstHunk < 0 ? lines : lines.slice(0, firstHunk);
   const hunks = firstHunk < 0 ? [] : lines.slice(firstHunk);
-  const docs = isDocs(file.path);
+  const docs = [file.path, file.oldPath].filter(Boolean).every(isDocs);
   const compared = docs
     ? hunks.filter(l => l.startsWith('+') || l.startsWith('-'))
     : [...header.filter(l => !MOVES_WITH_BASE.test(l)), ...hunks.map(l => l.replace(HUNK_HEADER, '@@'))];

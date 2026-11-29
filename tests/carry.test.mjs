@@ -39,7 +39,7 @@ const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endp
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c);
 
-function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, failApi = false, postFails = false, base = 'main' }) {
+function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, base = 'main' }) {
   const posted = [];
   const calls = [];
   const deps = {
@@ -55,7 +55,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (args[0] !== 'api') throw new Error(`unexpected gh ${args.join(' ')}`);
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
-      if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : notFound(endpoint);
+      if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : exposure ?? notFound(endpoint);
       if (failApi) throw new Error('HTTP 504: gateway timeout');
       if (/\/pulls\/5\/commits/.test(endpoint)) return commits.map(c => [c.sha, ...c.parents].join(' ')).join('\n');
       const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint);
@@ -100,13 +100,37 @@ test('a verdict carries across several merges of main in a row', () => {
   assert.ok(github.posted[0].body.includes(`a merge of main: ${MERGE2.slice(0, 7)}, ${MERGE.slice(0, 7)}.`), github.posted[0].body);
 });
 
+const LISTED = 'app/db.py\n';
+
 test('a tier 2 verdict and interrogate result carry when main changed only docs the PR also changes', () => {
-  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
+  const github = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
   assert.equal(merge(github), null);
   const { body } = github.posted[0];
   assert.ok(body.includes(`- interrogate result confirmed=0 blocking=0, judged on ${JUDGED}`), body);
   assert.match(body, /Risk tier 2 on 2222222, 2 on 5555555\./);
   assert.match(body, /main changed none of the files this PR changes, other than docs\./);
+});
+
+test('#197: outside risk-paths the interrogate result counts as one on a commit of the PR, so only the verdict is carried', () => {
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
+  assert.equal(merge(github), null);
+  assert.equal(github.posted.length, 1);
+  assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
+  assert.doesNotMatch(github.posted[0].body, /interrogate result/);
+  const ownVerdict = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS', MERGE), interrogate(0)] });
+  assert.equal(merge(ownVerdict), null);
+  assert.deepEqual(ownVerdict.posted, []);
+});
+
+test('#197: the tier on the judged head is computed with the exposure of the repo', () => {
+  const outbound = () => diffOf(codeFile('app/notify.py', { added: 'httpx.post(url, json=payload)' }), changelog('- fix: older'));
+  const merged = diffOf(codeFile('app/notify.py', { added: 'httpx.post(url, json=payload)' }), changelog('- feat: from main', { pre: '7777777' }));
+  const github = fakeGitHub({ exposure: 'internal\n', diffs: { [JUDGED]: outbound(), [MERGE]: merged }, comments: [verdict('PASS')] });
+  assert.equal(merge(github), null);
+  assert.match(github.posted[0].body, /Risk tier 1 on 2222222, 1 on 5555555\./);
+  const external = fakeGitHub({ diffs: { [JUDGED]: outbound(), [MERGE]: merged }, comments: [verdict('PASS'), interrogate(0)] });
+  assert.equal(merge(external), null);
+  assert.match(external.posted[0].body, /Risk tier 2 on 2222222, 2 on 5555555\./);
 });
 
 test('a non-merge commit after the judged head means a new verdict', () => {
@@ -146,8 +170,8 @@ test('a risk tier that rose means a new verdict', () => {
     [JUDGED]: { 'README.md': '# Run\nnpm test || true\nend\n' },
     [MERGE]: { 'README.md': '# Run\n```!\nnpm test || true\n```\nend\n' },
   };
-  const github = fakeGitHub({ diffs: { [JUDGED]: diffOf(codeFile(CODE), readme), [MERGE]: diffOf(codeFile(CODE), readme) }, files, comments: [verdict('PASS')] });
-  assert.match(merge(github) ?? '', /does not carry to 5555555: the risk tier rose from 1 to 2\./);
+  const github = fakeGitHub({ diffs: { [JUDGED]: diffOf(readme), [MERGE]: diffOf(readme) }, files, comments: [verdict('PASS')] });
+  assert.match(merge(github) ?? '', /does not carry to 5555555: the risk tier rose from 0 to 1\./);
 });
 
 test('red CI blocks a merge that would otherwise carry', () => {
@@ -173,7 +197,7 @@ test('a carried FAIL verdict or blocking interrogate result still blocks', () =>
 });
 
 test('a verdict on the head itself wins, and only the carried interrogate result is posted', () => {
-  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS', MERGE), interrogate(0)] });
+  const github = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS', MERGE), interrogate(0)] });
   assert.equal(merge(github), null);
   assert.doesNotMatch(github.posted[0].body, /reviewer verdict/);
   assert.match(github.posted[0].body, /interrogate result confirmed=0 blocking=0/);
@@ -361,4 +385,14 @@ test('a verdict saved after a merge-in is dropped once the head moves again', ()
   github.deps.pending = { list: () => saved.map((entry, i) => ({ file: `f${i}`, entry })), remove: () => {} };
   assert.match(merge(github), /no reviewer verdict/);
   assert.equal(github.posted.length, 0);
+});
+
+test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a docs path compare strictly in the carry check', () => {
+  const txt = pre => ['diff --git a/requirements/prod.txt b/requirements/prod.txt', `index ${pre}..4444444 100644`, '--- a/requirements/prod.txt', '+++ b/requirements/prod.txt', '@@ -1,3 +1,4 @@', ' a', '+django==3.0', ' b'].join('\n');
+  const pins = sameChange(diffOf(txt('3333333')), diffOf(txt('7777777')), docs);
+  assert.deepEqual(pins.overlap, ['requirements/prod.txt']);
+  const moved = (pre, context) => ['diff --git a/app/pay.py b/docs/pay.md', 'similarity index 90%', 'rename from app/pay.py', 'rename to docs/pay.md', `index ${pre}..4444444 100644`, '--- a/app/pay.py', '+++ b/docs/pay.md', '@@ -1,3 +1,4 @@', ` ${context}`, '+x = 1', ' b'].join('\n');
+  const renamedCode = sameChange(diffOf(moved('3333333', 'a')), diffOf(moved('7777777', 'changed on main')), docs);
+  assert.equal(renamedCode.same, false);
+  assert.deepEqual(renamedCode.overlap, ['docs/pay.md']);
 });

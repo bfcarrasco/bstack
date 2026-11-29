@@ -1,5 +1,5 @@
 {
-  "description": "bstack: always-on rules at session and subagent start, a fail-closed guard on shell, file and MCP tools, and a hook that posts reviewer verdicts.",
+  "description": "bstack: always-on rules at session and subagent start, a fail-closed guard on shell, file, subagent and MCP tools, and a hook that posts reviewer verdicts.",
   "hooks": {
     "SessionStart": [
       {
@@ -26,6 +26,12 @@
         "matcher": "Write|Edit|MultiEdit|NotebookEdit",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"], "timeout": 10, "onFailure": "block" }
+        ]
+      },
+      {
+        "matcher": "^(Agent|Task)$",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"], "timeout": 120, "onFailure": "block" }
         ]
       },
       {
