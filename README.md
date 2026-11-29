@@ -65,7 +65,7 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
   - the risk tier, computed by `risk-tier.mjs` from the PR diff, is 0 (docs only), or
   - a reviewer verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the interrogate result the repo's [exposure](#exposure) asks for.
 - No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools.
-- No commit status or check run written by an agent (`gh api`, GraphQL, MCP tools): the merge gate reads them as green CI.
+- No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
 - Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head. The guard blocks the verdict marker anywhere else (commands, body files, file writes), and the reviewer, adversary and comment-critic cannot commit, push or post, run `git stash`, or rewrite files or a checkout outside their own worktree and the temp dir.
 - In a repo with `.github/comment-baseline.json` (written by `comments.mjs baseline`), no `git commit` whose version of a file has more comment lines than both its baseline and its previous version. The check counts the index with the `git add`, `git reset`, `git restore --staged` and `git rm --cached` earlier in the same command replayed, plus `-a` and pathspecs; it runs before the command, so a file written earlier in that command is not seen.
 

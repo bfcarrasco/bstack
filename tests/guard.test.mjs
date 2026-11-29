@@ -517,7 +517,16 @@ test('#195: reading check runs with query fields, rerunning a workflow and statu
     'gh api repos/o/r/statuses/' + SHA + '#/rerequest -f state=success',
     'gh api repos/o/r/check-runs/7/rerequest/../../statuses/' + SHA + ' -f state=success',
     'gh api -X POST repos/o/r/check-runs/7/rerequest',
+    'gh api repos/o/r/STATUSES/' + SHA + ' -f state=success',
+    'gh api repos/o/r/%73tatuses/' + SHA + ' -f state=success',
+    'gh api repos/o/r/check%2Druns -f name=ci -f conclusion=success',
   ]) assert.match(decide(shell(command), deps()) ?? '', GATE_READS_IT, command);
+  for (const tool of ['mcp__github__create_status', 'mcp__github__checks_create', 'mcp__github__checks_update', 'mcp__claude_ai_GitHub__add_check_run']) {
+    assert.match(decide({ tool_name: tool, tool_input: {} }, deps()) ?? '', GATE_READS_IT, tool);
+  }
+  for (const tool of ['mcp__github__get_check_run', 'mcp__github__list_commit_statuses', 'mcp__github__update_issue', 'mcp__github__create_pull_request']) {
+    assert.equal(decide({ tool_name: tool, tool_input: {} }, deps()), null, tool);
+  }
   assert.match(decide({ tool_name: 'mcp__github__statuses_create', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
   assert.match(decide({ tool_name: 'mcp__github__check_runs_update', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
 });

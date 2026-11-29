@@ -1104,14 +1104,15 @@ function apiWords(args) {
   return { methods, endpoint };
 }
 
-const STATUS_OR_CHECK = /(^|\/)(statuses\/|check-runs\b|check-suites\b)/;
-const RERUN = /\/rerequest$/;
+const STATUS_OR_CHECK = /(^|\/)(statuses\/|check-runs\b|check-suites\b)/i;
+const percentDecoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
+const GITHUB_STATUS_WRITE = tool => /github/i.test(tool) && /status|check/i.test(tool) && /create|update|set|post|write|add/i.test(tool);
 const onlyGet = methods => methods.length > 0 && methods.every(m => /^GET$/i.test(m));
 const WRITES_STATUS_OR_CHECK = /(create|update|set|post|write)_?(commit_?status|check_?(run|suite))|(statuses|commit_?status|check_?(run|suite)s?)_(create|update|set|post|write)/i;
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
 
 function apiRule(args) {
-  const { endpoint } = apiWords(args);
+  const { endpoint, methods } = apiWords(args);
   const writes = hasWriteFields(args);
   const text = args.join(' ');
   if (endpoint === 'graphql' && /mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/.test(text)) {
@@ -1119,7 +1120,7 @@ function apiRule(args) {
   }
   if (endpoint === 'graphql' && /(create|update)Check(Run|Suite)/.test(text)) return GREEN_BY_HAND;
   if (!writes) return null;
-  if (STATUS_OR_CHECK.test(endpoint) && !RERUN.test(endpoint) && !onlyGet(apiWords(args).methods)) return GREEN_BY_HAND;
+  if (STATUS_OR_CHECK.test(percentDecoded(endpoint)) && !onlyGet(methods)) return GREEN_BY_HAND;
   if (/\/pulls\/\d+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
@@ -1411,7 +1412,7 @@ export function ciState(rollup) {
 
 // --- MCP and file writes ----------------------------------------------------------------------------
 function mcpRule(tool, input) {
-  if (WRITES_STATUS_OR_CHECK.test(tool)) return GREEN_BY_HAND;
+  if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
