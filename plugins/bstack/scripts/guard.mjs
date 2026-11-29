@@ -19,7 +19,7 @@ import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand, isCargo } from './lib/cargo.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './lib/carry.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
-import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, riskTier, tierZeroDocs } from './risk-tier.mjs';
+import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from './risk-tier.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -222,6 +222,7 @@ function hiddenRule(c) {
 
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
+const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'checks.mjs').replace(/\\/g, '/');
 const isCargoLock = script => script?.replace(/\\/g, '/').toLowerCase() === CARGO_LOCK.toLowerCase();
 
 function cargoLockRule(c, host) {
@@ -1214,6 +1215,7 @@ function mergeGate(args, cwd, deps, c, line) {
   let diff;
   try { diff = deps.gh(cwd, ['pr', 'diff', pr.url, ...(repo ? ['-R', repo] : [])]); }
   catch (e) { return `bstack could not read the PR diff to compute the risk tier (${String(e.message ?? e).split('\n')[0]}). The gate fails closed.`; }
+  if (!parseDiff(diff).length) return `The PR diff bstack read for ${short} names no file, so it could not be read or the PR changes nothing. Retry the merge; the gate fails closed.`;
   const prRepo = repoOfUrl(pr.url) ?? repo;
   const readPolicy = file => readBasePolicy(args => deps.gh(cwd, args), prRepo, pr.baseRefName, file);
   const unreadable = (file, e) => `bstack could not read ${file} from ${pr.baseRefName} in ${prRepo} (${String(e?.stderr || e?.message || e).trim().split('\n')[0]}). Retry the merge once gh auth status and the network are fine; the gate fails closed.`;
@@ -1231,7 +1233,7 @@ function mergeGate(args, cwd, deps, c, line) {
   if (risk.tier === 0) return null;
 
   const ci = ciState(pr.statusCheckRollup);
-  if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. Watch it with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
+  if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });

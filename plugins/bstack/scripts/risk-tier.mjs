@@ -12,14 +12,14 @@ import { fileURLToPath } from 'node:url';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 
-const DOCS = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.[a-z]+)?$|\.(md|rst|txt|adoc)$/i;
+const DOCS = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.[a-z]+)?$|\.(md|rst|adoc)$/i;
 const BUILD_TXT = /(^|\/)(CMakeLists|requirements[^/]*)\.txt$/i;
 const COMMANDS = /(^|\/)commands\//i;
-const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE)\.md$|(^|\/)\.github\/[^/]+\.txt$|(^|\/)(skills|agents|rules)\//i;
+const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE)\.md$|(^|\/)(skills|agents|rules)\//i;
 const CONFIG = /(^|\/)(\.github\/workflows\/|\.claude\/)|(^|\/)(pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|pyrightconfig\.json|eslint\.config\.[cm]?js|\.eslintrc[^/]*|Cargo\.toml|clippy\.toml|rustfmt\.toml|package\.json|tsconfig[^/]*\.json|Dockerfile|docker-compose[^/]*\.ya?ml|\.pre-commit-config\.yaml)$/i;
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
 const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|go|sql|sh|ps1|html|css|vue|svelte)$/i;
-export const isDocs = p => DOCS.test(p) && !NOT_DOCS.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
+export const isDocs = p => DOCS.test(p) && !NOT_DOCS.test(p) && !COMMANDS.test(p);
 const runnableTest = p => TEST_PATH.test(p) && CODE.test(p);
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
@@ -29,7 +29,8 @@ export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
-const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files']);
+const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
+const OTHER_REASONS_SHOWN = 12;
 const WEAKENED = 'weakened check: ';
 const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
@@ -81,8 +82,10 @@ const ADDED_OR_REMOVED = [
   [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
   [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
-  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch|delete)\s*\(|Method::(POST|PUT|PATCH|DELETE)/i, 'outbound call with side effects'],
-  [/method\s*[:=]\s*['"](POST|PUT|PATCH|DELETE)['"]/i, 'outbound call with side effects', withoutAppWrites],
+  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i, 'call that deletes'],
+  [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', withoutAppWrites],
+  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch)\s*\(|Method::(POST|PUT|PATCH)/i, 'outbound call with side effects'],
+  [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', withoutAppWrites],
   [/\b(smtplib|sendmail|send_mail|lettre|nodemailer|webhook)\b/i, 'mail or webhook'],
   [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
 ];
@@ -257,9 +260,9 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
-    if (!isDocs(p)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
-    if (extra(p)) raise(2, `listed in .github/risk-paths.txt: ${p}`);
     const paths = f.oldPath ? [p, f.oldPath.replace(/\\/g, '/')] : [p];
+    if (!paths.every(isDocs)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
+    if (extra(p)) raise(2, `listed in .github/risk-paths.txt: ${p}`);
     const fixture = paths.every(q => FIXTURE.test(q));
     const isTest = TEST_PATH.test(p);
     const testOnly = paths.every(q => TEST_PATH.test(q));
@@ -294,7 +297,8 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     }
   }
   if (!files.length) reasons.add('empty diff');
-  return { tier, reasons: [...reasons].slice(0, 12) };
+  let others = 0;
+  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
 }
 
 export const ghFileReader = (gh, repo, sha) => p =>

@@ -555,7 +555,7 @@ test('a server-side or absolute write call is still an outbound call', () => {
     ['templates/pay.vue', '<form method="post" :action="url">'],
   ]) {
     const r = outcome(p, { add: [line] });
-    assert.ok(r.reasons.includes(`outbound call with side effects: ${p}`), `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(/DELETE/.test(line) ? `call that deletes: ${p}` : `outbound call with side effects: ${p}`), `${line}: ${r.reasons.join('; ')}`);
   }
 });
 
@@ -681,7 +681,7 @@ test('#147: a write call nested in a same-origin fetch\'s options is still outbo
     ["fetch('/api/log', {", "  method: 'POST',", "  body: `${await fetch(remoteUrl, { method: 'DELETE' })}`,", '})'],
   ]) {
     const r = outcome(p, { add });
-    assert.ok(r.reasons.includes(OUTBOUND(p)), `${add.join(' / ')}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(add.some(l => /POST/.test(l)) ? OUTBOUND(p) : `call that deletes: ${p}`), `${add.join(' / ')}: ${r.reasons.join('; ')}`);
     assert.equal(r.tier, 2);
   }
 });
