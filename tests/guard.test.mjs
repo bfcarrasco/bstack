@@ -474,6 +474,29 @@ test('clean interrogate rounds do not count toward the cap', () => {
   assert.match(merge([interrogate(1)]) ?? '', /3 interrogate rounds.*report to the user/s);
 });
 
+test('#195: an agent cannot write the commit status or check run the merge gate reads as green CI', () => {
+  const GATE_READS_IT = /merge gate reads/;
+  for (const command of [
+    'gh api repos/o/r/statuses/' + SHA + ' -f state=success -f context=ci',
+    'gh api repos/o/r/statuses/$(git rev-parse HEAD) -f state=success',
+    'gh api -X POST repos/o/r/check-runs -f name=ci -f head_sha=' + SHA + ' -f conclusion=success',
+    'gh api -XPATCH repos/o/r/check-runs/7 -f conclusion=success',
+    'gh api -X POST repos/o/r/check-suites -f head_sha=' + SHA,
+    "gh api graphql -f query='mutation { createCheckRun(input:{}) { clientMutationId } }'",
+    "gh api graphql -f query='mutation { updateCheckRun(input:{}) { clientMutationId } }'",
+  ]) assert.match(decide(shell(command), deps()) ?? '', GATE_READS_IT, command);
+  assert.match(decide(ps('gh api repos/o/r/statuses/' + SHA + ' -f state=success'), onHost(GIT_BASH_HOST)) ?? '', GATE_READS_IT);
+  for (const tool of ['mcp__github__create_commit_status', 'mcp__github__create_check_run', 'mcp__github__update_check_run', 'mcp__gh__set_commit_status']) {
+    assert.match(decide({ tool_name: tool, tool_input: { sha: SHA, state: 'success' } }, deps()) ?? '', GATE_READS_IT, tool);
+  }
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/statuses'));
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/check-runs'));
+  allowed(shell('gh api repos/o/r/commits/' + SHA + '/status'));
+  allowed(shell('gh api -X POST repos/o/r/actions/runs/1/rerun-failed-jobs'));
+  allowed({ tool_name: 'mcp__github__get_commit_status', tool_input: { sha: SHA } });
+  allowed({ tool_name: 'mcp__github__list_check_runs', tool_input: { sha: SHA } });
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));
@@ -547,7 +570,7 @@ test('a gh body built by a substitution or variable is refused; literal bodies a
   allowed(ps('gh pr comment 5 --body "costs `$5"'));
   allowed(shell('gh run list -b "$(git branch --show-current)"'));
   allowed(shell('gh pr checkout 5 -b "$NAME"'));
-  allowed(shell('gh api repos/o/r/statuses/$(git rev-parse HEAD) -f state=success -f description="$MSG"'));
+  allowed(shell('gh api repos/o/r/commits/$(git rev-parse HEAD)/comments -f path=app.py -f description="$MSG"'));
 });
 
 test('reviewer and adversary agents do not author', () => {
