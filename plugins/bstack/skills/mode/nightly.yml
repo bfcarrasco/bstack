@@ -71,7 +71,8 @@ jobs:
 
       # CLEAN MACHINE AND TIME: add here what a session cannot run or what changes without a diff,
       # for example the container or release build, dependency advisories, the minimum supported
-      # toolchain. Each step takes `if: steps.moved.outputs.run == 'true'`.
+      # toolchain. Each step takes `if: ${{ !cancelled() && steps.moved.outputs.run == 'true' }}`: a plain
+      # `if:` carries an implicit success(), so one failed check would hide what the later steps find.
 
       - name: Report the failed night on an issue
         if: failure()
