@@ -1,6 +1,6 @@
 {
   "name": "bstack",
-  "owner": { "name": "benjamin-carrasco-inno", "url": "https://github.com/benjamin-carrasco-inno" },
+  "owner": { "name": "bfcarrasco", "url": "https://github.com/bfcarrasco" },
   "description": "bstack: a gated engineering method for Claude Code.",
   "plugins": [
     {
