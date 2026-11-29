@@ -12,7 +12,6 @@ import { commentBody, kindOf, parseReport, prRefs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 
-export { kindOf };
 
 const LAST_LINE = {
   verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL> pr=<number> sha=<40-char head sha>',
