@@ -37,18 +37,24 @@ function pr(files, baseline) {
   return { dir, git, write, base, commit, ratchet: head => commentRatchet(base, head, git) };
 }
 
-function checksRun(repo, head) {
+function checksRun(repo, head, { file = 'npm test\n', pr = true, baseRefOid } = {}) {
   const log = [];
   const posts = [];
   const code = checks([], {
     git: (args, opts) => repo.git(args, opts),
     gh: args => {
-      if (args[0] === 'pr') return JSON.stringify({ number: 7, url: 'https://github.com/acme/widgets/pull/7', title: 'feat: x', headRefOid: head, baseRefName: 'main', state: 'OPEN' });
+      if (args[0] === 'pr') {
+        if (!pr) throw new Error('no pull requests found for branch "feat/x"');
+        return JSON.stringify({ number: 7, url: 'https://github.com/acme/widgets/pull/7', title: 'feat: x', headRefOid: head, baseRefName: 'main', baseRefOid, state: 'OPEN' });
+      }
       posts.push(args);
       return '{}';
     },
     run: () => 0,
-    readFile: () => 'npm test\n',
+    readFile: () => {
+      if (file === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      return file;
+    },
     env: {},
     log: line => log.push(line),
   });
@@ -147,4 +153,55 @@ test('comment ratchet: the work per PR does not grow with the number of changed 
   assert.match(many.reason, /src\/m398\.py: baseline 1, this commit 2/);
   assert.doesNotMatch(many.reason, /m399/);
   assert.equal(many.calls, few.calls, 'git calls must be batched, not made per changed file');
+});
+
+test('#218 round 1: a repo with a baseline and no checks file still runs the ratchet and posts bstack/checks', () => {
+  const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
+  repo.write('app.py', `${ONE}x = 1\n`);
+  const clean = checksRun(repo, repo.commit('feat: code'), { file: null });
+  assert.deepEqual([clean.code, clean.state], [0, 'success']);
+  repo.write('app.py', TWO);
+  const over = checksRun(repo, repo.commit('feat: total'), { file: null });
+  assert.deepEqual([over.code, over.state], [1, 'failure']);
+  assert.match(over.log, /app\.py: baseline 1, this commit 2/);
+});
+
+test('#218 round 1: a base commit the clone does not have fails closed, naming the fetch', () => {
+  const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
+  repo.write('app.py', TWO);
+  const run = checksRun(repo, repo.commit('feat: total'), { baseRefOid: 'f'.repeat(40) });
+  assert.deepEqual([run.code, run.state], [1, 'failure']);
+  assert.match(run.log, /git fetch origin main/);
+});
+
+test('#218 round 1: the PR base sha is used over a stale local origin ref', () => {
+  const repo = pr({ 'app.py': ONE, 'b.py': NONE }, { 'app.py': 1, 'b.py': 0 });
+  repo.git(['checkout', '-q', 'main']);
+  repo.write('b.py', '# moved on\nx = 1\n');
+  const moved = repo.commit('chore: main moves on');
+  repo.git(['checkout', '-q', 'feat/x']);
+  repo.git(['merge', '-q', '--no-edit', 'main']);
+  repo.write('app.py', `${ONE}y = 2\n`);
+  const head = repo.commit('feat: code');
+  assert.equal(checksRun(repo, head).code, 1, 'the stale origin/main counts the merged-in comment against the PR');
+  assert.deepEqual([checksRun(repo, head, { baseRefOid: moved }).code, checksRun(repo, head, { baseRefOid: moved }).state], [0, 'success']);
+});
+
+test('#218 round 1: before a PR exists the comment check says it was not run, not that it passed', () => {
+  const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
+  repo.write('app.py', TWO);
+  const run = checksRun(repo, repo.commit('feat: total'), { pr: false });
+  assert.match(run.log, /comment baseline: not run, it needs the PR's base/);
+  assert.equal(run.state, undefined);
+});
+
+test('#218 round 1: a file renamed in one commit and rewritten in a later one keeps its baseline; a real increase still fails', () => {
+  const body = 'def total(xs):\n    # sum the list\n    return sum(xs)\n\n\ndef mean(xs):\n    # average\n    return total(xs) / len(xs)\n';
+  const repo = pr({ 'app.py': body }, { 'app.py': 2 });
+  repo.git(['mv', 'app.py', 'lib.py']);
+  repo.commit('refactor: rename');
+  repo.write('lib.py', 'import math\n\n\ndef everything(xs):\n    # one comment\n    return math.fsum(xs), max(xs), min(xs), sorted(xs)\n\n\nclass Box:\n    # another\n    pass\n');
+  assert.equal(repo.ratchet(repo.commit('refactor: rewrite')), null);
+  repo.write('lib.py', 'import math\n\n\ndef everything(xs):\n    # one comment\n    # and one more\n    return math.fsum(xs), max(xs), min(xs), sorted(xs)\n\n\nclass Box:\n    # another\n    pass\n');
+  assert.match(repo.ratchet(repo.commit('feat: more')) ?? '', /lib\.py: baseline 0, this commit 3/);
 });

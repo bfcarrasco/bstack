@@ -25,14 +25,15 @@ const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
 const BASE_EXPOSURE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/bstack-exposure\.txt\?ref=.+$/;
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
+const BASE_BASELINE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/comment-baseline\.json\?ref=.+$/;
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
-const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
+const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || BASE_BASELINE.test(endpoint) || REPO.test(endpoint);
 
 const statusNodes = statuses => statusLines(Object.entries(statuses).flatMap(([sha, contexts]) => contexts.map(c => ({ sha, ...c }))));
 const PR5 = 'https://github.com/o/r/pull/5';
 const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null } = {}) {
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -48,6 +49,7 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
       if (args[1] === 'diff') return diff;
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
+      if (args[0] === 'api' && BASE_BASELINE.test(args.at(-1))) { if (baseline === null) throw NOT_FOUND(); return baseline; }
       if (args[0] === 'api' && REPO.test(args.at(-1))) { if (repoGone) throw NOT_FOUND(); return 'o/r'; }
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
@@ -219,6 +221,16 @@ test('a code merge needs green CI', () => {
   blocked(shell('gh pr merge 5 --squash'), judged({ statusCheckRollup: [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }));
   allowed(shell('gh pr merge 5 --squash --delete-branch'), judged({}));
   allowed(shell('gh pr merge 5 --squash --delete-branch'), deps({ diff: DOCS_DIFF }));
+});
+
+test('#218: with a comment baseline on the base branch, a merge needs bstack/checks on the head next to the CI', () => {
+  const judged = (statusCheckRollup, baseline = '{"files":{}}') => deps({ baseline, pr: { statusCheckRollup, comments: [verdict('PASS')] } });
+  const checks = state => ({ __typename: 'StatusContext', context: 'bstack/checks', state });
+  assert.match(decide(shell('gh pr merge 5 --squash --delete-branch'), judged(GREEN)) ?? '', /comment-baseline\.json.*bstack\/checks/s);
+  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged([...GREEN, checks('SUCCESS')]));
+  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged([checks('SUCCESS')]));
+  blocked(shell('gh pr merge 5 --squash --delete-branch'), judged([...GREEN, checks('FAILURE')]));
+  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged(GREEN, null));
 });
 
 test('tier 1 merge needs a verdict for the head SHA', () => {
