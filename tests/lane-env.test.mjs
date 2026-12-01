@@ -32,8 +32,10 @@ async function waitFor(done, ms = 15000) {
 }
 const q = s => `'${s.replaceAll("'", "'\\''")}'`;
 
+const cacheEnv = (cache, extra = {}) => ({ ...process.env, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, ...extra });
+
 function runHook(input, cache, raw) {
-  const env = { ...process.env, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache };
+  const env = cacheEnv(cache);
   const out = spawnSync(process.execPath, [HOOK], { input: raw ?? JSON.stringify(input), encoding: 'utf8', env });
   assert.deepEqual([out.status, out.stderr], [0, '']);
   return out.stdout;
@@ -100,8 +102,27 @@ test("N1: the lane values are always set first, so a command's own assignment st
 test("a worktree path with a quote stays one word in either shell", () => {
   const root = fakeLane("it's");
   const cache = fresh("ca'che");
-  assert.match(bash('true', root, cache), /^export CARGO_TARGET_DIR='[^']*ca'\\''che-\w+\/bstack\/lanes\/it'\\''s-[0-9a-f]{8}\/target'; /);
-  assert.match(pwsh('true', root, cache), /^\$env:CARGO_TARGET_DIR = '[^']*ca''che-\w+[\\/]bstack[\\/]lanes[\\/]it''s-[0-9a-f]{8}[\\/]target'; /);
+  const target = path.join(laneDir(cache, root), 'target');
+  assert.ok(bash('true', root, cache).startsWith(`export CARGO_TARGET_DIR=${q(target)}; `));
+  assert.ok(pwsh('true', root, cache).startsWith(`$env:CARGO_TARGET_DIR = '${target.replaceAll("'", "''")}'; `));
+  if (process.platform === 'win32') return;
+  const out = spawnSync('bash', ['-c', `${bash('printenv CARGO_TARGET_DIR', root, cache)}`], { encoding: 'utf8' });
+  assert.equal(out.stdout.trim(), target);
+});
+
+test('a backslash in a worktree name on POSIX is part of the name', { skip: process.platform === 'win32' }, () => {
+  const parent = path.dirname(fakeLane('fix'));
+  const [a, b] = ['fix\\a', 'fix\\b'].map(name => path.join(parent, name));
+  for (const dir of [a, b]) fs.mkdirSync(dir);
+  assert.deepEqual([laneRoot(a), laneRoot(b)], [a, b]);
+  assert.notEqual(bash('true', a, fresh('cache')).split(';')[0], bash('true', b, fresh('cache')).split(';')[0]);
+});
+
+test('a prune that cannot be started does not make the session start fail', () => {
+  const script = `import(${JSON.stringify(new URL('../plugins/bstack/scripts/lib/prune-lanes.mjs', import.meta.url).href)})`
+    + `.then(m => m.startPrune(${JSON.stringify(path.join(tempRoot, 'no-such-node'))}))`;
+  const out = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+  assert.deepEqual([out.status, out.stderr], [0, '']);
 });
 
 test('the hook output only replaces the command and never decides permission; outside a lane it prints nothing', () => {
@@ -231,7 +252,7 @@ test('an undeletable lane is reported and the others are still pruned', { skip: 
   staleLane(lanes, 'free-00000000');
   fs.chmodSync(path.join(stuck, 'target', 'deep'), 0o555);
   try {
-    const out = spawnSync(process.execPath, [HOOK, '--prune'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: cache } });
+    const out = spawnSync(process.execPath, [HOOK, '--prune'], { encoding: 'utf8', env: cacheEnv(cache) });
     assert.equal(out.status, 0);
     assert.match(out.stdout, /removed 1, could not remove 1/);
     assert.deepEqual(fs.readdirSync(lanes), ['stuck-00000000']);
@@ -244,13 +265,13 @@ test('an undeletable lane is reported and the others are still pruned', { skip: 
 test('the session start prunes once, in the background, and still prints its context', async () => {
   const cache = fresh('cache');
   const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
-  const out = spawnSync(process.execPath, [CONTEXT, 'session'], { encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_CACHE_HOME: cache } });
+  const out = spawnSync(process.execPath, [CONTEXT, 'session'], { encoding: 'utf8', env: cacheEnv(cache, { CLAUDE_PLUGIN_ROOT: PLUGIN }) });
   assert.equal(out.status, 0, out.stderr);
   assert.equal(JSON.parse(out.stdout).hookSpecificOutput.hookEventName, 'SessionStart');
   await waitFor(() => !fs.existsSync(stale));
   const sub = fresh('cache');
   const kept = staleLane(path.join(sub, 'bstack', 'lanes'), 'old-00000000');
-  spawnSync(process.execPath, [CONTEXT, 'subagent'], { encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_CACHE_HOME: sub } });
+  spawnSync(process.execPath, [CONTEXT, 'subagent'], { encoding: 'utf8', env: cacheEnv(sub, { CLAUDE_PLUGIN_ROOT: PLUGIN }) });
   await new Promise(r => setTimeout(r, 500));
   assert.ok(fs.existsSync(kept));
 });
