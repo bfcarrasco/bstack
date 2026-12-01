@@ -185,8 +185,8 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   if (out.post) {
     try {
       const { kind, pr, sha, result } = out.post;
-      gh(input.cwd, statusArgs(pr, sha, kind, kind === 'verdict' ? { result } : result));
       postComment(input.cwd, out.post, gh);
+      gh(input.cwd, statusArgs(pr, sha, kind, kind === 'verdict' ? { result } : result));
       return { systemMessage: `bstack: verdict posted on ${out.post.pr}` };
     } catch {
       const { kind, repo, number, sha, head, result, report } = out.post;

@@ -65,17 +65,18 @@ export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 
 // A status belongs to a commit that several PRs can share, so it names its PR in the description
-// and as its target URL.
-export function statusArgs(prUrl, sha, kind, latest) {
+// and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const result = kind === 'verdict' ? latest.result : latest;
   const passed = kind === 'verdict' ? result !== 'FAIL' : result.blocking === 0;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)} pr=${number}`, '-f', `target_url=${prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)}${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`, '-f', `target_url=${prUrl}`];
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
-// hook's comments, so the gate reads both alike. A status for another PR or without a result is dropped.
+// hook's comments, so the gate reads both alike. A carried status, one for another PR or one without a
+// result is dropped.
 export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;

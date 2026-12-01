@@ -1384,7 +1384,7 @@ function postCarried(pr, risk, results, cwd, deps) {
   const body = carriedComment(pr, risk, carried);
   try {
     if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
-    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result);
+    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;
@@ -1509,7 +1509,7 @@ export const realDeps = {
     fs.writeFileSync(file, body, 'utf8');
     try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
   },
-  postStatus: (cwd, prUrl, sha, kind, result) => gh(cwd, statusArgs(prUrl, sha, kind, result)),
+  postStatus: (cwd, prUrl, sha, kind, result, carriedFrom) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom)),
   exists: file => fs.existsSync(file),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
   insideBstackSource: file => {
