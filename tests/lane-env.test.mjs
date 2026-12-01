@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { laneCommand, laneRoot } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, laneCommand, laneRoot, removeStaleLanes } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
@@ -38,7 +38,7 @@ test("a Bash call inside a worktree builds and writes temp files in the lane's o
   const root = fakeLane('lane-a');
   const cache = fresh('cache');
   const lane = laneDir(cache, root);
-  const want = `export CARGO_TARGET_DIR=${q(path.join(lane, 'target'))}; export TMPDIR=${q(path.join(lane, 'tmp'))}; ulimit -c 0; cargo test`;
+  const want = `export CARGO_TARGET_DIR=${q(path.join(lane, 'target'))}; export TMPDIR=${q(path.join(lane, 'tmp'))}; ulimit -Sc 0; cargo test`;
   assert.equal(bash('cargo test', root, cache), want);
   fs.mkdirSync(path.join(root, 'crates', 'app'), { recursive: true });
   assert.equal(bash('cargo test', path.join(root, 'crates', 'app'), cache), want);
@@ -77,20 +77,17 @@ test('finding 3: a worktree nested in another worktree is its own lane', () => {
   assert.equal(laneRoot(path.join(outer, 'src')), outer);
 });
 
-test('finding 5: only a shell assignment of a variable keeps its own value; the name in other text does not', () => {
+test("N1: the lane values are always set first, so a command's own assignment still wins for that command", () => {
   const root = fakeLane('assign');
   const cache = fresh('cache');
-  const both = /^export CARGO_TARGET_DIR=.*; export TMPDIR=.*; ulimit -c 0; /;
-  for (const command of ['echo CARGO_TARGET_DIR=x TMPDIR=y', 'grep -r "TMPDIR=" .', 'cargo build --config TMPDIR=1', "echo 'export CARGO_TARGET_DIR=/x'"]) {
-    assert.match(bash(command, root, cache), both, command);
+  const lane = laneDir(cache, root);
+  for (const command of ['CARGO_TARGET_DIR=/x cargo build', 'echo TMPDIR=y', "$ENV:Cargo_Target_Dir='D:\\t'"]) {
+    assert.match(bash(command, root, cache), /^export CARGO_TARGET_DIR=.*; export TMPDIR=.*; ulimit -Sc 0; /, command);
+    assert.match(pwsh(command, root, cache), /^\$env:CARGO_TARGET_DIR = .*\$env:TMP = .*\$env:TEMP = /, command);
   }
-  for (const command of ['CARGO_TARGET_DIR=/x cargo build', 'export CARGO_TARGET_DIR=/x; cargo build', 'env CARGO_TARGET_DIR=/x cargo build',
-    "A='1 2' CARGO_TARGET_DIR=/x cargo build", 'cd sub && CARGO_TARGET_DIR=/x cargo build']) {
-    assert.match(bash(command, root, cache), /^export TMPDIR=.*; ulimit -c 0; /, command);
-  }
-  assert.match(pwsh("Write-Output '$env:TMP = 1'", root, cache), /^\$env:CARGO_TARGET_DIR = .*\$env:TMP = .*\$env:TEMP = /);
-  assert.equal(pwsh("$ENV:Cargo_Target_Dir='D:\\t'; $env:TMP = 'x'; $env:TEMP='y'; cargo build", root, cache), null);
-  assert.equal(bash(bash('cargo build', root, cache), root, cache), null);
+  if (process.platform === 'win32') return;
+  const out = spawnSync('bash', ['-c', hookCommand('CARGO_TARGET_DIR=/own printenv CARGO_TARGET_DIR; echo "$CARGO_TARGET_DIR"', root, cache)], { encoding: 'utf8' });
+  assert.equal(out.stdout, `/own\n${path.join(lane, 'target')}\n`);
 });
 
 test("a worktree path with a quote stays one word in either shell", () => {
@@ -156,7 +153,7 @@ test('finding 1: a temp dir made inside a lane is outside every repo', { skip: p
 });
 
 test('proof: two lanes building at once do not share a build directory', { skip: process.platform === 'win32' }, async () => {
-  const BUILD = 'mkdir -p "$CARGO_TARGET_DIR"; echo $$ > "$CARGO_TARGET_DIR/owner"; sleep 1; echo "$$ $(cat "$CARGO_TARGET_DIR/owner") $CARGO_TARGET_DIR $TMPDIR $(ulimit -c)"';
+  const BUILD = 'mkdir -p "$CARGO_TARGET_DIR"; echo $$ > "$CARGO_TARGET_DIR/owner"; sleep 1; echo "$$ $(cat "$CARGO_TARGET_DIR/owner") $CARGO_TARGET_DIR $TMPDIR $(ulimit -Sc) $(ulimit -Hc)"';
   const cache = fresh('cache');
   const lanes = ['a', 'b'].map(name => fakeLane(name));
   const results = await Promise.all(lanes.map(root => new Promise(resolve => {
@@ -165,11 +162,55 @@ test('proof: two lanes building at once do not share a build directory', { skip:
     child.stdout.on('data', d => { out += d; });
     child.on('close', () => resolve(out.trim().split(' ')));
   })));
-  results.forEach(([pid, owner, target, tmp, core], i) => {
+  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8' }).stdout.trim();
+  results.forEach(([pid, owner, target, tmp, core, hardCore], i) => {
     assert.equal(owner, pid);
     assert.equal(target, path.join(laneDir(cache, lanes[i]), 'target'));
     assert.equal(tmp, path.join(laneDir(cache, lanes[i]), 'tmp'));
     assert.equal(core, '0');
+    assert.equal(hardCore, hard);
   });
   assert.notEqual(results[0][0], results[1][0]);
+});
+
+test('N5: a relative XDG_CACHE_HOME is ignored', () => {
+  const home = path.join(os.homedir(), '.cache');
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: 'rel/cache' }, 'linux'), home);
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: '' }, 'linux'), home);
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: '/abs/cache' }, 'linux'), '/abs/cache');
+});
+
+test('B1: a stale lane that cannot be deleted does not turn the rewrite off', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const cache = fresh('cache');
+  const lanes = path.join(cache, 'bstack', 'lanes');
+  const stuck = path.join(lanes, 'stuck-00000000');
+  fs.mkdirSync(path.join(stuck, 'tmp', 'locked'), { recursive: true });
+  fs.writeFileSync(path.join(stuck, 'tmp', 'locked', 'f'), '');
+  fs.writeFileSync(path.join(stuck, 'worktree'), path.join(tempRoot, 'gone'));
+  fs.chmodSync(path.join(stuck, 'tmp', 'locked'), 0o555);
+  try {
+    const root = fakeLane('beside-stuck');
+    assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
+    assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
+  } finally {
+    for (const dir of fs.readdirSync(lanes)) {
+      const locked = path.join(lanes, dir, 'tmp', 'locked');
+      if (fs.existsSync(locked)) fs.chmodSync(locked, 0o755);
+    }
+  }
+});
+
+test('N2+N3: cleanup stops at its deadline and a half-deleted lane is finished on a later run', () => {
+  const lanes = path.join(fresh('cache'), 'bstack', 'lanes');
+  const stale = name => {
+    fs.mkdirSync(path.join(lanes, name, 'target', 'deep'), { recursive: true });
+    fs.writeFileSync(path.join(lanes, name, 'worktree'), path.join(tempRoot, 'gone'));
+  };
+  stale('one-00000000');
+  stale('two-00000000');
+  fs.mkdirSync(path.join(lanes, '.deleting-half-00000000', 'target'), { recursive: true });
+  removeStaleLanes(lanes, Date.now() - 1);
+  assert.equal(fs.readdirSync(lanes).length, 3);
+  removeStaleLanes(lanes, Date.now() + 1000);
+  assert.deepEqual(fs.readdirSync(lanes), []);
 });
