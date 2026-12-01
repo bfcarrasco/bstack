@@ -8,19 +8,9 @@ const styleOf = absolute => (WINDOWS_ABSOLUTE.test(absolute) ? path.win32 : path
 const posixSlashes = p => p.replace(/\\/g, '/');
 const driveLetterForm = p => p.replace(GIT_BASH_DRIVE, (_, drive) => `${drive.toUpperCase()}:/`);
 
-function inStyleOf(windows, p) {
-  return windows && GIT_BASH_DRIVE.test(p) ? path.win32.resolve(driveLetterForm(p)) : p;
-}
-
-function within(style, dir, target) {
-  const rel = style.relative(dir, target);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${style.sep}`) && !style.isAbsolute(rel));
-}
-
 const POSIX_HOST = {
   isAbsolute: p => path.posix.isAbsolute(p),
   resolvePath: (base, p = '.') => path.posix.resolve(base ?? '', p),
-  contains: (dir, target) => within(path.posix, dir, target),
 };
 
 const WINDOWS_HOST = {
@@ -34,11 +24,6 @@ const WINDOWS_HOST = {
     if (GIT_BASH_DRIVE.test(p)) return path.win32.resolve(driveLetterForm(p));
     if (POSIX_ABSOLUTE.test(p)) return path.posix.resolve(posixSlashes(p));
     return path.win32.resolve(base ?? '', p);
-  },
-  contains(dir, target) {
-    const style = styleOf(dir);
-    const inStyle = inStyleOf(style === path.win32, target);
-    return styleOf(inStyle) === style && within(style, dir, inStyle);
   },
 };
 

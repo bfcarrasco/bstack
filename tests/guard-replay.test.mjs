@@ -24,10 +24,10 @@ test('only stopped calls are replayed, each rebuilt with its role as agent type 
   assert.equal(byId.m1.agent_type, undefined);
 });
 
-test('against the current guard: a checkout stays refused, git log now passes, a merge needs GitHub', async () => {
+test('against the current guard: a judge\'s checkout and git log now pass, a merge needs GitHub', async () => {
   const { roles } = replay(guard, (await readCalls(range)).calls);
   assert.deepEqual(roles, [
-    { role: 'bstack:reviewer', stopped: 2, refused: 1, passing: 1, needsGitHub: 0, reasons: [{ reason: 'git checkout -q <sha> is not on the list.', n: 1 }] },
+    { role: 'bstack:reviewer', stopped: 2, refused: 0, passing: 2, needsGitHub: 0, reasons: [] },
     { role: 'main', stopped: 1, refused: 0, passing: 0, needsGitHub: 1, reasons: [] },
   ]);
 });
@@ -54,10 +54,11 @@ test('command text reaches stdout only with --show, and never stderr', () => {
   assert.doesNotMatch(quiet.stdout, /1a2b3c4|git log|gh pr merge/);
   assert.equal(quiet.stderr, '');
   const shown = cli('--show', fixture);
-  assert.match(shown.stdout, /^ {2}still refused bstack:reviewer Bash: git checkout -q 1a2b3c4$/m);
+  assert.match(shown.stdout, /^ {2}now passing {3}bstack:reviewer Bash: git checkout -q 1a2b3c4$/m);
   assert.match(shown.stdout, /^ {2}now passing {3}bstack:reviewer Bash: git log --oneline -3$/m);
   assert.match(shown.stdout, /^ {2}needs GitHub {2}main {12}Bash: gh pr merge 5 --squash$/m);
   assert.equal(shown.stderr, '');
+  assert.match(cli('--show', '--guard', stub, fixture).stdout, /^ {2}still refused bstack:reviewer Bash: git checkout -q 1a2b3c4$/m);
 });
 
 test('--guard without a path, or a file without decide, stops with an error', () => {
