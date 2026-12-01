@@ -32,6 +32,15 @@ export function validCase(c) {
   if (c.pr !== undefined && !/^\d+$/.test(String(c.pr))) return `case ${id}: pr must be a number`;
   const known = Array.isArray(c.known) && c.known.length > 0 && c.known.every(k => typeof k === 'string' && k);
   if (known === (c.clean === true)) return `case ${id}: give either known (a list of words or /regexes/) or clean: true`;
+  const broken = (c.known ?? []).findIndex(k => {
+    try {
+      pattern(k);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+  if (broken >= 0) return `case ${id}: known pattern ${broken + 1} is not a valid regex`;
   return null;
 }
 
@@ -57,20 +66,39 @@ export function pattern(text) {
   return new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 }
 
-const NOT_BLOCKING = /^[#*\s-]*(non-blocking|notes?\b)/im;
-const blockingPart = body => body.split(NOT_BLOCKING)[0];
+// A section heading is a markdown heading, a bold line that is not a numbered finding title, or a
+// bare section name. A report's blocking findings are the sections headed Blocking or Findings.
+const SECTION_NAME = /^(blocking|non-blocking|findings|blocking findings|non-blocking findings|notes?|evidence|tests|dropped hypotheses|summary)$/i;
+const BLOCKING_SECTION = /^(blocking|findings|blocking findings)$/i;
+const headingOf = line => {
+  const md = /^#{1,6}\s+(.*)$/.exec(line) ?? /^\*\*([^*\d][^*]*)\*\*:?\s*$/.exec(line.trim());
+  const name = (md ? md[1] : line).replace(/[*_:]+\s*$/, '').replace(/\s*\(.*\)$/, '').trim();
+  return md || SECTION_NAME.test(name) ? name : null;
+};
+
+export function blockingFindings(body) {
+  let inside = false;
+  const kept = [];
+  for (const line of body.split(/\r?\n/)) {
+    const heading = headingOf(line);
+    if (heading !== null) inside = BLOCKING_SECTION.test(heading);
+    else if (inside) kept.push(line);
+  }
+  return kept.join('\n');
+}
 
 const isBlocking = (kind, result) => (kind === 'verdict' ? result === 'FAIL' : result.blocking > 0);
 const shown = (kind, result) => (kind === 'verdict' ? result : `blocking=${result.blocking}`);
 
 // One run's score: whether the judge blocked, and for a known-bad head whether every known pattern
-// appears in the blocking part of the report.
+// appears in the findings the report marks blocking. A report without such a section finds nothing.
 export function score(kind, c, text) {
   const report = parseReport(kind, text);
-  if (!report || report.sha !== c.head) return { result: report ? 'WRONG SHA' : 'UNPARSED', blocking: false, found: false };
+  if (!report || report.sha !== c.head) return { result: report ? 'WRONG SHA' : 'UNPARSED', blocking: false, found: false, parsed: false };
   const blocking = isBlocking(kind, report.result);
-  const found = Boolean(c.known) && blocking && c.known.map(pattern).every(re => re.test(blockingPart(report.body)));
-  return { result: shown(kind, report.result), blocking, found };
+  const findings = blockingFindings(report.body);
+  const found = Boolean(c.known) && blocking && findings !== '' && c.known.map(pattern).every(re => re.test(findings));
+  return { result: shown(kind, report.result), blocking, found, parsed: true };
 }
 
 export function weightedTokens(json) {
@@ -178,10 +206,11 @@ export function table(rows) {
     const known = mine.filter(r => !r.clean);
     const clean = mine.filter(r => r.clean);
     const tokens = mine.reduce((n, r) => n + (r.tokens ?? 0), 0);
-    lines.push(`${name}: known defects found ${ratio(known.filter(r => r.found).length, known.length)}, false FAILs on clean heads ${ratio(clean.filter(r => r.blocking).length, clean.length)}, weighted tokens ${Math.round(tokens)}`);
+    const noResult = mine.filter(r => r.parsed === false).length;
+    lines.push(`${name}: known defects found ${ratio(known.filter(r => r.found).length, known.length)}, false FAILs on clean heads ${ratio(clean.filter(r => r.blocking).length, clean.length)}, no result ${noResult}, weighted tokens ${Math.round(tokens)}`);
     const width = Math.max(...mine.map(r => r.id.length));
     for (const r of mine) {
-      const outcome = r.error ? 'error' : r.clean ? (r.blocking ? 'false FAIL' : 'ok') : r.found ? 'found' : 'missed';
+      const outcome = r.error ? 'error' : r.parsed === false ? 'no result' : r.clean ? (r.blocking ? 'false FAIL' : 'ok') : r.found ? 'found' : 'missed';
       lines.push(`  ${r.id.padEnd(width)}  ${String(r.result).padEnd(12)}  ${outcome.padEnd(10)}  ${Math.round(r.tokens ?? 0)}`);
     }
   }
@@ -214,7 +243,10 @@ export function options(argv) {
 export function loadCases(opts) {
   const local = opts.cases ?? (fs.existsSync(LOCAL_CASES) ? LOCAL_CASES : null);
   const all = [...readCases(SHIPPED_CASES, { local: false }), ...(local ? readCases(local, { local: true }) : [])];
-  return opts.only ? all.filter(c => opts.only.includes(c.id)) : all;
+  if (!opts.only) return all;
+  const unknown = opts.only.filter(id => !all.some(c => c.id === id));
+  if (unknown.length) throw new Error(`unknown case id: ${unknown.join(', ')}`);
+  return all.filter(c => opts.only.includes(c.id));
 }
 
 function main(argv) {
