@@ -156,8 +156,9 @@ async function main() {
   const merges = dirs.length ? mergeMinutes({ dirs, ...range }) : null;
   const judgeRuns = await readJudges(opts);
   const repoDirs = [...new Set([...dirs, ...localDirs])];
+  const everJudged = repoDirs.length ? (await readJudges({ ...opts, since: '2000-01-01' })).runs : [];
   const escaped = repoDirs.length ? {
-    defects: escapedDefects({ dirs: repoDirs, ...range, runs: judgeRuns.runs }),
+    defects: escapedDefects({ dirs: repoDirs, ...range, runs: everJudged }),
     nightly: dirs.length ? nightlyFailures({ dirs, ...range }) : null,
   } : null;
   const result = { ...friction(await readCalls(opts)), judges: judges(judgeRuns, merges), escaped };

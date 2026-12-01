@@ -24,13 +24,14 @@ const HISTORY = [
   ['2026-11-24T10:00:00Z', 'Revert "feat(cart): round prices (#2)" (#6)', 'This reverts #2.'],
   ['2026-11-24T11:00:00Z', 'fix(cart): an issue only (#7)', 'Closes #99'],
   ['2026-11-25T10:00:00Z', 'fix(cart): a bug older than the log (#8)', 'Introduced-by: #40'],
+  ['2026-11-27T10:00:00Z', 'fix(cart): a fix of a PR judged in an earlier week (#10)', 'Introduced-by: #7'],
 ];
 
 before(() => {
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'escaped-'));
-  repo = path.join(home, 'shop');
+  repo = path.join(home, 'work', 'shop');
   const git = (args, env = {}) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...process.env, ...env } });
-  fs.mkdirSync(repo);
+  fs.mkdirSync(repo, { recursive: true });
   git(['init', '-q', '-b', 'main']);
   for (const [date, subject, body] of HISTORY) {
     git(['commit', '-q', '--allow-empty', '-m', subject, ...(body ? ['-m', body] : [])], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
@@ -40,11 +41,11 @@ before(() => {
 after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const RUNS = [
-  { repo: 'shop', judge: 'reviewer', pr: '1', result: 'PASS' },
-  { repo: 'shop', judge: 'adversary', pr: '1', result: { confirmed: 1, blocking: 0 } },
-  { repo: 'shop', judge: 'reviewer', pr: '2', result: 'FAIL' },
-  { repo: 'shop', judge: 'reviewer', pr: '2', result: 'PASS+NOTES' },
-  { repo: 'shop', judge: 'adversary', pr: '2', result: { confirmed: 1, blocking: 1 } },
+  { repo: 'work-shop', judge: 'reviewer', pr: '1', result: 'PASS' },
+  { repo: 'work-shop', judge: 'adversary', pr: '1', result: { confirmed: 1, blocking: 0 } },
+  { repo: 'work-shop', judge: 'reviewer', pr: '2', result: 'FAIL' },
+  { repo: 'work-shop', judge: 'reviewer', pr: '2', result: 'PASS+NOTES' },
+  { repo: 'work-shop', judge: 'adversary', pr: '2', result: { confirmed: 1, blocking: 1 } },
   { repo: 'cafe', judge: 'reviewer', pr: '40', result: 'PASS' },
 ];
 
@@ -64,10 +65,10 @@ test('an Introduced-by line outranks the other PR numbers in the same commit', (
 });
 
 test('the judge kind is the one whose last run on the PR passed it, else unknown', () => {
-  assert.equal(passedBy(RUNS, 'shop', 1), 'reviewer+adversary');
-  assert.equal(passedBy(RUNS, 'shop', 2), 'reviewer');
-  assert.equal(passedBy([{ repo: 'shop', judge: 'reviewer', pr: '9', result: 'FAIL' }], 'shop', 9), 'unknown');
-  assert.equal(passedBy(RUNS, 'shop', 40), 'unknown');
+  assert.equal(passedBy(RUNS, 'work-shop', 1), 'reviewer+adversary');
+  assert.equal(passedBy(RUNS, 'work-shop', 2), 'reviewer');
+  assert.equal(passedBy([{ repo: 'work-shop', judge: 'reviewer', pr: '9', result: 'FAIL' }], 'work-shop', 9), 'unknown');
+  assert.equal(passedBy(RUNS, 'work-shop', 40), 'unknown');
 });
 
 test('a dir that is not a git repo has no escaped defects', () => {
@@ -111,8 +112,8 @@ test('a failed nightly with no green run before it, and a repo without nightly r
   const lines = escapedReport({ defects: [], nightly: rows });
   assert.deepEqual(lines.slice(2), [
     '  Nightly on main, failed runs: 1',
-    '    shop 2026-11-23T02:00:00Z bbbbbbb failed; no green run on record',
-    '    shop: no nightly runs read (could not find any workflows named nightly.yml)',
+    '    work-shop 2026-11-23T02:00:00Z bbbbbbb failed; no green run on record',
+    '    work-shop: no nightly runs read (could not find any workflows named nightly.yml)',
   ]);
 });
 
@@ -123,4 +124,12 @@ test('the friction report shows escaped defects for --repo dirs from local git, 
   assert.doesNotMatch(section, /Nightly/);
   assert.doesNotMatch(out.slice(0, out.indexOf('Escaped defects')), /Escaped/);
   assert.throws(() => flagDirs(['--repo'], '--repo'), /--repo needs a repo dir/);
+});
+
+test('the judge kind comes from transcripts before the report range', () => {
+  const config = path.join(home, 'config');
+  fs.cpSync(path.join(fixture, 'projects', '-home-u-work-shop'), path.join(config, 'projects', `${home.replace(/[^a-zA-Z0-9]/g, '-')}-work-shop`), { recursive: true });
+  const out = execFileSync(process.execPath, [script, '--since', '2026-11-26', '--until', '2026-11-30', '--repo', repo, config], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+  assert.match(out, /Judges: 0 runs/);
+  assert.match(out, /\n {4}work-shop #10 fix\(cart\): a fix of a PR judged in an earlier week \(#10\) <- #7 \(introduced-by\), passed by reviewer\+adversary/);
 });
