@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, laneCommand, laneRoot, retireStaleLanes, sweep } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
+const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
 const fresh = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
@@ -28,7 +29,6 @@ async function waitFor(done, ms = 15000) {
     if (Date.now() > until) assert.fail('timed out');
   }
 }
-const entries = dir => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
 const q = s => `'${s.replaceAll("'", "'\\''")}'`;
 
 function runHook(input, cache, raw) {
@@ -139,43 +139,6 @@ test('finding 7: the hook never fails, so it can never block a shell call', () =
   assert.equal(runHook(null, fresh('cache'), 'not json'), '');
 });
 
-test('a lane whose worktree is gone is removed after the next run; live lanes stay', async () => {
-  const cache = fresh('cache');
-  const live = fakeLane('live');
-  const dead = fakeLane('dead');
-  hookCommand('true', dead, cache);
-  fs.rmSync(path.dirname(path.dirname(path.dirname(dead))), { recursive: true });
-  hookCommand('true', live, cache);
-  assert.deepEqual(fs.readdirSync(path.join(cache, 'bstack', 'lanes')), [path.basename(laneDir(cache, live))]);
-  await waitFor(() => entries(path.join(cache, 'bstack', 'lanes-deleting')).length === 0);
-});
-
-test("round 3 B1: a worktree named like a folder being deleted keeps its lane", () => {
-  const cache = fresh('cache');
-  const root = fakeLane('.deleting-x');
-  hookCommand('true', root, cache);
-  fs.writeFileSync(path.join(laneDir(cache, root), 'target', 'built'), '');
-  hookCommand('true', root, cache);
-  assert.ok(fs.existsSync(path.join(laneDir(cache, root), 'target', 'built')));
-});
-
-test('round 3 N1: the hook returns at once and a detached sweep removes a large stale lane', { skip: process.platform === 'win32' }, async () => {
-  const cache = fresh('cache');
-  const stale = path.join(cache, 'bstack', 'lanes', 'big-00000000');
-  fs.mkdirSync(path.join(stale, 'target'), { recursive: true });
-  fs.writeFileSync(path.join(stale, 'worktree'), path.join(tempRoot, 'gone'));
-  for (let i = 0; i < 40000; i++) fs.writeFileSync(path.join(stale, 'target', `f${i}`), '');
-  const root = fakeLane('beside-big');
-  const started = Date.now();
-  hookCommand('true', root, cache);
-  const took = Date.now() - started;
-  const deleting = path.join(cache, 'bstack', 'lanes-deleting');
-  assert.equal(entries(deleting).length, 1, 'the hook returned before its sweep finished');
-  assert.ok(took < 1000, `hook took ${took} ms`);
-  assert.equal(fs.existsSync(stale), false);
-  await waitFor(() => entries(deleting).length === 0);
-});
-
 test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('mktemp');
   const cache = fresh('cache');
@@ -213,41 +176,80 @@ test('N5: a relative XDG_CACHE_HOME is ignored', () => {
   assert.equal(cacheRoot({ XDG_CACHE_HOME: '/abs/cache' }, 'linux'), '/abs/cache');
 });
 
-test('B1: a stale lane that cannot be deleted does not turn the rewrite off', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+const GONE = () => path.join(tempRoot, 'gone');
+function staleLane(lanes, name, worktree = GONE()) {
+  fs.mkdirSync(path.join(lanes, name, 'target', 'deep'), { recursive: true });
+  fs.writeFileSync(path.join(lanes, name, 'target', 'deep', 'f'), '');
+  fs.writeFileSync(path.join(lanes, name, 'worktree'), worktree);
+  return path.join(lanes, name);
+}
+
+test('round 4: the shell hook never deletes and starts no child process', () => {
   const cache = fresh('cache');
-  const stuck = path.join(cache, 'bstack', 'lanes', 'stuck-00000000');
-  fs.mkdirSync(path.join(stuck, 'tmp', 'locked'), { recursive: true });
-  fs.writeFileSync(path.join(stuck, 'tmp', 'locked', 'f'), '');
-  fs.writeFileSync(path.join(stuck, 'worktree'), path.join(tempRoot, 'gone'));
-  fs.chmodSync(path.join(stuck, 'tmp', 'locked'), 0o555);
+  const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
+  hookCommand('true', fakeLane('no-cleanup'), cache);
+  assert.ok(fs.existsSync(path.join(stale, 'target', 'deep', 'f')));
+  assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|rmSync/);
+});
+
+test('prune removes lanes whose worktree is gone, keeps live lanes and entries that are not lanes', () => {
+  const cache = fresh('cache');
+  const lanes = path.join(cache, 'bstack', 'lanes');
+  const live = fakeLane('live');
+  hookCommand('true', live, cache);
+  const keep = [path.basename(laneDir(cache, live)), 'notes', 'stale-but-oddly-named', 'short-0000'];
+  for (const name of keep.slice(1)) staleLane(lanes, name);
+  staleLane(lanes, 'dead-0123abcd');
+  fs.mkdirSync(path.join(lanes, 'norecord-00000000'));
+  keep.push('norecord-00000000');
+  assert.deepEqual(prune(cache), { removed: 1, failed: 0 });
+  assert.deepEqual(fs.readdirSync(lanes).sort(), keep.sort());
+  assert.deepEqual(prune(fresh('empty-cache')), { removed: 0, failed: 0 });
+});
+
+test('prune follows no symlink: a linked bstack, lanes folder or lane entry is left alone', { skip: process.platform === 'win32' }, () => {
+  const outside = fresh('outside');
+  const victim = staleLane(path.join(outside, 'lanes'), 'victim-00000000');
+  const linkedLanes = fresh('cache');
+  fs.mkdirSync(path.join(linkedLanes, 'bstack'));
+  fs.symlinkSync(path.join(outside, 'lanes'), path.join(linkedLanes, 'bstack', 'lanes'));
+  const linkedBstack = fresh('cache');
+  fs.symlinkSync(outside, path.join(linkedBstack, 'bstack'));
+  const linkedEntry = fresh('cache');
+  fs.mkdirSync(path.join(linkedEntry, 'bstack', 'lanes'), { recursive: true });
+  fs.symlinkSync(victim, path.join(linkedEntry, 'bstack', 'lanes', 'link-00000000'));
+  for (const cache of [linkedLanes, linkedBstack, linkedEntry]) assert.deepEqual(prune(cache), { removed: 0, failed: 0 });
+  assert.ok(fs.existsSync(path.join(victim, 'target', 'deep', 'f')));
+  assert.ok(fs.lstatSync(path.join(linkedEntry, 'bstack', 'lanes', 'link-00000000')).isSymbolicLink());
+});
+
+test('an undeletable lane is reported and the others are still pruned', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const cache = fresh('cache');
+  const lanes = path.join(cache, 'bstack', 'lanes');
+  const stuck = staleLane(lanes, 'stuck-00000000');
+  staleLane(lanes, 'free-00000000');
+  fs.chmodSync(path.join(stuck, 'target', 'deep'), 0o555);
   try {
-    const root = fakeLane('beside-stuck');
-    assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
-    sweep(cache);
-    assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
+    const out = spawnSync(process.execPath, [HOOK, '--prune'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: cache } });
+    assert.equal(out.status, 0);
+    assert.match(out.stdout, /removed 1, could not remove 1/);
+    assert.deepEqual(fs.readdirSync(lanes), ['stuck-00000000']);
+    assert.ok(fs.existsSync(path.join(stuck, 'worktree')), 'the record goes last, so a later prune finds the lane again');
   } finally {
-    for (const home of ['lanes', 'lanes-deleting']) {
-      for (const dir of entries(path.join(cache, 'bstack', home))) {
-        const locked = path.join(cache, 'bstack', home, dir, 'tmp', 'locked');
-        if (fs.existsSync(locked)) fs.chmodSync(locked, 0o755);
-      }
-    }
+    fs.chmodSync(path.join(stuck, 'target', 'deep'), 0o755);
   }
 });
 
-test('stale lanes move aside atomically, and a sweep that died is finished by the next one', () => {
+test('the session start prunes once, in the background, and still prints its context', async () => {
   const cache = fresh('cache');
-  const lanes = path.join(cache, 'bstack', 'lanes');
-  const deleting = path.join(cache, 'bstack', 'lanes-deleting');
-  const live = fakeLane('kept');
-  for (const [name, worktree] of [['one-00000000', path.join(tempRoot, 'gone')], ['kept-00000000', live]]) {
-    fs.mkdirSync(path.join(lanes, name, 'target', 'deep'), { recursive: true });
-    fs.writeFileSync(path.join(lanes, name, 'worktree'), worktree);
-  }
-  fs.mkdirSync(path.join(deleting, 'half-00000000-1-0', 'target'), { recursive: true });
-  retireStaleLanes(cache);
-  assert.deepEqual(fs.readdirSync(lanes), ['kept-00000000']);
-  assert.equal(fs.readdirSync(deleting).length, 2);
-  sweep(cache);
-  assert.deepEqual(fs.readdirSync(deleting), []);
+  const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
+  const out = spawnSync(process.execPath, [CONTEXT, 'session'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: cache } });
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(JSON.parse(out.stdout).hookSpecificOutput.hookEventName, 'SessionStart');
+  await waitFor(() => !fs.existsSync(stale));
+  const sub = fresh('cache');
+  const kept = staleLane(path.join(sub, 'bstack', 'lanes'), 'old-00000000');
+  spawnSync(process.execPath, [CONTEXT, 'subagent'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: sub } });
+  await new Promise(r => setTimeout(r, 500));
+  assert.ok(fs.existsSync(kept));
 });
