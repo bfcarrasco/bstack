@@ -70,14 +70,17 @@ test('findings per run, and the share followed by a judge run on a new head of t
 
 test('#219: finding blocks are counted as the hook posts them, and UNPROVEN could not run the proof', () => {
   const SHA = 'c'.repeat(40);
-  const block = (id, base, head) => `${id} title\nReproduction: tests/x.mjs\nBase: ${base}\nHead: ${head}\nBlocks: ${base === 'pass' && head === 'fail' ? 'regression' : 'no'}`;
+  const finding = (id, base, head) => ({ id, title: 'title', reproduction: 'tests/x.mjs', base, head, blocks: base === 'pass' && head === 'fail' ? 'regression' : 'no' });
+  const tagged = value => `\n\`\`\`json bstack-findings\n${JSON.stringify(value)}\n\`\`\`\n`;
   const run = (kind, text) => judgeRun({ repo: 'r', kind, startedAt: 1, text });
   const verdictLine = result => `${['bstack', 'verdict'].join('-')}: ${result} pr=7 sha=${SHA}`;
-  const passedRegression = run('verdict', `**Notes (non-blocking)**\n1. prose item\n${block('F1', 'pass', 'fail')}\n${block('F2', 'fail', 'fail')}\n${verdictLine('PASS+NOTES')}`);
+  const passedRegression = run('verdict', `**Notes (non-blocking)**\n1. prose item\n2. another${tagged([finding('F1', 'pass', 'fail'), finding('F2', 'fail', 'fail')])}${verdictLine('PASS+NOTES')}`);
   assert.deepEqual([passedRegression.result, passedRegression.outcome, passedRegression.findings, passedRegression.blocking], ['FAIL', 'FAIL', 2, 1]);
-  const adversary = run('interrogate', `${block('F1', 'pass', 'fail')}\n${block('F2', 'not run', 'fail')}\n${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=0 pr=7 sha=${SHA}`);
+  const adversary = run('interrogate', `${tagged([finding('F1', 'pass', 'fail'), finding('F2', 'not run', 'fail')])}${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=0 pr=7 sha=${SHA}`);
   assert.deepEqual([adversary.outcome, adversary.findings, adversary.blocking], ['blocking', 2, 1]);
-  const unproven = run('verdict', `Missing: a phone\n${verdictLine('UNPROVEN')}`);
+  const prose = run('verdict', `**Findings**\n1. Blocking: a bug\n2. another\n${verdictLine('FAIL')}`);
+  assert.deepEqual([prose.findings, prose.blocking], [2, 2], 'an old report without a block is counted from its prose');
+  const unproven = run('verdict', `${tagged({ findings: [], missing: 'a phone' })}${verdictLine('UNPROVEN')}`);
   assert.deepEqual([unproven.outcome, unproven.cause, unproven.findings, unproven.blocking], ['UNPROVEN', 'proof', 0, 0]);
   const tallied = judges({ runs: [passedRegression, unproven], handoffs: [] });
   assert.equal(tallied.fails.proof, 1);

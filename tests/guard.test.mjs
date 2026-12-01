@@ -1802,7 +1802,8 @@ test('#219: UNPROVEN from the hook keeps the gate closed with a message for the 
     posted.push(args);
     return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : '';
   };
-  const report = `No device here.\nMissing: a USB-attached Android phone\n${['bstack', 'verdict'].join('-')}: UNPROVEN pr=5 sha=${SHA}`;
+  const block = JSON.stringify({ findings: [], missing: 'a USB-attached Android phone' });
+  const report = `No device here.\n\`\`\`json bstack-findings\n${block}\n\`\`\`\n${['bstack', 'verdict'].join('-')}: UNPROVEN pr=5 sha=${SHA}`;
   deliverVerdict({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: report }, { gh: hookGh, read: () => [], save: () => assert.fail('saved') });
   const field = name => posted.find(a => a[0] === 'api').find(a => a.startsWith(`${name}=`)).slice(name.length + 1);
   assert.equal(field('state'), 'failure');
