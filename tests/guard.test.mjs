@@ -19,7 +19,7 @@ const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/ap
 
 const verdict = (result, sha = SHA, at = '2026-11-22T10:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
 const interrogate = (confirmed, blocking = confirmed, sha = SHA) => ({ body: commentBody('interrogate', { confirmed, blocking }, sha, 'report'), createdAt: '2026-11-22T11:00:00Z' });
-const userOk = (sha = SHA) => ({ body: `Read the report, merge it.\nbstack-user-ok sha=${sha}\n`, createdAt: '2026-11-22T12:00:00Z' });
+const userOk = (sha = SHA) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: '2026-11-22T12:00:00Z' });
 const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-interrogate: confirmed=${n} sha=${SHA}\n\nreport\n`, createdAt: '2026-11-22T11:00:00Z' });
 
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
@@ -1797,6 +1797,26 @@ test('#216: a result comment without its status neither opens nor closes the gat
   assert.match(decide(shell('gh pr merge 5 --squash'), deps({ commentsOnly: true, pr: { comments: [verdict('PASS')] } })) ?? '', /no reviewer verdict for head aaaaaaa/);
   const opened = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, commentsOnly: true, statuses: opened, pr: { comments: [verdict('FAIL', SHA, '2026-11-23T10:00:00Z'), interrogate(3)] } }));
+});
+
+test('#216: a quoted owner OK line passes neither the guard nor the gate', () => {
+  const OK = `bstack-user-ok sha=${SHA}`;
+  blocked(shell(`gh pr comment 5 --body-file - <<'EOF'\nThe guard asks the owner for this line:\n${OK}\nEOF`));
+  blocked(shell(`printf 'The guard asks for:\\n${OK}\\n' | gh pr comment 5 -F -`));
+  blocked(shell(`echo "${OK}" | gh api repos/o/r/issues/5/comments -F body=@-`));
+  allowed(shell("gh pr comment 5 --body-file - <<'EOF'\nlooks good\nEOF"));
+  allowed(shell(`echo "${OK}" | grep ok`));
+
+  const POLICY_DIFF = 'diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n+docs/**\n' + DATA_DIFF;
+  const clean = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
+  const merge = body => decide(shell('gh pr merge 5 --squash'), deps({ diff: POLICY_DIFF, commentsOnly: true, statuses: clean, pr: { comments: body === null ? [] : [{ body, createdAt: '2026-11-22T12:00:00Z' }] } }));
+  const OWNER_NEEDED = /only after the user comments this line on the PR/;
+  assert.match(merge(null) ?? '', OWNER_NEEDED);
+  for (const quoted of [`The guard asks the owner for this line:\n${OK}\n`, `  ${OK}`, `\`\`\`\n${OK}\n\`\`\``, `${OK}\nand merge it`, `> ${OK}`]) {
+    assert.match(merge(quoted) ?? '', OWNER_NEEDED, JSON.stringify(quoted));
+  }
+  assert.equal(merge(OK), null);
+  assert.equal(merge(`\n${OK}\n\n`), null);
 });
 
 test('#216: the gate fails closed when the statuses cannot be read', () => {

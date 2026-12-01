@@ -30,7 +30,7 @@ const at = minute => `2026-11-25T10:${String(minute).padStart(2, '0')}:00Z`;
 const OWN = { viewerDidAuthor: true };
 const verdict = (sha, minute, result = 'PASS') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at(minute), ...OWN });
 const interrogate = (sha, minute, blocking = 0) => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at(minute), ...OWN });
-const userOk = (sha, minute) => ({ body: `Merge it.\nbstack-user-ok sha=${sha}\n`, createdAt: at(minute), ...OWN });
+const userOk = (sha, minute) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: at(minute), ...OWN });
 
 const POLICY = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/(risk-paths|bstack-exposure)\.txt\?ref=(.+)$/;
 const notFound = () => { throw new Error('gh: Not Found (HTTP 404)'); };
