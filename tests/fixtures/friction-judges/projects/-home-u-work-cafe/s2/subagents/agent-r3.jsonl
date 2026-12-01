@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-11-24T12:00:00Z","isSidechain":true,"message":{"role":"user","content":"Review PR 3."}}
+{"type":"assistant","timestamp":"2026-11-24T12:20:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**FAIL.** I could not exercise the interrupt path, and the import drops a row.\n\n**Not proven**\n- The guard refused `adb`.\n\n**Findings**\n1. `import.js:3` drops the last row of every file.\n2. The interrupt path is unverified on this head.\n3. Note, `import.js:9`: the name is vague.\n\nbstack-verdict: FAIL pr=3 sha=cccccccccccccccccccccccccccccccccccccccc"}]}}
+{not json

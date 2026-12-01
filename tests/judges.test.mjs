@@ -1,0 +1,134 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { failCause, findingItems, judges, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
+import { githubDirs } from '../plugins/bstack/scripts/friction-report.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixture = path.join(here, 'fixtures', 'friction-judges');
+const script = path.join(here, '..', 'plugins', 'bstack', 'scripts', 'friction-report.mjs');
+const range = { configDirs: [fixture], since: '2026-11-21', until: '2026-11-25', home: '/home/u' };
+const SHOP = 'work-shop';
+const CAFE = 'work-cafe';
+
+test('a judge run is a reviewer or adversary transcript with a result line, started in the range', async () => {
+  const { runs } = await readJudges(range);
+  assert.deepEqual(runs.map(r => `${r.repo} ${r.judge} #${r.pr} ${r.outcome}`), [
+    `${SHOP} adversary #7 blocking`,
+    `${SHOP} reviewer #7 FAIL`,
+    `${SHOP} adversary #7 none`,
+    `${SHOP} reviewer #7 PASS`,
+    `${CAFE} reviewer #3 FAIL`,
+    `${CAFE} reviewer #4 PASS+NOTES`,
+  ]);
+});
+
+test('verdicts per judge kind and per repo', async () => {
+  const j = judges(await readJudges(range));
+  assert.equal(j.runs, 6);
+  assert.deepEqual(j.byJudge, {
+    reviewer: { FAIL: 2, PASS: 1, 'PASS+NOTES': 1 },
+    adversary: { blocking: 1, none: 1 },
+  });
+  assert.deepEqual(j.byRepo, [
+    { repo: CAFE, reviewer: { FAIL: 1, 'PASS+NOTES': 1 }, adversary: {} },
+    { repo: SHOP, reviewer: { FAIL: 1, PASS: 1 }, adversary: { blocking: 1, none: 1 } },
+  ]);
+});
+
+test('a FAIL whose only blocking item is the missing run is "proof", one with a real defect is "finding"', async () => {
+  const j = judges(await readJudges(range));
+  assert.deepEqual(j.fails, { proof: 1, finding: 1 });
+  assert.equal(failCause('**FAIL (unproven).** The guard blocked the build.\n\n**Findings**\n1. Blocking: the Linux behaviour is unproven.\n2. Note, a leak.'), 'proof');
+  assert.equal(failCause('**FAIL (unproven).**\n\n**Findings (non-blocking if the gate re-runs green)**\n1. The runner differs from nightly.'), 'proof');
+  assert.equal(failCause('**FAIL.** Tests fail.\n\n**Findings**\n1. Blocking: the test is skipped.'), 'finding');
+  assert.equal(failCause(''), 'finding');
+});
+
+test('findings are numbered items under Findings, Notes, Blocking or Non-blocking headings', () => {
+  assert.deepEqual(findingItems('**Evidence**\n1. ran it\n\n**Notes (non-blocking)**\n1. a\n   more of a\n2. b\n\n**Scope**\n1. c'), [
+    { text: '1. a\n   more of a', blocking: false },
+    { text: '2. b', blocking: false },
+  ]);
+  assert.deepEqual(findingItems('## Blocking\n**1. x**\n- why\n## Non-blocking, most common first\n**2. y**').map(i => i.blocking), [true, false]);
+  assert.deepEqual(findingItems('1. no heading above me'), []);
+  assert.deepEqual(findingItems('**PASS+NOTES**\n1. a\n2. b\n\nEvidence:\n1. ran it'), [
+    { text: '1. a', blocking: false },
+    { text: '2. b', blocking: false },
+  ]);
+  assert.deepEqual(findingItems('**Verdict: FAIL.** The import drops a row.\n1. `a.js:3` drops it.').map(i => i.blocking), [true]);
+  assert.deepEqual(findingItems(undefined), []);
+});
+
+test('findings per run, and the share followed by a judge run on a new head of the same PR', async () => {
+  const { runs } = await readJudges(range);
+  assert.deepEqual(runs.map(r => [r.findings, r.blocking]), [[2, 1], [2, 1], [0, 0], [0, 0], [3, 2], [2, 0]]);
+  assert.deepEqual(judges({ runs, handoffs: [] }).findings, { total: 9, runsWithFindings: 4, followedByNewHead: 2, followedShare: 0.5 });
+});
+
+test('rounds and blocking findings per PR, as interrogate-rounds.mjs counts them', async () => {
+  const j = judges(await readJudges(range));
+  assert.deepEqual(j.prs, [
+    { repo: CAFE, pr: '3', reviews: 1, heads: 1 },
+    { repo: CAFE, pr: '4', reviews: 1, heads: 1 },
+    { repo: SHOP, pr: '7', reviews: 2, heads: 2, rounds: 1, confirmed: 2, blocking: 1 },
+  ]);
+  assert.deepEqual(j.rounds, { prs: 1, meanRounds: 1, capShare: 0, blockingPerRound: 1 });
+});
+
+test('minutes from a builder turn that names a PR to the next judge on that PR', async () => {
+  const data = await readJudges(range);
+  assert.deepEqual(data.handoffs.map(h => `${h.repo} #${h.pr}`), [`${SHOP} #7`, `${SHOP} #7`]);
+  assert.deepEqual(judges(data).handoff, {
+    count: 2,
+    medianMinutes: 7.5,
+    rows: [{ repo: SHOP, pr: '7', minutes: 5 }, { repo: SHOP, pr: '7', minutes: 10 }],
+  });
+});
+
+test('PR open-to-merge minutes come from gh in each given dir, never without one', () => {
+  const asked = [];
+  const gh = (cwd, args) => {
+    asked.push([cwd, args.slice(0, 4).join(' ')]);
+    return [{ number: 7, createdAt: '2026-11-24T10:05:00Z', mergedAt: '2026-11-24T12:05:00Z' }];
+  };
+  const merges = mergeMinutes({ dirs: ['/home/u/work/shop'], since: '2026-11-21', until: '2026-11-25', home: '/home/u', gh });
+  assert.deepEqual(asked, [['/home/u/work/shop', 'pr list --state merged']]);
+  assert.deepEqual(merges, { count: 1, medianMinutes: 120, rows: [{ repo: SHOP, pr: '7', minutes: 120 }] });
+  assert.deepEqual(githubDirs(['--github', '/a', '--json', '--github', '/b']), { dirs: ['/a', '/b'], rest: ['--json'] });
+  assert.throws(() => githubDirs(['--github']), /--github needs a repo dir/);
+  assert.throws(() => githubDirs(['--github', '--json']), /--github needs a repo dir/);
+});
+
+test('the repo label is the project folder without the home dir or a worktree suffix', () => {
+  assert.equal(repoLabel('-home-u-work-shop', '/home/u'), SHOP);
+  assert.equal(repoLabel('-home-u-work-shop--claude-worktrees-agent-1', '/home/u'), SHOP);
+  assert.equal(repoLabel('-home-u', '/home/u'), '~');
+  assert.equal(repoLabel('C--work-shop', '/home/u'), 'C--work-shop');
+});
+
+test('a range with no judges reports zeros', async () => {
+  const j = judges(await readJudges({ ...range, since: '2026-11-26', until: '2026-11-27' }));
+  assert.equal(j.runs, 0);
+  assert.deepEqual(j.findings, { total: 0, runsWithFindings: 0, followedByNewHead: 0, followedShare: 0 });
+  assert.equal(j.handoff.medianMinutes, null);
+});
+
+test('the CLI prints the judges after the stop tables and puts them in --json', () => {
+  const cli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture], { encoding: 'utf8' });
+  const text = cli();
+  assert.match(text, /^Judges: 6 runs$/m);
+  assert.match(text, /^ {2}reviewer {2}FAIL 2, PASS 1, PASS\+NOTES 1$/m);
+  assert.match(text, /^ {2}FAIL causes: 1 could not run the proof, 1 finding$/m);
+  assert.match(text, /^ {2}Findings: 9 in 6 runs, 4 runs with findings, 2 \(50\.0 %\) followed by a judge run on a new head$/m);
+  assert.match(text, /^ {2}Builder hand-off to judge: 2 hand-offs, median 7\.5 min$/m);
+  assert.match(text, /#7 reviews=2 heads=2 rounds=1 confirmed=2 blocking=1$/m);
+  assert.doesNotMatch(text, /PR opened to merged/);
+  const json = JSON.parse(cli('--json'));
+  assert.equal(json.judges.runs, 6);
+  assert.equal(json.judges.merges, null);
+  const bad = spawnSync(process.execPath, [script, '--github'], { encoding: 'utf8' });
+  assert.match(bad.stderr, /--github needs a repo dir/);
+});

@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T10:15:00Z","isSidechain":true,"message":{"role":"user","content":"Try to break PR 7."}}
+{"type":"assistant","timestamp":"2026-11-24T10:40:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"I found two confirmed findings.\n\n## Blocking\n\n**1. A row is written twice.**\n- **Reproduction:** run it twice.\n\n## Non-blocking\n\n**2. The log line is long.**\n\nbstack-interrogate: confirmed=2 blocking=1 pr=7 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}

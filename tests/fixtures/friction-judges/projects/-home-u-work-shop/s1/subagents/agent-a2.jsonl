@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T11:30:00Z","isSidechain":true,"message":{"role":"user","content":"Try to break PR 7 again."}}
+{"type":"assistant","timestamp":"2026-11-24T11:50:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**Blocking:** none.\n**Non-blocking:** none confirmed.\n\n**Dropped hypotheses**\n1. A double write. Dropped, the lock holds.\n\nbstack-interrogate: confirmed=0 blocking=0 pr=7 sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}
