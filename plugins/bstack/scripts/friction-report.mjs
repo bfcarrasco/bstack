@@ -1,23 +1,22 @@
 #!/usr/bin/env node
 // Reports where the guard stops agents: per plugin version and role, tool calls, shell calls, guard
 // stops and stops per shell call, plus the stops grouped by refusal reason; then what the judges did
-// (judges.mjs). Read from the Claude Code transcripts like usage-report.mjs. Read-only; `--repo <dir>`
-// (repeatable) adds escaped defects from that repo's local git log (escaped-defects.mjs); `--github
-// <dir>` does too, plus PR open-to-merge minutes and failed nightly runs on main from `gh` in that dir.
+// (judges.mjs) and the catches per gate (gate-catches.mjs). Read from the Claude Code transcripts.
+// Read-only; `--repo <dir>` (repeatable) adds escaped defects and merged PRs from that repo's local git
+// log; `--github <dir>` does too, plus PR open-to-merge minutes and failed nightly runs from `gh`.
 // `--post <issue>` shares the JSON summary as an anonymised comment, `--merge <issue>` reads all
 // machines' comments back (friction-share.mjs).
 // Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [--repo dir]...
 //   [--post <issue> | --merge <issue>] [-R owner/repo] [configDir...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { catchesReport, gateCatches, mergeCatches, mergedPrs } from './gate-catches.mjs';
 import { escapedDefects, escapedReport, nightlyFailures } from './escaped-defects.mjs';
 import { mergePosts, postSummary, readPosts, shareArgs } from './friction-share.mjs';
 import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
-import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { UNKNOWN_VERSION, agentTypeOf, dayRange, options, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
-const VERSION = /plugins[\\/]+cache[\\/]+bstack[\\/]+bstack[\\/]+([0-9a-f]{12})[\\/]/;
-const UNKNOWN = 'unknown';
 
 const textOf = content => typeof content === 'string' ? content
   : Array.isArray(content) ? content.map(b => b?.text ?? '').join('\n') : '';
@@ -41,11 +40,6 @@ export function reasonKey(reason) {
     .trim();
 }
 
-const parentOf = file => {
-  const dir = path.dirname(file);
-  return path.basename(dir) === 'subagents' ? `${path.dirname(dir)}.jsonl` : null;
-};
-
 // One call per tool_use id: subagent transcripts store each call twice, once on the assistant line
 // and again on an api-request-blob line without a timestamp.
 export async function readCalls({ configDirs, since, until }) {
@@ -56,11 +50,11 @@ export async function readCalls({ configDirs, since, until }) {
   const versionOf = new Map();
   for (const file of files) {
     const agentType = agentTypeOf(file);
-    const fileRole = agentType ?? (parentOf(file) ? 'subagent' : 'main');
+    const fileRole = agentType ?? (parentTranscript(file) ? 'subagent' : 'main');
     let at = NaN;
     for await (const { line, o } of transcriptLines(file)) {
       if (!versionOf.has(file)) {
-        const v = line.match(VERSION)?.[1];
+        const v = pluginVersionOf(line);
         if (v) versionOf.set(file, v);
       }
       if (o.timestamp) at = Date.parse(o.timestamp);
@@ -77,7 +71,7 @@ export async function readCalls({ configDirs, since, until }) {
       }
     }
   }
-  const version = file => versionOf.get(file) ?? versionOf.get(parentOf(file)) ?? UNKNOWN;
+  const version = file => versionOf.get(file) ?? versionOf.get(parentTranscript(file)) ?? UNKNOWN_VERSION;
   return {
     files: files.length,
     calls: [...calls].map(([id, c]) => ({ id, role: c.role, tool: c.tool, input: c.input, cwd: c.cwd, version: version(c.file), stop: stops.get(id) ?? null })),
@@ -135,6 +129,7 @@ export function report(result) {
   lines.push(...section('All plugin versions', result.total));
   for (const v of result.versions) lines.push(...section(`Plugin version ${v.version}`, v));
   if (result.judges) lines.push(...judgesReport(result.judges));
+  if (result.catches) lines.push(...catchesReport(result.catches));
   if (result.escaped) lines.push(...escapedReport(result.escaped));
   return lines.join('\n');
 }
@@ -150,10 +145,11 @@ export function flagDirs(argv, flag) {
   return { dirs, rest };
 }
 
-export function mergedReport({ machines, versions, warning }, { since, until }) {
+export function mergedReport({ machines, versions, warning, catches }, { since, until }) {
   const lines = [`Friction ${since}..${until} from ${machines.length} machines${machines.length ? ` (${machines.join(', ')})` : ''}`];
   if (warning) lines.push(`Warning: ${warning}`);
   for (const v of versions) lines.push(...section(`Plugin version ${v.version} (machines ${v.machines.join(', ')})`, v));
+  if (catches) lines.push(...catchesReport(catches));
   return lines.join('\n');
 }
 
@@ -165,7 +161,8 @@ async function main() {
   const { dirs: localDirs, rest } = flagDirs(afterGithub, '--repo');
   const opts = options(rest, ['--json']);
   if (share.merge) {
-    console.log(mergedReport(mergePosts(readPosts({ issue: share.merge, repo: share.repo, since: opts.since, until: opts.until })), opts));
+    const posts = readPosts({ issue: share.merge, repo: share.repo, since: opts.since, until: opts.until });
+    console.log(mergedReport({ ...mergePosts(posts), catches: mergeCatches(posts.map(p => p.summary)) }, opts));
     return;
   }
   const range = { since: opts.since, until: opts.until };
@@ -177,7 +174,13 @@ async function main() {
     defects: escapedDefects({ dirs: repoDirs, ...range, runs: everJudged }),
     nightly: dirs.length ? nightlyFailures({ dirs, ...range }) : null,
   } : null;
-  const result = { ...friction(await readCalls(opts)), judges: judges(judgeRuns, merges), escaped };
+  const { files, calls } = await readCalls(opts);
+  const catches = gateCatches({
+    stops: calls.filter(c => c.stop).map(c => ({ version: c.version, reason: reasonKey(c.stop) })),
+    runs: judgeRuns.runs,
+    merged: repoDirs.length ? mergedPrs({ dirs: repoDirs, ...range }) : null,
+  });
+  const result = { ...friction({ files, calls }), judges: judges(judgeRuns, merges), escaped, catches };
   if (share.post) {
     const { action, id } = postSummary({ issue: share.post, repo: share.repo, summary: { since: opts.since, until: opts.until, ...result } });
     console.log(`friction ${opts.since}..${opts.until} ${action} as comment ${id} on ${share.repo}#${share.post}`);

@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T13:00:00Z","isSidechain":true,"message":{"role":"user","content":"Try to break PR 8."}}
+{"type":"assistant","timestamp":"2026-11-24T13:30:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"Nothing reproduced.\n\nbstack-interrogate: confirmed=0 blocking=0 pr=8 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}

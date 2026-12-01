@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T10:00:00Z","isSidechain":true,"message":{"role":"user","content":"Review PR 7."}}
+{"type":"assistant","timestamp":"2026-11-24T10:20:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**FAIL.**\n\n**Findings**\n1. `import.js:3` drops the last row.\n\nbstack-verdict: FAIL pr=7 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}

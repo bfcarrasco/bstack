@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { INTERROGATE_ROUNDS, commentBody, kindOf, parseReport } from './lib/verdicts.mjs';
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
-import { agentTypeOf, dayRange, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { UNKNOWN_VERSION, agentTypeOf, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary' };
 const encode = p => p.replace(/[^a-zA-Z0-9]/g, '-');
@@ -111,12 +111,16 @@ export async function readJudges({ configDirs, since, until, home = os.homedir()
       if (!kind && !builder) continue;
       const repo = repoLabel(path.relative(root, file).split(path.sep)[0], home);
       const lines = [];
-      for await (const { o } of transcriptLines(file)) if (o.timestamp) lines.push(o);
+      let version = null;
+      for await (const { line, o } of transcriptLines(file)) {
+        version ??= pluginVersionOf(line);
+        if (o.timestamp) lines.push(o);
+      }
       if (builder) { builders.push(...handoffs(repo, lines)); continue; }
       const startedAt = Date.parse(lines[0]?.timestamp);
       const text = textOf(lines.filter(o => o.type === 'assistant' && textOf(o)).at(-1) ?? {});
       const run = startedAt >= from && startedAt < to ? judgeRun({ repo, kind, startedAt, text }) : null;
-      if (run) runs.push(run);
+      if (run) runs.push({ ...run, version: version ?? await firstVersion(parentTranscript(file)) ?? UNKNOWN_VERSION });
     }
   }
   return { runs: runs.sort((a, b) => a.startedAt - b.startedAt || a.judge.localeCompare(b.judge)), handoffs: builders };
