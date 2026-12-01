@@ -3,7 +3,7 @@
 // cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
 // merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
 // of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), forged verdicts, commits that add comment lines over a repo's comment baseline,
+// (gh api, MCP), hand-written statuses and user-OK lines, commits that add comment lines over a repo's comment baseline,
 // cargo builds on a shared CARGO_TARGET_DIR outside the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative.
 import { execFileSync } from 'node:child_process';
@@ -11,13 +11,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, ESCAPE, UNRESOLVED, commandsIn, loopBodies, parseGit, redirectTargets, tokenize, withoutHeredocBodies, words } from './lib/shell.mjs';
-import { MARKER, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { ASSIGNMENT, UNRESOLVED, commandsIn, loopBodies, parseGit, redirectTargets, tokenize } from './lib/shell.mjs';
+import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { LABELS, ciState, mergeGate } from './lib/merge-gate.mjs';
+import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -29,16 +29,15 @@ export function decide(input, deps) {
   if (tool.startsWith('mcp__')) return mcpRule(tool, input.tool_input ?? {});
   if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(input.tool_input ?? {}, cwd, deps);
   const host = withPaths(deps.host ?? REAL_HOST);
-  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) return writeRule(input.tool_input ?? {}, deps);
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) return writeRule(input.tool_input ?? {});
   if (tool !== 'Bash' && tool !== 'PowerShell') return null;
   const line = String(input.tool_input?.command ?? '');
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
-  const tempNames = commandsIn(withoutHeredocBodies(line), 0, dialect).some(changesEnv) ? NO_TEMP_NAMES : plainTempNames(line);
-  const hostDeps = { ...deps, host: { ...host, tempNames } };
-  const commands = located(commandsIn(line, 0, dialect), cwd, { ...host, tempNames: NO_TEMP_NAMES });
+  const hostDeps = { ...deps, host };
+  const commands = located(commandsIn(line, 0, dialect), cwd, host);
   const looped = loopBodies(line).some(body => commandsIn(body, 0, dialect).some(createsCommit));
   for (const [k, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? markerRule(c, hostDeps) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps, { tool, looped, prior: commands.slice(0, k) }) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps, { tool, looped, prior: commands.slice(0, k) }) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -52,8 +51,9 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   if (named.size !== 1) return null;
   const [{ pr, repo }] = named.values();
   try {
-    const { headRefOid, comments } = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'headRefOid,comments']));
-    const result = headRefOid ? latestFor(kind, comments, headRefOid) : null;
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
+    const { headRefOid } = view;
+    const result = headRefOid ? latestFor(kind, judgedResults(view, repo, args => deps.gh(cwd, args)), headRefOid) : null;
     return result ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
@@ -73,88 +73,22 @@ const TILDE = /^~/;
 const STACK_INDEX = /^[+-]\d+$/;
 const LOCATION_HISTORY = /^[+-]$/;
 const OPAQUE = /[$`]|%[^%\s]+%/;
-const TEMP_PREFIX = {
-  posix: /^(?:\/tmp|\$\{?(?<name>TMPDIR|TEMP|TMP)\}?)(?=$|\/)/,
-  powershell: /^\$env:(?<name>TEMP|TMP)(?=$|[\\/])/i,
-};
+const POSIX_TEMP = /^\/tmp(?=$|\/)/;
 
 const UNKNOWN_DIR = null;
 const PS_ENV = /^\$env:([A-Za-z_]\w*)\s*=\s*(.*)$/is;
 
-const TEMP_NAME_MENTION = /(?<![\w$])(?:\$\{|\$env:|\$)?(TMPDIR|TEMP|TMP)(?!\w)/gi;
-const PLAIN_TEMP_READ = /^(?:\$\{\w+\}|\$(?:env:)?\w+)(?:\s*(?:$|[;|&\n])|['"\\/])/i;
-const NO_TEMP_NAMES = new Set();
-
-const ENV_CHANGERS = new Set(['.', 'source', 'eval', 'export', 'declare', 'typeset', 'local', 'readonly', 'read', 'unset', 'mapfile', 'readarray', 'let', 'getopts', 'for',
-  'set', 'set-variable', 'sv', 'new-variable', 'nv', 'remove-variable', 'rv', 'clear-variable', 'clv', 'invoke-expression', 'iex', 'import-module', 'ipmo', 'add-type']);
-const DYNAMIC_COMMAND = /[$`]|%[^%]+%/;
-const POWERSHELL_SCRIPT = /\.psm?1$/;
-const INVOKED_BY_PATH = /[\\/]|^\./;
-const STATIC_MEMBER = /::/;
-const LEADING_ENV_READ = /^\$(\{env:\w+\}|env:\w+)/i;
-const REACHES_ENV_DRIVE = /env:|environment::|[$`]/i;
-const POWERSHELL_PATH_TAKERS = new Set(`remove-item ri rm del erase rd rmdir copy-item cp copy cpi move-item mv move mi rename-item ren rni new-item ni md mkdir
-  set-content sc add-content ac clear-content clc out-file tee-object tee set-item si clear-item cli`.split(/\s+/));
-const LITERAL_ASSIGNMENT = /^\$(\{[^}]+\}|[\w:]+)\s*=\s*('[^']*'|"[^"$`]*"|[\w.\\/:-]+)$/;
-
-function changesEnv(c) {
-  if (c.dialect === 'powershell' && LITERAL_ASSIGNMENT.test(c.text)) return false;
-  if (ENV_CHANGERS.has(c.cmd) || DYNAMIC_COMMAND.test(c.cmd) || POWERSHELL_SCRIPT.test(c.cmd)) return true;
-  if (c.cmd === 'printf') return c.args.some(a => a.startsWith('-v'));
-  if (c.dialect !== 'powershell') return false;
-  if (STATIC_MEMBER.test(c.text)) return true;
-  if (INVOKED_BY_PATH.test(c.program ?? '')) return true;
-  if (!POWERSHELL_PATH_TAKERS.has(c.cmd) && !Object.hasOwn(DIR_MOVES, c.cmd)) return false;
-  return pathArguments(c).some(({ text, expression }) => expression || REACHES_ENV_DRIVE.test(text.replace(LEADING_ENV_READ, '')));
-}
-
-const POWERSHELL_DATA = `value encoding stream filter include exclude credential itemtype inputobject width variable erroraction ea warningaction wa
-  informationaction infa outvariable ov errorvariable ev warningvariable wv informationvariable iv pipelinevariable pv outbuffer ob`.split(/\s+/);
-
-function pathArguments(c) {
-  const out = [];
-  for (let i = 0; i < c.args.length; i++) {
-    const expression = c.expressions?.has(i) ?? false;
-    const option = !expression && /^-([a-z][\w-]*)(?::(.*))?$/is.exec(c.args[i]);
-    if (!option) { out.push({ text: c.args[i], expression }); continue; }
-    const data = namesParameter(`-${option[1]}`, POWERSHELL_DATA, 'powershell');
-    if (option[2] !== undefined) { if (!data) out.push({ text: option[2], expression }); }
-    else if (data) i++;
-  }
-  return out;
-}
-
-function plainTempNames(line) {
-  const mentions = [...line.matchAll(TEMP_NAME_MENTION)];
-  const names = new Set(mentions.map(m => m[1].toUpperCase()));
-  for (const m of mentions) {
-    if (!PLAIN_TEMP_READ.test(line.slice(m.index))) names.delete(m[1].toUpperCase());
-  }
-  return names;
-}
-
+// Git Bash on Windows maps /tmp to the user's temp directory.
 function inTempDir(word, dialect, host) {
-  const prefix = TEMP_PREFIX[dialect]?.exec(word ?? '');
-  if (!prefix) return { word, dialect };
-  const name = prefix.groups.name?.toUpperCase();
-  if (name && !host.tempNames?.has(name)) return { word, dialect };
-  const dir = tempDirNamed(name, host);
-  if (!dir) return { word, dialect };
-  return { word: dir + word.slice(prefix[0].length), dialect: 'posix' };
-}
-
-function tempDirNamed(name, host) {
-  if (host.platform !== 'win32') return name && host.env[name];
-  return name === 'TMPDIR' ? host.env.TMPDIR : host.tmpdir();
+  if (host.platform !== 'win32' || dialect !== 'posix' || !POSIX_TEMP.test(word ?? '')) return { word, dialect };
+  return { word: host.tmpdir() + word.slice('/tmp'.length), dialect };
 }
 
 function located(commands, start, host) {
   const scopes = new Map();
-  const placed = new Map();
   return commands.map(c => {
     const shell = shellState(scopes, c.scope ?? '', start);
-    const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known, env: { ...shell.env, ...c.env }, pipedFrom: placed.get(c.pipedFrom) ?? c.pipedFrom };
-    placed.set(c, at);
+    const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known, env: { ...shell.env, ...c.env } };
     changeDir(shell, c, host);
     setVariables(shell.env, c);
     return at;
@@ -237,93 +171,30 @@ function cargoLockRule(c, host) {
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
-// --- verdict marker: only the SubagentStop hook writes it -------------------------------------
-const MOVED_BODY = 'The guard does not follow the directory change of env -C, env --chdir, sudo -D or sudo --chdir, so it cannot see which file the gh body is read from. Run gh from the target directory with a literal path instead.';
+// --- saved verdicts and the user-OK line --------------------------------------------------------
 const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:reviewer or bstack:adversary agent instead.';
+const USER_OK_MARKER = /bstack-user-ok/i;
+const POSTS_TEXT = /^(pr (comment|review)|issue (comment|create|edit|close|reopen))$/;
+const USER_OK_BY_HAND = 'Only the user writes the bstack-user-ok line on GitHub: it reopens a merge the guard stopped. Report to the user and ask them to comment it.';
 
-function markerRule(c, deps) {
-  const [ghGroup, ghAction] = c.cmd === 'gh' ? ghSubcommand(c.args) : [];
-  const readOnlyGh = c.cmd === 'gh' && (/^(view|checks|diff|list|status)$/.test(ghAction ?? '') || (ghGroup === 'api' && !hasWriteFields(c.args)));
-  if (carriesMarker(c) && !READ_ONLY.has(c.cmd) && !readOnlyGh) {
-    return 'Verdict and interrogate lines are posted by the bstack hook when the bstack:reviewer or bstack:adversary agent finishes, and only the user writes the user-OK line on GitHub. Run that agent or ask the user instead of writing the line yourself.';
-  }
-  if (!READ_ONLY.has(c.cmd) && [...pathArgs(c), ...redirectTargets(c.text).map(w => w.text)].some(a => PENDING_PATH.test(a))) return SAVED_VERDICTS;
+function pendingRule(c) {
+  if (READ_ONLY.has(c.cmd)) return null;
+  return [...pathArgs(c), ...redirectTargets(c.text).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
+}
+
+// The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
+// be read passes: the threat is a mistake, not an agent hiding the line.
+function userOkRule(c, deps, line) {
   if (c.cmd !== 'gh') return null;
-  const built = builtBody(c, ghGroup, ghAction);
-  if (built) return `The ${built} text comes from a substitution or variable the guard cannot see, so it cannot check it for a bstack verdict line. Write the text to a file and pass the file (--body-file, --notes-file or -F body=@<path>).`;
-  for (const file of bodyFiles(c.args)) {
-    const sources = file === '-' ? stdinFiles(c) : [{ file, at: c }];
-    if (c.movesDir || sources?.some(source => source.at.movesDir)) return MOVED_BODY;
-    if (!sources) return 'The guard cannot see what reaches the body on stdin, so it cannot check it for a bstack verdict line. Redirect a file with < <path>, pipe one with cat <path> |, or give the body file as a path.';
-    for (const source of sources) {
-      const reason = bodyFileReason(source, deps);
-      if (reason) return reason;
-    }
-  }
-  return null;
-}
-
-function carriesMarker(c) {
-  return MARKER.test(c.text) || MARKER.test(c.args.join(' ').replaceAll(ESCAPE[c.dialect], ''));
-}
-
-function bodyFileReason({ file, at }, deps) {
-  const { word, dialect } = inTempDir(file, at.dialect, deps.host);
-  const target = resolvedDir(word, at.cwdKnown ? at.cwd : UNKNOWN_DIR, dialect, deps.host.paths);
-  const text = target === UNKNOWN_DIR ? null : deps.readFile(target);
-  if (text === null) return `The guard cannot read the body file ${file} to check it for a bstack verdict line. Give a literal path to a file that exists.`;
-  if (MARKER.test(text)) return `The body file ${file} contains a bstack verdict or user-OK line. Only the bstack hook and the user write those.`;
-  return null;
-}
-
-const STDIN_FD = /^0*$/;
-const OTHER_FD = /^\d+$/;
-const REDIRECT_CHAR = /[<>]/;
-const UNREADABLE_INPUT = /^[<&(>]/;
-const STDIN_READERS = new Set(['cat', 'type', 'get-content', 'gc']);
-const READER_VALUED = ['encoding', 'totalcount', 'head', 'first', 'tail', 'last', 'readcount', 'delimiter', 'stream', 'filter', 'include', 'exclude'];
-
-function inputRedirects(text) {
-  const all = words(text);
-  const files = [];
-  for (let i = 0; i < all.length; i++) {
-    const { text: word, unquoted } = all[i];
-    const at = unquoted.indexOf('<');
-    if (at < 0) continue;
-    const fd = unquoted.slice(0, at);
-    if (REDIRECT_CHAR.test(fd + unquoted.slice(at + 1))) return null;
-    if (!STDIN_FD.test(fd)) { if (OTHER_FD.test(fd)) continue; return null; }
-    const target = at + 1 < word.length ? { text: word.slice(at + 1), unquoted: unquoted.slice(at + 1) } : all[++i];
-    if (!target?.text || REDIRECT_CHAR.test(target.unquoted) || UNREADABLE_INPUT.test(target.text)) return null;
-    files.push(target.text);
-  }
-  return files;
-}
-
-function stdinFiles(c) {
-  const redirected = inputRedirects(c.text);
-  if (redirected?.length) return redirected.map(file => ({ file, at: c }));
-  const reader = c.pipedFrom;
-  if (!redirected || !STDIN_READERS.has(reader?.cmd)) return null;
-  const files = readerFiles(reader);
-  return files?.length ? files.map(file => ({ file, at: reader })) : null;
-}
-
-function readerFiles(reader) {
-  const files = inputRedirects(reader.text);
-  if (!files) return null;
-  const all = words(reader.text);
-  const args = all.slice(all.length - reader.args.length);
-  let operands = false;
-  for (let i = 0; i < args.length; i++) {
-    const { text: a, unquoted } = args[i];
-    if (a === '-') return null;
-    if (/^(\d*[<>]|&>)/.test(unquoted)) { if (/^(\d*[<>]{1,2}|&>>?)$/.test(unquoted)) i++; continue; }
-    if (operands || !a.startsWith('-')) files.push(a);
-    else if (a === '--') operands = true;
-    else if (reader.dialect === 'powershell' && namesParameter(a, READER_VALUED, 'powershell')) i++;
-  }
-  return files;
+  const [group, action] = ghSubcommand(c.args);
+  const posts = POSTS_TEXT.test(`${group} ${action}`) || (group === 'api' && hasWriteFields(c.args));
+  if (!posts) return null;
+  const bodies = bodyFiles(c.args).filter(f => f !== '-').map(file => {
+    const { word, dialect } = inTempDir(file, c.dialect, deps.host);
+    const target = resolvedDir(word, c.cwdKnown ? c.cwd : UNKNOWN_DIR, dialect, deps.host.paths);
+    return target === UNKNOWN_DIR ? null : deps.readFile(target);
+  });
+  return [line, c.args.join(' '), ...bodies].some(text => USER_OK_MARKER.test(text ?? '')) ? USER_OK_BY_HAND : null;
 }
 
 const PENDING_PATH = new RegExp(String.raw`(^|[\\/>=])${PENDING_NAME.source}([\\/]|$)`, 'i');
@@ -384,28 +255,7 @@ function bodyFiles(args) {
   return [...files, ...fields].filter(Boolean);
 }
 
-const BODY_FLAGS = { body: [['--body'], 'b'], comment: [['--comment'], 'c'], notes: [['--notes'], 'n'] };
-const BODY_TEXT = {
-  'pr comment': 'body', 'pr create': 'body', 'pr edit': 'body', 'pr review': 'body',
-  'issue comment': 'body', 'issue create': 'body', 'issue edit': 'body',
-  'pr close': 'comment', 'issue close': 'comment', 'release create': 'notes', 'release edit': 'notes',
-};
-
-function builtBody(c, group, action) {
-  const built = f => c.expands?.has(f.at) || c.expressions?.has(f.at);
-  const kind = BODY_TEXT[`${group} ${action}`];
-  if (kind && flagValues(c.args, ...BODY_FLAGS[kind]).some(built)) return BODY_FLAGS[kind][0][0];
-  if (group === 'api' && flagValues(c.args, ['--field', '--raw-field'], 'fF').some(f => f.value.startsWith('body=') && built(f))) return 'body field';
-  return null;
-}
-
 const inEnvironment = (name, host) => Object.keys(host.env ?? {}).some(key => key.toUpperCase() === name.toUpperCase());
-
-function namesParameter(flag, names, dialect) {
-  const name = /^-([a-z]+)$/i.exec(flag)?.[1].toLowerCase();
-  if (!name) return false;
-  return names.some(n => (dialect === 'powershell' ? n.startsWith(name) : n === name));
-}
 
 // --- git ------------------------------------------------------------------------------------------
 const CONCLUDES_WITH_COMMIT = /^(merge|cherry-pick|revert|rebase|am)$/;
@@ -584,13 +434,8 @@ function mcpRule(tool, input) {
   return null;
 }
 
-function writeRule(input, deps) {
-  if (PENDING_NAME.test(String(input.file_path ?? input.notebook_path ?? ''))) return SAVED_VERDICTS;
-  const text = [input.content, input.new_string, input.new_source, ...(input.edits ?? []).map(e => e.new_string)].filter(Boolean).join('\n');
-  if (!MARKER.test(text)) return null;
-  const file = String(input.file_path ?? input.notebook_path ?? '');
-  if (deps.insideBstackSource(file)) return null;
-  return 'Files must not carry bstack verdict or user-OK lines: only the bstack hook and the user write those.';
+function writeRule(input) {
+  return PENDING_NAME.test(String(input.file_path ?? input.notebook_path ?? '')) ? SAVED_VERDICTS : null;
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
@@ -624,16 +469,6 @@ export const realDeps = {
   postStatus: (cwd, prUrl, sha, kind, result, carriedFrom) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom)),
   exists: file => fs.existsSync(file),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
-  insideBstackSource: file => {
-    let dir = path.dirname(path.resolve(file));
-    for (let i = 0; i < 12; i++) {
-      if (fs.existsSync(path.join(dir, 'plugins', 'bstack', '.claude-plugin', 'plugin.json'))) return true;
-      const up = path.dirname(dir);
-      if (up === dir) break;
-      dir = up;
-    }
-    return false;
-  },
 };
 
 async function main() {

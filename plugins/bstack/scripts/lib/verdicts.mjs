@@ -1,7 +1,5 @@
 // The verdict format shared by the SubagentStop hook (which posts verdicts) and the guard (which reads
-// them before a merge). Only the hook may write the marker; the guard blocks it in agent commands.
-
-export const MARKER = /bstack-(verdict|interrogate|user-ok)/i;
+// their statuses before a merge).
 
 export const KINDS = {
   verdict: {
@@ -75,7 +73,7 @@ export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
-// hook's comments, so the gate reads both alike. A carried status, one for another PR or one without a
+// hook's comments. A carried status, one for another PR or one without a
 // result is dropped.
 export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
@@ -94,15 +92,11 @@ export const blockingRounds = comments => new Set((comments ?? [])
   .filter(c => shaOf('interrogate', c.body) && findings(KINDS.interrogate.line.exec(String(c.body))).blocking > 0)
   .map(c => shaOf('interrogate', c.body))).size;
 
-// The user writes `bstack-user-ok sha=<head>` on GitHub; the guard refuses the line from agents,
-// and a hook comment quoting an agent's report never counts.
-const USER_OK = /^\s*bstack-user-ok sha=([0-9a-f]{40})\s*$/gim;
-const HOOK_TAG = '<!-- bstack-';
+// The user writes `bstack-user-ok sha=<head>` on GitHub as the whole comment; the guard refuses the
+// line from agents, and a comment that quotes it among other text never counts.
+const USER_OK = /^bstack-user-ok sha=([0-9a-f]{40})$/i;
 
-export const userOkFor = (comments, sha) => (comments ?? []).some(c => {
-  const body = String(c.body ?? '');
-  return !body.includes(HOOK_TAG) && [...body.matchAll(USER_OK)].some(m => m[1].toLowerCase() === sha);
-});
+export const userOkFor = (comments, sha) => (comments ?? []).some(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase() === sha);
 
 // The newest result of a kind for exactly this head SHA, from `gh pr view --json comments`.
 export function latestFor(kind, comments, sha) {
