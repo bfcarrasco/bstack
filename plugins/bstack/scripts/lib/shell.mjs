@@ -92,7 +92,7 @@ function quotedSubstitution(line, i, dialect, closes) {
   return close > 0 ? { inner: i + 1, close } : null;
 }
 
-export function closingParen(line, open, dialect = 'posix', closes = new Map()) {
+function closingParen(line, open, dialect = 'posix', closes = new Map()) {
   if (!closes.has(open)) closes.set(open, scanToClosingParen(line, open, dialect, closes));
   return closes.get(open);
 }
@@ -119,7 +119,7 @@ function scanToClosingParen(line, open, dialect, closes) {
   return -1;
 }
 
-export function closingBacktick(line, open) {
+function closingBacktick(line, open) {
   for (let i = open + 1; i < line.length; i++) {
     if (line[i] === '\\') i++;
     else if (line[i] === '`') return i;
@@ -290,13 +290,6 @@ export function redirectTargets(segment, dialect = 'posix') {
 }
 
 export const ESCAPE = { posix: '\\', powershell: '`', cmd: '^' };
-const TRAILING_REDIRECT = /(.?)\d*>>?$/s;
-
-export function endsInRedirect(segment, dialect = 'posix') {
-  const m = TRAILING_REDIRECT.exec(segment.trimEnd());
-  return Boolean(m) && m[1] !== ESCAPE[dialect];
-}
-
 const HEREDOC_OPEN = /<<[-~]?[ \t]*(\\|(['"]))?([\w.-]+)\2/y;
 
 function heredocWords(text, state) {

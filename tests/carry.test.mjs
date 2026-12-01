@@ -309,14 +309,14 @@ test('the verdict hook refuses a report when a PR commit follows the judged SHA'
   for (const [head, commits] of [[EXTRA, afterNonMerge], [MERGE, afterPrMerge]]) {
     const out = handle(reviewedAt(), fakeGitHub({ head, commits, diffs: {}, comments: [] }).deps.gh);
     assert.equal(out.post, undefined);
-    assert.ok(out.block.startsWith(`PR 5 head is now ${head}, not ${JUDGED}. Check out the new head`), out.block);
+    assert.ok(out.block.startsWith(`PR 5 head changed while the judge ran: it is now ${head}, not the judged ${JUDGED}. Check out the new head`), out.block);
   }
 });
 
 test('the verdict hook refuses a moved head whose commits it cannot read or GitHub cannot list in full', () => {
   const unreadable = handle(reviewedAt(), fakeGitHub({ failApi: true, diffs: {}, comments: [] }).deps.gh);
   assert.equal(unreadable.post, undefined);
-  assert.match(unreadable.block, /head is now 5{40}, not 2{40}, and bstack could not read its commits \(HTTP 504: gateway timeout\)/);
+  assert.match(unreadable.block, /head changed while the judge ran: it is now 5{40}, not the judged 2{40}, and bstack could not read its commits \(HTTP 504: gateway timeout\)/);
   const many = Array.from({ length: 250 }, (_, i) => commit(i.toString(16).padStart(40, 'f'), BASE_OLD));
   const tooMany = handle(reviewedAt(), fakeGitHub({ commits: [...many, ...MERGED_ONCE], diffs: {}, comments: [] }).deps.gh);
   assert.equal(tooMany.post, undefined);

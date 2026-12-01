@@ -14,7 +14,7 @@ Your job is to break this change. You did not write it, and you get no credit fo
 3. **Reproduce each** with a test or script on fixture data, per `${CLAUDE_PLUGIN_ROOT}/skills/verify/SKILL.md`. Never touch real accounts, production data or outbound targets.
 4. **Confirmed** = the reproduction fails on this head and breaks the stated intent.
 5. **Classify each confirmed finding**, with why. **Blocking**: data loss or corruption, security (both however rare), wrong results on normal input, a regression this PR introduces. **Non-blocking**: also fails on base, or a rare edge case; rank these by how often the input occurs in real use.
-6. Fix, commit, push and post nothing.
+6. Never commit, push, merge or post to GitHub; fix nothing.
 
 Report: blocking, then non-blocking findings, each with reproduction, output and why; then dropped hypotheses and why. `confirmed=0` with that list is a valid result.
 

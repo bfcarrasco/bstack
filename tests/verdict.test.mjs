@@ -66,9 +66,27 @@ test('a missing line or a moved head sends the agent back once, then warns the u
   assert.match(gaveUp.warn, /PR 7 in o\/r/);
   assert.match(gaveUp.warn, /nothing was posted/i);
   const moved = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
-  assert.match(moved.block, /head is now/);
+  assert.match(moved.block, /head changed while the judge ran/);
   const movedAgain = handle({ agent_type: 'bstack:reviewer', stop_hook_active: true, last_assistant_message: `bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
-  assert.match(movedAgain.warn, /head is now/);
+  assert.match(movedAgain.warn, /head changed while the judge ran/);
+});
+
+test('#217: a head that moved during the run by anything but a merge-in of the base gets no verdict, and the message says so', () => {
+  const PUSHED = 'd'.repeat(40);
+  const BASE = 'e'.repeat(40);
+  const MERGED = 'f'.repeat(40);
+  const withCommits = (head, rows) => (_cwd, args) => (args[0] === 'api' ? rows.join('\n') : JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: head, baseRefName: 'main' }));
+  const line = `bstack-verdict: PASS pr=7 sha=${SHA}`;
+  const pushedFromJudge = withCommits(PUSHED, [`${SHA} ${BASE}`, `${PUSHED} ${SHA}`]);
+  const sent = handle({ agent_type: 'bstack:reviewer', last_assistant_message: line }, pushedFromJudge);
+  assert.equal(sent.post, undefined);
+  assert.match(sent.block, new RegExp(`head changed while the judge ran: it is now ${PUSHED}, not the judged ${SHA}`));
+  const warned = handle({ agent_type: 'bstack:adversary', stop_hook_active: true, last_assistant_message: `bstack-interrogate: confirmed=0 blocking=0 pr=7 sha=${SHA}` }, pushedFromJudge);
+  assert.equal(warned.post, undefined);
+  assert.match(warned.warn, /nothing was posted .*head changed while the judge ran/);
+  const mergedIn = handle({ agent_type: 'bstack:reviewer', last_assistant_message: line }, withCommits(MERGED, [`${SHA} ${BASE}`, `${MERGED} ${SHA} ${'1'.repeat(40)}`]));
+  assert.equal(mergedIn.post?.sha, SHA);
+  assert.equal(mergedIn.post?.head, MERGED);
 });
 
 test('a run that ended with a hand-back is warned about at once, since a block no longer reaches the agent', () => {

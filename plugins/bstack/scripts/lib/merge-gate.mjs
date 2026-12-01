@@ -1,0 +1,321 @@
+// The merge gate: gh pr merge passes only with green CI and a verdict for the head SHA, or one
+// carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs interrogate.
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ASSIGNMENT, words } from './shell.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, shaOf, statusRecords, timeOf, userOkFor } from './verdicts.mjs';
+import { repoOfUrl } from './pending.mjs';
+import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
+import { policyLines, readBasePolicy } from './base-policy.mjs';
+import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
+
+const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
+
+const MERGE_VALUE_OPTS = new Set(['--repo', '--body', '--body-file', '--subject', '--match-head-commit', '--author-email']);
+const MERGE_SHORT_VALUES = new Set(['R', 'b', 'F', 't', 'A']);
+const SQUASH_FLAG = /^(?:-s|--squash)(?:=|$)/;
+const SQUASH_ON = /^(?:-s|--squash)(?:=(?:1|t|T|true|TRUE|True))?$/;
+const GH_REPO_NAME = /GH_REPO/gi;
+const SHELL_QUOTING = /[\\'"`^]/g;
+const GH_REPO_OFF_COMMAND = 'This line names GH_REPO outside a prefix on gh pr merge, and the guard does not follow shell variables, so it cannot tell which repository gh merges in. Write the repository out on the merge command: gh pr merge <n> -R owner/repo --squash --delete-branch.';
+
+function mergeArgs(args) {
+  const flags = [];
+  let selector = null;
+  let repo = null;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (MERGE_VALUE_OPTS.has(a)) { if (a === '--repo') repo = args[i + 1]; i++; continue; }
+    if (a.startsWith('--repo=')) { repo = a.slice(7); continue; }
+    if (/^-[^-]/.test(a)) {
+      const end = [...a].findIndex((ch, j) => j > 0 && (ch === '=' || MERGE_SHORT_VALUES.has(ch)));
+      const letters = [...a.slice(1, end < 0 ? a.length : end)].map(ch => `-${ch}`);
+      if (a[end] === '=') { flags.push(...letters.slice(0, -1), `${letters.at(-1)}${a.slice(end)}`); continue; }
+      flags.push(...letters);
+      if (end < 0) continue;
+      const value = end + 1 < a.length ? a.slice(end + 1).replace(/^=/, '') : args[++i];
+      if (a[end] === 'R') repo = value;
+      continue;
+    }
+    if (a.startsWith('-')) flags.push(a); else selector ??= a;
+  }
+  return { flags, selector, repo };
+}
+
+const isGhRepo = (name, host) => (host.platform === 'win32' ? name.toUpperCase() : name) === 'GH_REPO';
+
+function prefixGhRepos(c, host) {
+  const all = words(c.text).map(w => w.text);
+  const prefix = all.slice(0, all.length - c.args.length - 1);
+  const sets = prefix.map(w => ASSIGNMENT.exec(w));
+  if (!sets.every((set, i) => set || prefix[i] === 'env')) return [];
+  return sets.filter(set => set && isGhRepo(set[1], host)).map(set => set[2]);
+}
+
+function hookGhRepo(host) {
+  return Object.entries(host.env ?? {}).find(([name]) => isGhRepo(name, host))?.[1] || null;
+}
+
+export function mergeGate(args, cwd, deps, c, line) {
+  const { flags, selector, repo: flagRepo } = mergeArgs(args);
+  if (flags.includes('--auto')) return 'Auto-merge is blocked: it would merge later without the verdict check. Wait for CI and the verdict, then gh pr merge <n> --squash --delete-branch.';
+  if (flags.includes('--admin')) return '--admin bypasses the repo rules. Merge normally once CI and the verdict are in.';
+  if (!SQUASH_ON.test(flags.filter(f => SQUASH_FLAG.test(f)).at(-1) ?? '')) return 'Squash merge only: gh pr merge <n> --squash --delete-branch.';
+  const prefixRepos = prefixGhRepos(c, deps.host);
+  if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
+  const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
+  if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
+
+  const target = [...(selector ? [selector] : []), ...(repo ? ['-R', repo] : [])];
+  let pr;
+  try {
+    pr = JSON.parse(deps.gh(cwd, ['pr', 'view', ...target, '--json', 'number,url,headRefOid,baseRefName,state,statusCheckRollup,comments']));
+  } catch (e) {
+    return `bstack could not read the PR to check the merge gate (${String(e.message ?? e).split('\n')[0]}). Fix that and retry; the gate fails closed.`;
+  }
+  if (pr.state && pr.state !== 'OPEN') return null;
+  const sha = pr.headRefOid;
+  const short = sha.slice(0, 7);
+  const unposted = postSaved(pr, cwd, deps);
+  if (unposted) return unposted;
+
+  let diff;
+  try { diff = deps.gh(cwd, ['pr', 'diff', pr.url, ...(repo ? ['-R', repo] : [])]); }
+  catch (e) { return `bstack could not read the PR diff to compute the risk tier (${String(e.message ?? e).split('\n')[0]}). The gate fails closed.`; }
+  if (!parseDiff(diff).length) return `The PR diff bstack read for ${short} names no file, so it could not be read or the PR changes nothing. Retry the merge; the gate fails closed.`;
+  const prRepo = repoOfUrl(pr.url) ?? repo;
+  const readPolicy = file => readBasePolicy(args => deps.gh(cwd, args), prRepo, pr.baseRefName, file);
+  const unreadable = (file, e) => `bstack could not read ${file} from ${pr.baseRefName} in ${prRepo} (${String(e?.stderr || e?.message || e).trim().split('\n')[0]}). Retry the merge once gh auth status and the network are fine; the gate fails closed.`;
+  let extraPaths;
+  try { extraPaths = policyLines(readPolicy(RISK_PATHS)); }
+  catch (e) { return unreadable(RISK_PATHS, e); }
+  const readFile = ghFileReader(args => deps.gh(cwd, args), prRepo, sha);
+  let exposure = 'external';
+  let risk = riskTier(diff, { extraPaths, readFile });
+  if (risk.tier === 2) {
+    try { exposure = exposureOf(readPolicy(EXPOSURE)); }
+    catch (e) { return unreadable(EXPOSURE, e); }
+    if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
+  }
+  if (risk.tier === 0) return null;
+
+  const ci = ciState(pr.statusCheckRollup);
+  if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
+
+  const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
+  pr.comments = [...pr.comments, ...statusRecords(verdictStatuses(pr, prRepo, cwd, deps), pr.url)];
+  const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
+  const verdict = judged('verdict');
+  if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
+  if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:reviewer again.`;
+  if (risk.tier === 2) {
+    const plan = gatePlan(diff, 2, { extraPaths });
+    const rounds = blockingRounds(pr.comments);
+    if (rounds >= INTERROGATE_ROUNDS) {
+      if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
+      return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+    }
+    if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
+    const inter = judged('interrogate');
+    if (!inter.result) return `Tier 2${why}: run bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
+    if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, then review again.`;
+    if (plan.policyChange && !userOkFor(pr.comments, sha)) return `This PR changes ${RISK_PATHS} or ${EXPOSURE}. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+    return postCarried(pr, risk, [verdict, inter], cwd, deps);
+  }
+  return postCarried(pr, risk, [verdict], cwd, deps);
+}
+
+const STATUSES_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:100){nodes{commit{oid status{contexts{context description targetUrl createdAt}}}}}}}}';
+
+// Statuses only open the gate, so when they cannot be read the comments decide alone.
+function verdictStatuses(pr, repo, cwd, deps) {
+  const [owner, name] = String(repo).split('/');
+  try {
+    const out = deps.gh(cwd, ['api', 'graphql', '-f', `query=${STATUSES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
+    return JSON.parse(out).data.repository.pullRequest.commits.nodes
+      .flatMap(({ commit }) => (commit.status?.contexts ?? []).map(s => ({ sha: commit.oid, ...s })));
+  } catch {
+    return [];
+  }
+}
+
+// Flow once: a result on any commit of the PR counts. A blocking result stays open until a
+// later clean result on the head, or until a PR commit outside the merge-in chain of the head follows
+// it and a verdict is posted after it. A blocking result on a commit not in the PR stays open.
+function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
+  const head = pr.headRefOid;
+  const results = (pr.comments ?? []).filter(c => shaOf('interrogate', c.body));
+  let commits = [];
+  if (results.some(c => shaOf('interrogate', c.body) !== head)) {
+    try { commits = prCommits(args => deps.gh(cwd, ['api', ...args]), repo, pr.number); }
+    catch (e) { return `bstack could not read the commits of ${pr.url} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
+  }
+  const inPr = new Set([head, ...commits.map(c => c.sha)]);
+  const chain = mergeInChain(commits, head);
+  const judgedOn = c => shaOf('interrogate', c.body);
+  const blockingOf = c => latestFor('interrogate', [c], judgedOn(c)).blocking;
+  const lastAt = cs => Math.max(...cs.map(timeOf));
+  const cleanOnHeadAt = lastAt(results.filter(c => judgedOn(c) === head && !blockingOf(c)));
+  const verdictAt = lastAt(pr.comments.filter(c => shaOf('verdict', c.body) === verdict.from));
+  const fixed = c => inPr.has(judgedOn(c)) && !chain.includes(judgedOn(c)) && verdictAt > timeOf(c);
+  const open = results.filter(c => blockingOf(c) && !(cleanOnHeadAt > timeOf(c)) && !fixed(c)).sort((a, b) => timeOf(b) - timeOf(a))[0];
+  if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:reviewer on the new head.`;
+  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:interrogate on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
+  return null;
+}
+
+// --- results judged on an older head, carried across merge-ins of the base branch -------------------
+export const LABELS = {
+  verdict: r => `reviewer verdict ${r.result}`,
+  interrogate: r => `interrogate result confirmed=${r.confirmed} blocking=${r.blocking}`,
+};
+const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
+const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
+
+function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
+  const head = pr.headRefOid;
+  const base = pr.baseRefName;
+  const api = args => deps.gh(cwd, ['api', ...args]);
+  const diffs = new Map();
+  const diffAt = sha => {
+    if (!diffs.has(sha)) diffs.set(sha, api(['-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${base}...${sha}`]));
+    return diffs.get(sha);
+  };
+  const checks = new Map();
+  let chain;
+
+  const loadChain = () => {
+    if (!PLAIN_BRANCH.test(base ?? '')) throw new Error(`the base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is`);
+    return prMergeInChain(api, repo, pr.number, head);
+  };
+
+  const check = (from, merges) => {
+    const change = sameChange(diffAt(from), diffAt(head), tierZeroDocs(extraPaths));
+    if (change.binary.length) return { refused: `the PR diff has binary files (${shortList(change.binary)})` };
+    if (!change.same) return { refused: `the PR diff changed${change.changed.length ? ` in ${shortList(change.changed)}` : ''}` };
+    const tierBefore = riskTier(diffAt(from), { extraPaths, exposure, readFile: ghFileReader(args => deps.gh(cwd, args), repo, from) }).tier;
+    if (risk.tier > tierBefore) return { refused: `the risk tier rose from ${tierBefore} to ${risk.tier}` };
+    if (risk.tier === 2 && change.overlap.length) return { refused: `${base} changed ${shortList(change.overlap)}, which this tier 2 PR also changes` };
+    return { merges, fingerprint: change.fingerprint, tierBefore };
+  };
+
+  return kind => {
+    const own = latestFor(kind, pr.comments, head);
+    if (own) return { result: own, from: head };
+    const judgedShas = new Set((pr.comments ?? []).map(c => shaOf(kind, c.body)).filter(s => s && s !== head));
+    if (!judgedShas.size) return { result: null };
+    const named = `The ${kind} on ${[...judgedShas].map(s => s.slice(0, 7)).join(', ')} does not carry to ${head.slice(0, 7)}`;
+    try {
+      chain ??= loadChain();
+      const at = chain.findIndex(s => judgedShas.has(s));
+      if (at < 0) return { result: null, note: ` ${named}: the commits after it are not only merges of ${base}.` };
+      const from = chain[at];
+      if (!checks.has(from)) checks.set(from, check(from, chain.slice(0, at)));
+      const proof = checks.get(from);
+      if (proof.refused) return { result: null, note: ` The ${kind} on ${from.slice(0, 7)} does not carry to ${head.slice(0, 7)}: ${proof.refused}.` };
+      return { result: latestFor(kind, pr.comments, from), from, kind, ...proof };
+    } catch (e) {
+      return { result: null, note: ` ${named}: bstack could not check it (${String(e.message ?? e).split('\n')[0]}).` };
+    }
+  };
+}
+
+function carriedComment(pr, risk, carried) {
+  const head = pr.headRefOid;
+  const short = s => s.slice(0, 7);
+  const lines = ['<!-- bstack-carried v1 -->', `The merge guard used results judged on an older head for head ${head}:`];
+  for (const r of carried) lines.push(`- ${LABELS[r.kind](r.result)}, judged on ${r.from}`);
+  for (const r of new Map(carried.map(c => [c.from, c])).values()) {
+    lines.push('', `Why the result on ${short(r.from)} holds for ${short(head)}:`,
+      `- Every commit after it is a merge of ${pr.baseRefName}: ${r.merges.map(short).join(', ')}.`,
+      `- The PR diff is the same on both heads: ${r.fingerprint} (index lines and hunk headers left out; docs files by their added and removed lines).`,
+      `- Risk tier ${r.tierBefore} on ${short(r.from)}, ${risk.tier} on ${short(head)}.`,
+      ...(risk.tier === 2 ? [`- ${pr.baseRefName} changed none of the files this PR changes, other than docs.`] : []));
+  }
+  lines.push(`- CI is green on ${short(head)}.`);
+  return `${lines.join('\n')}\n`;
+}
+
+function postCarried(pr, risk, results, cwd, deps) {
+  const carried = results.filter(r => r.from !== pr.headRefOid);
+  if (!carried.length) return null;
+  const body = carriedComment(pr, risk, carried);
+  try {
+    if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
+    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
+  }
+  catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
+  return null;
+}
+
+// Verdicts the hook saved while GitHub did not answer: post the ones it accepted for this head or for
+// a head it moved from only by merges of the base branch, drop other heads, empty entries and entries
+// a verdict of the same kind posted since then has replaced.
+function postSaved(pr, cwd, deps) {
+  const repo = repoOfUrl(pr.url);
+  if (!repo) return null;
+  pr.comments ??= [];
+  let chain;
+  for (const { file, entry } of deps.pending.list(repo, String(pr.number))) {
+    const body = String(entry.body ?? '');
+    const savedHead = entry.head ?? entry.sha;
+    const result = entry.kind in KINDS && latestFor(entry.kind, [{ body }], entry.sha);
+    if (!result || replaced(entry, pr.comments)) { deps.pending.remove(file); continue; }
+    if (savedHead !== pr.headRefOid) {
+      try { chain ??= prMergeInChain(args => deps.gh(cwd, ['api', ...args]), repo, pr.number, pr.headRefOid); }
+      catch (e) { return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
+      if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
+    }
+    try {
+      deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
+      if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) {
+        deps.postComment(cwd, pr.url, body);
+        pr.comments.push({ body, createdAt: new Date().toISOString() });
+      }
+    } catch (e) {
+      return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
+    }
+    deps.pending.remove(file);
+  }
+  return null;
+}
+
+function replaced(entry, comments) {
+  const savedAt = Date.parse(entry.at ?? '') || 0;
+  return comments.some(c => shaOf(entry.kind, c.body) === entry.sha && timeOf(c) > savedAt);
+}
+
+const runKey = c => `${c.__typename ?? ''}|${c.workflowName ?? ''}|${c.name ?? c.context ?? 'check'}`;
+const NEVER_STARTED = /^0001-01-01/;
+const startTime = c => (!c.startedAt || NEVER_STARTED.test(c.startedAt) ? Infinity : Date.parse(c.startedAt) || Infinity);
+
+const replacedBySuccess = (c, checks) =>
+  c.conclusion === 'CANCELLED' &&
+  checks.some(o => runKey(o) === runKey(c) && o.conclusion === 'SUCCESS' && startTime(o) > startTime(c));
+
+const VERDICT_CONTEXTS = new Set(Object.values(STATUS_CONTEXTS));
+
+export function ciState(rollup) {
+  const all = Array.isArray(rollup) ? rollup : [];
+  const checks = all.filter(c => !replacedBySuccess(c, all) && !VERDICT_CONTEXTS.has(c.context));
+  if (!checks.length) return { ok: false, detail: 'no checks ran (a missing check is not a pass)' };
+  const pending = [];
+  const failed = [];
+  let ran = 0;
+  for (const c of checks) {
+    const name = c.name ?? c.context ?? 'check';
+    if (c.__typename === 'StatusContext' || (c.state && !c.status)) {
+      if (c.state === 'SUCCESS') ran++;
+      else if (c.state === 'PENDING' || c.state === 'EXPECTED') pending.push(name);
+      else failed.push(name);
+      continue;
+    }
+    if (c.status !== 'COMPLETED') { pending.push(name); continue; }
+    if (c.conclusion === 'SUCCESS' || c.conclusion === 'NEUTRAL') ran++;
+    else if (c.conclusion !== 'SKIPPED') failed.push(name);
+  }
+  if (failed.length) return { ok: false, detail: `failed: ${failed.join(', ')}` };
+  if (pending.length) return { ok: false, detail: `still running: ${pending.join(', ')}` };
+  if (!ran) return { ok: false, detail: 'every check was skipped' };
+  return { ok: true };
+}
