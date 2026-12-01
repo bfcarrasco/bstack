@@ -1,0 +1,145 @@
+#!/usr/bin/env node
+// Reports where the guard stops agents: per plugin version and role, tool calls, shell calls, guard
+// stops and stops per shell call, plus the stops grouped by refusal reason. Read from the Claude Code
+// transcripts like usage-report.mjs. Read-only.
+// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [configDir...]
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
+
+export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
+const VERSION = /plugins[\\/]+cache[\\/]+bstack[\\/]+bstack[\\/]+([0-9a-f]{12})[\\/]/;
+const UNKNOWN = 'unknown';
+
+const textOf = content => typeof content === 'string' ? content
+  : Array.isArray(content) ? content.map(b => b?.text ?? '').join('\n') : '';
+
+export function guardReasonOf(text) {
+  if (!/^PreToolUse:\S+ hook error/.test(text)) return null;
+  const at = text.indexOf('bstack guard: ');
+  return at < 0 ? null : text.slice(at + 'bstack guard: '.length).split(/\n\nThis hook comes from/)[0].trim();
+}
+
+const firstSentence = s => s.match(/^[\s\S]+?\.(?=\s|$)/)?.[0] ?? s;
+
+export function reasonKey(reason) {
+  const refused = reason.indexOf('Refused: ');
+  const sentence = firstSentence(refused < 0 ? reason : reason.slice(refused + 'Refused: '.length));
+  return sentence
+    .replace(/(?:\b[A-Za-z]:)?(?:[\w.$~-]*[\\/])+[\w.$-]*/g, '<path>')
+    .replace(/\b[0-9a-f]{7,40}\b/g, '<sha>')
+    .replace(/\d+/g, '<n>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const parentOf = file => {
+  const dir = path.dirname(file);
+  return path.basename(dir) === 'subagents' ? `${path.dirname(dir)}.jsonl` : null;
+};
+
+// One call per tool_use id: subagent transcripts store each call twice, once on the assistant line
+// and again on an api-request-blob line without a timestamp.
+export async function readCalls({ configDirs, since, until }) {
+  const { from, to } = dayRange({ since, until });
+  const files = transcriptFiles(configDirs, from);
+  const calls = new Map();
+  const stops = new Map();
+  const versionOf = new Map();
+  for (const file of files) {
+    const agentType = agentTypeOf(file);
+    const fileRole = agentType ?? (parentOf(file) ? 'subagent' : 'main');
+    let at = NaN;
+    for await (const { line, o } of transcriptLines(file)) {
+      if (!versionOf.has(file)) {
+        const v = line.match(VERSION)?.[1];
+        if (v) versionOf.set(file, v);
+      }
+      if (o.timestamp) at = Date.parse(o.timestamp);
+      const content = o.message?.content;
+      if (!Array.isArray(content)) continue;
+      const role = o.isSidechain ? o.attributionAgent ?? agentType ?? 'subagent' : o.isSidechain === false ? 'main' : fileRole;
+      for (const b of content) {
+        if (b?.type === 'tool_use' && b.id && !calls.has(b.id) && at >= from && at < to) {
+          calls.set(b.id, { file, role, tool: b.name });
+        } else if (b?.type === 'tool_result' && b.tool_use_id && !stops.has(b.tool_use_id)) {
+          const reason = guardReasonOf(textOf(b.content));
+          if (reason) stops.set(b.tool_use_id, reason);
+        }
+      }
+    }
+  }
+  const version = file => versionOf.get(file) ?? versionOf.get(parentOf(file)) ?? UNKNOWN;
+  return {
+    files: files.length,
+    calls: [...calls].map(([id, c]) => ({ id, role: c.role, tool: c.tool, version: version(c.file), stop: stops.get(id) ?? null })),
+  };
+}
+
+const countBy = (xs, keyOf) => {
+  const m = new Map();
+  for (const x of xs) m.set(keyOf(x), (m.get(keyOf(x)) ?? 0) + 1);
+  return m;
+};
+
+export function summarize(calls) {
+  const roles = [...countBy(calls, c => c.role).keys()].map(role => {
+    const mine = calls.filter(c => c.role === role);
+    const shell = mine.filter(c => SHELL_TOOLS.has(c.tool)).length;
+    const stops = mine.filter(c => c.stop).length;
+    return { role, calls: mine.length, shell, stops, stopShare: shell ? stops / shell : 0 };
+  }).sort((a, b) => b.stops - a.stops || b.calls - a.calls);
+  const stopped = calls.filter(c => c.stop);
+  const reasons = [...countBy(stopped, c => reasonKey(c.stop))].map(([reason, stops]) => ({
+    reason,
+    stops,
+    roles: Object.fromEntries(countBy(stopped.filter(c => reasonKey(c.stop) === reason), c => c.role)),
+  })).sort((a, b) => b.stops - a.stops || a.reason.localeCompare(b.reason));
+  return { roles, reasons };
+}
+
+export function friction({ files, calls }) {
+  const versions = [...countBy(calls, c => c.version).keys()].sort()
+    .map(version => ({ version, ...summarize(calls.filter(c => c.version === version)) }));
+  return { files, total: summarize(calls), versions };
+}
+
+const pct = share => `${(100 * share).toFixed(1)} %`;
+
+function section(title, { roles, reasons }) {
+  const width = Math.max(4, ...roles.map(r => r.role.length));
+  const lines = ['', title, `  ${'role'.padEnd(width)} ${'calls'.padStart(6)} ${'shell'.padStart(6)} ${'stops'.padStart(6)} ${'of shell'.padStart(8)}`];
+  for (const r of roles) {
+    lines.push(`  ${r.role.padEnd(width)} ${String(r.calls).padStart(6)} ${String(r.shell).padStart(6)} ${String(r.stops).padStart(6)} ${pct(r.stopShare).padStart(8)}`);
+  }
+  if (reasons.length) lines.push('  Stops by reason:');
+  for (const r of reasons) {
+    const by = Object.entries(r.roles).map(([role, n]) => `${role} ${n}`).join(', ');
+    lines.push(`  ${String(r.stops).padStart(5)}  ${r.reason} (${by})`);
+  }
+  return lines;
+}
+
+export function report(result) {
+  const calls = result.total.roles.reduce((n, r) => n + r.calls, 0);
+  const stops = result.total.roles.reduce((n, r) => n + r.stops, 0);
+  const lines = [`${calls} tool calls in ${result.files} transcript files, ${stops} guard stops`];
+  lines.push(...section('All plugin versions', result.total));
+  for (const v of result.versions) lines.push(...section(`Plugin version ${v.version}`, v));
+  return lines.join('\n');
+}
+
+async function main() {
+  const opts = options(process.argv.slice(2), ['--json']);
+  const result = friction(await readCalls(opts));
+  if (opts.json) {
+    console.log(JSON.stringify({ since: opts.since, until: opts.until, ...result }, null, 2));
+    return;
+  }
+  console.log(`Friction ${opts.since}..${opts.until} from ${opts.configDirs.join(', ')}`);
+  console.log(report(result));
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch(e => { console.error(`friction-report failed: ${e.message ?? e}`); process.exit(1); });
+}

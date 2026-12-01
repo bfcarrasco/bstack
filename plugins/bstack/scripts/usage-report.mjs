@@ -3,11 +3,11 @@
 // Claude Code transcripts (`projects/**/*.jsonl`, subagents included) under each config dir. Read-only.
 // Usage: node usage-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [configDir...]
 // Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude.
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
+import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
+
+export { options };
 
 // Relative to one input token, at list price.
 export const WEIGHTS = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };
@@ -26,15 +26,6 @@ export function repoOf(cwd) {
   return parts.at(-1) ?? '?';
 }
 
-const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
-  const p = path.join(dir, e.name);
-  return e.isDirectory() ? walk(p) : e.name.endsWith('.jsonl') ? [p] : [];
-});
-
-const agentTypeOf = file => {
-  try { return JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType ?? null; } catch { return null; }
-};
-
 const usageOf = u => ({
   input: u.input_tokens ?? 0,
   cacheWrite: u.cache_creation_input_tokens ?? 0,
@@ -45,19 +36,14 @@ const usageOf = u => ({
 // One request per API call. A transcript writes one line per content block of a response, each with
 // the full usage of that request, so lines are keyed by requestId and counted once.
 export async function readRequests({ configDirs, since, until }) {
-  const from = Date.parse(`${since}T00:00:00Z`);
-  const to = Date.parse(`${until}T00:00:00Z`) + 86400000;
+  const { from, to } = dayRange({ since, until });
   const seen = new Set();
   const requests = [];
-  const files = configDirs.map(d => path.join(d, 'projects')).filter(d => fs.existsSync(d)).flatMap(walk)
-    .filter(f => fs.statSync(f).mtimeMs >= from);
+  const files = transcriptFiles(configDirs, from);
   for (const file of files) {
     let repo = null;
     const agentType = agentTypeOf(file);
-    const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
-    for await (const line of lines) {
-      let o;
-      try { o = JSON.parse(line); } catch { continue; }
+    for await (const { o } of transcriptLines(file)) {
       repo ??= o.cwd ? repoOf(o.cwd) : null;
       const m = o.message;
       if (o.type !== 'assistant' || !m?.usage || m.model === '<synthetic>') continue;
@@ -127,28 +113,6 @@ export function report({ files, requests }) {
     }
   }
   return lines.join('\n');
-}
-
-const DAY = 86400000;
-const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
-
-export function options(argv) {
-  const args = [...argv];
-  const take = name => {
-    const i = args.indexOf(name);
-    return i < 0 ? null : args.splice(i, 2)[1];
-  };
-  const day = (name, fallback) => {
-    const v = take(name) ?? fallback;
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) throw new Error(`${name} needs a date like 2026-12-22`);
-    return v;
-  };
-  const since = day('--since', isoDay(Date.now() - 6 * DAY));
-  const until = day('--until', isoDay(Date.now()));
-  const unknown = args.find(a => a.startsWith('--'));
-  if (unknown) throw new Error(`unknown option ${unknown}`);
-  const configDirs = args.length ? args : [process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')];
-  return { since, until, configDirs };
 }
 
 async function main() {
