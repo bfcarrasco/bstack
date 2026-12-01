@@ -172,3 +172,33 @@ test('the posted comment starts with the blocking ids and keeps the prose and th
   assert.ok(out.post.body.includes(`Prose for people.\n\n${tagged([REGRESSION, NOTE])}`));
   assert.deepEqual(readFindings(out.post.body), { findings: [REGRESSION, NOTE], missing: null });
 });
+
+test('round 4 F1: passing on base and failing on head blocks whatever the label says, and the comment says the hook raised it', () => {
+  const labelledNote = { ...REGRESSION, blocks: 'no' };
+  assert.equal(blocks(labelledNote), true);
+  assert.equal(posted('bstack:reviewer', report('A regression, but base allowed it.', [labelledNote, NOTE], verdictLine('PASS+NOTES'))), 'FAIL pr=7');
+  assert.equal(posted('bstack:adversary', report('Not a regression.', [labelledNote], interrogateLine(1, 0))), 'confirmed=1 blocking=1 pr=7');
+  const out = handle({ agent_type: 'bstack:reviewer', last_assistant_message: report('Prose.', [labelledNote, NOTE], verdictLine('PASS+NOTES')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
+  const lines = out.post.body.split('\n');
+  assert.equal(lines[3], 'F1 raised to blocking: passes on base, fails on head.');
+  assert.equal(lines[4], 'Blocking: F1.');
+  assert.deepEqual(readFindings(out.post.body).findings, [labelledNote, NOTE], 'the block is kept as the judge wrote it');
+});
+
+test('round 4 F2: a report that quotes its own result line earlier is read by its last copy', () => {
+  const line = verdictLine('PASS');
+  assert.equal(posted('bstack:reviewer', `I will end with this line:\n${line}\nChecked everything.\n\n${tagged([])}\n${line}`), 'PASS pr=7');
+  assert.match(restated('bstack:reviewer', `Checked.\n\n${tagged([])}\n${line}\nOne more thing.\n${line}`), /must end the report/);
+});
+
+test('round 4 F3: a long report is cut in the middle of its prose, keeping the findings block and the result line', () => {
+  const prose = `START ${'a'.repeat(40000)} MIDDLE ${'b'.repeat(40000)} END`;
+  const out = handle({ agent_type: 'bstack:reviewer', last_assistant_message: report(prose, [REGRESSION], verdictLine('FAIL')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
+  assert.ok(out.post.body.length <= 61000, String(out.post.body.length));
+  assert.match(out.post.body, new RegExp(`^${['bstack', 'verdict'].join('-')}: FAIL sha=${SHA}$`, 'm'));
+  assert.match(out.post.body, /START a/);
+  assert.match(out.post.body, /b END/);
+  assert.doesNotMatch(out.post.body, /MIDDLE/);
+  assert.match(out.post.body, /\[\d+ characters cut\]/);
+  assert.deepEqual(readFindings(out.post.body), { findings: [REGRESSION], missing: null });
+});
