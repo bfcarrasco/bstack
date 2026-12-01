@@ -96,8 +96,8 @@ test('finding 5: only a shell assignment of a variable keeps its own value; the 
 test("a worktree path with a quote stays one word in either shell", () => {
   const root = fakeLane("it's");
   const cache = fresh("ca'che");
-  assert.match(bash('true', root, cache), /^export CARGO_TARGET_DIR='[^']*ca'\\''che\/bstack\/lanes\/it'\\''s-[0-9a-f]{8}\/target'; /);
-  assert.match(pwsh('true', root, cache), /^\$env:CARGO_TARGET_DIR = '[^']*ca''che[\\/]bstack[\\/]lanes[\\/]it''s-[0-9a-f]{8}[\\/]target'; /);
+  assert.match(bash('true', root, cache), /^export CARGO_TARGET_DIR='[^']*ca'\\''che-\w+\/bstack\/lanes\/it'\\''s-[0-9a-f]{8}\/target'; /);
+  assert.match(pwsh('true', root, cache), /^\$env:CARGO_TARGET_DIR = '[^']*ca''che-\w+[\\/]bstack[\\/]lanes[\\/]it''s-[0-9a-f]{8}[\\/]target'; /);
 });
 
 test('the hook output only replaces the command and never decides permission; outside a lane it prints nothing', () => {
