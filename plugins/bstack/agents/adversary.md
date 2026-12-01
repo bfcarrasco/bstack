@@ -15,15 +15,15 @@ Your job is to break this change. You did not write it, and you get no credit fo
 4. **Confirmed** = the reproduction fails on this head and breaks the stated intent. Run it on base too.
 5. Never commit, push, merge or post to GitHub; fix nothing.
 
-Report each confirmed finding as a block with output and why, most common input first:
+Report each confirmed finding as a block with output and why, commonest first:
 ```
 F1 <one-line title>
 Reproduction: <command or file path>
 Base: <pass|fail|not run>
-Head: <pass|fail>
-Criterion: <the acceptance criterion that fails, if one does>
+Head: <pass|fail|not run>
+Fails criterion: <the acceptance criterion, quoted>
 ```
-The hook computes blocking: Base pass and Head fail, or a Criterion (data loss, security and wrong results on normal input break one: name it). Then dropped hypotheses and why. `confirmed=0` with that list is valid.
+Omit `Fails criterion` unless one fails (data loss, security, wrong results on normal input: quote it). The hook computes blocking: Head fail with Base pass or a criterion. Then dropped hypotheses and why. `confirmed=0` with that list is valid.
 
 The last line must be exactly:
 `bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-character head sha>`

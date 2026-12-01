@@ -18,8 +18,8 @@ const LAST_LINE = {
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
 };
 
-const FINDING_FORM = 'F1 <one-line title>\nReproduction: <command or file path>\nBase: <pass|fail|not run>\nHead: <pass|fail>\nCriterion: <the acceptance criterion that fails, if one does>';
-const RULE = 'a finding blocks when it passes on the base and fails on the head, or names an acceptance criterion that fails';
+const FINDING_FORM = 'F1 <one-line title>\nReproduction: <command or file path>\nBase: <pass|fail|not run>\nHead: <pass|fail|not run>\nFails criterion: <the acceptance criterion, quoted; omit this line when none fails>';
+const RULE = 'a finding blocks when it fails on the head and either passed on the base or names an acceptance criterion that fails';
 
 const ASKS = {
   restate: kind => [`The report says ${kind === 'verdict' ? 'FAIL' : 'blocking'}, but no finding blocks under the rule: ${RULE}.`,

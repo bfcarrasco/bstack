@@ -50,13 +50,17 @@ export function parseReport(kind, text) {
 //   F1 <one-line title>
 //   Reproduction: <command or file path>
 //   Base: pass | fail | not run
-//   Head: pass | fail
-//   Criterion: <the acceptance criterion that fails>   (optional)
-const FINDING_ID = /^\s*(?:[-*]\s+)?(?:#{1,6}\s+)?\**(F\d+)\b\**[.:)]?\**\s*(.*)$/;
-const FIELD = /^\s*(?:[-*]\s+)?\**(Reproduction|Base|Head|Criterion)\**:\**\s*(.*?)\s*$/i;
-const OUTCOME = /^[`*\s]*(pass|fail|not run)\b/i;
-const NO_CRITERION = /^[`*\s]*(?:none|n\/a|-)?[`*\s]*$/i;
-const MISSING = /^\s*(?:[-*]\s+)?\**Missing\**:\**\s*(.*?)\s*$/im;
+//   Head: pass | fail | not run
+//   Fails criterion: <the acceptance criterion, quoted>   (only when one fails)
+const LEAD = String.raw`^\s*(?:(?:[-*]|\d+[.)])\s+)?`;
+const FINDING_ID = new RegExp(String.raw`${LEAD}(?:#{1,6}\s+)?\**(F\d+)\b\**[.:)]?\**\s*(.*)$`);
+const FIELD = new RegExp(String.raw`${LEAD}\**(Reproduction|Base|Head|Fails criterion)\**:\**\s*(.*?)\s*$`, 'i');
+const MISSING = new RegExp(String.raw`${LEAD}\**Missing\**:\**\s*(.*?)\s*$`, 'im');
+const OUTCOMES = [['not run', /^not run\b/], ['pass', /^pass(?:es|ed)?\b/], ['fail', /^fail(?:s|ed)?\b/]];
+const NO_VALUE = new Set(['', 'none', 'n a', 'no', 'not applicable', 'nothing']);
+
+const outcome = value => OUTCOMES.find(([, re]) => re.test(String(value ?? '').replace(/[`*_]/g, '').trim().toLowerCase()))?.[0] ?? null;
+const words = value => String(value ?? '').replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
 
 export function parseFindings(text) {
   const found = [];
@@ -66,17 +70,17 @@ export function parseFindings(text) {
     const field = !id && found.length ? FIELD.exec(line) : null;
     if (field) found.at(-1)[field[1].toLowerCase()] = field[2];
   }
-  return found.map(f => ({
+  return found.map(({ 'fails criterion': criterion, ...f }) => ({
     ...f,
-    base: OUTCOME.exec(f.base ?? '')?.[1].toLowerCase() ?? null,
-    head: OUTCOME.exec(f.head ?? '')?.[1].toLowerCase() ?? null,
-    criterion: NO_CRITERION.test(f.criterion ?? '') ? null : f.criterion,
+    base: outcome(f.base),
+    head: outcome(f.head),
+    criterion: NO_VALUE.has(words(criterion)) ? null : criterion,
   }));
 }
 
-// Blocking is computed, never chosen by the judge: a regression from base to head, or a failing
-// acceptance criterion.
-export const blocks = f => (f.base === 'pass' && f.head === 'fail') || Boolean(f.criterion);
+// Blocking is computed, never chosen by the judge: the head fails, and either the base passed or an
+// acceptance criterion fails. A head that was not run never blocks.
+export const blocks = f => f.head === 'fail' && (f.base === 'pass' || Boolean(f.criterion));
 
 // The result the hook posts, from the judge's line and its finding blocks. Returns { result, blocking }
 // with the ids of the blocking findings, or { ask } when the report has to be restated first.
@@ -95,15 +99,18 @@ export function computeResult(kind, report) {
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
-// GitHub caps a status description at 140 characters, and the PR number and result share it.
-const oneLine = s => String(s).replace(/\s+/g, ' ').trim().slice(0, 80);
+const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, max).trim();
 const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
-function resultText(kind, result) {
+function resultText(kind, result, room = Infinity) {
   if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
   const { result: said, missing } = verdictOf(result);
-  return missing ? `${said} missing=${oneLine(missing)}` : said;
+  const head = `${said} missing=`;
+  return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : said;
 }
+
+// GitHub refuses a status description over 140 characters; the missing text gives way.
+const STATUS_DESCRIPTION = 140;
 
 function resultBody(kind, text, sha, report, judgedAt) {
   const stamp = judgedAt ? `<!-- bstack-judged-at ${judgedAt} -->\n` : '';
@@ -122,8 +129,9 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = kind === 'verdict' ? /^PASS/.test(latest.result) : latest.blocking === 0;
+  const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest)}${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`, '-f', `target_url=${prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the

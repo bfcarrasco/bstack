@@ -476,8 +476,8 @@ test('#219: a FAIL or a blocking count with no finding that blocks is sent back 
     const { out, calls } = judge(agent, report);
     assert.equal(out.decision, 'block', report);
     assert.match(out.reason, /no finding blocks under the rule/);
-    assert.match(out.reason, /passes on the base and fails on the head/);
-    assert.match(out.reason, /Reproduction: <command or file path>\nBase: <pass\|fail\|not run>\nHead: <pass\|fail>/);
+    assert.match(out.reason, /fails on the head and either passed on the base or names an acceptance criterion that fails/);
+    assert.match(out.reason, /Reproduction: <command or file path>\nBase: <pass\|fail\|not run>\nHead: <pass\|fail\|not run>\nFails criterion: .*omit this line when none fails/);
     assert.deepEqual(calls, [], 'nothing is read or posted');
     const late = judge(agent, report, { stopHookActive: true });
     assert.match(late.out.systemMessage, /nothing was posted.*no finding blocks/s);
