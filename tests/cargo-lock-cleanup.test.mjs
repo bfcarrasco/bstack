@@ -1,0 +1,25 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const CARGO_LOCK_TESTS = fileURLToPath(new URL('./cargo-lock.test.mjs', import.meta.url));
+
+test('the cargo-lock tests leave nothing behind in the temp dir (#236)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-cleanup-'));
+  try {
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const run = spawnSync(process.execPath, ['--test', CARGO_LOCK_TESTS], {
+      env: { ...env, TMPDIR: tmp, TEMP: tmp, TMP: tmp },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /ℹ pass [1-9]/);
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
