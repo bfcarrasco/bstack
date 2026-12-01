@@ -3,9 +3,13 @@
 // stops and stops per shell call, plus the stops grouped by refusal reason; then what the judges did
 // (judges.mjs). Read from the Claude Code transcripts like usage-report.mjs. Read-only; `--github <repo
 // dir>` (repeatable) adds PR open-to-merge minutes from `gh pr list` run in that dir.
-// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [configDir...]
+// `--post <issue>` shares the JSON summary as an anonymised comment, `--merge <issue>` reads all
+// machines' comments back (friction-share.mjs).
+// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]...
+//   [--post <issue> | --merge <issue>] [-R owner/repo] [configDir...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mergePosts, postSummary, readPosts, shareArgs } from './friction-share.mjs';
 import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
 import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
@@ -143,11 +147,28 @@ export function githubDirs(argv) {
   return { dirs, rest };
 }
 
+export function mergedReport({ machines, versions, warning }, { since, until }) {
+  const lines = [`Friction ${since}..${until} from ${machines.length} machines${machines.length ? ` (${machines.join(', ')})` : ''}`];
+  if (warning) lines.push(`Warning: ${warning}`);
+  for (const v of versions) lines.push(...section(`Plugin version ${v.version} (machines ${v.machines.join(', ')})`, v));
+  return lines.join('\n');
+}
+
 async function main() {
-  const { dirs, rest } = githubDirs(process.argv.slice(2));
+  const share = shareArgs(process.argv.slice(2));
+  const { dirs, rest } = githubDirs(share.rest);
   const opts = options(rest, ['--json']);
+  if (share.merge) {
+    console.log(mergedReport(mergePosts(readPosts({ issue: share.merge, repo: share.repo, since: opts.since, until: opts.until })), opts));
+    return;
+  }
   const merges = dirs.length ? mergeMinutes({ dirs, since: opts.since, until: opts.until }) : null;
   const result = { ...friction(await readCalls(opts)), judges: judges(await readJudges(opts), merges) };
+  if (share.post) {
+    const { action, id } = postSummary({ issue: share.post, repo: share.repo, summary: { since: opts.since, until: opts.until, ...result } });
+    console.log(`friction ${opts.since}..${opts.until} ${action} as comment ${id} on ${share.repo}#${share.post}`);
+    return;
+  }
   if (opts.json) {
     console.log(JSON.stringify({ since: opts.since, until: opts.until, ...result }, null, 2));
     return;
