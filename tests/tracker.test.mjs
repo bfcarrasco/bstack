@@ -20,8 +20,8 @@ function fakeGh({ labels = [], issues = {}, parent = null } = {}) {
   return { gh, calls };
 }
 
-const issue = (number, { state = 'OPEN', labels = [], assignees = [], blockedBy = [], subIssues = 0, createdAt = '2026-11-01T00:00:00Z' } = {}) => ({
-  number, title: `ticket ${number}`, url: `https://github.com/o/r/issues/${number}`, state, createdAt,
+const issue = (number, { state = 'OPEN', labels = [], assignees = [], blockedBy = [], subIssues = 0, createdAt = '2026-11-01T00:00:00Z', body = '' } = {}) => ({
+  number, title: `ticket ${number}`, url: `https://github.com/o/r/issues/${number}`, state, createdAt, body,
   labels: labels.map(name => ({ name })), assignees: assignees.map(login => ({ login })),
   blockedBy: { nodes: blockedBy.map(([n, s]) => ({ number: n, state: s })), totalCount: blockedBy.length },
   subIssuesSummary: { total: subIssues, completed: 0 },
@@ -87,6 +87,21 @@ test('next without a parent takes the oldest unblocked ready-for-agent issue', (
   assert.ok(calls[0].includes('sort:created-asc'), 'the limit cuts the newest, not the oldest');
   assert.deepEqual(out.ready.map(i => i.number), [22, 20]);
   assert.deepEqual(out.blocked.map(i => i.number), [21]);
+});
+
+test('next leaves out a ticket whose proof surface is missing here, with the reason, and returns the next one', () => {
+  const issues = {
+    30: issue(30, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body: '## What to build\nx\n\nProof surface: cargo, adb\n' }),
+    31: issue(31, { labels: ['ready-for-agent'], createdAt: '2026-11-02T00:00:00Z', body: 'Proof surface: node' }),
+    32: issue(32, { labels: ['ready-for-agent'], createdAt: '2026-11-03T00:00:00Z', body: 'no line here' }),
+    33: issue(33, { labels: ['ready-for-agent'], createdAt: '2026-11-04T00:00:00Z', body: null }),
+  };
+  const { gh, calls } = fakeGh({ issues });
+  const out = frontier(gh, { has: cmd => cmd === 'node' || cmd === 'cargo' });
+  assert.equal(out.next.number, 31);
+  assert.deepEqual(out.ready.map(i => i.number), [31, 32, 33], 'a ticket without the line is provable');
+  assert.deepEqual(out.unprovable.map(i => [i.number, i.reason]), [[30, 'missing on PATH: adb']]);
+  assert.ok(calls[0].join(' ').includes('body'));
 });
 
 test('an empty frontier says so instead of guessing', () => {
