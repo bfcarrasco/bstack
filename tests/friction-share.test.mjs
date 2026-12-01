@@ -62,6 +62,38 @@ test('refusal reasons are posted as keys with paths, variable names and private 
   assert.doesNotMatch(gh.comments[0].body, /checkout/i);
 });
 
+test('escaped defects post their repo as an alias and their subjects and errors scrubbed', () => {
+  const gh = fakeGitHub();
+  const escaped = {
+    defects: [{ repo: 'work-cafe', week: '2026-11-23', fix: { pr: 5, hash: 'abc1234', subject: 'fix(work-cafe): checkout in /srv/x' }, introduced: 3, signal: 'names', passedBy: 'reviewer' }],
+    nightly: [{ repo: 'work-shop', error: 'gh failed in /home/u/work/shop for work-shop' }],
+  };
+  postSummary({ issue: '7', repo: 'o/r', summary: { ...period, versions: [], escaped }, machine: 'abcd1234', config, api: gh.api });
+  const posted = parsePost(gh.comments[0].body).summary.escaped;
+  assert.deepEqual([posted.defects[0].repo, posted.nightly[0].repo], [`repo-${hex6('work-cafe')}`, 'shop']);
+  assert.equal(posted.defects[0].fix.subject, 'fix(<x>): <x> in <x>');
+  assert.equal(posted.nightly[0].error, 'gh failed in <x> for <x>');
+});
+
+test('role names other than main and bstack:* are posted as a hash, and repo labels in reasons are replaced', () => {
+  const gh = fakeGitHub();
+  const summaryOf = {
+    ...period,
+    judges: { byRepo: [{ repo: 'work-cafe' }] },
+    versions: [{
+      version: 'v1',
+      roles: [{ role: 'main' }, { role: 'bstack:worker' }, { role: 'acme-helper' }],
+      reasons: [{ reason: 'push to work-cafe and work-shop and other-repo refused.', stops: 1, roles: { 'acme-helper': 1, main: 2 } }],
+    }],
+  };
+  postSummary({ issue: '7', repo: 'o/r', summary: summaryOf, machine: 'abcd1234', config: { aliases: { 'work-shop': 'shop', 'other-repo': 'other' }, privateNames: [] }, api: gh.api });
+  const [v] = parsePost(gh.comments[0].body).summary.versions;
+  assert.deepEqual(v.roles.map(r => r.role), ['main', 'bstack:worker', `role-${hex6('acme-helper')}`]);
+  assert.deepEqual(v.reasons[0].roles, { [`role-${hex6('acme-helper')}`]: 1, main: 2 });
+  assert.equal(v.reasons[0].reason, 'push to <x> and <x> and <x> refused.');
+  assert.doesNotMatch(gh.comments[0].body, /acme|work-cafe|work-shop|other-repo/);
+});
+
 test('the comment starts with the machine and period marker, and posting them again edits it', async () => {
   const s = await summary();
   const gh = fakeGitHub([{ id: 1, body: 'an unrelated comment' }]);
@@ -111,6 +143,11 @@ test('aliases and private names come from the machine-local config, and a bad pr
   assert.equal(scrubReason('ACME said no', loaded.privateNames), '<x> said no');
   fs.writeFileSync(path.join(home, '.config', 'bstack', 'private-names.txt'), 'ok\n(unclosed\n');
   assert.throws(() => shareConfig(home), /private-names\.txt line 2 is not a valid regex/);
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'private-names.txt'), '');
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '{"work-shop":');
+  assert.throws(() => shareConfig(home), /repo-aliases\.json is not a JSON object of label to alias/);
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '["shop"]');
+  assert.throws(() => shareConfig(home), /repo-aliases\.json is not a JSON object of label to alias/);
 });
 
 test('the default client calls gh api, paginated for reads and with the body on stdin for writes', () => {
