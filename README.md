@@ -66,7 +66,7 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
   - a reviewer verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the interrogate result described under [risk tiers](#risk-tiers).
 - No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools.
 - No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
-- Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The user-OK line counts only as a whole comment of its own, never quoted among other text; the guard refuses a `gh` comment, review, issue or API write whose command line (heredocs and piped commands included) or readable body file holds it. The gate does not check who wrote that comment (#109). Judges are held to the same rules as builders, with no command list: the guard stops mistakes, it is not a security boundary.
+- Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The user-OK line counts only as a whole comment of its own, never quoted among other text; the guard refuses a `gh` comment, review, issue or API write whose command line (heredocs and piped commands included) or readable body file holds it. The gate does not check who wrote that comment (#109).
 - No second judge on a judged head: starting `bstack:reviewer` or `bstack:adversary` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has that agent's result status. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
 - In a repo with `.github/comment-baseline.json` (written by `comments.mjs baseline`), no `git commit` whose version of a file has more comment lines than both its baseline and its previous version. The check counts the index with the `git add`, `git reset`, `git restore --staged` and `git rm --cached` earlier in the same command replayed, plus `-a` and pathspecs; it runs before the command, so a file written earlier in that command is not seen.
 
@@ -104,6 +104,19 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 ### Exposure
 
 `.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. It does not change how often the adversary runs. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`), code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
+
+## What the guard holds
+
+The guard catches mistakes. For every agent, judges included, it holds four things:
+
+- no merge without green checks and a verdict status for the merged head,
+- no push to the default branch,
+- no rewrite of shared history,
+- only the hook writes verdict statuses (and an agent does not post the owner's OK line).
+
+Judges run what builders run: there is no command list for them.
+
+It is not a security boundary. A determined agent with the same token can go around it, by design: the threat model is mistakes, not cheating.
 
 ## Comments
 
