@@ -10,6 +10,7 @@ import { cacheRoot, laneCommand, laneRoot, prune } from '../plugins/bstack/scrip
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
+const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
 const fresh = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
@@ -189,7 +190,7 @@ test('round 4: the shell hook never deletes and starts no child process', () => 
   const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
   hookCommand('true', fakeLane('no-cleanup'), cache);
   assert.ok(fs.existsSync(path.join(stale, 'target', 'deep', 'f')));
-  assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|rmSync/);
+  assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|spawn/);
 });
 
 test('prune removes lanes whose worktree is gone, keeps live lanes and entries that are not lanes', () => {
@@ -243,13 +244,13 @@ test('an undeletable lane is reported and the others are still pruned', { skip: 
 test('the session start prunes once, in the background, and still prints its context', async () => {
   const cache = fresh('cache');
   const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
-  const out = spawnSync(process.execPath, [CONTEXT, 'session'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: cache } });
+  const out = spawnSync(process.execPath, [CONTEXT, 'session'], { encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_CACHE_HOME: cache } });
   assert.equal(out.status, 0, out.stderr);
   assert.equal(JSON.parse(out.stdout).hookSpecificOutput.hookEventName, 'SessionStart');
   await waitFor(() => !fs.existsSync(stale));
   const sub = fresh('cache');
   const kept = staleLane(path.join(sub, 'bstack', 'lanes'), 'old-00000000');
-  spawnSync(process.execPath, [CONTEXT, 'subagent'], { encoding: 'utf8', env: { ...process.env, XDG_CACHE_HOME: sub } });
+  spawnSync(process.execPath, [CONTEXT, 'subagent'], { encoding: 'utf8', env: { ...process.env, CLAUDE_PLUGIN_ROOT: PLUGIN, XDG_CACHE_HOME: sub } });
   await new Promise(r => setTimeout(r, 500));
   assert.ok(fs.existsSync(kept));
 });

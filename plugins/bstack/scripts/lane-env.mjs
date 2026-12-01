@@ -2,7 +2,7 @@
 // PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree builds and writes temp
 // files in that lane's own folders outside every repo, so parallel lanes never share a target dir.
 // Never sets a permission decision, and never fails: any error leaves the command as it is.
-import { spawn } from 'node:child_process';
+// `--prune` (run at session start) removes the lanes of worktrees that no longer exist.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,11 +38,11 @@ export function laneRoot(cwd) {
   return root && isDir(cwd) ? root : null;
 }
 
-const lanesHome = cache => ({ lanes: path.join(cache, 'bstack', 'lanes'), deleting: path.join(cache, 'bstack', 'lanes-deleting') });
+const lanesHome = cache => path.join(cache, 'bstack', 'lanes');
 
 export function laneDirs(root, cache) {
   const key = `${path.basename(root)}-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 8)}`;
-  const dir = path.join(lanesHome(cache).lanes, key);
+  const dir = path.join(lanesHome(cache), key);
   return { dir, target: path.join(dir, 'target'), tmp: path.join(dir, 'tmp') };
 }
 
@@ -55,34 +55,39 @@ export function laneCommand({ tool_name, tool_input, cwd }, cache = cacheRoot())
   return sets.join('') + shell.tail + command;
 }
 
+const LANE_NAME = /^.+-[0-9a-f]{8}$/;
+const isRealDir = p => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
 function isStale(lane) {
   const record = path.join(lane, WORKTREE_FILE);
-  const worktree = fs.existsSync(record) && fs.readFileSync(record, 'utf8');
+  const worktree = fs.lstatSync(record, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(record, 'utf8');
   return Boolean(worktree) && !fs.existsSync(worktree);
 }
 
-// A stale lane moves to a sibling folder by rename, so no worktree name can collide with one being deleted.
-export function retireStaleLanes(cache) {
-  const { lanes, deleting } = lanesHome(cache);
-  let n = 0;
-  for (const key of fs.readdirSync(lanes)) {
+// The record goes last, so a lane that is only half removed is found again by the next prune.
+function removeLane(lane) {
+  for (const name of fs.readdirSync(lane)) {
+    if (name !== WORKTREE_FILE) fs.rmSync(path.join(lane, name), { recursive: true, force: true });
+  }
+  fs.rmSync(lane, { recursive: true, force: true });
+}
+
+export function prune(cache) {
+  const lanes = lanesHome(cache);
+  const result = { removed: 0, failed: 0 };
+  if (![path.join(cache, 'bstack'), lanes].every(isRealDir)) return result;
+  for (const name of fs.readdirSync(lanes)) {
+    const lane = path.join(lanes, name);
     try {
-      if (!isStale(path.join(lanes, key))) continue;
-      fs.mkdirSync(deleting, { recursive: true });
-      fs.renameSync(path.join(lanes, key), path.join(deleting, `${key}-${process.pid}-${n++}`));
-    } catch { /* tried again on a later run */ }
+      if (!LANE_NAME.test(name) || !isRealDir(lane) || !isStale(lane)) continue;
+      removeLane(lane);
+      result.removed++;
+    } catch {
+      result.failed++;
+    }
   }
-  return fs.existsSync(deleting) && fs.readdirSync(deleting).length > 0;
+  return result;
 }
-
-export function sweep(cache) {
-  const { deleting } = lanesHome(cache);
-  for (const name of fs.existsSync(deleting) ? fs.readdirSync(deleting) : []) {
-    try { fs.rmSync(path.join(deleting, name), { recursive: true, force: true }); } catch { /* the next sweep tries again */ }
-  }
-}
-
-const startSweep = cache => spawn(process.execPath, [fileURLToPath(import.meta.url), '--sweep', cache], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 
 export function prepareLane(root, cache) {
   const lane = laneDirs(root, cache);
@@ -100,12 +105,14 @@ function main() {
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, command } },
   }));
-  if (retireStaleLanes(cache)) startSweep(cache);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    if (process.argv[2] === '--sweep') sweep(process.argv[3]);
-    else main();
+    if (process.argv[2] !== '--prune') main();
+    else {
+      const { removed, failed } = prune(cacheRoot());
+      process.stdout.write(`lanes: removed ${removed}, could not remove ${failed}\n`);
+    }
   } catch { process.exitCode = 0; }
 }
