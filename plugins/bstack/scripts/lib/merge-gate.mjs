@@ -7,6 +7,8 @@ import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, 
 import { repoOfUrl } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
+import { BASELINE } from '../comments.mjs';
+import { CHECKS_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
@@ -101,6 +103,11 @@ export function mergeGate(args, cwd, deps, c, line) {
 
   const ci = ciState(pr.statusCheckRollup);
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
+  let baseline;
+  try { baseline = readPolicy(BASELINE); }
+  catch (e) { return unreadable(BASELINE, e); }
+  const checked = pr.statusCheckRollup.some(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS');
+  if (baseline.trim() && !checked) return `${pr.baseRefName} carries ${BASELINE}, so the comment ratchet must pass on ${short}, and it has no ${CHECKS_CONTEXT} success. Run node "${CHECKS_SCRIPT}" on the pushed head; it posts ${CHECKS_CONTEXT}.`;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   try { pr.results ??= judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }

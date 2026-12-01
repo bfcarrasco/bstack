@@ -38,6 +38,7 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
         if (!pr) throw new Error('no pull requests found for branch "x"');
         return JSON.stringify(pr);
       }
+      if (/\/contents\/\.github\/comment-baseline\.json\?ref=/.test(args.at(-1) ?? '')) throw new Error('gh: Not Found (HTTP 404)');
       if (postError) throw new Error(postError);
       return '{}';
     },
@@ -48,7 +49,7 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
     },
     log: line => seen.log.push(line),
   };
-  const posts = () => seen.gh.filter(a => a[0] === 'api');
+  const posts = () => seen.gh.filter(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
   const field = (post, name) => post.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   const notPosted = () => seen.log.filter(l => l.startsWith('not posted: '));
   return { deps, seen, posts, field, notPosted };
@@ -123,7 +124,7 @@ test('a missing checks file is a setup error and nothing runs', () => {
   const w = world({ file: null });
   assert.equal(checks([], w.deps), 2);
   assert.deepEqual(w.seen.run, []);
-  assert.deepEqual(w.seen.gh, []);
+  assert.deepEqual(w.posts(), []);
   assert.match(w.seen.log.join('\n'), /\.github\/bstack-checks\.txt.*commands that gate a PR/s);
   assert.equal(w.seen.read[0].replace(/\\/g, '/'), '/repo/.github/bstack-checks.txt');
 });
