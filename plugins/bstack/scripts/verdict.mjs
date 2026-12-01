@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BLOCKS_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 
@@ -18,18 +18,20 @@ const LAST_LINE = {
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
 };
 
-const FINDING_FORM = [
-  'F1 <one-line title>', 'Reproduction: <command or file path>', 'Base: <pass|fail|not run>', 'Head: <pass|fail|not run>',
-  'Fails criterion: <the acceptance criterion, quoted; omit this line when none fails>', `Blocks: <${BLOCKS_VALUES.join('|')}>`,
-  'regression: Base pass and Head fail. criterion: a Fails criterion line quotes it. weakened-check: the Reproduction names the test or check removed, skipped or that can no longer fail. no: a note.',
+const OUTCOMES = OUTCOME_VALUES.join('|');
+const SCHEMA = [
+  `\`\`\`${FINDINGS_TAG}`,
+  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>"}]`,
+  '```',
+  'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note.',
+  '[] means no findings. For UNPROVEN: {"findings": [...], "missing": "<tool, device or access>"}.',
 ].join('\n');
-const RESTATE = `Restate each finding in this form and end with the line again:\n${FINDING_FORM}`;
+const RESTATE = `End the report with this block, right before the result line, and end with the line again:\n${SCHEMA}`;
 
 const ASKS = {
-  restate: judged => [`Some findings are not in the form: ${judged.problems.join(' ')}`, RESTATE],
-  findings: () => ['The report claims a blocking result but lists no finding in the form.', RESTATE],
-  missing: () => ['The report says UNPROVEN but does not name what was missing.',
-    'Add a line `Missing: <the tool, device or access the proof needs>` and end with the line again.'],
+  restate: judged => [judged.problems.join(' '), RESTATE],
+  findings: () => ['The result line claims a blocking result but the block lists no finding.', RESTATE],
+  missing: () => ['UNPROVEN needs the object form with missing: the tool, device or access the proof needs.', RESTATE],
 };
 
 function hookNote(judged, sha) {

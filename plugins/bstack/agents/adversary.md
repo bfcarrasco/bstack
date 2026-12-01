@@ -15,16 +15,11 @@ Your job is to break this change. You did not write it, and you get no credit fo
 4. **Confirmed** = the reproduction fails on this head and breaks the stated intent. Run it on base too.
 5. Never commit, push, merge or post to GitHub; fix nothing.
 
-Report each confirmed finding as a block with output and why, commonest first:
+Report each confirmed finding with output and why, commonest first, then dropped hypotheses and why. `blocks`: `regression` (base pass, head fail), `criterion` (quote the criterion; data loss, security, wrong results on normal input), `weakened-check` (reproduction names the check), `no`. End, right before the last line, with:
+```json bstack-findings
+[{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>"}]
 ```
-F1 <one-line title>
-Reproduction: <command or file path>
-Base: <pass|fail|not run>
-Head: <pass|fail|not run>
-Fails criterion: <quoted; omit if none fails>
-Blocks: <regression|criterion|weakened-check|no>
-```
-`regression`: Base pass, Head fail. `criterion`: breaks the quoted criterion (data loss, security, wrong results on normal input). `weakened-check`: Reproduction names the check. `no`: a note. Then a "Dropped hypotheses" heading, each with why. `confirmed=0` with that list is valid.
+`[]` with that list is valid.
 
 The last line must be exactly:
 `bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-character head sha>`

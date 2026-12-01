@@ -46,78 +46,77 @@ export function parseReport(kind, text) {
   return { result: findings(last), pr: last.groups.pr, sha: last.groups.sha.toLowerCase(), body };
 }
 
-// A finding in a judge report, one block each, before any heading for dropped hypotheses:
-//   F1 <one-line title>
-//   Reproduction: <command or file path>
-//   Base: pass | fail | not run
-//   Head: pass | fail | not run
-//   Fails criterion: <the acceptance criterion, quoted>   (only when one fails)
-//   Blocks: regression | criterion | weakened-check | no
-// The judge declares whether it blocks; the hook only checks the declaration against the other fields.
-const LEAD = String.raw`^\s*(?:(?:[-*]|\d+[.)])\s+)?`;
-const BLOCK_ID = new RegExp(String.raw`${LEAD}(?:#{1,6}\s+)?\**([A-Z]{1,2}\d+)\b\**[.:)]?\**\s*(.*)$`);
-const FIELD = new RegExp(String.raw`${LEAD}\**(Reproduction|Base|Head|Fails criterion|Blocks)\**:\**\s*(.*?)\s*$`, 'i');
-const MISSING = new RegExp(String.raw`${LEAD}\**Missing\**:\**\s*(.*?)\s*$`, 'im');
-const HEADING = /^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|[A-Z][^:]{0,60}:)\s*$/;
-const NOT_FINDINGS = /\b(?:dropped|discarded|rejected|refuted|ruled[- ]out|unconfirmed|not confirmed)\b/i;
-const OUTCOMES = [['not run', /^not[ -]run\b/], ['pass', /^pass(?:es|ed|ing)?\b/], ['fail', /^fail(?:s|ed|ing|ure)?\b/]];
-const NO_VALUE = new Set(['', 'none', 'n a', 'no', 'not applicable', 'nothing']);
-
-const plain = value => String(value ?? '').toLowerCase().replace(/^[^a-z]+/, '').replace(/[`*_]+/g, '').trim();
-const outcome = value => OUTCOMES.find(([, re]) => re.test(plain(value)))?.[0] ?? null;
-const words = value => String(value ?? '').replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
-
-export function parseFindings(text) {
-  const found = [];
-  let current = null;
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    if (HEADING.test(line) && NOT_FINDINGS.test(line)) break;
-    const id = BLOCK_ID.exec(line);
-    if (id) {
-      current = /^F\d+$/.test(id[1]) ? { id: id[1], title: id[2].replace(/\*+/g, '').trim() } : null;
-      if (current) found.push(current);
-      continue;
-    }
-    const field = current && FIELD.exec(line);
-    if (field) current[field[1].toLowerCase()] = field[2];
-  }
-  return found.map(({ 'fails criterion': criterion, blocks: declared, ...f }) => ({
-    ...f,
-    base: outcome(f.base),
-    head: outcome(f.head),
-    criterion: NO_VALUE.has(words(criterion)) ? null : criterion,
-    blocks: declared === undefined ? null : plain(declared).replace(/\s+/g, '-'),
-  }));
-}
-
+// A judge ends its report, right before the result line, with one fenced block tagged
+// `json bstack-findings`: an array of findings, or { findings, missing } for UNPROVEN. Only the last
+// such block is read; nothing else in the report is interpreted. The judge declares whether each
+// finding blocks, and the hook checks that declaration against the finding's own fields.
+export const FINDINGS_TAG = 'json bstack-findings';
+const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
+export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
 export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
+const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion']);
+const filled = value => typeof value === 'string' && value.trim() !== '';
 
 const CONSISTENT = {
-  regression: f => (f.base === 'pass' && f.head === 'fail' ? null : 'Blocks: regression needs Base: pass and Head: fail'),
-  criterion: f => (f.criterion ? null : 'Blocks: criterion needs a Fails criterion line quoting the criterion'),
-  'weakened-check': f => (f.reproduction?.trim() ? null : 'Blocks: weakened-check needs a Reproduction naming the test or check that was removed, skipped or can no longer fail'),
+  regression: f => (f.base === 'pass' && f.head === 'fail' ? null : 'blocks regression needs base pass and head fail'),
+  criterion: f => (filled(f.criterion) ? null : 'blocks criterion needs criterion, quoting the acceptance criterion that fails'),
+  'weakened-check': f => (filled(f.reproduction) ? null : 'blocks weakened-check needs a reproduction naming the check that was removed, skipped or can no longer fail'),
   no: () => null,
 };
 
-export const findingProblem = f => (Object.hasOwn(CONSISTENT, f.blocks ?? '') ? CONSISTENT[f.blocks](f) : `Blocks must be one of ${BLOCKS_VALUES.join(', ')}`);
+function findingProblems(f, i) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return [`finding ${i + 1} must be an object.`];
+  const name = typeof f.id === 'string' && /^F\d+$/.test(f.id) ? f.id : null;
+  const at = name ?? `finding ${i + 1}`;
+  const problems = [
+    ...(name ? [] : ['id must be F followed by a number']),
+    ...Object.keys(f).filter(k => !FIELDS.has(k)).map(k => `unknown field ${k}`),
+    ...(filled(f.title) ? [] : ['title must be a non-empty string']),
+    ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
+    ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
+    ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
+    ...(Object.hasOwn(CONSISTENT, String(f.blocks)) ? [] : [`blocks must be one of ${BLOCKS_VALUES.join(', ')}`]),
+  ];
+  if (!problems.length && CONSISTENT[f.blocks](f)) problems.push(CONSISTENT[f.blocks](f));
+  return problems.map(p => `${at}: ${p}.`);
+}
 
-export const blocks = f => f.blocks !== 'no' && !findingProblem(f);
+// Returns { findings, missing } from the last tagged block, or { error } saying what is wrong with it.
+export function readFindings(text) {
+  const body = String(text ?? '');
+  const last = [...body.matchAll(FINDINGS_FENCE)].at(-1);
+  if (!last) return { error: `There is no \`${FINDINGS_TAG}\` block.` };
+  if (body.slice(last.index + last[0].length).trim()) return { error: 'The findings block must end the report, right before the result line.' };
+  let value;
+  try { value = JSON.parse(last[1]); }
+  catch (e) { return { error: `The findings block is not valid JSON (${e.message}).` }; }
+  const wrapped = value && typeof value === 'object' && !Array.isArray(value);
+  const findings = wrapped ? value.findings : value;
+  if (!Array.isArray(findings) || (wrapped && Object.keys(value).some(k => k !== 'findings' && k !== 'missing'))) {
+    return { error: 'The findings block must be an array of findings, or an object with findings and missing.' };
+  }
+  const problems = findings.flatMap(findingProblems);
+  const ids = findings.map(f => f?.id).filter(id => typeof id === 'string');
+  problems.push(...[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].map(id => `${id} is used twice.`));
+  if (problems.length) return { error: problems.join(' ') };
+  return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
+}
 
-// The result the hook posts, from the judge's line and its finding blocks. Returns { result, blocking }
+export const blocks = f => f.blocks !== 'no';
+
+// The result the hook posts, from the judge's line and its findings block. Returns { result, blocking }
 // with the ids of the blocking findings, or { ask } when the report has to be restated first.
 export function computeResult(kind, report) {
-  const found = parseFindings(report.body);
-  const problems = found.flatMap(f => (findingProblem(f) ? [`${f.id}: ${findingProblem(f)}.`] : []));
-  if (problems.length) return { ask: 'restate', problems };
-  const blocking = found.filter(blocks).map(f => f.id);
+  const read = readFindings(report.body);
+  if (read.error) return { ask: 'restate', problems: [read.error] };
+  const blocking = read.findings.filter(blocks).map(f => f.id);
   const claimed = kind === 'verdict' ? report.result === 'FAIL' : report.result.blocking > 0;
-  if (claimed && !found.length) return { ask: 'findings' };
+  if (claimed && !read.findings.length) return { ask: 'findings' };
   if (kind === 'interrogate') return { result: { confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length }, blocking };
   if (blocking.length) return { result: { result: 'FAIL' }, blocking };
   if (report.result === 'FAIL') return { result: { result: 'PASS+NOTES' }, blocking };
   if (report.result !== 'UNPROVEN') return { result: { result: report.result }, blocking };
-  const missing = oneLine(MISSING.exec(report.body)?.[1] ?? '');
-  return missing ? { result: { result: 'UNPROVEN', missing }, blocking } : { ask: 'missing' };
+  return read.missing ? { result: { result: 'UNPROVEN', missing: oneLine(read.missing) }, blocking } : { ask: 'missing' };
 }
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;

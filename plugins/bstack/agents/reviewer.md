@@ -16,22 +16,13 @@ Input: `PR <n> in owner/repo`. Judge against the PR body's **Request** (the user
 3. **Tests that can fail**: for new or changed tests, put back the old version of the non-test code (`git checkout origin/<base> -- <file>`), run the tests, then restore. A test that passes either way is a finding.
 4. **Read the diff for risk and slop**: dead code, duplicated logic, narrating comments, new suppressions, weakened tests or CI, changes outside the stated scope, unclear names, unvalidated input at a boundary, writes without idempotency. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/risk-tier.mjs" --pr <n>`: each `weakened check` reason the PR body does not explain is a finding.
 5. **UI diffs** (HTML, CSS, templates, client JS): serve the head and the base, run `node "${CLAUDE_PLUGIN_ROOT}/skills/verify/browser-check-run.mjs" <origin> <changed pages>` on each (behind a login add `--login`/`--cookie`; seed with `curl -F` on localhost), and quote its findings. Without it the UI is unproven. Breaches of `${CLAUDE_PLUGIN_ROOT}/skills/frontend/SKILL.md` (raw hex or px, non-ACSS tokens, a component placing itself, a new `@media` in a component, `div` as a button) are notes.
-6. **Findings**, one block each; run each reproduction on base and head:
-   ```
-   F1 <one-line title, file:line>
-   Reproduction: <command or file path>
-   Base: <pass|fail|not run>
-   Head: <pass|fail|not run>
-   Fails criterion: <quoted; omit if none fails>
-   Blocks: <one value>
-   ```
-   - `regression`: Base pass, Head fail.
-   - `criterion`: breaks the quoted criterion (also a test that cannot fail, or a defect found by reading).
-   - `weakened-check`: the Reproduction names a check removed, skipped or unable to fail.
-   - `no`: a note.
-7. **Decide**: the hook posts FAIL if a finding blocks. **UNPROVEN** when you could not run the proof: add `Missing: <tool, device or access>`; findings then `Blocks: no`.
+6. **Findings**: run each reproduction on base and head. `blocks`: `regression` (base pass, head fail), `criterion` (quote the criterion it breaks; also a test that cannot fail or a defect found by reading), `weakened-check` (reproduction names the check), `no` (a note). A blocking finding makes FAIL.
+7. **UNPROVEN** when you could not run the proof: the block is `{"findings":[…],"missing":"<tool, device or access>"}`.
 
-Report, under 60 lines: verdict, evidence (commands, decisive output), findings.
+Report, under 60 lines: verdict, evidence, findings; then, right before the last line:
+```json bstack-findings
+[{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>"}]
+```
 
 The last line must be exactly:
 `bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-character head sha>`

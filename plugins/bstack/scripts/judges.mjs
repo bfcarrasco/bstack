@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, kindOf, parseFindings, parseReport } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, kindOf, parseReport, readFindings } from './lib/verdicts.mjs';
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
 import { agentTypeOf, dayRange, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
@@ -69,14 +69,14 @@ function proseCounts(kind, parsed) {
   return { findings: items.length, blocking: parsed.result === 'FAIL' ? items.filter(i => i.blocking).length : 0 };
 }
 
-// Reports with finding blocks are counted as the hook posts them; older prose reports by their headings.
+// Reports with a findings block are counted as the hook posts them; older prose reports by their headings.
 export function judgeRun({ repo, kind, startedAt, text }) {
   const parsed = parseReport(kind, text);
   if (!parsed) return null;
-  const found = parseFindings(parsed.body);
-  const posted = found.length ? computeResult(kind, parsed).result : null;
+  const { findings } = readFindings(parsed.body);
+  const posted = findings ? computeResult(kind, parsed).result : null;
   const result = posted ? (kind === 'verdict' ? posted.result : posted) : parsed.result;
-  const counts = found.length ? { findings: found.length, blocking: found.filter(blocks).length } : proseCounts(kind, parsed);
+  const counts = findings ? { findings: findings.length, blocking: findings.filter(blocks).length } : proseCounts(kind, parsed);
   return {
     repo,
     judge: JUDGE[kind],
