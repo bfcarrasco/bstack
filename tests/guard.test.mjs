@@ -1812,7 +1812,7 @@ test('#216: a quoted owner OK line passes neither the guard nor the gate', () =>
   const merge = body => decide(shell('gh pr merge 5 --squash'), deps({ diff: POLICY_DIFF, commentsOnly: true, statuses: clean, pr: { comments: body === null ? [] : [{ body, createdAt: '2026-11-22T12:00:00Z' }] } }));
   const OWNER_NEEDED = /only after the user comments this line on the PR/;
   assert.match(merge(null) ?? '', OWNER_NEEDED);
-  for (const quoted of [`The guard asks the owner for this line:\n${OK}\n`, `  ${OK}`, `\`\`\`\n${OK}\n\`\`\``, `${OK}\nand merge it`, `> ${OK}`]) {
+  for (const quoted of [`The guard asks the owner for this line:\n${OK}\n`, `Note:\n    ${OK}`,`\`\`\`\n${OK}\n\`\`\``, `${OK}\nand merge it`, `> ${OK}`]) {
     assert.match(merge(quoted) ?? '', OWNER_NEEDED, JSON.stringify(quoted));
   }
   assert.equal(merge(OK), null);

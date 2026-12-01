@@ -37,7 +37,7 @@ export function decide(input, deps) {
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
   const looped = loopBodies(line).some(body => commandsIn(body, 0, dialect).some(createsCommit));
   for (const [k, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps, { tool, looped, prior: commands.slice(0, k) }) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps, { tool, looped, prior: commands.slice(0, k) }) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -182,8 +182,9 @@ function pendingRule(c) {
   return [...pathArgs(c), ...redirectTargets(c.text).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
 }
 
-// A body file that cannot be read passes: the threat is a mistake, not an agent hiding the line.
-function userOkRule(c, deps) {
+// The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
+// be read passes: the threat is a mistake, not an agent hiding the line.
+function userOkRule(c, deps, line) {
   if (c.cmd !== 'gh') return null;
   const [group, action] = ghSubcommand(c.args);
   const posts = POSTS_TEXT.test(`${group} ${action}`) || (group === 'api' && hasWriteFields(c.args));
@@ -193,7 +194,7 @@ function userOkRule(c, deps) {
     const target = resolvedDir(word, c.cwdKnown ? c.cwd : UNKNOWN_DIR, dialect, deps.host.paths);
     return target === UNKNOWN_DIR ? null : deps.readFile(target);
   });
-  return [c.args.join(' '), ...bodies].some(text => USER_OK_MARKER.test(text ?? '')) ? USER_OK_BY_HAND : null;
+  return [line, c.args.join(' '), ...bodies].some(text => USER_OK_MARKER.test(text ?? '')) ? USER_OK_BY_HAND : null;
 }
 
 const PENDING_PATH = new RegExp(String.raw`(^|[\\/>=])${PENDING_NAME.source}([\\/]|$)`, 'i');
