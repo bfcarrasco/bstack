@@ -104,6 +104,14 @@ test('next leaves out a ticket whose proof surface is missing here, with the rea
   assert.ok(calls[0].join(' ').includes('body'));
 });
 
+test('a proof surface line ignores parentheses and may sit behind a list or quote marker', () => {
+  const surface = body => frontier(fakeGh({ issues: { 40: issue(40, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body }) } }).gh, { has: cmd => cmd === 'node' }).unprovable.map(i => i.reason);
+  assert.deepEqual(surface('Proof surface: node, adb (cargo, if any)'), ['missing on PATH: adb']);
+  assert.deepEqual(surface('- Proof surface: adb'), ['missing on PATH: adb']);
+  assert.deepEqual(surface('> Proof surface: adb'), ['missing on PATH: adb']);
+  assert.deepEqual(surface('Proof surface: (commands the proof needs, if any)'), [], 'the template copied unedited names no command');
+});
+
 test('an empty frontier says so instead of guessing', () => {
   const { gh } = fakeGh({ issues: {} });
   assert.equal(frontier(gh, {}).next, null);
