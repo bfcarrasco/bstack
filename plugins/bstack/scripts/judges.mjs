@@ -18,6 +18,8 @@ export function repoLabel(folder, home = os.homedir()) {
   return local.startsWith(`${prefix}-`) ? local.slice(prefix.length + 1) : local;
 }
 
+export const dirLabel = (dir, home = os.homedir()) => repoLabel(encode(path.resolve(dir)), home);
+
 const textOf = o => (Array.isArray(o.message?.content) ? o.message.content : [])
   .filter(b => b?.type === 'text').map(b => b.text).join('\n');
 
@@ -181,7 +183,7 @@ export function judges({ runs, handoffs: builders }, merges = null) {
 
 export function mergeMinutes({ dirs, since, until, home = os.homedir(), gh = defaultGh }) {
   const rows = dirs.flatMap(dir => gh(dir, ['pr', 'list', '--state', 'merged', '--search', `merged:${since}..${until}`, '--limit', '1000', '--json', 'number,createdAt,mergedAt'])
-    .map(pr => ({ repo: repoLabel(encode(path.resolve(dir)), home), pr: String(pr.number), minutes: minutes(Date.parse(pr.mergedAt) - Date.parse(pr.createdAt)) })));
+    .map(pr => ({ repo: dirLabel(dir, home), pr: String(pr.number), minutes: minutes(Date.parse(pr.mergedAt) - Date.parse(pr.createdAt)) })));
   return { count: rows.length, medianMinutes: median(rows.map(r => r.minutes)), rows };
 }
 
