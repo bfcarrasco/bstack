@@ -70,7 +70,7 @@ test('findings per run, and the share followed by a judge run on a new head of t
 
 test('#219: finding blocks are counted as the hook posts them, and UNPROVEN could not run the proof', () => {
   const SHA = 'c'.repeat(40);
-  const block = (id, base, head) => `${id} title\nReproduction: tests/x.mjs\nBase: ${base}\nHead: ${head}`;
+  const block = (id, base, head) => `${id} title\nReproduction: tests/x.mjs\nBase: ${base}\nHead: ${head}\nBlocks: ${base === 'pass' && head === 'fail' ? 'regression' : 'no'}`;
   const run = (kind, text) => judgeRun({ repo: 'r', kind, startedAt: 1, text });
   const verdictLine = result => `${['bstack', 'verdict'].join('-')}: ${result} pr=7 sha=${SHA}`;
   const passedRegression = run('verdict', `**Notes (non-blocking)**\n1. prose item\n${block('F1', 'pass', 'fail')}\n${block('F2', 'fail', 'fail')}\n${verdictLine('PASS+NOTES')}`);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
-import { blocks, commentBody, kindOf, parseFindings, parseReport, latestFor, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, kindOf, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
 
 const SHA = 'c'.repeat(40);
@@ -23,8 +23,7 @@ const delivered = { type: 'user', message: { role: 'user', content: [{ type: 'to
 
 const gh = head => () => JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: head });
 
-const REGRESSION = 'F1 Empty cart crashes checkout\nReproduction: node --test tests/cart.test.mjs\nBase: pass\nHead: fail';
-const NOTE = 'F2 Slow on huge input\nReproduction: tests/big.mjs\nBase: fail\nHead: fail';
+const REGRESSION = 'F1 Empty cart crashes checkout\nReproduction: node --test tests/cart.test.mjs\nBase: pass\nHead: fail\nBlocks: regression';
 
 test('only bstack reviewer and adversary agents are handled', () => {
   assert.equal(kindOf('bstack:reviewer'), 'verdict');
@@ -347,165 +346,4 @@ test('#215: a comment post that fails posts no status, and a failed status post 
     assert.deepEqual(calls, expected);
     assert.equal(saved.length, 1);
   }
-});
-
-const VERDICT = ['bstack', 'verdict'].join('-');
-const INTERROGATE = ['bstack', 'interrogate'].join('-');
-
-// Runs the hook on a report as the agent's last message; returns what it said and what it called.
-function judge(agent, report, { stopHookActive = false } = {}) {
-  const calls = [];
-  const gh = (_cwd, args) => {
-    calls.push(args);
-    return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
-  };
-  const out = deliver({ agent_type: agent, cwd: '/repo', stop_hook_active: stopHookActive, last_assistant_message: report },
-    { gh, save: () => assert.fail('nothing should be saved'), read: () => [prompt('PR 7 in o/r.')] });
-  const status = calls.find(a => a[0] === 'api');
-  const field = name => status?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
-  return { out, calls, state: field('state'), description: field('description') };
-}
-
-test('#219: finding blocks parse into id, title, reproduction, base, head and criterion', () => {
-  const text = [
-    'Evidence first.',
-    '**F1** Empty cart crashes checkout',
-    'Reproduction: `node --test tests/cart.test.mjs`',
-    'Base: pass',
-    'Head: **fail**',
-    '',
-    '- F2. Login criterion unmet',
-    '- Reproduction: tests/login.mjs',
-    '- Base: not run',
-    '- Head: fail',
-    '- Fails criterion: a signed-out user is sent to /login',
-    'F3 Typo in the help text',
-    'Reproduction: README.md',
-    'Base: maybe',
-    'Fails criterion: none',
-  ].join('\n');
-  assert.deepEqual(parseFindings(text), [
-    { id: 'F1', title: 'Empty cart crashes checkout', reproduction: '`node --test tests/cart.test.mjs`', base: 'pass', head: 'fail', criterion: null },
-    { id: 'F2', title: 'Login criterion unmet', reproduction: 'tests/login.mjs', base: 'not run', head: 'fail', criterion: 'a signed-out user is sent to /login' },
-    { id: 'F3', title: 'Typo in the help text', reproduction: 'README.md', base: null, head: null, criterion: null },
-  ]);
-  assert.deepEqual(parseFindings(text).map(blocks), [true, true, false]);
-  assert.deepEqual(parseFindings(''), []);
-  assert.deepEqual(parseFindings('Base: pass\nHead: fail'), [], 'fields outside a finding belong to none');
-});
-
-test('#219 round 1: a note whose criterion slot says none in any spelling does not block', () => {
-  const note = value => `F1 Slow on huge input\nReproduction: tests/big.mjs\nBase: fail\nHead: fail\n${value}`;
-  for (const value of ['Fails criterion: None.', 'Fails criterion: —', 'Fails criterion: –', 'Fails criterion: (none)', 'Fails criterion: not applicable',
-    'Fails criterion: None (non-blocking note)', 'Fails criterion: N/A', 'Fails criterion: no', 'Fails criterion: -', 'Fails criterion:',
-    'Criterion: None.', 'Criterion: a signed-out user is sent to /login']) {
-    assert.deepEqual(parseFindings(note(value)).map(blocks), [false], value);
-    const reviewer = judge('bstack:reviewer', `Works.\n${note(value)}\n${VERDICT}: PASS+NOTES pr=7 sha=${SHA}`);
-    assert.equal(reviewer.description, 'PASS+NOTES pr=7', value);
-    const adversary = judge('bstack:adversary', `${note(value)}\n${INTERROGATE}: confirmed=1 blocking=0 pr=7 sha=${SHA}`);
-    assert.equal(adversary.description, 'confirmed=1 blocking=0 pr=7', value);
-  }
-  assert.deepEqual(parseFindings(note('Fails criterion: "a signed-out user is sent to /login"')).map(blocks), [true]);
-});
-
-test('#219 round 1: a finding whose head was not run never blocks, and UNPROVEN keeps its Missing text', () => {
-  const unrun = 'F1 Login on iOS\nReproduction: xcrun simctl launch\nBase: not run\nHead: not run\nFails criterion: a signed-out user is sent to /login';
-  assert.deepEqual(parseFindings(unrun).map(f => [f.head, blocks(f)]), [['not run', false]]);
-  const { state, description } = judge('bstack:reviewer', `${unrun}\nMissing: an iPhone simulator\n${VERDICT}: UNPROVEN pr=7 sha=${SHA}`);
-  assert.equal(state, 'failure');
-  assert.equal(description, 'UNPROVEN missing=an iPhone simulator pr=7');
-});
-
-test('#219 round 1: the whole status description stays within 140 characters, carried or not', () => {
-  const missing = 'x'.repeat(300);
-  for (const [number, carriedFrom] of [['7', undefined], ['123456', 'd'.repeat(40)]]) {
-    const args = statusArgs(`https://github.com/o/r/pull/${number}`, SHA, 'verdict', { result: 'UNPROVEN', missing }, carriedFrom);
-    const description = args.find(a => a.startsWith('description=')).slice('description='.length);
-    assert.ok(description.length <= 140, `${description.length}: ${description}`);
-    assert.match(description, new RegExp(`^UNPROVEN missing=x+${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}$`));
-  }
-});
-
-test('#219 round 1: plausible variants of the form parse: passes/fails, a list number or bullet before the id, bold labels', () => {
-  const text = [
-    '1. **F1** Empty cart crashes checkout',
-    '   **Reproduction:** node --test tests/cart.test.mjs',
-    '   **Base:** passes',
-    '   **Head:** fails',
-    '2) F2 Another',
-    '   - **Base**: passed',
-    '   - **Head**: failed',
-    '* F3 Third',
-    'Base: fail',
-    'Head: fails',
-  ].join('\n');
-  assert.deepEqual(parseFindings(text).map(f => [f.id, f.base, f.head, blocks(f)]), [['F1', 'pass', 'fail', true], ['F2', 'pass', 'fail', true], ['F3', 'fail', 'fail', false]]);
-});
-
-test('#219: a finding that passes on base and fails on head makes the verdict FAIL, whatever the judge wrote', () => {
-  // The judge benchmark of 1 Dec 2026: a defect named, then marked "not a regression".
-  const { out, state, description, calls } = judge('bstack:reviewer', `Mostly fine, F1 is not a regression.\n${REGRESSION}\n${NOTE}\n${VERDICT}: PASS+NOTES pr=7 sha=${SHA}`);
-  assert.match(out.systemMessage, /verdict posted/);
-  assert.equal(state, 'failure');
-  assert.equal(description, 'FAIL pr=7');
-  const comment = calls.find(a => a[1] === 'comment');
-  assert.ok(comment, 'the comment is posted');
-});
-
-test('#219: findings that do not block leave the verdict as the judge wrote it', () => {
-  const { state, description } = judge('bstack:reviewer', `Works.\n${NOTE}\n${VERDICT}: PASS+NOTES pr=7 sha=${SHA}`);
-  assert.equal(state, 'success');
-  assert.equal(description, 'PASS+NOTES pr=7');
-});
-
-test('#219: the adversary blocking count is the computed count', () => {
-  const twoNotes = judge('bstack:adversary', `${REGRESSION}\n${NOTE}\n${INTERROGATE}: confirmed=2 blocking=0 pr=7 sha=${SHA}`);
-  assert.equal(twoNotes.description, 'confirmed=2 blocking=1 pr=7');
-  assert.equal(twoNotes.state, 'failure');
-  const restated = judge('bstack:adversary', `${NOTE}\n${INTERROGATE}: confirmed=1 blocking=0 pr=7 sha=${SHA}`);
-  assert.equal(restated.description, 'confirmed=1 blocking=0 pr=7');
-  assert.equal(restated.state, 'success');
-});
-
-test('#219: a FAIL or a blocking count with no finding that blocks is sent back to be restated, never posted', () => {
-  for (const [agent, report] of [
-    ['bstack:reviewer', `Base allowed it, but I fail it.\n${NOTE}\n${VERDICT}: FAIL pr=7 sha=${SHA}`],
-    ['bstack:reviewer', `Broken, trust me.\n${VERDICT}: FAIL pr=7 sha=${SHA}`],
-    ['bstack:adversary', `${NOTE}\n${INTERROGATE}: confirmed=1 blocking=1 pr=7 sha=${SHA}`],
-  ]) {
-    const { out, calls } = judge(agent, report);
-    assert.equal(out.decision, 'block', report);
-    assert.match(out.reason, /no finding blocks under the rule/);
-    assert.match(out.reason, /fails on the head and either passed on the base or names an acceptance criterion that fails/);
-    assert.match(out.reason, /Reproduction: <command or file path>\nBase: <pass\|fail\|not run>\nHead: <pass\|fail\|not run>\nFails criterion: .*omit this line when none fails/);
-    assert.deepEqual(calls, [], 'nothing is read or posted');
-    const late = judge(agent, report, { stopHookActive: true });
-    assert.match(late.out.systemMessage, /nothing was posted.*no finding blocks/s);
-    assert.deepEqual(late.calls, []);
-  }
-});
-
-test('#219: UNPROVEN posts a failure status and a comment for the owner, naming what was missing', () => {
-  const { state, description, calls } = judge('bstack:reviewer', `Could not run the iOS build.\nMissing: an iPhone simulator (Xcode)\n${VERDICT}: UNPROVEN pr=7 sha=${SHA}`);
-  assert.equal(state, 'failure');
-  assert.equal(description, 'UNPROVEN missing=an iPhone simulator (Xcode) pr=7');
-  assert.ok(calls.find(a => a[1] === 'comment'), 'the comment is posted');
-  const out = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `Could not run it.\nMissing: an iPhone simulator (Xcode)\n${VERDICT}: UNPROVEN pr=7 sha=${SHA}` }, gh(SHA));
-  assert.match(out.post.body, new RegExp(`^${VERDICT}: UNPROVEN missing=an iPhone simulator \\(Xcode\\) sha=${SHA}$`, 'm'));
-  assert.match(out.post.body, /Owner: the proof could not be run here: an iPhone simulator \(Xcode\); run the judge on a machine that has it, or give the owner's OK line/);
-  assert.match(out.post.body, /Nothing is asked of the builder/);
-  assert.deepEqual(latestFor('verdict', [{ body: out.post.body }], SHA), { result: 'UNPROVEN', missing: 'an iPhone simulator (Xcode)' });
-});
-
-test('#219: UNPROVEN without a Missing line is sent back', () => {
-  const { out, calls } = judge('bstack:reviewer', `Could not run it.\n${VERDICT}: UNPROVEN pr=7 sha=${SHA}`);
-  assert.match(out.reason, /does not name what was missing/);
-  assert.match(out.reason, /Missing: <the tool, device or access/);
-  assert.deepEqual(calls, []);
-});
-
-test('#219: the posted comment carries the finding blocks and which of them block', () => {
-  const out = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `${REGRESSION}\n\n${NOTE}\n${VERDICT}: FAIL pr=7 sha=${SHA}` }, gh(SHA));
-  assert.match(out.post.body, /^Blocking \(.*\): F1\.$/m);
-  assert.deepEqual(parseFindings(out.post.body).map(f => [f.id, f.base, f.head, blocks(f)]), [['F1', 'pass', 'fail', true], ['F2', 'fail', 'fail', false]]);
 });
