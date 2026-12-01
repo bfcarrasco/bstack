@@ -1,0 +1,58 @@
+// Reads Claude Code transcripts (`projects/**/*.jsonl` under each config dir, subagents included)
+// and the report CLI options the transcript reports share. Read-only.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
+
+const DAY = 86400000;
+const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
+
+const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+  const p = path.join(dir, e.name);
+  return e.isDirectory() ? walk(p) : e.name.endsWith('.jsonl') ? [p] : [];
+});
+
+export const dayRange = ({ since, until }) => ({
+  from: Date.parse(`${since}T00:00:00Z`),
+  to: Date.parse(`${until}T00:00:00Z`) + DAY,
+});
+
+export const transcriptFiles = (configDirs, from) => configDirs.map(d => path.join(d, 'projects'))
+  .filter(d => fs.existsSync(d)).flatMap(walk)
+  .filter(f => fs.statSync(f).mtimeMs >= from);
+
+export const agentTypeOf = file => {
+  try { return JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType ?? null; } catch { return null; }
+};
+
+export async function* transcriptLines(file) {
+  const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+  for await (const line of lines) {
+    try { yield { line, o: JSON.parse(line) }; } catch { continue; }
+  }
+}
+
+export function options(argv, flags = []) {
+  const args = [...argv];
+  const take = name => {
+    const i = args.indexOf(name);
+    return i < 0 ? null : args.splice(i, 2)[1];
+  };
+  const day = (name, fallback) => {
+    const v = take(name) ?? fallback;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) throw new Error(`${name} needs a date like 2026-12-22`);
+    return v;
+  };
+  const since = day('--since', isoDay(Date.now() - 6 * DAY));
+  const until = day('--until', isoDay(Date.now()));
+  const set = Object.fromEntries(flags.map(f => {
+    const i = args.indexOf(f);
+    if (i >= 0) args.splice(i, 1);
+    return [f.replace(/^--/, ''), i >= 0];
+  }));
+  const unknown = args.find(a => a.startsWith('--'));
+  if (unknown) throw new Error(`unknown option ${unknown}`);
+  const configDirs = args.length ? args : [process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')];
+  return { since, until, configDirs, ...set };
+}
