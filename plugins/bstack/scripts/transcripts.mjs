@@ -26,6 +26,24 @@ export const agentTypeOf = file => {
   try { return JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType ?? null; } catch { return null; }
 };
 
+const PLUGIN_VERSION = /plugins[\\/]+cache[\\/]+bstack[\\/]+bstack[\\/]+([0-9a-f]{12})[\\/]/;
+export const UNKNOWN_VERSION = 'unknown';
+export const pluginVersionOf = line => PLUGIN_VERSION.exec(line)?.[1] ?? null;
+
+export const parentTranscript = file => {
+  const dir = path.dirname(file);
+  return path.basename(dir) === 'subagents' ? `${path.dirname(dir)}.jsonl` : null;
+};
+
+export async function firstVersion(file) {
+  if (!file || !fs.existsSync(file)) return null;
+  for await (const { line } of transcriptLines(file)) {
+    const v = pluginVersionOf(line);
+    if (v) return v;
+  }
+  return null;
+}
+
 export async function* transcriptLines(file) {
   const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   for await (const line of lines) {

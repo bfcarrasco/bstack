@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T12:00:00Z","isSidechain":true,"message":{"role":"user","content":"Try to break PR 7. Scripts: /home/u/.claude/plugins/cache/bstack/bstack/bbbbbbbbbbbb/scripts"}}
+{"type":"assistant","timestamp":"2026-11-24T12:30:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"## Blocking\n\n**1. A row is written twice.**\n\nbstack-interrogate: confirmed=1 blocking=1 pr=7 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}

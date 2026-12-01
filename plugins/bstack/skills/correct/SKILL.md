@@ -1,29 +1,29 @@
 ---
 name: correct
-description: Turn repeated mistakes into checks. Run weekly, or after a revert, a follow-up fix, a reviewer FAIL, a confirmed interrogate finding or a review comment seen before. Finds failure classes that happened twice and encodes each at the most durable level.
+description: Turn repeated mistakes into checks and drop checks that catch nothing. Run weekly, or after a revert, a follow-up fix, a reviewer FAIL, a confirmed interrogate finding or a review comment seen before.
 ---
 
 # Correct
 
-**Goal:** the same mistake cannot land twice.
+**Goal:** the same mistake cannot land twice; a gate catching nothing goes.
 
-## Sources (last 7 days unless told otherwise)
+## Sources (last 7 days by default)
 
-- `node "${CLAUDE_PLUGIN_ROOT}/scripts/merge-quality.mjs" --days 7 <repo dirs>`: reverts, and fixes that name an earlier PR.
-- Verdict and interrogate comments with FAIL, NOTES or confirmed findings, and review threads on merged PRs (`gh pr list --state merged --search "merged:>=<date>"`, then each PR's comments).
-- Failed CI runs on main: `gh run list --branch main --status failure`.
+- `node "${CLAUDE_PLUGIN_ROOT}/scripts/friction-report.mjs" --since <date> --repo <dir>...`: stops per role, FAIL causes, findings that changed something, escaped defects, catches per gate. Then `--merge <issue>` for both machines; if it warns of two plugin versions, compare no numbers.
+- `merge-quality.mjs --days 7 <repo dirs>` beside it: reverts, and fixes naming an earlier PR.
+- FAIL, NOTES and confirmed findings in judge comments; review threads on merged PRs.
+- `gh run list --branch main --status failure`.
 
-## Rule
+## Add
 
-A class of mistake that happened at least twice gets a check at the highest level that holds: architecture that makes it impossible, then a type, then a lint rule, then a test, and documentation last.
+A class of mistake seen twice gets a check at the highest level that holds: architecture, a type, a lint rule, a test, docs last. Show it failing on the old mistake (old commit or its diff) and passing on main in each repo it covers; quote both in the PR.
 
-## Proof
+## Remove
 
-The check must be seen failing on the old mistake (check out the old commit or replay its diff) and passing on current main, in every repo it applies to. Quote both outputs in the PR.
+A gate, check or rule text block with no unique catch over at least 50 merged PRs gets an issue proposing removal, with the numbers; once a text test set exists, only if removing it changes no result there. Never a silent deletion.
 
 ## Output
 
-- One PR per check, in the repo where it lives. A rule meant for several repos goes to the shared template or standards layer first, then rolls out by PR.
-- The check's error message names the fix. The PR is the documentation. No rule table.
-- **Merge:** the agent may merge when the check is green on main in every affected repo and was seen failing on the old mistake. A change to bstack's own rules or playbooks needs the user's OK, because it changes every session.
-- "Nothing to correct" is a valid result. Say what was looked at.
+- One PR per check, in its repo; a rule for several repos goes to the shared layer, then rolls out by PR. The error names the fix.
+- **Merge:** when green on main in every affected repo and seen failing on the old mistake. Adding or removing bstack's own rules needs the user's OK: it changes every session.
+- "Nothing to add or remove" is valid; no quota. Say what was looked at.

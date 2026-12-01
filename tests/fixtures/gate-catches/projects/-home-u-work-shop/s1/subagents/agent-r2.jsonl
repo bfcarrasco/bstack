@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T11:00:00Z","isSidechain":true,"message":{"role":"user","content":"Review PR 8."}}
+{"type":"assistant","timestamp":"2026-11-24T11:20:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**FAIL.** Unproven: the guard refused the run.\n\n**Findings**\n1. The import path is not proven on this head.\n\nbstack-verdict: FAIL pr=8 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}}
