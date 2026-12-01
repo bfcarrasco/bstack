@@ -82,7 +82,7 @@ test('#218: the checks run passes a PR that stays inside the baseline, and a rep
   inside.write('app.py', ONE);
   inside.write('b.py', `${ONE}x = 1\n`);
   const run = checksRun(inside, inside.commit('refactor: fewer comments'));
-  assert.deepEqual([run.code, run.state, run.description], [0, 'success', '1 command passed']);
+  assert.deepEqual([run.code, run.state, run.description], [0, 'success', '2 commands passed']);
 
   const plain = pr({ 'app.py': ONE });
   plain.write('app.py', TWO);
@@ -191,7 +191,7 @@ test('#218 round 1: before a PR exists the comment check says it was not run, no
   const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
   repo.write('app.py', TWO);
   const run = checksRun(repo, repo.commit('feat: total'), { pr: false });
-  assert.match(run.log, /comment baseline: not run, it needs the PR's base/);
+  assert.match(run.log, /comment baseline \.github\/comment-baseline\.json: not run, it needs the PR's base/);
   assert.equal(run.state, undefined);
 });
 

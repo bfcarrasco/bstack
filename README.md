@@ -83,10 +83,10 @@ The guard then posts a comment with both heads, the merge commits and the diff f
 What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
 
 - `.github/bstack-checks.txt` lists the commands, one per line (format, lint, types, tests). Blank lines and lines that start with `#` are ignored.
-- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails, and also runs the comment ratchet (see [Comments](#comments)) on a PR's diff, and exits 0 when all passed, 1 when one failed and 2 when the checks file is missing or empty. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
+- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails, and, when `HEAD` has `.github/comment-baseline.json`, the comment ratchet (see [Comments](#comments)) on the PR's diff from the PR's base sha. It exits 0 when all passed, 1 when one failed and 2 when there is neither a command nor a baseline. With no PR it says the comment check was not run; a base missing from the clone fails it with the fetch to run. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
 - It posts the commit status `bstack/checks` (`success`, or `failure` naming the first failing command) only when an open PR exists, `HEAD` is that PR's head, and the tree is clean, before and after the commands ran. Otherwise it prints `not posted: <reason>`. The merge gate reads the status like any other check.
 - [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
-- A repo without the checks file is gated by whatever its workflows post. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
+- A repo without the checks file is gated by whatever its workflows post. When the base branch has a comment baseline, the merge gate also needs `bstack/checks` success on the head. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
 
 ### Risk tiers
 

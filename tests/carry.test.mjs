@@ -35,7 +35,7 @@ const MERGED_ONCE = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), com
 
 const verdict = (result, at = JUDGED) => ({ body: commentBody('verdict', result, at, 'report'), createdAt: '2026-11-25T10:00:00Z' });
 const interrogate = (blocking, at = JUDGED) => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, at, 'report'), createdAt: '2026-11-25T11:00:00Z' });
-const POLICY_READ = /\/contents\/\.github\/(risk-paths|bstack-exposure)\.txt\?ref=/;
+const POLICY_READ = /\/contents\/\.github\/(risk-paths\.txt|bstack-exposure\.txt|comment-baseline\.json)\?ref=/;
 const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endpoint}`); };
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql /;
@@ -64,7 +64,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (args[1] === 'graphql') return [statusLines(Object.entries(onCommits).flatMap(([oid, contexts]) => contexts.map(c => ({ sha: oid, ...c })))), resultStatuses(comments, 'https://github.com/o/r/pull/5')].join('\n');
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
-      if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : exposure ?? notFound(endpoint);
+      if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : endpoint.includes('exposure') ? exposure ?? notFound(endpoint) : notFound(endpoint);
       if (failApi) throw new Error('HTTP 504: gateway timeout');
       if (/\/pulls\/5\/commits/.test(endpoint)) return commits.map(c => [c.sha, ...c.parents].join(' ')).join('\n');
       const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint);

@@ -29,7 +29,17 @@ export function commentRatchet(base, head, git) {
   const before = countBlobs(known.map(r => ({ object: r.srcSha, path: r.from ?? r.path })), git);
   known.forEach((r, k) => { r.head = before[k]; });
   const refused = over.filter(r => r.now > (r.head ?? 0));
-  return refused.length ? refusal(refused) : null;
+  const left = refused.length ? withoutMoves(refused, parseRaw(raw), git) : [];
+  return left.length ? refusal(left) : null;
+}
+
+function withoutMoves(refused, all, git) {
+  const added = refused.filter(r => r.head === undefined);
+  const deleted = all.filter(r => r.status === 'D' && REGULAR.test(r.srcMode) && syntaxFor(r.path));
+  if (!added.length || !deleted.length) return refused;
+  const removed = countBlobs(deleted.map(r => ({ object: r.srcSha, path: r.path })), git).reduce((a, b) => a + b, 0);
+  const grown = added.reduce((sum, r) => sum + r.now - r.base, 0);
+  return grown > removed ? refused : refused.filter(r => r.head !== undefined);
 }
 
 function readBaseline(text) {

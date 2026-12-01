@@ -13,7 +13,8 @@ import { BASELINE } from './comments.mjs';
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = 'bstack/checks';
 const DESCRIPTION_MAX = 140;
-const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,state';
+const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,baseRefOid,state';
+const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
 const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo]';
 
@@ -50,7 +51,9 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
 
   let commands = [];
   try { commands = commandsOf(readFile(path.join(root, CHECKS_FILE))); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${CHECKS_FILE}: ${firstLine(err)}`); return 2; } }
-  if (!commands.length) { log(`no commands in ${CHECKS_FILE}: add the file with the commands that gate a PR, one per line`); return 2; }
+  let hasBaseline = true;
+  try { git(['cat-file', '-e', `HEAD:${BASELINE}`]); } catch { hasBaseline = false; }
+  if (!commands.length && !hasBaseline) { log(`no commands in ${CHECKS_FILE}: add the file with the commands that gate a PR, one per line`); return 2; }
 
   const snapshot = () => {
     const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
@@ -70,7 +73,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     return null;
   };
 
-  const mergeBase = branch => { try { return git(['merge-base', 'HEAD', `origin/${branch}`]).trim(); } catch { return null; } };
+  const mergeBase = pr => { try { return git(['merge-base', 'HEAD', pr.baseRefOid || `origin/${pr.baseRefName}`]).trim(); } catch { return null; } };
 
   const before = snapshot();
   const childEnv = { ...env };
@@ -79,7 +82,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     childEnv.BSTACK_PR = String(before.pr.number);
     childEnv.BSTACK_PR_TITLE = before.pr.title;
     childEnv.BSTACK_HEAD_SHA = before.head;
-    const base = mergeBase(before.pr.baseRefName);
+    const base = mergeBase(before.pr);
     if (base) childEnv.BSTACK_BASE_SHA = base;
   }
 
@@ -90,10 +93,10 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (status !== 0) log(`FAILED (exit ${status}): ${command}`);
     results.push({ command, status });
   }
-  const overBaseline = childEnv.BSTACK_BASE_SHA ? commentRatchet(childEnv.BSTACK_BASE_SHA, before.head, git) : null;
-  if (overBaseline) {
-    log(overBaseline);
-    results.push({ command: `comment baseline ${BASELINE}`, status: 1 });
+  if (hasBaseline) {
+    const comments = commentCheck(before, childEnv.BSTACK_BASE_SHA, git);
+    if (comments.message) log(comments.message);
+    if (comments.status !== null) results.push({ command: COMMENT_CHECK, status: comments.status });
   }
   const passed = results.every(r => r.status === 0);
   const description = describe(results);
@@ -115,6 +118,13 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   }
   log(`posted: ${state} on ${repo}#${after.pr.number} at ${after.head}`);
   return passed ? 0 : 1;
+}
+
+function commentCheck({ pr, prError, head }, base, git) {
+  if (!pr) return { status: null, message: `${COMMENT_CHECK}: not run, it needs the PR's base (${prError}). Open the PR, then run the checks again.` };
+  if (!base) return { status: 1, message: `${COMMENT_CHECK}: this clone lacks the base of #${pr.number}, so the check fails closed. Run git fetch origin ${pr.baseRefName}, then the checks again.` };
+  const over = commentRatchet(base, head, git);
+  return { status: over ? 1 : 0, message: over };
 }
 
 function main() {
