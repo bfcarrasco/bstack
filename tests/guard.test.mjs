@@ -766,7 +766,7 @@ test('a body file under a temp variable is refused when anything on the line can
   }
   blocked(bashAt('while true; do gh pr comment 5 --body-file $TMPDIR/v.md; . ./env.sh; done'), linux);
   allowed(psAt('git status; gh pr comment 5 --body-file $env:TEMP\\v.md'), windows);
-  allowed(psAt("New-Item -ItemType Directory $env:TEMP\\b -Force; Set-Content $env:TEMP\\v.md 'x'; gh pr comment 5 --body-file $env:TEMP\\v.md"), windows);
+  allowed(psAt('Set-Content -Path $env:TEMP\\v.md -Value $text; gh pr comment 5 --body-file $env:TEMP\\v.md'), windows);  allowed(psAt("New-Item -ItemType Directory $env:TEMP\\b -Force; Set-Content $env:TEMP\\v.md 'x'; gh pr comment 5 --body-file $env:TEMP\\v.md"), windows);
   allowed(bashAt("printf '%s' x > $TMPDIR/v.md && gh pr comment 5 --body-file $TMPDIR/v.md"), linux);
 });
 
