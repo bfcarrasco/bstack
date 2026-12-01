@@ -78,8 +78,8 @@ test('the CLI prints a text report and, with --json, the same numbers as JSON', 
 });
 
 test('a bad date or an unknown option stops with an error', () => {
-  const run = spawnSync(process.execPath, [script, '--json', '--repo', 'x'], { encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [script, '--json', '--repos', 'x'], { encoding: 'utf8' });
   assert.equal(run.status, 1);
-  assert.match(run.stderr, /friction-report failed: unknown option --repo/);
+  assert.match(run.stderr, /friction-report failed: unknown option --repos/);
   assert.match(spawnSync(process.execPath, [script, '--since', 'monday'], { encoding: 'utf8' }).stderr, /--since needs a date/);
 });

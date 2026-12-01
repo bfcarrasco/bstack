@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Reports where the guard stops agents: per plugin version and role, tool calls, shell calls, guard
 // stops and stops per shell call, plus the stops grouped by refusal reason; then what the judges did
-// (judges.mjs). Read from the Claude Code transcripts like usage-report.mjs. Read-only; `--github <repo
-// dir>` (repeatable) adds PR open-to-merge minutes from `gh pr list` run in that dir.
-// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [configDir...]
+// (judges.mjs). Read from the Claude Code transcripts like usage-report.mjs. Read-only; `--repo <dir>`
+// (repeatable) adds escaped defects from that repo's local git log (escaped-defects.mjs); `--github
+// <dir>` does too, plus PR open-to-merge minutes and failed nightly runs on main from `gh` in that dir.
+// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [--repo dir]... [configDir...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { escapedDefects, escapedReport, nightlyFailures } from './escaped-defects.mjs';
 import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
 import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
@@ -129,25 +131,36 @@ export function report(result) {
   lines.push(...section('All plugin versions', result.total));
   for (const v of result.versions) lines.push(...section(`Plugin version ${v.version}`, v));
   if (result.judges) lines.push(...judgesReport(result.judges));
+  if (result.escaped) lines.push(...escapedReport(result.escaped));
   return lines.join('\n');
 }
 
-export function githubDirs(argv) {
+export function flagDirs(argv, flag) {
   const rest = [...argv];
   const dirs = [];
-  for (let i = rest.indexOf('--github'); i >= 0; i = rest.indexOf('--github')) {
+  for (let i = rest.indexOf(flag); i >= 0; i = rest.indexOf(flag)) {
     const [, dir] = rest.splice(i, 2);
-    if (!dir || dir.startsWith('--')) throw new Error('--github needs a repo dir');
+    if (!dir || dir.startsWith('--')) throw new Error(`${flag} needs a repo dir`);
     dirs.push(dir);
   }
   return { dirs, rest };
 }
 
+export const githubDirs = argv => flagDirs(argv, '--github');
+
 async function main() {
-  const { dirs, rest } = githubDirs(process.argv.slice(2));
+  const { dirs, rest: afterGithub } = githubDirs(process.argv.slice(2));
+  const { dirs: localDirs, rest } = flagDirs(afterGithub, '--repo');
   const opts = options(rest, ['--json']);
-  const merges = dirs.length ? mergeMinutes({ dirs, since: opts.since, until: opts.until }) : null;
-  const result = { ...friction(await readCalls(opts)), judges: judges(await readJudges(opts), merges) };
+  const range = { since: opts.since, until: opts.until };
+  const merges = dirs.length ? mergeMinutes({ dirs, ...range }) : null;
+  const judgeRuns = await readJudges(opts);
+  const repoDirs = [...new Set([...dirs, ...localDirs])];
+  const escaped = repoDirs.length ? {
+    defects: escapedDefects({ dirs: repoDirs, ...range, runs: judgeRuns.runs }),
+    nightly: dirs.length ? nightlyFailures({ dirs, ...range }) : null,
+  } : null;
+  const result = { ...friction(await readCalls(opts)), judges: judges(judgeRuns, merges), escaped };
   if (opts.json) {
     console.log(JSON.stringify({ since: opts.since, until: opts.until, ...result }, null, 2));
     return;
