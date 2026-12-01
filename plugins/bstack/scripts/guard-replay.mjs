@@ -1,16 +1,15 @@
 #!/usr/bin/env node
 // Replays every tool call the guard stopped in the Claude Code transcripts against the current guard
 // (or another one with --guard), offline: git and gh throw, nothing is posted or written, local
-// files are only read. Prints per
-// role how many stay refused (by reason), now pass, or need GitHub to decide. Command text goes to
-// stdout only, and only with --show.
+// files are only read. Prints per role how many stay refused (by reason), now pass, or need GitHub
+// to decide. Command text goes to stdout only, and only with --show.
 // Usage: node guard-replay.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--guard guard.mjs] [--show] [configDir...]
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readCalls, reasonKey } from './friction-report.mjs';
 import { options } from './transcripts.mjs';
 
-export const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub' };
+const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub' };
 const NO_AGENT_TYPE = new Set(['main', 'subagent']);
 const DEFAULT_GUARD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'guard.mjs');
 
