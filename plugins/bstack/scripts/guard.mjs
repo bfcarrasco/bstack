@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, ESCAPE, UNRESOLVED, closingBacktick, closingParen, commandsIn, endsInRedirect, loopBodies, parseGit, redirectTargets, tokenize, withoutHeredocBodies, words } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, MARKER, blockingRounds, kindOf, latestFor, prRefs, shaOf, timeOf, userOkFor } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, MARKER, STATUS_CONTEXTS, blockingRounds, kindOf, latestFor, prRefs, shaOf, statusArgs, statusRecords, timeOf, userOkFor } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -1245,6 +1245,7 @@ function mergeGate(args, cwd, deps, c, line) {
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
+  pr.comments = [...pr.comments, ...statusRecords(verdictStatuses(pr, prRepo, cwd, deps), pr.url)];
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
@@ -1264,6 +1265,20 @@ function mergeGate(args, cwd, deps, c, line) {
     return postCarried(pr, risk, [verdict, inter], cwd, deps);
   }
   return postCarried(pr, risk, [verdict], cwd, deps);
+}
+
+const STATUSES_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:100){nodes{commit{oid status{contexts{context description targetUrl createdAt}}}}}}}}';
+
+// Statuses only open the gate, so when they cannot be read the comments decide alone.
+function verdictStatuses(pr, repo, cwd, deps) {
+  const [owner, name] = String(repo).split('/');
+  try {
+    const out = deps.gh(cwd, ['api', 'graphql', '-f', `query=${STATUSES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
+    return JSON.parse(out).data.repository.pullRequest.commits.nodes
+      .flatMap(({ commit }) => (commit.status?.contexts ?? []).map(s => ({ sha: commit.oid, ...s })));
+  } catch {
+    return [];
+  }
 }
 
 // Flow once: a result on any commit of the PR counts. A blocking result stays open until a
@@ -1367,8 +1382,10 @@ function postCarried(pr, risk, results, cwd, deps) {
   const carried = results.filter(r => r.from !== pr.headRefOid);
   if (!carried.length) return null;
   const body = carriedComment(pr, risk, carried);
-  if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return null;
-  try { deps.postComment(cwd, pr.url, body); }
+  try {
+    if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
+    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
+  }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;
 }
@@ -1384,16 +1401,21 @@ function postSaved(pr, cwd, deps) {
   for (const { file, entry } of deps.pending.list(repo, String(pr.number))) {
     const body = String(entry.body ?? '');
     const savedHead = entry.head ?? entry.sha;
-    if (!(entry.kind in KINDS) || !body.trim() || replaced(entry, pr.comments)) { deps.pending.remove(file); continue; }
+    const result = entry.kind in KINDS && latestFor(entry.kind, [{ body }], entry.sha);
+    if (!result || replaced(entry, pr.comments)) { deps.pending.remove(file); continue; }
     if (savedHead !== pr.headRefOid) {
       try { chain ??= prMergeInChain(args => deps.gh(cwd, ['api', ...args]), repo, pr.number, pr.headRefOid); }
       catch (e) { return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
       if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
     }
-    if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) {
-      try { deps.postComment(cwd, pr.url, body); }
-      catch (e) { return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
-      pr.comments.push({ body, createdAt: new Date().toISOString() });
+    try {
+      deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
+      if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) {
+        deps.postComment(cwd, pr.url, body);
+        pr.comments.push({ body, createdAt: new Date().toISOString() });
+      }
+    } catch (e) {
+      return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
     }
     deps.pending.remove(file);
   }
@@ -1413,9 +1435,11 @@ const replacedBySuccess = (c, checks) =>
   c.conclusion === 'CANCELLED' &&
   checks.some(o => runKey(o) === runKey(c) && o.conclusion === 'SUCCESS' && startTime(o) > startTime(c));
 
+const VERDICT_CONTEXTS = new Set(Object.values(STATUS_CONTEXTS));
+
 export function ciState(rollup) {
   const all = Array.isArray(rollup) ? rollup : [];
-  const checks = all.filter(c => !replacedBySuccess(c, all));
+  const checks = all.filter(c => !replacedBySuccess(c, all) && !VERDICT_CONTEXTS.has(c.context));
   if (!checks.length) return { ok: false, detail: 'no checks ran (a missing check is not a pass)' };
   const pending = [];
   const failed = [];
@@ -1485,6 +1509,7 @@ export const realDeps = {
     fs.writeFileSync(file, body, 'utf8');
     try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
   },
+  postStatus: (cwd, prUrl, sha, kind, result, carriedFrom) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom)),
   exists: file => fs.existsSync(file),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
   insideBstackSource: file => {

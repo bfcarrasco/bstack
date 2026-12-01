@@ -50,14 +50,41 @@ export function parseReport(kind, text) {
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
-export function commentBody(kind, result, sha, report, judgedAt) {
-  const line = kind === 'verdict'
-    ? `bstack-verdict: ${result} sha=${sha}`
-    : `bstack-interrogate: confirmed=${result.confirmed} blocking=${result.blocking} sha=${sha}`;
-  const text = String(report ?? '').slice(0, 60000);
+const resultText = (kind, result) => (kind === 'verdict' ? result : `confirmed=${result.confirmed} blocking=${result.blocking}`);
+
+function resultBody(kind, text, sha, report, judgedAt) {
   const stamp = judgedAt ? `<!-- bstack-judged-at ${judgedAt} -->\n` : '';
-  return `${KINDS[kind].tag}\n${line}\n${stamp}\n${text}\n`;
+  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${String(report ?? '').slice(0, 60000)}\n`;
 }
+
+export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(kind, resultText(kind, result), sha, report, judgedAt);
+
+// Each verdict is also a commit status on the judged head, beside bstack/checks.
+export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack/interrogate' };
+
+const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
+
+// A status belongs to a commit that several PRs can share, so it names its PR in the description
+// and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
+  const [, repo, number] = PR_URL.exec(prUrl);
+  const result = kind === 'verdict' ? latest.result : latest;
+  const passed = kind === 'verdict' ? result !== 'FAIL' : result.blocking === 0;
+  return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)}${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`, '-f', `target_url=${prUrl}`];
+}
+
+// Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
+// hook's comments, so the gate reads both alike. A carried status, one for another PR or one without a
+// result is dropped.
+export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
+  const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
+  const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
+  const text = String(description ?? '');
+  const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
+  const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
+  return body && shaOf(kind, body) === sha ? [{ body, createdAt }] : [];
+});
 
 export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split('\n')[2] ?? '')?.[1] ?? c.createdAt ?? 0) || 0;
 
