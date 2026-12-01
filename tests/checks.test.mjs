@@ -38,6 +38,7 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
         if (!pr) throw new Error('no pull requests found for branch "x"');
         return JSON.stringify(pr);
       }
+      if (/\/contents\/\.github\/comment-baseline\.json\?ref=/.test(args.at(-1) ?? '')) throw new Error('gh: Not Found (HTTP 404)');
       if (postError) throw new Error(postError);
       return '{}';
     },
@@ -48,7 +49,7 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
     },
     log: line => seen.log.push(line),
   };
-  const posts = () => seen.gh.filter(a => a[0] === 'api');
+  const posts = () => seen.gh.filter(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
   const field = (post, name) => post.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   const notPosted = () => seen.log.filter(l => l.startsWith('not posted: '));
   return { deps, seen, posts, field, notPosted };

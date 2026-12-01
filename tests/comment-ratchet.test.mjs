@@ -47,6 +47,10 @@ function checksRun(repo, head, { file = 'npm test\n', pr = true, baseRefOid } = 
         if (!pr) throw new Error('no pull requests found for branch "feat/x"');
         return JSON.stringify({ number: 7, url: 'https://github.com/acme/widgets/pull/7', title: 'feat: x', headRefOid: head, baseRefName: 'main', baseRefOid, state: 'OPEN' });
       }
+      if (args.at(-1) === `repos/acme/widgets/contents/${BASELINE}?ref=main`) {
+        try { return repo.git(['show', `main:${BASELINE}`]); } catch { throw new Error('gh: Not Found (HTTP 404)'); }
+      }
+      if (args.at(-1) === 'repos/acme/widgets') return 'acme/widgets';
       posts.push(args);
       return '{}';
     },
@@ -172,6 +176,7 @@ test('#218 round 1: a base commit the clone does not have fails closed, naming t
   const run = checksRun(repo, repo.commit('feat: total'), { baseRefOid: 'f'.repeat(40) });
   assert.deepEqual([run.code, run.state], [1, 'failure']);
   assert.match(run.log, /git fetch origin main/);
+  assert.match(run.description, /failed: base not fetched/);
 });
 
 test('#218 round 1: the PR base sha is used over a stale local origin ref', () => {
@@ -195,13 +200,53 @@ test('#218 round 1: before a PR exists the comment check says it was not run, no
   assert.equal(run.state, undefined);
 });
 
-test('#218 round 1: a file renamed in one commit and rewritten in a later one keeps its baseline; a real increase still fails', () => {
+test('#218 round 2: a file renamed in one commit and rewritten in a later one is refused as on main; the fix is the baseline command', () => {
   const body = 'def total(xs):\n    # sum the list\n    return sum(xs)\n\n\ndef mean(xs):\n    # average\n    return total(xs) / len(xs)\n';
   const repo = pr({ 'app.py': body }, { 'app.py': 2 });
   repo.git(['mv', 'app.py', 'lib.py']);
   repo.commit('refactor: rename');
   repo.write('lib.py', 'import math\n\n\ndef everything(xs):\n    # one comment\n    return math.fsum(xs), max(xs), min(xs), sorted(xs)\n\n\nclass Box:\n    # another\n    pass\n');
-  assert.equal(repo.ratchet(repo.commit('refactor: rewrite')), null);
-  repo.write('lib.py', 'import math\n\n\ndef everything(xs):\n    # one comment\n    # and one more\n    return math.fsum(xs), max(xs), min(xs), sorted(xs)\n\n\nclass Box:\n    # another\n    pass\n');
-  assert.match(repo.ratchet(repo.commit('feat: more')) ?? '', /lib\.py: baseline 0, this commit 3/);
+  assert.match(repo.ratchet(repo.commit('refactor: rewrite')) ?? '', /lib\.py: baseline 0, this commit 2[\s\S]*comments\.mjs" baseline/);
+});
+
+const COMMENTED = n => `def f():\n${Array.from({ length: n }, (_, k) => `    # note ${k}\n`).join('')}    return ${n}\n`;
+
+test('#218 round 2: deleting an unrelated commented file does not excuse comments in a new file', () => {
+  const unrelated = pr({ 'dead.py': COMMENTED(3), 'app.py': NONE }, { 'dead.py': 3, 'app.py': 0 });
+  unrelated.git(['rm', '-q', 'dead.py']);
+  unrelated.write('src/feature.js', 'export const a = 1; // one\n// two\n// three\n');
+  assert.match(unrelated.ratchet(unrelated.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, this commit 3/);
+
+  const control = pr({ 'app.py': NONE }, { 'app.py': 0 });
+  control.write('src/feature.js', 'export const a = 1; // one\n// two\n// three\n');
+  assert.match(control.ratchet(control.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, this commit 3/);
+
+  const oldTest = pr({ 'tests/test_old.py': COMMENTED(4), 'app.py': NONE }, { 'tests/test_old.py': 4, 'app.py': 0 });
+  oldTest.git(['rm', '-q', 'tests/test_old.py']);
+  oldTest.write('src/a.js', 'export const a = 1; // one\n// two\n');
+  oldTest.write('src/b.js', 'export const b = 2; // one\n// two\n');
+  const reason = oldTest.ratchet(oldTest.commit('feat: two files')) ?? '';
+  assert.match(reason, /src\/a\.js: baseline 0, this commit 2/);
+  assert.match(reason, /src\/b\.js: baseline 0, this commit 2/);
+});
+
+test('#218 round 2: the baseline is read from the PR base branch, so a branch cut before it was adopted is checked', () => {
+  const repo = pr({ 'app.py': ONE });
+  repo.git(['checkout', '-q', 'main']);
+  repo.write(BASELINE, `${JSON.stringify({ files: { 'app.py': 1 } })}\n`);
+  const adopted = repo.commit('chore: adopt the baseline');
+  repo.git(['checkout', '-q', 'feat/x']);
+  repo.write('app.py', TWO);
+  const head = repo.commit('feat: total');
+  const run = checksRun(repo, head, { file: null, baseRefOid: adopted });
+  assert.deepEqual([run.code, run.state], [1, 'failure']);
+  assert.match(run.log, /app\.py: baseline 1, this commit 2/);
+});
+
+test('#218 round 2: with neither a checks file nor a baseline on the base, the setup error names both fixes', () => {
+  const repo = pr({ 'app.py': ONE });
+  repo.write('app.py', TWO);
+  const run = checksRun(repo, repo.commit('feat: total'), { file: null });
+  assert.equal(run.code, 2);
+  assert.match(run.log, /no commands in \.github\/bstack-checks\.txt and no \.github\/comment-baseline\.json on main/);
 });

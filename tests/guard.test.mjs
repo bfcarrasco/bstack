@@ -24,6 +24,7 @@ const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-
 
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
 const BASE_EXPOSURE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/bstack-exposure\.txt\?ref=.+$/;
+const GUARD_URL = new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url).href;
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 const BASE_BASELINE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/comment-baseline\.json\?ref=.+$/;
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
@@ -231,6 +232,13 @@ test('#218: with a comment baseline on the base branch, a merge needs bstack/che
   allowed(shell('gh pr merge 5 --squash --delete-branch'), judged([checks('SUCCESS')]));
   blocked(shell('gh pr merge 5 --squash --delete-branch'), judged([...GREEN, checks('FAILURE')]));
   allowed(shell('gh pr merge 5 --squash --delete-branch'), judged(GREEN, null));
+});
+
+test('#218: loading the guard loads neither checks.mjs nor the comment ratchet', () => {
+  const hook = `export async function resolve(s, c, next) { const r = await next(s, c); if (/[\\\\/](checks|ratchet)\\.mjs$/.test(r.url)) throw new Error('loaded ' + r.url); return r; }`;
+  const script = `import { register } from 'node:module'; register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hook)})); await import(${JSON.stringify(GUARD_URL)});`;
+  const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  assert.deepEqual([out.status, out.stderr], [0, '']);
 });
 
 test('tier 1 merge needs a verdict for the head SHA', () => {
