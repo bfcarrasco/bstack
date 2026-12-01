@@ -170,7 +170,7 @@ test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: () => assert.fail('nothing should be saved') });
   assert.match(out.systemMessage, /verdict posted/);
-  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'repos/o/r/statuses/' + SHA, 'comment']);
+  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
 
 test('a refused connection is retried like a timeout', () => {
@@ -292,7 +292,7 @@ test('a transcript that stops growing without a hand-back is read once it is qui
   assert.equal(pauses, 5);
 });
 
-test('#215: the hook posts the result as a commit status on the judged head, then the comment', () => {
+test('#215: the hook posts the comment, then the result as a commit status on the judged head', () => {
   const INTERROGATED = `Two findings.\n${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=1 pr=7 sha=${SHA}`;
   for (const [agent, report, state, context, description] of [
     ['bstack:reviewer', `Works.\n${['bstack', 'verdict'].join('-')}: PASS+NOTES pr=7 sha=${SHA}`, 'success', 'bstack/verdict', 'PASS+NOTES'],
@@ -306,21 +306,24 @@ test('#215: the hook posts the result as a commit status on the judged head, the
     };
     const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
     assert.match(out.systemMessage, /verdict posted/);
-    assert.deepEqual(calls[1], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
-    assert.equal(calls[2][1], 'comment');
+    assert.equal(calls[1][1], 'comment');
+    assert.deepEqual(calls[2], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
     assert.equal(calls.length, 3);
   }
 });
 
-test('#215: a status post that fails saves the verdict, so the guard posts status and comment later', () => {
-  const saved = [];
-  const calls = [];
-  const gh = (_cwd, args) => {
-    calls.push(args[1]);
-    if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] });
-    throw new Error('gh: Server Error (HTTP 502)');
-  };
-  deliver(reviewed(), { gh, save: e => saved.push(e) });
-  assert.deepEqual(calls, ['view', `repos/o/r/statuses/${SHA}`]);
-  assert.equal(saved.length, 1);
+test('#215: a comment post that fails posts no status, and a failed status post saves the verdict too', () => {
+  for (const [failing, expected] of [['comment', ['view', 'comment']], [`repos/o/r/statuses/${SHA}`, ['view', 'comment', `repos/o/r/statuses/${SHA}`]]]) {
+    const saved = [];
+    const calls = [];
+    const gh = (_cwd, args) => {
+      calls.push(args[1]);
+      if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] });
+      if (args[1] === failing) throw new Error('gh: Server Error (HTTP 502)');
+      return '';
+    };
+    deliver(reviewed(), { gh, save: e => saved.push(e) });
+    assert.deepEqual(calls, expected);
+    assert.equal(saved.length, 1);
+  }
 });

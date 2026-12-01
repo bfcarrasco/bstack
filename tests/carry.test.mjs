@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
-import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { tierZeroDocs } from '../plugins/bstack/scripts/risk-tier.mjs';
 
 const sha = c => c.repeat(40);
@@ -43,6 +43,7 @@ const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_P
 function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, statusFails = false, base = 'main', onCommits = {} }) {
   const posted = [];
   const statuses = [];
+  const written = [];
   const calls = [];
   const deps = {
     git: () => { throw new Error('no git'); },
@@ -50,7 +51,11 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
     readFile: () => null,
     insideBstackSource: () => false,
     postComment: (_cwd, url, body) => { if (postFails) throw new Error('HTTP 502'); posted.push({ url, body }); },
-    postStatus: (_cwd, pr, sha, kind, result) => { if (postFails || statusFails) throw new Error('HTTP 502'); statuses.push({ pr, sha, kind, result }); },
+    postStatus: (_cwd, pr, sha, kind, result, from) => {
+      if (postFails || statusFails) throw new Error('HTTP 502');
+      statuses.push({ pr, sha, kind, result });
+      written.push(asStatus(statusArgs(pr, sha, kind, result, from)));
+    },
     gh: (_cwd, args) => {
       calls.push(args.join(' '));
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: head, baseRefName: base, state: 'OPEN', statusCheckRollup: checks, comments });
@@ -69,8 +74,13 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       return notFound(endpoint);
     },
   };
-  return { deps, posted, statuses, calls };
+  return { deps, posted, statuses, written, calls };
 }
+
+const asStatus = args => {
+  const field = name => args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
+  return { sha: args[1].split('/').at(-1), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
+};
 
 const merge = (github, cwd = '/repo') => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash --delete-branch' }, cwd }, github.deps);
 const docs = tierZeroDocs([]);
@@ -422,4 +432,20 @@ test('#215: a carried result posts its explanation comment first, and a retry po
   assert.equal(merge(retry), null);
   assert.equal(retry.posted.length, 0);
   assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE]);
+});
+
+test('#215: a carried status never outranks a newer result on the commit it was carried from', () => {
+  const laterFail = { body: commentBody('verdict', 'FAIL', JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
+  const first = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
+  assert.equal(merge(first), null);
+  assert.equal(first.written.length, 1);
+  const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), first.posted[0], laterFail], onCommits: { [MERGE]: first.written } });
+  assert.match(merge(retry) ?? '', /latest verdict for 2222222 is FAIL/);
+
+  const laterBlocking = { body: commentBody('interrogate', { confirmed: 1, blocking: 1 }, JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
+  const tier2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
+  assert.equal(merge(tier2), null);
+  assert.equal(tier2.written.length, 2);
+  const retry2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0), tier2.posted[0], laterBlocking], onCommits: { [MERGE]: tier2.written } });
+  assert.match(merge(retry2) ?? '', /Interrogate found 1 blocking finding\(s\) on 2222222/);
 });
