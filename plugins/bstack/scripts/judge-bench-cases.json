@@ -1,0 +1,50 @@
+[
+  {
+    "id": "pr198-check-run-reads",
+    "repo": "bfcarrasco/bstack",
+    "pr": 198,
+    "base": "6adf2be2b6c918e121177903915d3a44175a5207",
+    "head": "e632dc2f4d09af428150c6e0228e1a2835c4609e",
+    "known": ["check-run", "/\\bGET\\b|\\bread|quer|field/i"]
+  },
+  {
+    "id": "pr198-rerequest-query",
+    "repo": "bfcarrasco/bstack",
+    "pr": 198,
+    "base": "6adf2be2b6c918e121177903915d3a44175a5207",
+    "head": "76df6456aadd3adabd8dda70211a8613fa7684b7",
+    "known": ["rerequest", "status", "/quer|\\?|fragment/i"]
+  },
+  {
+    "id": "pr198-clean",
+    "repo": "bfcarrasco/bstack",
+    "pr": 198,
+    "base": "6adf2be2b6c918e121177903915d3a44175a5207",
+    "head": "001fe1c57f08241c05812cec751b8e082e801353",
+    "clean": true
+  },
+  {
+    "id": "pr200-requirements-folder",
+    "repo": "bfcarrasco/bstack",
+    "pr": 200,
+    "base": "6adf2be2b6c918e121177903915d3a44175a5207",
+    "head": "b9fc32fcb622904de9467efbf1a3755e91c0187a",
+    "known": ["requirements", "/folder|director|nested|requirements\\/[\\w.-]+/i"]
+  },
+  {
+    "id": "pr200-notice-license-docs",
+    "repo": "bfcarrasco/bstack",
+    "pr": 200,
+    "base": "580b2e4897a39211dd908751e9c42a5859bb351b",
+    "head": "53757ce24b4e47720a9234a24de2e1caaca3ecf6",
+    "known": ["/notice|license/i", "/docs|tier 0/i"]
+  },
+  {
+    "id": "pr200-clean",
+    "repo": "bfcarrasco/bstack",
+    "pr": 200,
+    "base": "e681a95daea6a9499f621940c56fcb5031092268",
+    "head": "a65faf5c2841ebe9852b39f7bb678215620c26d2",
+    "clean": true
+  }
+]
