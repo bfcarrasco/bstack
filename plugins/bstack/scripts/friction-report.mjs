@@ -63,7 +63,7 @@ export async function readCalls({ configDirs, since, until }) {
       const role = o.isSidechain ? o.attributionAgent ?? agentType ?? 'subagent' : o.isSidechain === false ? 'main' : fileRole;
       for (const b of content) {
         if (b?.type === 'tool_use' && b.id && !calls.has(b.id) && at >= from && at < to) {
-          calls.set(b.id, { file, role, tool: b.name });
+          calls.set(b.id, { file, role, tool: b.name, input: b.input, cwd: o.cwd });
         } else if (b?.type === 'tool_result' && b.tool_use_id && !stops.has(b.tool_use_id)) {
           const reason = guardReasonOf(textOf(b.content));
           if (reason) stops.set(b.tool_use_id, reason);
@@ -74,7 +74,7 @@ export async function readCalls({ configDirs, since, until }) {
   const version = file => versionOf.get(file) ?? versionOf.get(parentOf(file)) ?? UNKNOWN;
   return {
     files: files.length,
-    calls: [...calls].map(([id, c]) => ({ id, role: c.role, tool: c.tool, version: version(c.file), stop: stops.get(id) ?? null })),
+    calls: [...calls].map(([id, c]) => ({ id, role: c.role, tool: c.tool, input: c.input, cwd: c.cwd, version: version(c.file), stop: stops.get(id) ?? null })),
   };
 }
 
