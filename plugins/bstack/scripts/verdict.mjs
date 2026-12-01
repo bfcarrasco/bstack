@@ -120,7 +120,7 @@ export function handle(input, gh, read = readTranscript) {
   }
   let text = report.body;
   if (pr.headRefOid !== report.sha) {
-    const moved = `PR ${pr.number} head is now ${pr.headRefOid}, not ${report.sha}`;
+    const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
     const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
     let chain;
     try {

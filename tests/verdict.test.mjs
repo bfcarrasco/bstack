@@ -66,9 +66,9 @@ test('a missing line or a moved head sends the agent back once, then warns the u
   assert.match(gaveUp.warn, /PR 7 in o\/r/);
   assert.match(gaveUp.warn, /nothing was posted/i);
   const moved = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
-  assert.match(moved.block, /head is now/);
+  assert.match(moved.block, /head changed while the judge ran/);
   const movedAgain = handle({ agent_type: 'bstack:reviewer', stop_hook_active: true, last_assistant_message: `bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
-  assert.match(movedAgain.warn, /head is now/);
+  assert.match(movedAgain.warn, /head changed while the judge ran/);
 });
 
 test('#217: a head that moved during the run by anything but a merge-in of the base gets no verdict, and the message says so', () => {
