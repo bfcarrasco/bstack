@@ -50,14 +50,32 @@ export function parseReport(kind, text) {
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
-export function commentBody(kind, result, sha, report, judgedAt) {
-  const line = kind === 'verdict'
-    ? `bstack-verdict: ${result} sha=${sha}`
-    : `bstack-interrogate: confirmed=${result.confirmed} blocking=${result.blocking} sha=${sha}`;
-  const text = String(report ?? '').slice(0, 60000);
+const resultText = (kind, result) => (kind === 'verdict' ? result : `confirmed=${result.confirmed} blocking=${result.blocking}`);
+
+function resultBody(kind, text, sha, report, judgedAt) {
   const stamp = judgedAt ? `<!-- bstack-judged-at ${judgedAt} -->\n` : '';
-  return `${KINDS[kind].tag}\n${line}\n${stamp}\n${text}\n`;
+  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${String(report ?? '').slice(0, 60000)}\n`;
 }
+
+export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(kind, resultText(kind, result), sha, report, judgedAt);
+
+// Each verdict is also a commit status on the judged head, beside bstack/checks.
+export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack/interrogate' };
+
+export function statusArgs(repo, sha, kind, latest) {
+  const result = kind === 'verdict' ? latest.result : latest;
+  const passed = kind === 'verdict' ? result !== 'FAIL' : result.blocking === 0;
+  return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)}`];
+}
+
+// Statuses as { sha, context, description, createdAt }, turned into records shaped like the hook's
+// comments, so the gate reads both alike. A description that is not a result line is dropped.
+export const statusRecords = statuses => (statuses ?? []).flatMap(({ sha, context, description, createdAt }) => {
+  const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
+  const body = kind && !/[\r\n]/.test(description ?? '') && resultBody(kind, description, sha, '', createdAt);
+  return body && shaOf(kind, body) === sha ? [{ body, createdAt }] : [];
+});
 
 export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split('\n')[2] ?? '')?.[1] ?? c.createdAt ?? 0) || 0;
 
