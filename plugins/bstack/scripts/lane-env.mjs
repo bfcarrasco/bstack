@@ -9,7 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const INNERMOST_LANE = /^(.*[\\/]\.claude[\\/]worktrees[\\/][^\\/]+)(?:[\\/]|$)/;
+const SEP = path.sep === '\\' ? '[\\\\/]' : '/';
+const NOT_SEP = path.sep === '\\' ? '[^\\\\/]' : '[^/]';
+const INNERMOST_LANE = new RegExp(`^(.*${SEP}\\.claude${SEP}worktrees${SEP}${NOT_SEP}+)(?:${SEP}|$)`);
 const WORKTREE_FILE = 'worktree';
 
 const SHELLS = {
