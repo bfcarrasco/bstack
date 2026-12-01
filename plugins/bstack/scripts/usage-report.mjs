@@ -5,7 +5,7 @@
 // Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './lib/transcripts.mjs';
+import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 export { options };
 

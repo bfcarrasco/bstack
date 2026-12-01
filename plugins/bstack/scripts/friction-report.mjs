@@ -5,7 +5,7 @@
 // Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [configDir...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './lib/transcripts.mjs';
+import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 const VERSION = /plugins[\\/]+cache[\\/]+bstack[\\/]+bstack[\\/]+([0-9a-f]{12})[\\/]/;
