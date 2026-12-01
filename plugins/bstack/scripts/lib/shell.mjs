@@ -461,29 +461,3 @@ export function parseGit(args, expressions = NO_EXPRESSIONS) {
 function configKey(setting = '') {
   return setting.split('=')[0].toLowerCase();
 }
-
-const DO_DONE = /(?<![\w$.-])(do|done)(?![\w-])/g;
-const BRACED_LOOP = /(?<![\w$.-])(foreach-object|foreach|for|while|until|do|%)(?![\w-])/gi;
-
-export function loopBodies(text) {
-  const bodies = [];
-  const open = [];
-  for (const m of text.matchAll(DO_DONE)) {
-    if (m[1] === 'do') open.push(m.index + 2);
-    else if (open.length) bodies.push(text.slice(open.pop(), m.index));
-  }
-  for (const m of text.matchAll(BRACED_LOOP)) {
-    const start = text.indexOf('{', m.index);
-    if (start >= 0) bodies.push(text.slice(start + 1, closingBrace(text, start)));
-  }
-  return bodies;
-}
-
-function closingBrace(text, start) {
-  let depth = 0;
-  for (let i = start; i < text.length; i++) {
-    if (text[i] === '{') depth++;
-    else if (text[i] === '}' && --depth === 0) return i;
-  }
-  return text.length;
-}

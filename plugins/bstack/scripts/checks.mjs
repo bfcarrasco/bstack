@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// Runs the commands in .github/bstack-checks.txt from the repo root and, when the tree is the clean,
-// pushed head of an open PR, posts the result as the commit status `bstack/checks` that the merge
-// gate reads. Usage: checks.mjs [--pr <n>] [-R owner/repo]
+// Runs the commands in .github/bstack-checks.txt and the comment ratchet of the PR diff from the repo
+// root and, when the tree is the clean, pushed head of an open PR, posts the result as the commit status
+// `bstack/checks` that the merge gate reads. Usage: checks.mjs [--pr <n>] [-R owner/repo]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
+import { commentRatchet } from './lib/ratchet.mjs';
+import { BASELINE } from './comments.mjs';
 
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = 'bstack/checks';
@@ -88,6 +90,11 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (status !== 0) log(`FAILED (exit ${status}): ${command}`);
     results.push({ command, status });
   }
+  const overBaseline = childEnv.BSTACK_BASE_SHA ? commentRatchet(childEnv.BSTACK_BASE_SHA, before.head, git) : null;
+  if (overBaseline) {
+    log(overBaseline);
+    results.push({ command: `comment baseline ${BASELINE}`, status: 1 });
+  }
   const passed = results.every(r => r.status === 0);
   const description = describe(results);
   log(`${CONTEXT}: ${description}`);
@@ -111,9 +118,11 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
 }
 
 function main() {
-  const capture = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
+  const capture = (cmd, args, { input, buffer } = {}) => execFileSync(cmd, args, {
+    encoding: buffer ? undefined : 'utf8', input, maxBuffer: 256 << 20, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  });
   process.exitCode = checks(process.argv.slice(2), {
-    git: args => capture('git', args),
+    git: (args, opts) => capture('git', args, opts),
     gh: args => capture('gh', args),
     run: (command, { cwd, env }) => spawnSync(command, { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
     readFile: file => fs.readFileSync(file, 'utf8'),

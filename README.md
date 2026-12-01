@@ -68,7 +68,6 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
 - No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
 - Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The user-OK line counts only as a whole comment of its own, never quoted among other text; the guard refuses a `gh` comment, review, issue or API write whose command line (heredocs and piped commands included) or readable body file holds it. The gate does not check who wrote that comment (#109). Judges are held to the same rules as builders, with no command list: the guard stops mistakes, it is not a security boundary.
 - No second judge on a judged head: starting `bstack:reviewer` or `bstack:adversary` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has that agent's result status. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
-- In a repo with `.github/comment-baseline.json` (written by `comments.mjs baseline`), no `git commit` whose version of a file has more comment lines than both its baseline and its previous version. The check counts the index with the `git add`, `git reset`, `git restore --staged` and `git rm --cached` earlier in the same command replayed, plus `-a` and pathspecs; it runs before the command, so a file written earlier in that command is not seen.
 
 A new commit changes the head SHA, so an old verdict no longer counts, with one exception. A verdict and an interrogate result judged on an older head carry to the current head when:
 
@@ -84,7 +83,7 @@ The guard then posts a comment with both heads, the merge commits and the diff f
 What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
 
 - `.github/bstack-checks.txt` lists the commands, one per line (format, lint, types, tests). Blank lines and lines that start with `#` are ignored.
-- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails, and exits 0 when all passed, 1 when one failed and 2 when the checks file is missing or empty. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
+- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails, and also runs the comment ratchet (see [Comments](#comments)) on a PR's diff, and exits 0 when all passed, 1 when one failed and 2 when the checks file is missing or empty. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
 - It posts the commit status `bstack/checks` (`success`, or `failure` naming the first failing command) only when an open PR exists, `HEAD` is that PR's head, and the tree is clean, before and after the commands ran. Otherwise it prints `not posted: <reason>`. The merge gate reads the status like any other check.
 - [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
 - A repo without the checks file is gated by whatever its workflows post. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
@@ -111,7 +110,7 @@ The goal is fewer comments: what a comment says becomes a better name, a check, 
 
 - `bstack:comments` spawns the critic on a diff or paths, checks its report, and acts per class: deletes tautologies and stale comments, fixes excuses and suppressions that hide bugs, encodes constraints as checks, writes ADRs, opens issues for the rest. Only external facts with proof stay, as `external: <fact> (<proof>)`.
 - `scripts/comments.mjs count` estimates comment lines and suppressions per file. The skill's first run in a repo writes `.github/comment-baseline.json` with `comments.mjs baseline` after the cleanup; later runs rewrite it when counts fell.
-- The ratchet: the guard refuses a commit that adds comment lines over the baseline (see above). `bstack:audit` sends its comment findings to `bstack:comments`.
+- The ratchet: in a repo with the baseline, `checks.mjs` also fails `bstack/checks` when a file in the PR diff has more comment lines than both its baseline and its version at the PR base, with the files and the fix. `bstack:audit` sends its comment findings to `bstack:comments`.
 
 ## Auditing your repos
 

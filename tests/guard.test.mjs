@@ -66,7 +66,6 @@ const blocked = (input, d = deps()) => assert.ok(decide(input, onCwdHost(input, 
 const allowed = (input, d = deps()) => assert.equal(decide(input, onCwdHost(input, d)), null);
 const GIT_BASH_HOST = { platform: 'win32', env: {}, tmpdir: () => 'C:\\Temp' };
 const onHost = (host, d = deps()) => ({ ...d, host });
-const OVER_BASELINE = /app\.py: baseline 1, this commit 2/;
 
 test('ordinary commands pass', () => {
   allowed(shell('git status && npm test'));
@@ -622,24 +621,9 @@ function onMainAt(dir) {
   return { ...deps(), git: (cwd, args) => (args.join(' ') === 'rev-parse --abbrev-ref HEAD' ? (cwd === dir ? 'main' : 'feat/x') : '') };
 }
 
-function overBaselineAt(dir) {
-  const blob = 'c'.repeat(40);
-  const answers = {
-    'rev-parse --show-toplevel --git-path index': `${dir}\n.git/index\n`,
-    'cat-file -e :.github/comment-baseline.json': '',
-    'show :.github/comment-baseline.json': '{"files":{"app.py":1}}',
-    'diff --cached --raw -z -M --no-color': `:000000 100644 ${'0'.repeat(40)} ${blob} A\0app.py\0`,
-    'cat-file --batch': Buffer.from(`${blob} blob ${TWO.length}\n${TWO}\n`),
-  };
-  return {
-    ...deps(),
-    exists: () => false,
-    git: (cwd, args) => {
-      const answer = answers[args.join(' ')];
-      if (cwd !== dir || answer === undefined) throw new Error(`not a git repository: ${cwd}`);
-      return answer;
-    },
-  };
+function userOkIn(dir) {
+  const file = `${dir.replace(/\\/g, '/')}/v.md`;
+  return { ...deps(), readFile: f => (f.replace(/\\/g, '/') === file ? `bstack-user-ok sha=${SHA}` : 'just a note') };
 }
 
 function pushedAt(dir) {
@@ -682,11 +666,10 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
         assert.ok(decide(at(`git -C '${p}' rebase origin/main`), on(pushedAt(dir))), `rebase ${label}`);
         const verdictAt = { ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) };
         assert.ok(decide(at(`gh pr comment 5 --body-file '${p}/v.md'`), on(verdictAt)), `body-file ${label}`);
-        assert.match(decide(at(`cd '${p}'; git commit -m x`), on(overBaselineAt(dir))) ?? '', OVER_BASELINE, `cd ${label}`);
-        const afterUnknown = decide(at(`cd $X; cd '${p}'; git commit -m x`), on(overBaselineAt(dir))) ?? '';
+        assert.ok(decide(at(`cd '${p}'; gh pr comment 5 --body-file v.md`), on(userOkIn(dir))), `cd ${label}`);
+        const afterUnknown = decide(at(`cd $X; cd '${p}'; gh pr comment 5 --body-file v.md`), on(userOkIn(dir)));
         const absolute = host.platform === 'win32' ? FULLY_ABSOLUTE.test(p) && (tool === 'Bash' || !/^\/(?!\/)/.test(p)) : p.startsWith('/');
-        assert.match(afterUnknown, absolute ? OVER_BASELINE : /cannot tell which repository/, `cd after unknown ${label}`);
-        assert.match(decide(at(`git -C '${p}' commit -m x`), on(overBaselineAt(dir))) ?? '', OVER_BASELINE, `-C ${label}`);
+        assert.equal(Boolean(afterUnknown), absolute, `cd after unknown ${label}`);
       });
     }
   }
@@ -695,8 +678,8 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
 test('PowerShell reads /x as the root of the current drive, not as a Git Bash path', () => {
   blocked(psAt('git -C /c/proj push'), onMainAt('C:\\c\\proj'));
   allowed(psAt('git -C /c/proj push'), onMainAt('C:\\proj'));
-  blocked(psAt('cd /tmp/rat; git commit -m x'), overBaselineAt('C:\\tmp\\rat'));
-  allowed(psAt('cd /tmp/rat; git commit -m x'), overBaselineAt(BASH_TEMP_RAT));
+  blocked(psAt('cd /tmp/rat; gh pr comment 5 --body-file v.md'), userOkIn('C:\\tmp\\rat'));
+  allowed(psAt('cd /tmp/rat; gh pr comment 5 --body-file v.md'), userOkIn(BASH_TEMP_RAT));
   const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : 'just a note') });
   blocked(psAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\c\\x\\v.md'));
   allowed(psAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\x\\v.md'));
@@ -706,9 +689,9 @@ test('PowerShell reads /x as the root of the current drive, not as a Git Bash pa
 test('Bash keeps the Git Bash meaning of /c/... and /tmp; a cd to $TEMP or $TMP is unknown', () => {
   blocked(bashAt('git -C /c/proj push'), onMainAt('C:\\proj'));
   allowed(bashAt('git -C /c/proj push'), onMainAt('C:\\c\\proj'));
-  assert.match(decide(bashAt('cd /tmp/rat; git commit -m x'), onHost(GIT_BASH_HOST, overBaselineAt('C:\\Temp\\rat'))) ?? '', OVER_BASELINE);
-  for (const command of ['cd $TMP/rat; git commit -m x', 'pushd ${TEMP}/rat; git commit -m x']) {
-    assert.match(decide(bashAt(command), onHost(GIT_BASH_HOST, overBaselineAt('C:\\Temp\\rat'))) ?? '', /cannot tell which repository/, command);
+  assert.ok(decide(bashAt('cd /tmp/rat; gh pr comment 5 --body-file v.md'), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))));
+  for (const command of ['cd $TMP/rat; gh pr comment 5 --body-file v.md', 'pushd ${TEMP}/rat; gh pr comment 5 --body-file v.md']) {
+    assert.equal(decide(bashAt(command), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))), null, command);
   }
   const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) });
   blocked(bashAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\x\\v.md'));
@@ -782,62 +765,58 @@ test('ghSubcommand skips the global repo flag', () => {
 });
 
 test('the main session reads a cd to $TMPDIR as unknown, set or not', () => {
-  assert.match(decide(bashAt('cd $TMPDIR/c/rat; git commit -m x'), onHost(GIT_BASH_HOST, overBaselineAt('C:\\rat'))) ?? '', /cannot tell which repository/);
+  assert.equal(decide(bashAt('cd $TMPDIR/c/rat; gh pr comment 5 --body-file v.md'), onHost(GIT_BASH_HOST, userOkIn('C:\\rat'))), null);
   const withTmpdir = { ...GIT_BASH_HOST, env: { TMPDIR: 'C:\\Temp' } };
-  assert.match(decide(bashAt('cd $TMPDIR/rat; git commit -m x'), onHost(withTmpdir, overBaselineAt('C:\\Temp\\rat'))) ?? '', /cannot tell which repository/);
+  assert.equal(decide(bashAt('cd $TMPDIR/rat; gh pr comment 5 --body-file v.md'), onHost(withTmpdir, userOkIn('C:\\Temp\\rat'))), null);
 });
 
 test('on a POSIX host /tmp is /tmp, and the main session reads a temp variable as unresolved', () => {
   const posixAt = command => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/home/u' });
   const mac = { platform: 'darwin', env: { TMPDIR: '/var/folders/xy/T' }, tmpdir: () => '/var/folders/xy/T' };
-  for (const command of ['cd /tmp/repo && git commit -m x', 'pushd /tmp/repo; git commit -m x', 'cd /tmp && cd repo && git commit -m x']) {
-    assert.match(decide(posixAt(command), onHost(mac, overBaselineAt('/tmp/repo'))) ?? '', OVER_BASELINE, command);
+  for (const command of ['cd /tmp/repo && gh pr comment 5 --body-file v.md', 'pushd /tmp/repo; gh pr comment 5 --body-file v.md', 'cd /tmp && cd repo && gh pr comment 5 --body-file v.md']) {
+    assert.ok(decide(posixAt(command), onHost(mac, userOkIn('/tmp/repo'))), command);
   }
-  for (const command of ['cd $TMPDIR/repo && git commit -m x', 'cd "${TMPDIR}/repo"; git commit -m x']) {
-    assert.match(decide(posixAt(command), onHost(mac, overBaselineAt('/var/folders/xy/T/repo'))) ?? '', /cannot tell which repository/, command);
+  for (const command of ['cd $TMPDIR/repo && gh pr comment 5 --body-file v.md', 'cd "${TMPDIR}/repo"; gh pr comment 5 --body-file v.md']) {
+    assert.equal(decide(posixAt(command), onHost(mac, userOkIn('/var/folders/xy/T/repo'))), null, command);
   }
   const linux = { platform: 'linux', env: {}, tmpdir: () => '/tmp' };
-  for (const command of ['cd $TMPDIR/repo && git commit -m x', 'cd $TEMP/repo; git commit -m x']) {
-    assert.match(decide(posixAt(command), onHost(linux, overBaselineAt('/tmp/repo'))) ?? '', /cannot tell which repository/, command);
+  for (const command of ['cd $TMPDIR/repo && gh pr comment 5 --body-file v.md', 'cd $TEMP/repo; gh pr comment 5 --body-file v.md']) {
+    assert.equal(decide(posixAt(command), onHost(linux, userOkIn('/tmp/repo'))), null, command);
   }
   const pwsh = command => ({ tool_name: 'PowerShell', tool_input: { command }, cwd: '/home/u' });
-  assert.match(decide(pwsh('cd $env:TMP/repo; git commit -m x'), onHost({ ...linux, env: { TMP: '/tmp' } }, overBaselineAt('/tmp/repo'))) ?? '', /cannot tell which repository/);
-  assert.match(decide(pwsh('cd $env:TMP/repo; git commit -m x'), onHost(linux, overBaselineAt('/tmp/repo'))) ?? '', /cannot tell which repository/);
+  assert.equal(decide(pwsh('cd $env:TMP/repo; gh pr comment 5 --body-file v.md'), onHost({ ...linux, env: { TMP: '/tmp' } }, userOkIn('/tmp/repo'))), null);
+  assert.equal(decide(pwsh('cd $env:TMP/repo; gh pr comment 5 --body-file v.md'), onHost(linux, userOkIn('/tmp/repo'))), null);
 });
 
-test('comment ratchet: a temp variable assigned earlier in the line is unresolved, not the temp dir', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
+test('a temp variable assigned earlier in the line is unresolved, not the temp dir', () => {
+  const repo = fixture({ 'v.md': userOk().body });
   const bashDir = repo.dir.replace(/\\/g, '/');
   const lines = [
-    [`$env:TEMP = '${repo.dir}'; cd $env:TEMP; git commit -m x`, 'PowerShell'],
-    [`$env:TMP = '${repo.dir}'; Set-Location $env:TMP; git commit -m x`, 'PowerShell'],
-    [`export TMPDIR='${bashDir}'; cd "$TMPDIR" && git commit -m x`, 'Bash'],
-    [`TEMP='${bashDir}'; cd $TEMP; git commit -m x`, 'Bash'],
+    [`$env:TEMP = '${repo.dir}'; cd $env:TEMP; gh pr comment 5 --body-file v.md`, 'PowerShell'],
+    [`$env:TMP = '${repo.dir}'; Set-Location $env:TMP; gh pr comment 5 --body-file v.md`, 'PowerShell'],
+    [`export TMPDIR='${bashDir}'; cd "$TMPDIR" && gh pr comment 5 --body-file v.md`, 'Bash'],
+    [`TEMP='${bashDir}'; cd $TEMP; gh pr comment 5 --body-file v.md`, 'Bash'],
   ];
-  for (const [line, tool] of lines) assert.match(repo.run(line, tool) ?? '', /cannot tell which repository/, line);
+  for (const [line, tool] of lines) assert.equal(repo.run(line, tool), null, line);
 });
 
-test('comment ratchet: the main session never reads a temp variable as the temp dir, however it was set', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
+test('the main session never reads a temp variable as the temp dir, however it was set', () => {
+  const repo = fixture({ 'v.md': userOk().body });
   const bashDir = repo.dir.replace(/\\/g, '/');
   const sub = path.relative(os.tmpdir(), repo.dir);
   const lines = [
-    [`Set-Item env:TEMP '${repo.dir}'; cd $env:TEMP; git commit -m x`, 'PowerShell'],
-    [`$env:TEMP += '\\${sub}'; cd $env:TEMP; git commit -m x`, 'PowerShell'],
-    [`[Environment]::SetEnvironmentVariable('TMP', '${repo.dir}'); Set-Location $env:TMP; git commit -m x`, 'PowerShell'],
-    ['cd $env:TEMP; git commit -m x', 'PowerShell'],
-    [`declare -x TEMP=${bashDir}; cd $TEMP && git commit -m x`, 'Bash'],
-    [`readonly TMP=${bashDir}; cd $TMP && git commit -m x`, 'Bash'],
-    [`cd \${TMP/tmp/${bashDir.replace(/\//g, '\\/')}} && git commit -m x`, 'Bash'],
-    ['cd $TEMP && git commit -m x', 'Bash'],
+    [`Set-Item env:TEMP '${repo.dir}'; cd $env:TEMP; gh pr comment 5 --body-file v.md`, 'PowerShell'],
+    [`$env:TEMP += '\\${sub}'; cd $env:TEMP; gh pr comment 5 --body-file v.md`, 'PowerShell'],
+    [`[Environment]::SetEnvironmentVariable('TMP', '${repo.dir}'); Set-Location $env:TMP; gh pr comment 5 --body-file v.md`, 'PowerShell'],
+    ['cd $env:TEMP; gh pr comment 5 --body-file v.md', 'PowerShell'],
+    [`declare -x TEMP=${bashDir}; cd $TEMP && gh pr comment 5 --body-file v.md`, 'Bash'],
+    [`readonly TMP=${bashDir}; cd $TMP && gh pr comment 5 --body-file v.md`, 'Bash'],
+    [`cd \${TMP/tmp/${bashDir.replace(/\//g, '\\/')}} && gh pr comment 5 --body-file v.md`, 'Bash'],
+    ['cd $TEMP && gh pr comment 5 --body-file v.md', 'Bash'],
   ];
   for (const [line, tool] of lines) {
-    assert.match(repo.run(line, tool) ?? '', /cannot tell which repository/, line);
-    assert.match(repo.run(line, tool, os.tmpdir()) ?? '', /cannot tell which repository/, `${line} (from the temp dir)`);
+    assert.equal(repo.run(line, tool), null, line);
+    assert.equal(repo.run(line, tool, os.tmpdir()), null, `${line} (from the temp dir)`);
   }
 });
 
@@ -1001,7 +980,7 @@ const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function tempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-ratchet-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-test-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -1023,150 +1002,49 @@ function fixture(files, baseline, name) {
   git('add', '-A');
   git('commit', '-qm', 'init');
   const run = (command, tool = 'Bash', cwd = dir) => decide({ tool_name: tool, tool_input: { command }, cwd }, realDeps);
-  return { dir, git, write, run, staged: () => git('diff', '--cached', '--name-only').trim() };
+  return { dir, git, write, run };
 }
 
-test('comment ratchet: a raised count is refused, naming the file, both counts and the fix', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  const reason = repo.run('git commit -m "feat: total"');
-  assert.match(reason, /app\.py: baseline 1, this commit 2/);
-  assert.match(reason, /rename or extract/);
-  assert.match(reason, /test, type or runtime check/);
-  assert.match(reason, /external: with proof/);
-  assert.match(reason, /comments\.mjs" baseline/);
-});
+const POST_BODY = 'gh pr comment 5 --body-file v.md';
+const USER_OK_REFUSED = /Only the user writes the bstack-user.ok line/;
 
-test('comment ratchet: a lowered or equal count is allowed', () => {
-  const repo = fixture({ 'app.py': TWO, 'b.py': ONE }, { 'app.py': 2, 'b.py': 1 });
-  repo.write('app.py', ONE);
-  repo.write('b.py', `${ONE}x = 1\n`);
-  repo.git('add', '-A');
-  assert.equal(repo.run('git commit -m "refactor: fewer comments"'), null);
-});
-
-test('comment ratchet: a new file with comments and no baseline entry is refused', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('src/new.js', 'export const a = 1; // the answer\n');
-  repo.git('add', '-A');
-  assert.match(repo.run('git commit -m "feat: new"'), /src\/new\.js: baseline 0, this commit 1/);
-  repo.write('src/new.js', 'export const a = 1;\n');
-  repo.git('add', '-A');
-  assert.equal(repo.run('git commit -m "feat: new"'), null);
-});
-
-test('comment ratchet: a repo without a baseline file is not affected', () => {
-  const repo = fixture({ 'app.py': ONE });
-  repo.write('app.py', TWO);
-  repo.write('new.js', '// hello\n');
-  repo.git('add', '-A');
-  assert.equal(repo.run('git commit -am "feat: x"'), null);
-});
-
-test('comment ratchet: staged content counts, not the working tree', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', `${ONE}x = 1\n`);
-  repo.git('add', 'app.py');
-  repo.write('app.py', `${TWO}x = 1\n`);
-  assert.equal(repo.run('git commit -m "feat: x"'), null);
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  repo.write('app.py', NONE);
-  assert.match(repo.run('git commit -m "feat: x"'), /app\.py: baseline 1, this commit 2/);
-});
-
-test('comment ratchet: sees what git add, -a and pathspecs in the same call would commit', () => {
-  const repo = fixture({ 'app.py': ONE, 'other.py': NONE }, { 'app.py': 1, 'other.py': 0 });
-  repo.write('app.py', TWO);
-  assert.match(repo.run('git add -A && git commit -m "feat: x"'), /app\.py/);
-  assert.match(repo.run('git add app.py; git commit -m "feat: x"', 'PowerShell'), /app\.py/);
-  assert.match(repo.run("git add -A; if ($?) { git commit -m 'x' }", 'PowerShell'), /app\.py/);
-  assert.match(repo.run('git commit -am "feat: x"'), /app\.py/);
-  assert.match(repo.run('git commit -m "feat: x" -- app.py'), /app\.py/);
-  assert.match(repo.run('git commit -m "feat: x" app.py'), /app\.py/);
-  assert.match(repo.run(`git -C "${repo.dir}" add -A && git -C "${repo.dir}" commit -m "feat: x"`, 'Bash', os.tmpdir()), /app\.py/);
-  repo.write('other.py', `${NONE}y = 2\n`);
-  assert.equal(repo.run('git commit -m "feat: y" other.py'), null);
-  assert.equal(repo.run('git add other.py && git commit -m "feat: y"'), null);
-  assert.equal(repo.run('git commit --dry-run -am "feat: x"'), null);
-  assert.equal(repo.staged(), '', 'the guard must not touch the real index');
-});
-
-test('comment ratchet: shell redirections are neither pathspecs nor git add arguments', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  assert.match(repo.run('git add app.py 2>&1 && git commit -m "feat: x"') ?? '', /app\.py/);
-  assert.match(repo.run('git add -A && git commit -m "feat: x" 2>&1') ?? '', /app\.py/);
-  assert.match(repo.run('git commit -m ">x" app.py') ?? '', /app\.py/);
-  repo.git('add', 'app.py');
-  for (const command of ['git commit -m "feat: x" 2>&1', 'git commit -m "feat: x" 2>&1 | tail -3', "git commit -F - <<'EOF'\nfeat: x\n\nbody\nEOF", 'git commit -F - << EOF\nfeat: x\nEOF']) {
-    assert.match(repo.run(command) ?? '', /app\.py/, command);
-  }
-  assert.match(repo.run('git commit -m "feat: x" 2>$null', 'PowerShell') ?? '', /app\.py/);
-  assert.match(repo.run('git commit -m "feat: x" *>&1', 'PowerShell') ?? '', /app\.py/);
-
-  const legit = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  legit.write('app.py', `${ONE}x = 1\n`);
-  legit.git('add', 'app.py');
-  for (const command of ['git commit -m "feat: x" > /dev/null', 'git commit -q -m "feat: x" >/dev/null 2>&1', 'git commit -m "feat: x" 2> err.txt', 'git commit -m "feat: x" &>log']) {
-    assert.equal(legit.run(command), null, command);
-  }
-  assert.equal(legit.run('git commit -m "feat: x" > $null', 'PowerShell'), null);
-});
-
-test('comment ratchet: a clobber redirection (>|) is not a pathspec', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  assert.match(repo.run('git add app.py >| /dev/null; git commit -m "feat: x"') ?? '', /app\.py/);
-  repo.git('add', 'app.py');
-  for (const command of ['git commit -m "feat: x" >| commit.log', 'git commit -m "feat: x" 2>| err.txt', 'git commit -m "feat: x" >|commit.log']) {
-    assert.match(repo.run(command) ?? '', /app\.py/, command);
-  }
-
-  const legit = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  legit.write('app.py', `${ONE}x = 1\n`);
-  legit.git('add', 'app.py');
-  for (const command of ['git commit -m "feat: x" >| /dev/null', 'git commit -m "feat: x" 2>| err.txt']) {
-    assert.equal(legit.run(command), null, command);
-  }
-});
-
-test('comment ratchet: an escaped > before | still pipes into git commit', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  assert.match(repo.run('echo \\>|git commit -m x') ?? '', /cannot see what `echo \\>` changes first/);
-});
-
-test('comment ratchet: checks the repo that a cd earlier in the call moves to', () => {
-  const repo = fixture({ 'app.py': ONE, 'src/b.py': NONE }, { 'app.py': 1, 'src/b.py': 0 });
+test('a body file is read in the directory a cd earlier in the call moves to', () => {
+  const repo = fixture({ 'v.md': userOk().body, 'src/b.py': NONE });
   const elsewhere = tempDir();
-  repo.write('app.py', TWO);
-  assert.match(repo.run(`cd "${repo.dir}" && git add app.py && cd "${elsewhere}" && git -C "${repo.dir}" commit -m "feat: x"`, 'Bash', elsewhere) ?? '', /app\.py/);
-  repo.git('add', 'app.py');
-  assert.match(repo.run(`cd "${repo.dir}" && git commit -m "feat: x"`, 'Bash', elsewhere) ?? '', /app\.py/);
-  assert.match(repo.run(`cd "${elsewhere}"; cd "${repo.dir}/src"; cd ..; git commit -m "feat: x"`, 'Bash', elsewhere) ?? '', /app\.py/);
-  assert.match(repo.run(`Set-Location -Path "${repo.dir}"; git commit -m "feat: x"`, 'PowerShell', elsewhere) ?? '', /app\.py/);
-  assert.match(repo.run(`sl "${repo.dir}"; git commit -m "feat: x"`, 'PowerShell', elsewhere) ?? '', /app\.py/);
-  assert.match(repo.run(`pushd "${repo.dir}" && git commit -m "feat: x"`, 'Bash', elsewhere) ?? '', /app\.py/);
-  assert.match(repo.run('cd "$OTHER" && cd - && git commit -m "feat: x"') ?? '', /app\.py/);
-
-  const other = fixture({ 'z.py': 'x = 1\n' });
-  other.write('z.py', 'x = 2\n');
-  other.git('add', '-A');
-  assert.equal(repo.run(`cd "${other.dir}" && git commit -m "chore: z"`), null);
+  for (const [line, tool] of [
+    [`cd "${repo.dir}" && ${POST_BODY}`, 'Bash'],
+    [`cd "${elsewhere}"; cd "${repo.dir}/src"; cd ..; ${POST_BODY}`, 'Bash'],
+    [`Set-Location -Path "${repo.dir}"; ${POST_BODY}`, 'PowerShell'],
+    [`sl "${repo.dir}"; ${POST_BODY}`, 'PowerShell'],
+    [`pushd "${repo.dir}" && ${POST_BODY}`, 'Bash'],
+    [`bash -c "cd '${repo.dir}' && ${POST_BODY}"`, 'Bash'],
+  ]) assert.match(repo.run(line, tool, elsewhere) ?? '', USER_OK_REFUSED, line);
+  assert.equal(repo.run(`cd "${elsewhere}" && ${POST_BODY}`), null);
 });
 
-test('comment ratchet: popd and cd - return to the directory they came from', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
+test('popd, cd - and a cd inside bash -c or pwsh -Command leave the body file in the directory they came from', () => {
+  const repo = fixture({ 'v.md': userOk().body });
   const elsewhere = tempDir();
+  for (const [line, tool] of [
+    [`pushd "${elsewhere}" && popd && ${POST_BODY}`, 'Bash'],
+    [`cd "${elsewhere}"; cd -; ${POST_BODY}`, 'Bash'],
+    [`cd "$OTHER" && cd - && ${POST_BODY}`, 'Bash'],
+    [`Push-Location "${elsewhere}"; Pop-Location; ${POST_BODY}`, 'PowerShell'],
+    [`pushd "${elsewhere}" && pushd "${repo.dir}" && popd && popd && ${POST_BODY}`, 'Bash'],
+    [`bash -c "cd '${elsewhere}' && git status"; ${POST_BODY}`, 'Bash'],
+    [`pwsh -Command "Set-Location '${elsewhere}'"; ${POST_BODY}`, 'PowerShell'],
+  ]) assert.match(repo.run(line, tool) ?? '', USER_OK_REFUSED, line);
+});
+
+test('#218: a commit that adds comment lines over the baseline is not refused; the checks run holds the ratchet', () => {
+  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
   repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  assert.match(repo.run(`pushd "${elsewhere}" && popd && git commit -m "feat: x"`) ?? '', /app\.py/);
-  assert.match(repo.run(`cd "${elsewhere}"; cd -; git commit -m "feat: x"`) ?? '', /app\.py/);
-  assert.match(repo.run(`Push-Location "${elsewhere}"; Pop-Location; git commit -m "feat: x"`, 'PowerShell') ?? '', /app\.py/);
-  assert.match(repo.run(`pushd "${elsewhere}" && pushd "${repo.dir}" && popd && popd && git commit -m "feat: x"`) ?? '', /app\.py/);
+  for (const line of ['git commit -am "feat: x"', 'git add -A && git commit -m x', 'cd $X && git commit -am x', 'while true; do git commit -m x; done', 'git am fix.patch', 'npm run gen && git commit -am x']) {
+    assert.equal(repo.run(line), null, line);
+  }
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git commit -am "feat: x"' }, cwd: repo.dir });
+  const out = spawnSync(process.execPath, [GUARD], { input, encoding: 'utf8' });
+  assert.deepEqual([out.status, out.stderr], [0, '']);
 });
 
 test('push rules read the hook cwd, not a directory changed earlier in the line', () => {
@@ -1178,388 +1056,24 @@ test('push rules read the hook cwd, not a directory changed earlier in the line'
   }
 });
 
-test('comment ratchet: unstaging earlier in the call is replayed on the temporary index only', () => {
-  const repo = fixture({ 'app.py': ONE, 'b.py': NONE }, { 'app.py': 1, 'b.py': 0 });
-  repo.write('app.py', TWO);
-  repo.write('b.py', `${NONE}y = 2\n`);
-  repo.git('add', '-A');
-  const head = repo.git('rev-parse', 'HEAD');
-  const unstaging = [
-    ['git reset -q app.py && git commit -m "feat: b"', 'Bash'],
-    ['git restore --staged app.py; git commit -m "feat: b"', 'PowerShell'],
-    ['git restore -S app.py 2>&1 && git commit -m "feat: b"', 'Bash'],
-    ['git reset -- app.py && git commit -m "feat: b"', 'Bash'],
-    ['git reset HEAD app.py && git commit -m "feat: b"', 'Bash'],
-    ['git reset -q HEAD -- app.py && git commit -m "feat: b"', 'Bash'],
-    ['git reset && git add b.py && git commit -m "feat: b"', 'Bash'],
-    ['git rm -q --cached app.py && git commit -m "feat: b"', 'Bash'],
-  ];
-  for (const [line, tool] of unstaging) assert.equal(repo.run(line, tool), null, line);
-  for (const line of ['git reset --hard && git commit -m "feat: b"', 'git restore --staged --worktree app.py && git commit -m "feat: b"', 'git reset --soft HEAD && git commit -m "feat: b"']) {
-    assert.match(repo.run(line) ?? '', /in its own call/, line);
-  }
-  assert.equal(repo.git('rev-parse', 'HEAD'), head);
-  assert.equal(repo.staged(), 'app.py\nb.py', 'the guard must not touch the real index');
-  assert.equal(fs.readFileSync(path.join(repo.dir, 'app.py'), 'utf8'), TWO, 'the guard must not touch the working tree');
-
-  const fromBranch = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  fromBranch.git('checkout', '-qb', 'more');
-  fromBranch.write('app.py', TWO);
-  fromBranch.git('commit', '-qam', 'more comments');
-  fromBranch.git('checkout', '-q', 'main');
-  assert.match(fromBranch.run('git reset more -- app.py && git commit -m "feat: x"') ?? '', /app\.py: baseline 1, this commit 2/);
-  assert.match(fromBranch.run('git reset -q more app.py && git commit -m "feat: x"') ?? '', /app\.py: baseline 1, this commit 2/);
-  assert.equal(fromBranch.staged(), '');
-});
-
-test('comment ratchet: in Bash a glob in git add expands like bash, in PowerShell git reads it as a pathspec', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', `${ONE}x = 1\n`);
-  repo.write('scratch/tmp.py', '# scratch note\n');
-  repo.write('scratch/tmp.js', '// scratch note\n');
-  repo.write('.hidden.py', '# hidden\n');
-  for (const line of ['git add *.py && git commit -m "feat: x"', 'git add ?pp.py && git commit -m "feat: x"', 'git add [ab]pp.p[!a] && git commit -m "feat: x"']) {
-    assert.equal(repo.run(line), null, line);
-  }
-  assert.match(repo.run('git add s*/*.py && git commit -m "feat: x"') ?? '', /scratch\/tmp\.py/);
-  assert.match(repo.run('git add .h* && git commit -m "feat: x"') ?? '', /\.hidden\.py/);
-  assert.match(repo.run('git add *.js && git commit -m "feat: x"') ?? '', /scratch\/tmp\.js/, 'an unmatched glob stays literal');
-  assert.match(repo.run('git add *.py; git commit -m "feat: x"', 'PowerShell') ?? '', /scratch\/tmp\.py/);
-});
-
-test('comment ratchet: a PowerShell here-string message is one argument', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  assert.match(repo.run("git commit -m @'\nfix: don't break x\n'@", 'PowerShell') ?? '', /app\.py/);
-  assert.match(repo.run('git commit -m @"\r\nfix: the "x" case\r\n"@', 'PowerShell') ?? '', /app\.py/);
-});
-
-test('comment ratchet: a rename keeps its count, and a baseline raised in the same commit is honoured', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.git('mv', 'app.py', 'lib.py');
-  assert.equal(repo.run('git commit -m "refactor: rename"'), null);
-  repo.write('lib.py', TWO);
-  repo.write('.github/comment-baseline.json', `${JSON.stringify({ files: { 'lib.py': 2 } })}\n`);
-  repo.git('add', '-A');
-  assert.equal(repo.run('git commit -m "fix: note the library bug"'), null);
-});
-
-test('comment ratchet: a file already over its baseline may change but not grow', () => {
-  const repo = fixture({ 'app.py': TWO }, { 'app.py': 1 });
-  repo.write('app.py', `${TWO}x = 1\n`);
-  repo.git('add', '-A');
-  assert.equal(repo.run('git commit -m "fix: x"'), null);
-  repo.write('app.py', `${TWO}# three\n`);
-  repo.git('add', '-A');
-  assert.match(repo.run('git commit -m "fix: x"'), /app\.py: baseline 1, this commit 3 \(2 before it\)/);
-});
-
-function conflicted(start) {
-  const repo = fixture({ 'app.py': NONE, 'c.py': 'c = 0\n' }, { 'app.py': 0, 'c.py': 0 });
-  repo.git('switch', '-qc', 'feat');
-  repo.write('c.py', 'c = 2\n');
-  repo.git('commit', '-qam', 'feat: c');
-  repo.git('switch', '-q', 'main');
-  repo.write('app.py', ONE);
-  repo.write('c.py', 'c = 1\n');
-  repo.git('commit', '-qam', 'human: comment app.py');
-  const theirs = repo.git('rev-parse', 'HEAD').trim();
-  repo.git('switch', '-q', 'feat');
-  assert.throws(() => execFileSync('git', ['-C', repo.dir, ...start(theirs)], { stdio: 'ignore' }));
-  repo.write('c.py', 'c = 3\n');
-  return repo;
-}
-
-test('comment ratchet: concluding a merge or cherry-pick allows comments that came from the other side', () => {
-  const merge = conflicted(() => ['merge', 'main']);
-  assert.equal(merge.run('git add c.py && git commit --no-edit'), null);
-  const pick = conflicted(theirs => ['cherry-pick', theirs]);
-  assert.equal(pick.run('git add c.py && git commit --no-edit'), null);
-});
-
-test('comment ratchet: a comment the feature side adds while resolving a merge is still refused', () => {
-  const merge = conflicted(() => ['merge', 'main']);
-  merge.write('c.py', '# feature note\nc = 3\n');
-  assert.match(merge.run('git add c.py && git commit --no-edit') ?? '', /c\.py: baseline 0, this commit 1/);
-  merge.write('c.py', 'c = 3\n');
-  merge.write('app.py', TWO);
-  assert.match(merge.run('git add -A && git commit --no-edit') ?? '', /app\.py: baseline 0, this commit 2/);
-});
-
-test('comment ratchet: concluding a revert allows comments the reverted commit removed', () => {
-  const repo = fixture({ 'app.py': ONE, 'c.py': 'c = 0\n' }, { 'app.py': 1, 'c.py': 0 });
-  repo.write('app.py', NONE);
-  repo.write('c.py', 'c = 1\n');
-  repo.git('commit', '-qam', 'refactor: drop the comment');
-  const cleanup = repo.git('rev-parse', 'HEAD').trim();
-  repo.write('c.py', 'c = 2\n');
-  repo.write('.github/comment-baseline.json', `${JSON.stringify({ files: { 'app.py': 0, 'c.py': 0 } })}\n`);
-  repo.git('commit', '-qam', 'chore: lower the baseline');
-  assert.throws(() => execFileSync('git', ['-C', repo.dir, 'revert', '--no-edit', cleanup], { stdio: 'ignore' }));
-  repo.write('c.py', 'c = 2\n');
-  assert.equal(repo.run('git add -A && git commit --no-edit'), null);
-});
-
-test('comment ratchet: --pathspec-from-file limits the commit like positional pathspecs', () => {
-  const repo = fixture({ 'app.py': ONE, 'b.py': NONE }, { 'app.py': 1, 'b.py': 0 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  repo.write('b.py', `${NONE}y = 2\n`);
-  repo.write('list.txt', 'b.py\n');
-  assert.equal(repo.run('git commit -m x --pathspec-from-file=list.txt'), null);
-  assert.equal(repo.run('git commit -m x --pathspec-from-file list.txt'), null);
-  repo.git('reset', '-q');
-  repo.write('list.txt', 'app.py\n');
-  assert.match(repo.run('git commit -m x --pathspec-from-file=list.txt') ?? '', /app\.py: baseline 1, this commit 2/);
-  repo.write('list.txt', 'b.py\0app.py\0');
-  assert.match(repo.run('git commit -m x --pathspec-from-file list.txt --pathspec-file-nul') ?? '', /app\.py: baseline 1, this commit 2/);
-  repo.write('sub/list.txt', '../app.py\n');
-  assert.match(repo.run('git commit -m x --pathspec-from-file=list.txt', 'Bash', path.join(repo.dir, 'sub')) ?? '', /app\.py: baseline 1, this commit 2/);
-  assert.equal(repo.staged(), '', 'the guard must not touch the real index');
-});
-
-test('comment ratchet: the refusal says to run the baseline command on its own before committing', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  const reason = repo.run('git commit -m "feat: total"');
-  assert.match(reason, /first, as its own command/);
-  assert.match(reason, /then stage and commit/);
-});
-
-test('comment ratchet: an unreadable baseline fails closed', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('.github/comment-baseline.json', '{"files": {"app.py": "one"}}');
-  repo.write('app.py', `${ONE}x = 1\n`);
-  repo.git('add', '-A');
-  assert.match(repo.run('git commit -m "fix: x"'), /is not valid/);
-});
-
-test('comment ratchet: the hook refuses through stdin and exit code 2', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git commit -am "feat: x"' }, cwd: repo.dir });
-  const out = spawnSync(process.execPath, [GUARD], { input, encoding: 'utf8' });
-  assert.equal(out.status, 2);
-  assert.match(out.stderr, /^bstack guard: This commit adds comment lines over \.github\/comment-baseline\.json/);
-});
-
-function ratchetWork(n) {
-  const files = {};
-  for (let k = 0; k < n; k++) files[`src/m${k}.py`] = ONE;
-  const repo = fixture(files, Object.fromEntries(Object.keys(files).map(f => [f, 1])));
-  for (let k = 0; k < n; k++) repo.write(`src/m${k}.py`, k % 2 ? `${ONE}x = ${k}\n` : TWO);
-  const calls = {};
-  const counted = Object.fromEntries(Object.entries(realDeps).map(([name, dep]) => [name, typeof dep !== 'function' ? dep : (...args) => {
-    calls[name] = (calls[name] ?? 0) + 1;
-    return dep(...args);
-  }]));
-  const reason = decide({ tool_name: 'Bash', tool_input: { command: 'git add -A && git commit -m "feat: many"' }, cwd: repo.dir }, counted);
-  return { reason, calls };
-}
-
-test('comment ratchet: the work per commit does not grow with the number of staged files, so a few hundred stay inside the 90 s hook timeout', t => {
-  const few = ratchetWork(40);
-  const many = ratchetWork(400);
-  t.diagnostic(`dependency calls for 40 files ${JSON.stringify(few.calls)}, for 400 files ${JSON.stringify(many.calls)}`);
-  assert.equal(many.reason.match(/: baseline 1, this commit 2/g).length, 200);
-  assert.match(many.reason, /src\/m398\.py: baseline 1, this commit 2/);
-  assert.doesNotMatch(many.reason, /m399/);
-  assert.deepEqual(many.calls, few.calls, 'git, read and exists calls must be batched, not made per staged file');
-});
-
-test('comment ratchet: --git-dir, --work-tree and GIT_DIR point the check at that repo, and an unresolved one is refused', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  const elsewhere = tempDir();
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  const gitDir = `${repo.dir}/.git`;
-  const lines = [
-    [`git --git-dir="${gitDir}" --work-tree="${repo.dir}" commit -m x`, 'Bash'],
-    [`git --git-dir "${gitDir}" --work-tree "${repo.dir}" commit -m x`, 'Bash'],
-    [`GIT_DIR="${gitDir}" GIT_WORK_TREE="${repo.dir}" git commit -m x`, 'Bash'],
-    [`export GIT_DIR="${gitDir}"; git commit -m x`, 'Bash'],
-    [`$env:GIT_DIR = '${gitDir}'; $env:GIT_WORK_TREE='${repo.dir}'; git commit -m x`, 'PowerShell'],
-  ];
-  for (const [line, tool] of lines) assert.match(repo.run(line, tool, elsewhere) ?? '', /app\.py: baseline 1, this commit 2/, line);
-  for (const line of ['git --git-dir="$D" commit -m x', 'GIT_DIR=$D git commit -m x', 'GIT_INDEX_FILE=/tmp/i git commit -m x', 'cd "$D" && git commit -m x', 'git -C "$D" commit -m x']) {
-    assert.match(repo.run(line, 'Bash', elsewhere) ?? '', /which repository/, line);
-  }
-  const clean = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  clean.write('app.py', `${ONE}x = 1\n`);
-  clean.git('add', 'app.py');
-  assert.equal(clean.run(`git --git-dir="${clean.dir}/.git" --work-tree="${clean.dir}" commit -m x`, 'Bash', elsewhere), null);
-});
-
-test('comment ratchet: a command before the commit that may change files or the index is refused, read-only and replayed ones are not', () => {
-  const repo = fixture({ 'app.py': ONE, 'b.py': NONE }, { 'app.py': 1, 'b.py': 0 });
-  repo.git('checkout', '-qb', 'more');
-  repo.write('app.py', TWO);
-  repo.git('commit', '-qam', 'more comments');
-  repo.git('checkout', '-q', 'main');
-  repo.write('fix.diff', '');
-  const refused = [
-    ["printf '# note\\n' >> app.py && git commit -am x", 'Bash'],
-    ["echo '# note' > b.py; git commit -am x", 'PowerShell'],
-    ['Add-Content b.py "# note"; git commit -am x', 'PowerShell'],
-    ['git checkout more -- app.py && git commit -m x', 'Bash'],
-    ['git mv app.py lib.py && git commit -m x', 'Bash'],
-    ['git stash pop && git commit -m x', 'Bash'],
-    ['git apply --cached fix.diff && git commit -m x', 'Bash'],
-    ['git add -p && git commit -m x', 'Bash'],
-    ['git reset more && git commit -m x', 'Bash'],
-    ['npm run generate && git commit -am x', 'Bash'],
-    ['echo $(touch b.py) && git commit -am x', 'Bash'],
-    ['$env:X = git stash; git commit -am x', 'PowerShell'],
-  ];
-  for (const [line, tool] of refused) assert.match(repo.run(line, tool) ?? '', /in its own call/, line);
-  repo.write('b.py', `${NONE}y = 2\n`);
-  const allowed = [
-    [`git status && git diff --stat && git log --oneline -1 | tail -1 && echo ok && cd "${repo.dir}" && git add -A && git commit -m x`, 'Bash'],
-    ['git add b.py; if ($?) { git commit -m x }', 'PowerShell'],
-    ['git rm -q app.py && git commit -m x', 'Bash'],
-    ['git status 2>&1 > /dev/null && git commit -am x', 'Bash'],
-  ];
-  for (const [line, tool] of allowed) assert.equal(repo.run(line, tool), null, line);
-  const plain = fixture({ 'app.py': ONE });
-  assert.equal(plain.run('npm test && git commit -am x'), null, 'a repo without a baseline is not affected');
-});
-
-test('comment ratchet: a cd inside bash -c or pwsh -Command does not move the commands after it', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  const elsewhere = tempDir();
-  repo.write('app.py', TWO);
-  repo.git('add', 'app.py');
-  assert.match(repo.run(`bash -c "cd '${elsewhere}' && git status"; git commit -m x`) ?? '', /app\.py: baseline 1/);
-  assert.match(repo.run(`pwsh -Command "Set-Location '${elsewhere}'"; git commit -m x`, 'PowerShell') ?? '', /app\.py: baseline 1/);
-  assert.match(repo.run(`bash -c "cd '${repo.dir}' && git commit -m x"`, 'Bash', elsewhere) ?? '', /app\.py: baseline 1/);
-});
-
-test('comment ratchet: an octopus merge allows comments from every merged head', () => {
-  const repo = fixture({ 'a.py': NONE, 'b.py': NONE }, { 'a.py': 0, 'b.py': 0 });
-  for (const side of ['a', 'b']) {
-    repo.git('switch', '-qc', side, 'main');
-    repo.write(`${side}.py`, ONE);
-    repo.git('commit', '-qam', `human: comment ${side}`);
-  }
-  repo.git('switch', '-q', 'main');
-  repo.git('merge', '--no-commit', '--no-ff', 'a', 'b');
-  assert.equal(repo.run('git commit --no-edit'), null);
-});
-
-test('comment ratchet: merge, cherry-pick, revert and rebase --continue are checked like git commit', () => {
-  const starts = { merge: () => ['merge', 'main'], 'cherry-pick': theirs => ['cherry-pick', theirs], rebase: () => ['rebase', 'main'] };
-  for (const [sub, start] of Object.entries(starts)) {
-    const repo = conflicted(start);
-    assert.equal(repo.run(`git add c.py && git ${sub} --continue`), null, sub);
-    repo.write('c.py', '# feature note\nc = 3\n');
-    assert.match(repo.run(`git add c.py && git ${sub} --continue`) ?? '', /c\.py: baseline 0, this commit 1/, sub);
-  }
-  const repo = fixture({ 'app.py': NONE, 'c.py': 'c = 0\n' }, { 'app.py': 0, 'c.py': 0 });
-  repo.write('c.py', 'c = 1\n');
-  repo.git('commit', '-qam', 'c1');
-  const target = repo.git('rev-parse', 'HEAD').trim();
-  repo.write('c.py', 'c = 2\n');
-  repo.git('commit', '-qam', 'c2');
-  assert.throws(() => execFileSync('git', ['-C', repo.dir, 'revert', '--no-edit', target], { stdio: 'ignore' }));
-  repo.write('c.py', '# note\nc = 0\n');
-  assert.match(repo.run('git add c.py && git revert --continue') ?? '', /c\.py: baseline 0, this commit 1/);
-});
-
-test('comment ratchet: git am --continue is checked like git commit, and git am applying patches fails closed', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', `${ONE}x = 1\n`);
-  assert.equal(repo.run('git add app.py && git am --continue'), null);
-  repo.write('app.py', TWO);
-  for (const line of ['git add app.py && git am --continue', 'git add app.py && git am --resolved']) {
-    assert.match(repo.run(line) ?? '', /app\.py: baseline 1, this commit 2/, line);
-  }
-  for (const line of ['git am 0001-x.patch', 'git am -3 < mbox', 'git am --skip']) {
-    assert.match(repo.run(line) ?? '', /cannot see what git am commits/, line);
-  }
-  assert.equal(repo.run('git am --abort'), null);
-  assert.equal(repo.run('git am --show-current-patch'), null);
-  const plain = fixture({ 'app.py': ONE });
-  assert.equal(plain.run('git am 0001-x.patch'), null, 'a repo without a baseline is not affected');
-});
-
-test('comment ratchet: core.worktree, GIT_COMMON_DIR and GIT_CONFIG_* are refused like GIT_INDEX_FILE', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  const lines = [
-    ['git -c core.worktree=/elsewhere commit -m x', 'Bash'],
-    ['git -c Core.WorkTree=/elsewhere commit -m x', 'Bash'],
-    ['git --config-env=core.worktree=WT commit -m x', 'Bash'],
-    ['GIT_COMMON_DIR=/elsewhere/.git git commit -m x', 'Bash'],
-    ['export GIT_COMMON_DIR=/elsewhere/.git; git commit -m x', 'Bash'],
-    ["GIT_CONFIG_PARAMETERS=\"'core.worktree'='/elsewhere'\" git commit -m x", 'Bash'],
-    ['GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=/elsewhere git commit -m x', 'Bash'],
-    ["$env:GIT_COMMON_DIR = 'C:/elsewhere/.git'; git commit -m x", 'PowerShell'],
-    ['git -c core.worktree=/elsewhere am --continue', 'Bash'],
-  ];
-  for (const [line, tool] of lines) assert.match(repo.run(line, tool) ?? '', /which repository/, line);
-  assert.equal(repo.run('git -c user.name=x commit -m x'), null);
-});
-
-test('comment ratchet: a commit inside a loop body is refused, a loop before or a word in a message is not', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  const refused = [
-    ['while true; do git commit -m x; done', 'Bash'],
-    ['until false; do git commit -m x; echo "# n" >> app.py; git add app.py; done', 'Bash'],
-    ['for f in a b; do\n  git commit -m x\ndone', 'Bash'],
-    ['bash -c "while true; do git commit -m x; done"', 'Bash'],
-    ['while ($true) { git commit -m x }', 'PowerShell'],
-    ['do { git commit -m x } while ($true)', 'PowerShell'],
-    ["foreach ($f in @('a')) { git commit -m x }", 'PowerShell'],
-    ['1..2 | ForEach-Object { git commit -m x }', 'PowerShell'],
-    ['for ($i = 0; $i -lt 2; $i++) { git am --continue }', 'PowerShell'],
-  ];
-  for (const [line, tool] of refused) assert.match(repo.run(line, tool) ?? '', /in its own call/, line);
-  assert.equal(repo.run('git commit -m "fix: do not loop when done"'), null);
-  assert.equal(repo.run("git commit -m 'while ($x) { done }'", 'PowerShell'), null);
-  const plain = fixture({ 'app.py': ONE });
-  assert.equal(plain.run('while true; do git commit -m x; done'), null, 'a repo without a baseline is not affected');
-});
-
-test('comment ratchet: interactive adds are not replayed, so no editor runs inside the guard', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  const saved = process.env.GIT_EDITOR;
-  process.env.GIT_EDITOR = 'touch editor-ran';
-  try {
-    for (const add of ['git add -e app.py', 'git add -p', 'git add --interactive']) {
-      repo.run(`${add} && git commit -m "feat: x"`);
-      assert.equal(fs.existsSync(path.join(repo.dir, 'editor-ran')), false, add);
-    }
-  } finally {
-    if (saved === undefined) delete process.env.GIT_EDITOR; else process.env.GIT_EDITOR = saved;
-  }
-});
-
-test('an empty -C is ignored and an unresolved -C fails closed, for push, rebase and the comment ratchet', () => {
-  const repo = fixture({ 'sub/app.py': NONE }, { 'sub/app.py': 0 });
+test('an empty -C is ignored and an unresolved -C fails closed, for push and rebase', () => {
+  const repo = fixture({ 'sub/app.py': NONE });
   repo.git('remote', 'add', 'origin', 'https://example.invalid/r');
   repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   repo.git('branch', '--set-upstream-to=origin/main');
-  repo.write('sub/app.py', ONE);
-  repo.git('add', '-A');
   const opaque = ['$X', '"${X}"', '%X%', '`pwd`', '"$(pwd)"'];
   for (const command of [
     'git -C "" -C sub push origin HEAD', "git -C '' -C sub push", 'git -C sub -C "" push',
     ...opaque.map(x => `git -C ${x} -C sub push`), ...opaque.map(x => `git -C ${x} push origin HEAD`),
     'git -C "" -C sub rebase origin/main', 'git -C $X -C sub rebase origin/main', 'git -C %X% pull --rebase',
   ]) assert.ok(repo.run(command), `expected block: ${command}`);
-  for (const command of ['git -C "" -C sub commit -m "feat: x"', "git -C '' commit -m \"feat: x\""]) {
-    assert.match(repo.run(command) ?? '', /sub\/app\.py: baseline 0, this commit 1/, command);
-  }
-  for (const x of opaque) assert.match(repo.run(`git -C ${x} -C sub commit -m "feat: x"`) ?? '', /cannot tell which repository/, x);
   assert.equal(repo.run('git -C "" -C sub push origin feat/x'), null);
   assert.equal(repo.run('git -C $X push origin feat/x'), null);
   assert.equal(repo.run('git -C $X -C /elsewhere push origin HEAD'), null);
 });
 
 function parenthesisRepo() {
-  const repo = fixture({ 'app.py': NONE }, { 'app.py': 0 }, 'x (1)');
+  const repo = fixture({ 'app.py': NONE }, null, 'x (1)');
   repo.git('remote', 'add', 'origin', 'https://example.invalid/r');
   repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   repo.git('update-ref', 'refs/remotes/origin/feat/x', 'HEAD');
@@ -1568,17 +1082,13 @@ function parenthesisRepo() {
   return repo;
 }
 
-test('a quoted -C path with a parenthesis is literal for push, commit, rebase and pull --rebase, under Bash and PowerShell', () => {
+test('a quoted -C path with a parenthesis is literal for push, rebase and pull --rebase, under Bash and PowerShell', () => {
   const repo = parenthesisRepo();
   for (const tool of ['Bash', 'PowerShell']) {
     for (const quoted of [`"${repo.dir}"`, `'${repo.dir}'`]) {
       for (const sub of ['push origin HEAD', 'rebase origin/main', 'pull --rebase']) {
         assert.equal(repo.run(`git -C ${quoted} ${sub}`, tool, os.tmpdir()), null, `${tool}: git -C ${quoted} ${sub}`);
       }
-      repo.write('app.py', ONE);
-      repo.git('add', '-A');
-      assert.match(repo.run(`git -C ${quoted} commit -m "feat: x"`, tool, os.tmpdir()) ?? '', /app\.py: baseline 0, this commit 1/, `${tool}: ${quoted}`);
-      repo.git('reset', '-q', '--hard');
     }
   }
   repo.git('branch', '--set-upstream-to=origin/feat/x');
@@ -1590,14 +1100,11 @@ test('a quoted -C path with a parenthesis is literal for push, commit, rebase an
 
 test('a -C path that is an expression stays unresolved: $(...), @(...) and an unquoted ( inside a word', () => {
   const repo = parenthesisRepo();
-  repo.write('app.py', ONE);
-  repo.git('add', '-A');
   const unquoted = repo.dir.replace(' (1)', '(1)');
   for (const dir of ['$(pwd)', '"$(pwd)"', '@(Get-Location)', unquoted]) {
     for (const sub of ['push origin HEAD', 'rebase origin/main', 'pull --rebase']) {
       assert.match(repo.run(`git -C ${dir} ${sub}`, 'PowerShell', os.tmpdir()) ?? '', /not literal/, `git -C ${dir} ${sub}`);
     }
-    assert.match(repo.run(`git -C ${dir} commit -m "feat: x"`, 'PowerShell', os.tmpdir()) ?? '', /cannot tell which repository/, dir);
   }
 });
 

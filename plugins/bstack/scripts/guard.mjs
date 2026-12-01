@@ -3,18 +3,17 @@
 // cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
 // merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
 // of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses and user-OK lines, commits that add comment lines over a repo's comment baseline,
-// cargo builds on a shared CARGO_TARGET_DIR outside the target lock, and a second judge on a judged head.
+// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds on a shared CARGO_TARGET_DIR
+// outside the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, UNRESOLVED, commandsIn, loopBodies, parseGit, redirectTargets, tokenize } from './lib/shell.mjs';
+import { UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
-import { commentRatchet } from './lib/ratchet.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
@@ -35,9 +34,8 @@ export function decide(input, deps) {
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
-  const looped = loopBodies(line).some(body => commandsIn(body, 0, dialect).some(createsCommit));
-  for (const [k, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps, { tool, looped, prior: commands.slice(0, k) }) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+  for (const c of commands) {
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -76,7 +74,6 @@ const OPAQUE = /[$`]|%[^%\s]+%/;
 const POSIX_TEMP = /^\/tmp(?=$|\/)/;
 
 const UNKNOWN_DIR = null;
-const PS_ENV = /^\$env:([A-Za-z_]\w*)\s*=\s*(.*)$/is;
 
 // Git Bash on Windows maps /tmp to the user's temp directory.
 function inTempDir(word, dialect, host) {
@@ -88,17 +85,16 @@ function located(commands, start, host) {
   const scopes = new Map();
   return commands.map(c => {
     const shell = shellState(scopes, c.scope ?? '', start);
-    const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known, env: { ...shell.env, ...c.env } };
+    const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known };
     changeDir(shell, c, host);
-    setVariables(shell.env, c);
     return at;
   });
 }
 
 function shellState(scopes, scope, start) {
   if (!scopes.has(scope)) {
-    const parent = scope ? shellState(scopes, scope.slice(0, scope.lastIndexOf('/')), start) : { here: { dir: start, known: start !== UNKNOWN_DIR }, previous: undefined, stack: [], env: {} };
-    scopes.set(scope, { ...parent, stack: [...parent.stack], env: { ...parent.env } });
+    const parent = scope ? shellState(scopes, scope.slice(0, scope.lastIndexOf('/')), start) : { here: { dir: start, known: start !== UNKNOWN_DIR }, previous: undefined, stack: [] };
+    scopes.set(scope, { ...parent, stack: [...parent.stack] });
   }
   return scopes.get(scope);
 }
@@ -135,18 +131,6 @@ function lostTrack(shell) {
   shell.here = unknown;
   shell.previous = unknown;
   shell.stack = shell.stack.map(() => unknown);
-}
-
-function setVariables(env, c) {
-  if (c.cmd === '') Object.assign(env, c.env);
-  if (c.cmd === 'export' || (c.cmd === 'set' && c.dialect === 'cmd')) {
-    for (const set of c.args.map(a => ASSIGNMENT.exec(a)).filter(Boolean)) env[set[1]] = set[2];
-  }
-  const ps = PS_ENV.exec(c.text);
-  if (ps) {
-    const value = tokenize(ps[2]);
-    env[ps[1].toUpperCase()] = value.length === 1 ? value[0] : '$';
-  }
 }
 
 function resolvedDir(target, here, dialect, paths) {
@@ -258,32 +242,12 @@ function bodyFiles(args) {
 const inEnvironment = (name, host) => Object.keys(host.env ?? {}).some(key => key.toUpperCase() === name.toUpperCase());
 
 // --- git ------------------------------------------------------------------------------------------
-const CONCLUDES_WITH_COMMIT = /^(merge|cherry-pick|revert|rebase|am)$/;
-const AM_CONTINUE = /^(--resolved|-r)$/;
-const AM_WITHOUT_COMMIT = /^(--abort|--quit|--show-current-patch(=.*)?)$/;
-
-function commitKind(sub, rest) {
-  if (sub === 'commit') return 'commit';
-  if (CONCLUDES_WITH_COMMIT.test(sub) && rest.includes('--continue')) return 'continue';
-  if (sub !== 'am') return null;
-  if (rest.some(a => AM_CONTINUE.test(a))) return 'continue';
-  return rest.some(a => AM_WITHOUT_COMMIT.test(a)) ? null : 'patches';
-}
-
-function createsCommit(c) {
-  if (c.cmd !== 'git') return false;
-  const { sub, rest } = parseGit(c.args, c.expressions);
-  return commitKind(sub, rest) !== null;
-}
-
-function gitRule(c, cwd, deps, line) {
+function gitRule(c, cwd, deps) {
   const { dir, dirKnown, sub, rest } = parseGit(c.args, c.expressions);
   const repo = !dirKnown ? UNKNOWN_DIR : dir ? deps.host.paths.resolvePath(cwd, dir, c.dialect) : cwd;
   if (rest.includes('--no-verify') || (sub === 'commit' && rest.some(a => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a) && !a.startsWith('--')))) {
     return 'Do not skip git hooks (--no-verify / -n). Fix what the hook reports; it is part of the safety net.';
   }
-  const commits = commitKind(sub, rest);
-  if (commits) return commentRatchet({ command: c, rest: commits === 'commit' ? rest : [], unseen: commits === 'patches', ...line }, deps);
   if (sub === 'push') return pushRule(rest, i => c.expressions?.has(c.args.length - rest.length + i), repo, deps);
   if (sub === 'rebase' && !rest.some(a => /^--(abort|continue|skip|quit|edit-todo|show-current-patch)$/.test(a))) return rebaseRule(repo, deps);
   if (sub === 'pull' && rest.some(a => a === '--rebase' || a === '-r' || a.startsWith('--rebase='))) return rebaseRule(repo, deps);
@@ -455,10 +419,7 @@ const envWithoutGhRepo = () => Object.fromEntries(Object.entries(process.env).fi
 const gh = retryOnTimeout((cwd, args, timeout) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 }));
 
 export const realDeps = {
-  git: (cwd, args, { env, input, buffer, timeout = 15000 } = {}) => execFileSync('git', ['-C', cwd, ...args], {
-    encoding: buffer ? undefined : 'utf8', input, env: env ? { ...process.env, ...env } : undefined, timeout, maxBuffer: 256 << 20,
-    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-  }),
+  git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
   gh,
   pending: pendingStore(),
   postComment: (cwd, url, body) => {
@@ -467,7 +428,6 @@ export const realDeps = {
     try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
   },
   postStatus: (cwd, prUrl, sha, kind, result, carriedFrom) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom)),
-  exists: file => fs.existsSync(file),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
