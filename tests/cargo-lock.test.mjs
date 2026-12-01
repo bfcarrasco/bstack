@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,7 +26,9 @@ console.log(ran === mine ? 'ok ' + mine : 'FAILED: ' + mine + ' ran ' + ran);
 process.exitCode = ran === mine ? 0 : 1;
 `;
 
-const tempDir = name => fs.mkdtempSync(path.join(os.tmpdir(), `bstack-cargo-lock-${name}-`));
+const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-'));
+after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
+const tempDir = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 
 function envWith(targetDir) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'CARGO_TARGET_DIR'));
@@ -160,9 +162,16 @@ test('real cargo: a test that fails only on one worktree fails there, also when 
 });
 
 // A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
+// Windows runs no script without a shell, so there it is node itself, else a stub that execs node.
 function fakeCargo() {
-  const bin = path.join(tempDir('cargo-bin'), process.platform === 'win32' ? 'cargo.exe' : 'cargo');
-  try { fs.linkSync(process.execPath, bin); } catch { fs.copyFileSync(process.execPath, bin); fs.chmodSync(bin, 0o755); }
+  const dir = tempDir('cargo-bin');
+  if (process.platform === 'win32') {
+    const bin = path.join(dir, 'cargo.exe');
+    try { fs.linkSync(process.execPath, bin); } catch { fs.copyFileSync(process.execPath, bin); }
+    return bin;
+  }
+  const bin = path.join(dir, 'cargo');
+  fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
   return bin;
 }
 
