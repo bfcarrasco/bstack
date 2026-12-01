@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 
@@ -18,19 +18,23 @@ const LAST_LINE = {
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
 };
 
-const FINDING_FORM = 'F1 <one-line title>\nReproduction: <command or file path>\nBase: <pass|fail|not run>\nHead: <pass|fail|not run>\nFails criterion: <the acceptance criterion, quoted; omit this line when none fails>';
-const RULE = 'a finding blocks when it fails on the head and either passed on the base or names an acceptance criterion that fails';
+const FINDING_FORM = [
+  'F1 <one-line title>', 'Reproduction: <command or file path>', 'Base: <pass|fail|not run>', 'Head: <pass|fail|not run>',
+  'Fails criterion: <the acceptance criterion, quoted; omit this line when none fails>', `Blocks: <${BLOCKS_VALUES.join('|')}>`,
+  'regression: Base pass and Head fail. criterion: a Fails criterion line quotes it. weakened-check: the Reproduction names the test or check removed, skipped or that can no longer fail. no: a note.',
+].join('\n');
+const RESTATE = `Restate each finding in this form and end with the line again:\n${FINDING_FORM}`;
 
 const ASKS = {
-  restate: kind => [`The report says ${kind === 'verdict' ? 'FAIL' : 'blocking'}, but no finding blocks under the rule: ${RULE}.`,
-    `Restate each blocking finding in this form, with its base and head results, and end with the line again:\n${FINDING_FORM}\nIf none blocks, end with ${kind === 'verdict' ? 'PASS+NOTES' : 'blocking=0'}.`],
+  restate: judged => [`Some findings are not in the form: ${judged.problems.join(' ')}`, RESTATE],
+  findings: () => ['The report claims a blocking result but lists no finding in the form.', RESTATE],
   missing: () => ['The report says UNPROVEN but does not name what was missing.',
     'Add a line `Missing: <the tool, device or access the proof needs>` and end with the line again.'],
 };
 
 function hookNote(judged, sha) {
   if (judged.result.missing) return `Owner: ${unprovenText(judged.result.missing, sha)}. Nothing is asked of the builder.`;
-  return judged.blocking.length ? `Blocking (${RULE}): ${judged.blocking.join(', ')}.` : '';
+  return judged.blocking.length ? `Blocking: ${judged.blocking.join(', ')}.` : '';
 }
 
 function readTranscript(file) {
@@ -124,7 +128,7 @@ export function handle(input, gh, read = readTranscript) {
       `End your report with exactly one line:\n${LAST_LINE[kind]}\nThe bstack hook posts it; do not post it yourself.`);
   }
   const judged = computeResult(kind, report);
-  if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](kind));
+  if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
   const notedFor = head => [hookNote(judged, head), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   let pr;

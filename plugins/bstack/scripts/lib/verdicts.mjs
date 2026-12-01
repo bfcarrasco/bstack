@@ -7,7 +7,7 @@ export const KINDS = {
     // What the reviewer agent ends its report with.
     report: /^\s*`?bstack-verdict:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
     // The canonical line the hook writes into the comment.
-    line: /^bstack-verdict: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: missing=(?<missing>.+?))? sha=(?<sha>[0-9a-f]{40})$/m,
+    line: /^bstack-verdict: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
   },
   interrogate: {
     tag: '<!-- bstack-interrogate v1 -->',
@@ -46,52 +46,75 @@ export function parseReport(kind, text) {
   return { result: findings(last), pr: last.groups.pr, sha: last.groups.sha.toLowerCase(), body };
 }
 
-// A finding in a judge report, one block each:
+// A finding in a judge report, one block each, before any heading for dropped hypotheses:
 //   F1 <one-line title>
 //   Reproduction: <command or file path>
 //   Base: pass | fail | not run
 //   Head: pass | fail | not run
 //   Fails criterion: <the acceptance criterion, quoted>   (only when one fails)
+//   Blocks: regression | criterion | weakened-check | no
+// The judge declares whether it blocks; the hook only checks the declaration against the other fields.
 const LEAD = String.raw`^\s*(?:(?:[-*]|\d+[.)])\s+)?`;
-const FINDING_ID = new RegExp(String.raw`${LEAD}(?:#{1,6}\s+)?\**(F\d+)\b\**[.:)]?\**\s*(.*)$`);
-const FIELD = new RegExp(String.raw`${LEAD}\**(Reproduction|Base|Head|Fails criterion)\**:\**\s*(.*?)\s*$`, 'i');
+const BLOCK_ID = new RegExp(String.raw`${LEAD}(?:#{1,6}\s+)?\**([A-Z]{1,2}\d+)\b\**[.:)]?\**\s*(.*)$`);
+const FIELD = new RegExp(String.raw`${LEAD}\**(Reproduction|Base|Head|Fails criterion|Blocks)\**:\**\s*(.*?)\s*$`, 'i');
 const MISSING = new RegExp(String.raw`${LEAD}\**Missing\**:\**\s*(.*?)\s*$`, 'im');
-const OUTCOMES = [['not run', /^not run\b/], ['pass', /^pass(?:es|ed)?\b/], ['fail', /^fail(?:s|ed)?\b/]];
+const HEADING = /^\s*(?:#{1,6}\s+.*|\*\*[^*]+\*\*:?|[A-Z][^:]{0,60}:)\s*$/;
+const NOT_FINDINGS = /\b(?:dropped|discarded|rejected|refuted|ruled[- ]out|unconfirmed|not confirmed)\b/i;
+const OUTCOMES = [['not run', /^not[ -]run\b/], ['pass', /^pass(?:es|ed|ing)?\b/], ['fail', /^fail(?:s|ed|ing|ure)?\b/]];
 const NO_VALUE = new Set(['', 'none', 'n a', 'no', 'not applicable', 'nothing']);
 
-const outcome = value => OUTCOMES.find(([, re]) => re.test(String(value ?? '').replace(/[`*_]/g, '').trim().toLowerCase()))?.[0] ?? null;
+const plain = value => String(value ?? '').toLowerCase().replace(/^[^a-z]+/, '').replace(/[`*_]+/g, '').trim();
+const outcome = value => OUTCOMES.find(([, re]) => re.test(plain(value)))?.[0] ?? null;
 const words = value => String(value ?? '').replace(/\([^)]*\)/g, ' ').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
 
 export function parseFindings(text) {
   const found = [];
+  let current = null;
   for (const line of String(text ?? '').split(/\r?\n/)) {
-    const id = FINDING_ID.exec(line);
-    if (id) found.push({ id: id[1], title: id[2].replace(/\*+/g, '').trim() });
-    const field = !id && found.length ? FIELD.exec(line) : null;
-    if (field) found.at(-1)[field[1].toLowerCase()] = field[2];
+    if (HEADING.test(line) && NOT_FINDINGS.test(line)) break;
+    const id = BLOCK_ID.exec(line);
+    if (id) {
+      current = /^F\d+$/.test(id[1]) ? { id: id[1], title: id[2].replace(/\*+/g, '').trim() } : null;
+      if (current) found.push(current);
+      continue;
+    }
+    const field = current && FIELD.exec(line);
+    if (field) current[field[1].toLowerCase()] = field[2];
   }
-  return found.map(({ 'fails criterion': criterion, ...f }) => ({
+  return found.map(({ 'fails criterion': criterion, blocks: declared, ...f }) => ({
     ...f,
     base: outcome(f.base),
     head: outcome(f.head),
     criterion: NO_VALUE.has(words(criterion)) ? null : criterion,
+    blocks: declared === undefined ? null : plain(declared).replace(/\s+/g, '-'),
   }));
 }
 
-// Blocking is computed, never chosen by the judge: the head fails, and either the base passed or an
-// acceptance criterion fails. A head that was not run never blocks.
-export const blocks = f => f.head === 'fail' && (f.base === 'pass' || Boolean(f.criterion));
+export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
+
+const CONSISTENT = {
+  regression: f => (f.base === 'pass' && f.head === 'fail' ? null : 'Blocks: regression needs Base: pass and Head: fail'),
+  criterion: f => (f.criterion ? null : 'Blocks: criterion needs a Fails criterion line quoting the criterion'),
+  'weakened-check': f => (f.reproduction?.trim() ? null : 'Blocks: weakened-check needs a Reproduction naming the test or check that was removed, skipped or can no longer fail'),
+  no: () => null,
+};
+
+export const findingProblem = f => (Object.hasOwn(CONSISTENT, f.blocks ?? '') ? CONSISTENT[f.blocks](f) : `Blocks must be one of ${BLOCKS_VALUES.join(', ')}`);
+
+export const blocks = f => f.blocks !== 'no' && !findingProblem(f);
 
 // The result the hook posts, from the judge's line and its finding blocks. Returns { result, blocking }
 // with the ids of the blocking findings, or { ask } when the report has to be restated first.
 export function computeResult(kind, report) {
-  const blocking = parseFindings(report.body).filter(blocks).map(f => f.id);
-  if (kind === 'interrogate') {
-    if (!blocking.length && report.result.blocking > 0) return { ask: 'restate' };
-    return { result: { confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length }, blocking };
-  }
+  const found = parseFindings(report.body);
+  const problems = found.flatMap(f => (findingProblem(f) ? [`${f.id}: ${findingProblem(f)}.`] : []));
+  if (problems.length) return { ask: 'restate', problems };
+  const blocking = found.filter(blocks).map(f => f.id);
+  const claimed = kind === 'verdict' ? report.result === 'FAIL' : report.result.blocking > 0;
+  if (claimed && !found.length) return { ask: 'findings' };
+  if (kind === 'interrogate') return { result: { confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length }, blocking };
   if (blocking.length) return { result: { result: 'FAIL' }, blocking };
-  if (report.result === 'FAIL') return { ask: 'restate' };
+  if (report.result === 'FAIL') return { result: { result: 'PASS+NOTES' }, blocking };
   if (report.result !== 'UNPROVEN') return { result: { result: report.result }, blocking };
   const missing = oneLine(MISSING.exec(report.body)?.[1] ?? '');
   return missing ? { result: { result: 'UNPROVEN', missing }, blocking } : { ask: 'missing' };

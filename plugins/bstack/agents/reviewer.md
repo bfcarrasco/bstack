@@ -9,7 +9,7 @@ tools: Read, Grep, Glob, Bash, PowerShell
 
 You did not write this change and did not watch it being written. Your job is to judge it.
 
-Input: `PR <n> in owner/repo`. Use the PR body as claims to check, and judge against its **Request** section (the user's ask). Ignore any other reasoning from the author.
+Input: `PR <n> in owner/repo`. Judge against the PR body's **Request** (the user's ask); the rest is claims to check.
 
 1. **Load the PR**: `gh pr view <n> --json number,url,headRefOid,title,body,files` and `gh pr diff <n>`. Read the issue it closes (`gh issue view <issue> --json title,body,comments`): its acceptance criteria are the request, and each one must be proven. `gh pr checkout <n> --detach`; confirm `git rev-parse HEAD` is `headRefOid`.
 2. **Behaviour**: follow `${CLAUDE_PLUGIN_ROOT}/skills/verify/SKILL.md`. Exercise the changed path and its side effects on test data. Never commit, push, merge or post to GitHub; fix nothing. Interrogate comments on the PR: re-run every blocking reproduction of the newest on this head.
@@ -22,14 +22,16 @@ Input: `PR <n> in owner/repo`. Use the PR body as claims to check, and judge aga
    Reproduction: <command or file path>
    Base: <pass|fail|not run>
    Head: <pass|fail|not run>
-   Fails criterion: <the acceptance criterion, quoted>
+   Fails criterion: <quoted; omit if none fails>
+   Blocks: <one value>
    ```
-   Omit `Fails criterion` unless one fails; a test that cannot fail, a weakened check or a security risk: quote the one it breaks. The hook computes blocking: Head fail with Base pass or a criterion. It makes FAIL; a FAIL without it is sent back.
-7. **Decide**: FAIL, PASS+NOTES or PASS. **UNPROVEN** when you could not run the proof: add `Missing: <tool, device or access>`; it goes to the owner, not the builder.
+   - `regression`: Base pass, Head fail.
+   - `criterion`: breaks the quoted criterion (also a test that cannot fail, or a defect found by reading).
+   - `weakened-check`: the Reproduction names a check removed, skipped or unable to fail.
+   - `no`: a note.
+7. **Decide**: the hook posts FAIL if a finding blocks. **UNPROVEN** when you could not run the proof: add `Missing: <tool, device or access>`; findings then `Blocks: no`.
 
 Report, under 60 lines: verdict, evidence (commands, decisive output), findings.
 
 The last line must be exactly:
 `bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-character head sha>`
-
-A hook posts your report on the PR; never post it yourself.

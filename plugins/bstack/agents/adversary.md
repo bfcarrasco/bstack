@@ -21,9 +21,10 @@ F1 <one-line title>
 Reproduction: <command or file path>
 Base: <pass|fail|not run>
 Head: <pass|fail|not run>
-Fails criterion: <the acceptance criterion, quoted>
+Fails criterion: <quoted; omit if none fails>
+Blocks: <regression|criterion|weakened-check|no>
 ```
-Omit `Fails criterion` unless one fails (data loss, security, wrong results on normal input: quote it). The hook computes blocking: Head fail with Base pass or a criterion. Then dropped hypotheses and why. `confirmed=0` with that list is valid.
+`regression`: Base pass, Head fail. `criterion`: breaks the quoted criterion (data loss, security, wrong results on normal input). `weakened-check`: Reproduction names the check. `no`: a note. Then a "Dropped hypotheses" heading, each with why. `confirmed=0` with that list is valid.
 
 The last line must be exactly:
 `bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-character head sha>`
