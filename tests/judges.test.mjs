@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { failCause, findingItems, judges, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
+import { failCause, findingItems, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
 import { githubDirs } from '../plugins/bstack/scripts/friction-report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +66,22 @@ test('findings per run, and the share followed by a judge run on a new head of t
   const { runs } = await readJudges(range);
   assert.deepEqual(runs.map(r => [r.findings, r.blocking]), [[2, 1], [2, 1], [0, 0], [0, 0], [3, 2], [2, 0]]);
   assert.deepEqual(judges({ runs, handoffs: [] }).findings, { total: 9, runsWithFindings: 4, followedByNewHead: 2, followedShare: 0.5 });
+});
+
+test('#219: finding blocks are counted as the hook posts them, and UNPROVEN could not run the proof', () => {
+  const SHA = 'c'.repeat(40);
+  const block = (id, base, head) => `${id} title\nReproduction: tests/x.mjs\nBase: ${base}\nHead: ${head}`;
+  const run = (kind, text) => judgeRun({ repo: 'r', kind, startedAt: 1, text });
+  const verdictLine = result => `${['bstack', 'verdict'].join('-')}: ${result} pr=7 sha=${SHA}`;
+  const passedRegression = run('verdict', `**Notes (non-blocking)**\n1. prose item\n${block('F1', 'pass', 'fail')}\n${block('F2', 'fail', 'fail')}\n${verdictLine('PASS+NOTES')}`);
+  assert.deepEqual([passedRegression.result, passedRegression.outcome, passedRegression.findings, passedRegression.blocking], ['FAIL', 'FAIL', 2, 1]);
+  const adversary = run('interrogate', `${block('F1', 'pass', 'fail')}\n${block('F2', 'not run', 'fail')}\n${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=0 pr=7 sha=${SHA}`);
+  assert.deepEqual([adversary.outcome, adversary.findings, adversary.blocking], ['blocking', 2, 1]);
+  const unproven = run('verdict', `Missing: a phone\n${verdictLine('UNPROVEN')}`);
+  assert.deepEqual([unproven.outcome, unproven.cause, unproven.findings, unproven.blocking], ['UNPROVEN', 'proof', 0, 0]);
+  const tallied = judges({ runs: [passedRegression, unproven], handoffs: [] });
+  assert.equal(tallied.fails.proof, 1);
+  assert.match(judgesReport(tallied).join('\n'), /FAIL causes: 1 could not run the proof, 1 finding/);
 });
 
 test('rounds and blocking findings per PR, as interrogate-rounds.mjs counts them', async () => {

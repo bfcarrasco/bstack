@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, shaOf, statusRecords, timeOf, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { repoOfUrl } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -109,6 +109,7 @@ export function mergeGate(args, cwd, deps, c, line) {
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:reviewer again.`;
+  if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (risk.tier === 2) {
     const plan = gatePlan(diff, 2, { extraPaths });
     const rounds = blockingRounds(pr.results);

@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { INTERROGATE_ROUNDS, commentBody, kindOf, parseReport } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, kindOf, parseFindings, parseReport } from './lib/verdicts.mjs';
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
 import { agentTypeOf, dayRange, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
@@ -63,21 +63,30 @@ export function failCause(body) {
 const outcomeOf = (kind, result) => kind === 'verdict' ? result
   : result.blocking > 0 ? 'blocking' : result.confirmed > 0 ? 'non-blocking' : 'none';
 
+function proseCounts(kind, parsed) {
+  if (kind === 'interrogate') return { findings: parsed.result.confirmed, blocking: parsed.result.blocking };
+  const items = findingItems(parsed.body);
+  return { findings: items.length, blocking: parsed.result === 'FAIL' ? items.filter(i => i.blocking).length : 0 };
+}
+
+// Reports with finding blocks are counted as the hook posts them; older prose reports by their headings.
 export function judgeRun({ repo, kind, startedAt, text }) {
   const parsed = parseReport(kind, text);
   if (!parsed) return null;
-  const items = kind === 'verdict' ? findingItems(parsed.body) : null;
+  const found = parseFindings(parsed.body);
+  const posted = found.length ? computeResult(kind, parsed).result : null;
+  const result = posted ? (kind === 'verdict' ? posted.result : posted) : parsed.result;
+  const counts = found.length ? { findings: found.length, blocking: found.filter(blocks).length } : proseCounts(kind, parsed);
   return {
     repo,
     judge: JUDGE[kind],
     pr: parsed.pr,
     sha: parsed.sha,
     startedAt,
-    outcome: outcomeOf(kind, parsed.result),
-    result: parsed.result,
-    cause: parsed.result === 'FAIL' ? failCause(parsed.body) : null,
-    findings: items ? items.length : parsed.result.confirmed,
-    blocking: items ? (parsed.result === 'FAIL' ? items.filter(i => i.blocking).length : 0) : parsed.result.blocking,
+    outcome: outcomeOf(kind, result),
+    result,
+    cause: result === 'UNPROVEN' ? 'proof' : result === 'FAIL' ? failCause(parsed.body) : null,
+    ...counts,
   };
 }
 
