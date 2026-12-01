@@ -2,6 +2,7 @@
 // PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree builds and writes temp
 // files in that lane's own folders outside every repo, so parallel lanes never share a target dir.
 // Never sets a permission decision, and never fails: any error leaves the command as it is.
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,8 +11,6 @@ import { fileURLToPath } from 'node:url';
 
 const INNERMOST_LANE = /^(.*[\\/]\.claude[\\/]worktrees[\\/][^\\/]+)(?:[\\/]|$)/;
 const WORKTREE_FILE = 'worktree';
-const DELETING = '.deleting-';
-const CLEANUP_BUDGET_MS = 1000;
 
 const SHELLS = {
   Bash: {
@@ -39,9 +38,11 @@ export function laneRoot(cwd) {
   return root && isDir(cwd) ? root : null;
 }
 
+const lanesHome = cache => ({ lanes: path.join(cache, 'bstack', 'lanes'), deleting: path.join(cache, 'bstack', 'lanes-deleting') });
+
 export function laneDirs(root, cache) {
   const key = `${path.basename(root)}-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 8)}`;
-  const dir = path.join(cache, 'bstack', 'lanes', key);
+  const dir = path.join(lanesHome(cache).lanes, key);
   return { dir, target: path.join(dir, 'target'), tmp: path.join(dir, 'tmp') };
 }
 
@@ -54,33 +55,40 @@ export function laneCommand({ tool_name, tool_input, cwd }, cache = cacheRoot())
   return sets.join('') + shell.tail + command;
 }
 
-function staleLane(lanes, key) {
-  if (key.startsWith(DELETING)) return path.join(lanes, key);
-  const record = path.join(lanes, key, WORKTREE_FILE);
+function isStale(lane) {
+  const record = path.join(lane, WORKTREE_FILE);
   const worktree = fs.existsSync(record) && fs.readFileSync(record, 'utf8');
-  if (!worktree || fs.existsSync(worktree)) return null;
-  const doomed = path.join(lanes, `${DELETING}${key}-${process.pid}`);
-  fs.renameSync(path.join(lanes, key), doomed);
-  return doomed;
+  return Boolean(worktree) && !fs.existsSync(worktree);
 }
 
-// Renaming first makes a half-finished delete visible as `.deleting-*`, so a later run finishes it.
-export function removeStaleLanes(lanes, deadline) {
+// A stale lane moves to a sibling folder by rename, so no worktree name can collide with one being deleted.
+export function retireStaleLanes(cache) {
+  const { lanes, deleting } = lanesHome(cache);
+  let n = 0;
   for (const key of fs.readdirSync(lanes)) {
-    if (Date.now() > deadline) return;
     try {
-      const doomed = staleLane(lanes, key);
-      if (doomed) fs.rmSync(doomed, { recursive: true, force: true });
-    } catch { /* a lane that cannot be removed now is tried again on a later run */ }
+      if (!isStale(path.join(lanes, key))) continue;
+      fs.mkdirSync(deleting, { recursive: true });
+      fs.renameSync(path.join(lanes, key), path.join(deleting, `${key}-${process.pid}-${n++}`));
+    } catch { /* tried again on a later run */ }
+  }
+  return fs.existsSync(deleting) && fs.readdirSync(deleting).length > 0;
+}
+
+export function sweep(cache) {
+  const { deleting } = lanesHome(cache);
+  for (const name of fs.existsSync(deleting) ? fs.readdirSync(deleting) : []) {
+    try { fs.rmSync(path.join(deleting, name), { recursive: true, force: true }); } catch { /* the next sweep tries again */ }
   }
 }
+
+const startSweep = cache => spawn(process.execPath, [fileURLToPath(import.meta.url), '--sweep', cache], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 
 export function prepareLane(root, cache) {
   const lane = laneDirs(root, cache);
   fs.mkdirSync(lane.target, { recursive: true });
   fs.mkdirSync(lane.tmp, { recursive: true });
   fs.writeFileSync(path.join(lane.dir, WORKTREE_FILE), root);
-  return lane;
 }
 
 function main() {
@@ -88,13 +96,16 @@ function main() {
   const cache = cacheRoot();
   const command = laneCommand(input, cache);
   if (command === null) return;
-  const lane = prepareLane(laneRoot(input.cwd), cache);
+  prepareLane(laneRoot(input.cwd), cache);
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, command } },
   }));
-  removeStaleLanes(path.dirname(lane.dir), Date.now() + CLEANUP_BUDGET_MS);
+  if (retireStaleLanes(cache)) startSweep(cache);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  try { main(); } catch { process.exitCode = 0; }
+  try {
+    if (process.argv[2] === '--sweep') sweep(process.argv[3]);
+    else main();
+  } catch { process.exitCode = 0; }
 }
