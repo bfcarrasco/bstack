@@ -66,8 +66,8 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
   - a reviewer verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the interrogate result described under [risk tiers](#risk-tiers).
 - No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools.
 - No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
-- Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head. The guard blocks the verdict marker anywhere else (commands, body files, file writes). Judges are held to the same rules as builders, with no command list: the guard stops mistakes, it is not a security boundary.
-- No second judge on a judged head: starting `bstack:reviewer` or `bstack:adversary` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has that agent's result. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
+- Verdicts are posted by a `SubagentStop` hook when the reviewer or adversary agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. Only the user's own comment carries the user-OK line; the guard refuses a `gh` comment, review, issue or API write whose text or readable body file holds it. Judges are held to the same rules as builders, with no command list: the guard stops mistakes, it is not a security boundary.
+- No second judge on a judged head: starting `bstack:reviewer` or `bstack:adversary` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has that agent's result status. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
 - In a repo with `.github/comment-baseline.json` (written by `comments.mjs baseline`), no `git commit` whose version of a file has more comment lines than both its baseline and its previous version. The check counts the index with the `git add`, `git reset`, `git restore --staged` and `git rm --cached` earlier in the same command replayed, plus `-a` and pathspecs; it runs before the command, so a file written earlier in that command is not seen.
 
 A new commit changes the head SHA, so an old verdict no longer counts, with one exception. A verdict and an interrogate result judged on an older head carry to the current head when:
@@ -125,7 +125,7 @@ The agent maps the repo, runs the existing and the stricter checks, proves each 
 
 ## Limits
 
-- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the marker). On a free GitHub plan, required status checks cannot be enforced server-side, so this is the enforcement layer.
+- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, required status checks cannot be enforced server-side, so this is the enforcement layer.
 - `risk-tier.mjs` is a heuristic. It errs towards higher tiers. You may treat a change as riskier, never as safer.
 - Weekly quota: the reviewer runs Sonnet and the adversary Opus (Fable only for large architecture changes), only where the tier calls for them.
 

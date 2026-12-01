@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -40,7 +41,6 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
   const deps = {
     git: () => { throw new Error('no git'); },
     readFile: () => null,
-    insideBstackSource: () => false,
     pending: { list: () => [], remove: () => {} },
     postComment: () => {},
     postStatus: () => {},
@@ -48,6 +48,7 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
       calls.push(args);
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments, ...pr });
       if (args[1] === 'diff') return diff;
+      if (isStatusRead(args)) return resultStatuses(comments, pr.url ?? 'https://github.com/o/r/pull/5');
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       const read = POLICY.exec(endpoint);
       if (read) {
@@ -211,7 +212,7 @@ test('an exposure file only on the PR head is never read: the base decides', () 
   assert.equal(merge(g), null);
   const reads = g.calls.map(a => String(a.at(-1))).filter(e => /bstack-exposure/.test(e));
   assert.ok(reads.length > 0 && reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
-  assert.ok(!g.calls.some(a => a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
+  assert.ok(!g.calls.some(a => !isStatusRead(a) && a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
 });
 
 test('a PR that changes a policy file keeps rounds until clean and needs the owner OK for the head', () => {

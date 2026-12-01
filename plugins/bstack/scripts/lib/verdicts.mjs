@@ -1,7 +1,5 @@
 // The verdict format shared by the SubagentStop hook (which posts verdicts) and the guard (which reads
-// them before a merge). Only the hook may write the marker; the guard blocks it in agent commands.
-
-export const MARKER = /bstack-(verdict|interrogate|user-ok)/i;
+// their statuses before a merge).
 
 export const KINDS = {
   verdict: {
@@ -75,7 +73,7 @@ export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
-// hook's comments, so the gate reads both alike. A carried status, one for another PR or one without a
+// hook's comments. A carried status, one for another PR or one without a
 // result is dropped.
 export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
