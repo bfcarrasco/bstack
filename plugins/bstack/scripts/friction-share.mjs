@@ -29,11 +29,20 @@ export function parsePost(body) {
   } catch { return null; }
 }
 
+function parseAliases(text, file) {
+  if (text === null) return {};
+  let aliases;
+  try { aliases = JSON.parse(text); } catch { aliases = null; }
+  if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases) || !Object.values(aliases).every(v => typeof v === 'string')) {
+    throw new Error(`${file} is not a JSON object of label to alias`);
+  }
+  return aliases;
+}
+
 export function shareConfig(home = os.homedir()) {
   const dir = path.join(home, '.config', 'bstack');
   const read = name => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return null; } };
-  const aliasText = read('repo-aliases.json');
-  const aliases = aliasText ? JSON.parse(aliasText) : {};
+  const aliases = parseAliases(read('repo-aliases.json'), path.join(dir, 'repo-aliases.json'));
   const privateNames = (read('private-names.txt') ?? '').split(/\r?\n/).map((line, i) => [line.trim(), i + 1])
     .filter(([line]) => line && !line.startsWith('#'))
     .map(([line, n]) => {
@@ -44,20 +53,39 @@ export function shareConfig(home = os.homedir()) {
 
 export const aliasOf = (label, aliases) => aliases[label] ?? `repo-${sha256(label).slice(0, 6)}`;
 
+export const roleOf = role => role === 'main' || role.startsWith('bstack:') ? role : `role-${sha256(role).slice(0, 6)}`;
+
 const PATH = /(?:\b[A-Za-z]:)?(?:[\w.$~-]*[\\/])+[\w.$-]*/g;
 const VARIABLE = /\$\{?[A-Za-z_]\w*\}?|%[A-Za-z_]\w*%|\$env:\w+|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
+const MIN_LABEL = 3;
 
-export function scrubReason(reason, privateNames) {
-  return privateNames.reduce((s, re) => s.replace(re, '<x>'), reason.replace(PATH, '<x>').replace(VARIABLE, '<x>'));
+export function scrubReason(reason, privateNames, labels = []) {
+  const unlabelled = [...labels].filter(l => l.length >= MIN_LABEL).sort((a, b) => b.length - a.length)
+    .reduce((s, label) => s.split(label).join('<x>'), reason.replace(PATH, '<x>'));
+  return privateNames.reduce((s, re) => s.replace(re, '<x>'), unlabelled.replace(VARIABLE, '<x>'));
 }
 
-export function anonymise(value, config) {
-  if (Array.isArray(value)) return value.map(v => anonymise(v, config));
+const TEXT_KEYS = new Set(['reason', 'subject', 'error']);
+
+const repoLabels = value => Array.isArray(value) ? value.flatMap(repoLabels)
+  : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => k === 'repo' && typeof v === 'string' ? [v] : repoLabels(v))
+    : [];
+
+function rewrite(value, field) {
+  if (Array.isArray(value)) return value.map(v => rewrite(v, field));
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(value).map(([key, v]) => [key,
-    key === 'repo' && typeof v === 'string' ? aliasOf(v, config.aliases)
-      : key === 'reason' && typeof v === 'string' ? scrubReason(v, config.privateNames)
-        : anonymise(v, config)]));
+  return Object.fromEntries(Object.entries(value).map(([key, v]) => field(key, v) ?? [key, rewrite(v, field)]));
+}
+
+export function anonymise(summary, config) {
+  const labels = new Set([...repoLabels(summary), ...Object.keys(config.aliases)]);
+  return rewrite(summary, (key, v) => {
+    if (key === 'repo' && typeof v === 'string') return [key, aliasOf(v, config.aliases)];
+    if (key === 'role' && typeof v === 'string') return [key, roleOf(v)];
+    if (key === 'roles' && v && typeof v === 'object' && !Array.isArray(v)) return [key, Object.fromEntries(Object.entries(v).map(([r, n]) => [roleOf(r), n]))];
+    if (TEXT_KEYS.has(key) && typeof v === 'string') return [key, scrubReason(v, config.privateNames, labels)];
+    return null;
+  });
 }
 
 const runGh = (args, input) => execFileSync('gh', args, { input, encoding: 'utf8', maxBuffer: 64 << 20 });
