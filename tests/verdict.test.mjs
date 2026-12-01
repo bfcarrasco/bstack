@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
-import { blocks, commentBody, kindOf, parseFindings, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { blocks, commentBody, kindOf, parseFindings, parseReport, latestFor, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
 
 const SHA = 'c'.repeat(40);
@@ -378,11 +378,11 @@ test('#219: finding blocks parse into id, title, reproduction, base, head and cr
     '- Reproduction: tests/login.mjs',
     '- Base: not run',
     '- Head: fail',
-    '- Criterion: a signed-out user is sent to /login',
+    '- Fails criterion: a signed-out user is sent to /login',
     'F3 Typo in the help text',
     'Reproduction: README.md',
     'Base: maybe',
-    'Criterion: none',
+    'Fails criterion: none',
   ].join('\n');
   assert.deepEqual(parseFindings(text), [
     { id: 'F1', title: 'Empty cart crashes checkout', reproduction: '`node --test tests/cart.test.mjs`', base: 'pass', head: 'fail', criterion: null },
@@ -392,6 +392,54 @@ test('#219: finding blocks parse into id, title, reproduction, base, head and cr
   assert.deepEqual(parseFindings(text).map(blocks), [true, true, false]);
   assert.deepEqual(parseFindings(''), []);
   assert.deepEqual(parseFindings('Base: pass\nHead: fail'), [], 'fields outside a finding belong to none');
+});
+
+test('#219 round 1: a note whose criterion slot says none in any spelling does not block', () => {
+  const note = value => `F1 Slow on huge input\nReproduction: tests/big.mjs\nBase: fail\nHead: fail\n${value}`;
+  for (const value of ['Fails criterion: None.', 'Fails criterion: —', 'Fails criterion: –', 'Fails criterion: (none)', 'Fails criterion: not applicable',
+    'Fails criterion: None (non-blocking note)', 'Fails criterion: N/A', 'Fails criterion: no', 'Fails criterion: -', 'Fails criterion:',
+    'Criterion: None.', 'Criterion: a signed-out user is sent to /login']) {
+    assert.deepEqual(parseFindings(note(value)).map(blocks), [false], value);
+    const reviewer = judge('bstack:reviewer', `Works.\n${note(value)}\n${VERDICT}: PASS+NOTES pr=7 sha=${SHA}`);
+    assert.equal(reviewer.description, 'PASS+NOTES pr=7', value);
+    const adversary = judge('bstack:adversary', `${note(value)}\n${INTERROGATE}: confirmed=1 blocking=0 pr=7 sha=${SHA}`);
+    assert.equal(adversary.description, 'confirmed=1 blocking=0 pr=7', value);
+  }
+  assert.deepEqual(parseFindings(note('Fails criterion: "a signed-out user is sent to /login"')).map(blocks), [true]);
+});
+
+test('#219 round 1: a finding whose head was not run never blocks, and UNPROVEN keeps its Missing text', () => {
+  const unrun = 'F1 Login on iOS\nReproduction: xcrun simctl launch\nBase: not run\nHead: not run\nFails criterion: a signed-out user is sent to /login';
+  assert.deepEqual(parseFindings(unrun).map(f => [f.head, blocks(f)]), [['not run', false]]);
+  const { state, description } = judge('bstack:reviewer', `${unrun}\nMissing: an iPhone simulator\n${VERDICT}: UNPROVEN pr=7 sha=${SHA}`);
+  assert.equal(state, 'failure');
+  assert.equal(description, 'UNPROVEN missing=an iPhone simulator pr=7');
+});
+
+test('#219 round 1: the whole status description stays within 140 characters, carried or not', () => {
+  const missing = 'x'.repeat(300);
+  for (const [number, carriedFrom] of [['7', undefined], ['123456', 'd'.repeat(40)]]) {
+    const args = statusArgs(`https://github.com/o/r/pull/${number}`, SHA, 'verdict', { result: 'UNPROVEN', missing }, carriedFrom);
+    const description = args.find(a => a.startsWith('description=')).slice('description='.length);
+    assert.ok(description.length <= 140, `${description.length}: ${description}`);
+    assert.match(description, new RegExp(`^UNPROVEN missing=x+${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}$`));
+  }
+});
+
+test('#219 round 1: plausible variants of the form parse: passes/fails, a list number or bullet before the id, bold labels', () => {
+  const text = [
+    '1. **F1** Empty cart crashes checkout',
+    '   **Reproduction:** node --test tests/cart.test.mjs',
+    '   **Base:** passes',
+    '   **Head:** fails',
+    '2) F2 Another',
+    '   - **Base**: passed',
+    '   - **Head**: failed',
+    '* F3 Third',
+    'Base: fail',
+    'Head: fails',
+  ].join('\n');
+  assert.deepEqual(parseFindings(text).map(f => [f.id, f.base, f.head, blocks(f)]), [['F1', 'pass', 'fail', true], ['F2', 'pass', 'fail', true], ['F3', 'fail', 'fail', false]]);
 });
 
 test('#219: a finding that passes on base and fails on head makes the verdict FAIL, whatever the judge wrote', () => {
