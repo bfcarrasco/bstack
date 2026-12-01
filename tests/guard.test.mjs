@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -18,7 +19,7 @@ const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/ap
 
 const verdict = (result, sha = SHA, at = '2026-11-22T10:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
 const interrogate = (confirmed, blocking = confirmed, sha = SHA) => ({ body: commentBody('interrogate', { confirmed, blocking }, sha, 'report'), createdAt: '2026-11-22T11:00:00Z' });
-const userOk = (sha = SHA) => ({ body: `Read the report, merge it.\nbstack-user-ok sha=${sha}\n`, createdAt: '2026-11-22T12:00:00Z' });
+const userOk = (sha = SHA) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: '2026-11-22T12:00:00Z' });
 const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-interrogate: confirmed=${n} sha=${SHA}\n\nreport\n`, createdAt: '2026-11-22T11:00:00Z' });
 
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
@@ -27,11 +28,11 @@ const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
 const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
 
-const statusNodes = statuses => JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: Object.entries(statuses).map(([oid, contexts]) => ({ commit: { oid, status: { contexts } } })) } } } } });
+const statusNodes = statuses => statusLines(Object.entries(statuses).flatMap(([sha, contexts]) => contexts.map(c => ({ sha, ...c }))));
 const PR5 = 'https://github.com/o/r/pull/5';
 const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null } = {}) {
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -40,15 +41,17 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
     },
     gh: (_cwd, args) => {
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments: [], ...pr });
+      if (isStatusRead(args)) {
+        if (statusReadFails) throw statusReadFails;
+        return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5)].join('\n');
+      }
       if (args[1] === 'diff') return diff;
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
       if (args[0] === 'api' && REPO.test(args.at(-1))) { if (repoGone) throw NOT_FOUND(); return 'o/r'; }
-      if (args[0] === 'api' && args[1] === 'graphql' && statuses) return statusNodes(statuses);
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
     readFile: f => files[f.replace(/\\/g, '/').split('/').pop()] ?? null,
-    insideBstackSource: f => f.includes('bstack-src'),
     pending: { list: () => [], remove: () => {} },
     postComment: () => { throw new Error('unexpected comment'); },
     postStatus: () => { throw new Error('unexpected status'); },
@@ -96,10 +99,10 @@ test('push detection survives PowerShell and nesting', () => {
 });
 
 test('a wrapper with flags does not hide the command, and an unknown wrapper flag refuses the line', () => {
-  const verdict = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}` } });
+  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
   for (const wrapper of ['env -C /repo', 'env --chdir=/repo', 'env -u FOO', 'env -i', '/usr/bin/env -u FOO', 'sudo -u x', 'sudo -E -u x', 'sudo -uroot', 'sudo -nu x --', 'time -p', 'nohup', 'exec -a name', 'command -p', '< in.txt', '2>/dev/null']) {
     blocked(shell(`${wrapper} git push origin main`), deps());
-    blocked(shell(`${wrapper} gh pr comment 5 --body-file v.md`), verdict);
+    blocked(shell(`${wrapper} gh pr comment 5 --body-file v.md`), userOk);
     allowed(shell(`${wrapper} git push origin feat/x`));
   }
   blocked(shell('env -S "git push origin main"'));
@@ -148,7 +151,7 @@ test('commands inside a double-quoted $( ) or bash backtick substitution are che
   blocked(shell('echo "`git push origin main`"'));
   blocked(shell('echo "$(echo "$(git push origin main)")"'));
   blocked(shell('echo "$(gh pr merge 5 --squash --admin)"'));
-  blocked(shell(`cat "$(gh pr comment 5 --body '<!-- bstack-verdict v1 -->')"`));
+  blocked(shell(`cat "$(gh pr comment 5 --body 'bstack-user-ok sha=${SHA}')"`));
   blocked(ps('Write-Output "$(git push origin main)"'));
   blocked(ps('Write-Output "$(git commit --no-verify -m x)"'));
   blocked(ps('Write-Output "C:\\$(git push origin main)"'));
@@ -425,7 +428,7 @@ test('the merge gate reads a prose file that names a weakening at the PR head to
     const base = deps({ diff: PROSE_DIFF, pr: { comments } });
     const gh = (cwd, args) => {
       calls.push(args);
-      if (args[0] !== 'api' || basePolicyCall(args.at(-1))) return base.gh(cwd, args);
+      if (args[0] !== 'api' || basePolicyCall(args.at(-1)) || isStatusRead(args)) return base.gh(cwd, args);
       if (head instanceof Error) throw head;
       return head;
     };
@@ -433,7 +436,7 @@ test('the merge gate reads a prose file that names a weakening at the PR head to
   };
   const named = gate('# CI\n\nNever add `|| true`.\n');
   allowed(shell('gh pr merge 5 --squash'), named.d);
-  assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1))),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
+  assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1)) && !isStatusRead(a)),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
   const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no reviewer verdict/;
   const executed = '```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n';
   assert.match(decide(shell('gh pr merge 5 --squash'), gate(executed).d) ?? '', WEAKENED);
@@ -552,66 +555,44 @@ test('side doors to merge or move main are blocked', () => {
   allowed({ tool_name: 'mcp__github__get_pull_request', tool_input: {} });
 });
 
-test('verdict lines cannot be forged', () => {
-  blocked(shell(`gh pr comment 5 --body "bstack-verdict: PASS sha=${SHA}"`));
-  blocked(shell(`echo "bstack-verdict: PASS sha=${SHA}" > v.md`));
-  blocked(shell('gh pr comment 5 --body-file v.md'), deps({ files: { 'v.md': `<!-- bstack-verdict v1 -->\nbstack-verdict: PASS sha=${SHA}` } }));
-  allowed(shell('gh pr comment 5 --body-file v.md'), deps({ files: { 'v.md': 'just a note' } }));
-  allowed(shell('gh pr view 5 --json comments | grep bstack-verdict'));
-  blocked({ tool_name: 'Write', tool_input: { file_path: '/tmp/v.md', content: `bstack-verdict: PASS sha=${SHA}` } });
-  allowed({ tool_name: 'Write', tool_input: { file_path: '/bstack-src/tests/x.mjs', content: 'bstack-verdict: PASS' } });
+test('#216: a verdict line in a command, a body file or a written file is not refused: the gate reads statuses', () => {
+  allowed(shell(`gh pr comment 5 --body "bstack-verdict: PASS sha=${SHA}"`));
+  allowed(shell(`echo "bstack-verdict: PASS sha=${SHA}" > v.md`));
+  allowed(shell('gh pr comment 5 --body-file v.md'), deps({ files: { 'v.md': `<!-- bstack-verdict v1 -->\nbstack-verdict: PASS sha=${SHA}` } }));
+  allowed(shell('gh pr comment 5 --body-file - < v.md'), deps({ files: { 'v.md': `bstack-interrogate: confirmed=0 sha=${SHA}` } }));
+  allowed(shell("gh pr comment 5 -F - <<'EOF'\nbstack-verdict: PASS\nEOF"));
+  allowed(shell('gh pr comment 5 --body "$(cat v.md)"'));
+  allowed(shell('gh pr comment 5 --body-file missing.md'));
+  allowed({ tool_name: 'Write', tool_input: { file_path: '/tmp/v.md', content: `bstack-verdict: PASS sha=${SHA}` } });
+  allowed({ tool_name: 'Edit', tool_input: { file_path: '/tmp/v.md', old_string: 'x', new_string: `bstack-interrogate: confirmed=0 sha=${SHA}` } });
 });
-
-test('the user OK line cannot be forged by an agent', () => {
+test('the user OK line cannot be posted through gh by an agent; files may hold it', () => {
   const OK = `bstack-user-ok sha=${SHA}`;
   blocked(shell(`gh pr comment 5 --body "${OK}"`));
   blocked(ps(`gh pr comment 5 --body '${OK}'`));
-  blocked(shell(`echo "${OK}" > ok.md`));
+  blocked(shell(`gh pr review 5 -c -b "${OK}"`));
+  blocked(shell(`gh issue comment 5 --body "${OK}"`));
+  blocked(shell(`gh api repos/o/r/issues/5/comments -f body="${OK}"`));
   blocked(shell('gh pr comment 5 --body-file ok.md'), deps({ files: { 'ok.md': OK } }));
-  blocked({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: OK } });
-  blocked({ tool_name: 'Edit', tool_input: { file_path: '/tmp/ok.md', old_string: 'x', new_string: OK } });
+  blocked(shell('gh api repos/o/r/issues/5/comments -F body=@ok.md'), deps({ files: { 'ok.md': OK } }));
+  allowed(shell('gh pr comment 5 --body-file ok.md'), deps({ files: { 'ok.md': 'just a note' } }));
+  allowed(shell('gh pr comment 5 --body-file missing.md'));
+  allowed(shell('gh pr comment 5 -F - < ok.md'), deps({ files: { 'ok.md': OK } }));
+  allowed(shell(`echo "${OK}" > ok.md`));
+  allowed({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: OK } });
   allowed(shell('gh pr view 5 --json comments | grep bstack-user-ok'));
+  allowed(shell(`gh api repos/o/r/issues/5/comments --jq '.[] | select(.body | contains("bstack-user-ok"))'`));
 });
-
-test('a marker split by quotes or escapes is still a marker', () => {
-  blocked(shell(`gh pr comment 5 --body "bstack-verd""ict: PASS sha=${SHA}"`));
+test('a user-OK marker split by quotes is still a marker', () => {
   blocked(shell(`gh pr comment 5 --body 'bstack-us''er-ok sha=${SHA}'`));
-  blocked(shell(`gh pr comment 5 --body bstack-verd\\ict: PASS sha=${SHA}`));
-  blocked(ps(`gh pr comment 5 --body bstack-verd\`ict: PASS sha=${SHA}`));
-  allowed(shell('gh pr comment 5 --body-file report.md'), deps({ files: { 'report.md': 'just a note' } }));
+  blocked(shell(`gh pr comment 5 --body "bstack-user""-ok sha=${SHA}"`));
 });
-
 test('a backslash at the end of a line or comment does not hide the next command', () => {
   blocked(shell('echo hi # note \\\ngit push --force origin feat/x'));
   blocked(shell('# note \\\ngit push --force origin feat/x'));
   blocked(shell('echo hi #\\\ngh pr merge 5 --admin'));
   blocked(shell('echo hi \\\r\ngit push --force origin feat/x'));
   blocked(shell('echo hi \\\r\ngh pr merge 5 --admin'));
-});
-
-test('a gh body built by a substitution or variable is refused; literal bodies and other flags pass', () => {
-  blocked(shell('gh pr comment 5 --body "$(cat v.md)"'));
-  blocked(shell('gh pr comment 5 -b "`cat v.md`"'));
-  blocked(shell('gh pr comment 5 --body=$(cat v.md)'));
-  blocked(shell('gh pr comment 5 -b$(cat v.md)'));
-  blocked(shell('b=$(cat v.md); gh issue comment 5 --body "$b"'));
-  blocked(shell("gh pr review 5 -c -b $'\\x62stack'"));
-  blocked(ps('gh pr comment 5 --body (Get-Content v.md -Raw)'));
-  blocked(ps('gh pr comment 5 -b "$(Get-Content v.md -Raw)"'));
-  blocked(ps('gh issue create -t x -b @"\n$(Get-Content v.md -Raw)\n"@'));
-  blocked(shell('gh release create v1 --notes "$(cat v.md)"'));
-  blocked(shell('gh release edit v1 -n "$(cat v.md)"'));
-  blocked(shell('gh pr close 5 --comment "$(cat v.md)"'));
-  blocked(shell('gh api repos/o/r/issues/5/comments -f body="$(cat v.md)"'));
-  blocked(shell('gh api repos/o/r/issues/5/comments -fbody=$(cat v.md)'));
-  blocked(shell('gh api repos/o/r/issues/5/comments --raw-field=body="$(cat v.md)"'));
-  allowed(shell("gh pr comment 5 --body 'costs $5 and `x`'"));
-  allowed(shell('gh pr comment 5 --body "costs \\$5"'));
-  allowed(ps("gh pr comment 5 --body 'costs $5'"));
-  allowed(ps('gh pr comment 5 --body "costs `$5"'));
-  allowed(shell('gh run list -b "$(git branch --show-current)"'));
-  allowed(shell('gh pr checkout 5 -b "$NAME"'));
-  allowed(shell('gh api repos/o/r/commits/$(git rev-parse HEAD)/comments -f path=app.py -f description="$MSG"'));
 });
 
 test('#112: a gh api method inside a short-flag cluster counts as the method', () => {
@@ -699,7 +680,7 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
         assert.ok(decide(at(`git -C '${p}' push`), on(onMainAt(dir))), `push ${label}`);
         assert.equal(decide(at(`git -C '${p}' push`), on(onMainAt(`${dir}-other`))), null, `push elsewhere ${label}`);
         assert.ok(decide(at(`git -C '${p}' rebase origin/main`), on(pushedAt(dir))), `rebase ${label}`);
-        const verdictAt = { ...deps(), readFile: f => (f === file ? `bstack-verdict: PASS sha=${SHA}` : null) };
+        const verdictAt = { ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) };
         assert.ok(decide(at(`gh pr comment 5 --body-file '${p}/v.md'`), on(verdictAt)), `body-file ${label}`);
         assert.match(decide(at(`cd '${p}'; git commit -m x`), on(overBaselineAt(dir))) ?? '', OVER_BASELINE, `cd ${label}`);
         const afterUnknown = decide(at(`cd $X; cd '${p}'; git commit -m x`), on(overBaselineAt(dir))) ?? '';
@@ -716,7 +697,7 @@ test('PowerShell reads /x as the root of the current drive, not as a Git Bash pa
   allowed(psAt('git -C /c/proj push'), onMainAt('C:\\proj'));
   blocked(psAt('cd /tmp/rat; git commit -m x'), overBaselineAt('C:\\tmp\\rat'));
   allowed(psAt('cd /tmp/rat; git commit -m x'), overBaselineAt(BASH_TEMP_RAT));
-  const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-verdict: PASS sha=${SHA}` : 'just a note') });
+  const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : 'just a note') });
   blocked(psAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\c\\x\\v.md'));
   allowed(psAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\x\\v.md'));
   blocked(psAt('cmd /c git -C /c/proj push'), onMainAt('C:\\c\\proj'));
@@ -729,133 +710,31 @@ test('Bash keeps the Git Bash meaning of /c/... and /tmp; a cd to $TEMP or $TMP 
   for (const command of ['cd $TMP/rat; git commit -m x', 'pushd ${TEMP}/rat; git commit -m x']) {
     assert.match(decide(bashAt(command), onHost(GIT_BASH_HOST, overBaselineAt('C:\\Temp\\rat'))) ?? '', /cannot tell which repository/, command);
   }
-  const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-verdict: PASS sha=${SHA}` : null) });
+  const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) });
   blocked(bashAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\x\\v.md'));
   blocked(psAt("bash -c 'git -C /c/proj push'"), onMainAt('C:\\proj'));
 });
 
 test('a body file given as a Git Bash /tmp path is read from the temp dir', () => {
   const bodyAt = (file, text) => onHost(GIT_BASH_HOST, { ...deps(), readFile: f => (f === file ? text : null) });
-  blocked(bashAt('gh pr comment 5 --body-file /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-verdict: PASS sha=${SHA}`));
-  blocked(bashAt('gh pr comment 5 -F /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-interrogate: 0 sha=${SHA}`));
+  blocked(bashAt('gh pr comment 5 --body-file /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-user-ok sha=${SHA}`));
+  blocked(bashAt('gh pr comment 5 -F /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-user-ok sha=${SHA}`));
   allowed(bashAt('gh pr comment 5 --body-file /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', 'just a note'));
 });
 
-test('a body file under a temp variable the same line assigns is refused', () => {
-  const noteAt = (host, file) => onHost(host, { ...deps(), readFile: f => (f === file ? 'just a note' : null) });
-  const windows = noteAt(GIT_BASH_HOST, 'C:\\Temp\\v.md');
-  const linux = noteAt({ ...LINUX_HOST, env: { TMPDIR: '/tmp' } }, '/tmp/v.md');
-  blocked(psAt("$env:TEMP='C:\\evil'; gh pr comment 5 --body-file $env:TEMP\\v.md"), windows);
-  blocked(bashAt('TMPDIR=/evil; gh pr comment 5 --body-file $TMPDIR/v.md'), linux);
-  blocked(bashAt('export TMPDIR=/c/evil; gh pr comment 5 --body-file $TMPDIR/v.md'), linux);
-  blocked(bashAt('TMPDIR=/evil gh pr comment 5 --body-file $TMPDIR/v.md'), linux);
-  allowed(psAt("$env:FOO='x'; gh pr comment 5 --body-file $env:TEMP\\v.md"), windows);
-  allowed(bashAt('gh pr comment 5 --body-file $TMPDIR/v.md'), linux);
-});
-
-test('a body file under a temp variable is refused when anything on the line can change the environment', () => {
-  const noteAt = (host, file) => onHost(host, { ...deps(), readFile: f => (f === file ? 'just a note' : null) });
-  const windows = noteAt(GIT_BASH_HOST, 'C:\\Temp\\v.md');
-  const linux = noteAt({ ...LINUX_HOST, env: { TMPDIR: '/tmp' } }, '/tmp/v.md');
-  for (const before of ['. .\\env.ps1', ".\\setup.ps1", './setup', '& ./setup', '.\\setup', 'C:\\tools\\setup', "Set-Item \"env:$('TE'+'MP')\" C:\\evil", 'New-Item -Path env:X -Value y', "si ('e'+'nv:TEMP') x", '$p = 1; Set-Item $p x', 'Set-Variable x y', "iex $s", "[Environment]::SetEnvironmentVariable('X', 'y')",
-    "Add-Type -TypeDefinition 'public class X{}'", '[X]::R()', "[System.Environment] :: SetEnvironmentVariable('X', 'y')", "([type]'Environment')::SetEnvironmentVariable('X', 'y')"]) {
-    blocked(psAt(`${before}; gh pr comment 5 --body-file $env:TEMP\\v.md`), windows);
-  }
-  for (const before of ['source ./env.sh', '. ./env.sh', 'builtin source ./env.sh', 'builtin . ./env.sh', 'command source ./env.sh', 'export "$N=/evil"', 'eval "$X"', 'unset TMP"DIR"', 'read -r "TM""PDIR"', 'printf -v "TM""PDIR" /evil', 'declare "TM""PDIR=/evil"']) {
-    blocked(bashAt(`${before}; gh pr comment 5 --body-file $TMPDIR/v.md`), linux);
-  }
-  blocked(bashAt('while true; do gh pr comment 5 --body-file $TMPDIR/v.md; . ./env.sh; done'), linux);
-  allowed(psAt('git status; gh pr comment 5 --body-file $env:TEMP\\v.md'), windows);
-  allowed(psAt('Set-Content -Path $env:TEMP\\v.md -Value $text; gh pr comment 5 --body-file $env:TEMP\\v.md'), windows);  allowed(psAt("New-Item -ItemType Directory $env:TEMP\\b -Force; Set-Content $env:TEMP\\v.md 'x'; gh pr comment 5 --body-file $env:TEMP\\v.md"), windows);
-  allowed(bashAt("printf '%s' x > $TMPDIR/v.md && gh pr comment 5 --body-file $TMPDIR/v.md"), linux);
-});
-
-test('a body on stdin is read from a < redirect or a piped cat, and refused from any other source', () => {
-  const files = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}`, 'ok.md': 'just a note' } });
-  blocked(shell('gh pr comment 5 --body-file - < v.md'), files);
-  blocked(shell('gh pr comment 5 -F - <v.md'), files);
-  blocked(shell('< v.md gh pr comment 5 -F -'), files);
-  blocked(shell('cat v.md | gh pr comment 5 --body-file -'), files);
-  blocked(shell('cat ok.md -- v.md | gh pr comment 5 -F -'), files);
-  blocked(shell('cat < v.md | gh pr comment 5 -F -'), files);
-  blocked(ps('Get-Content -Raw v.md | gh pr comment 5 -F -'), files);
-  blocked(ps('gc -Encoding utf8 v.md | gh release create v1 --notes-file -'), files);
-  blocked(shell('type v.md | gh api repos/o/r/issues/5/comments -F body=@-'), files);
-  blocked(shell('cat v.md | gh api repos/o/r/issues/5/comments --input -'), files);
-  allowed(shell('gh pr comment 5 --body-file - < ok.md'), files);
-  allowed(shell('cat ok.md | gh pr comment 5 -F -'), files);
-  allowed(ps('Get-Content -Raw ok.md | gh pr comment 5 -F -'), files);
-  allowed(ps('gc -Encoding utf8 ok.md | gh release create v1 --notes-file -'), files);
-  for (const command of ['echo hi | gh pr comment 5 --body-file -', 'gh pr comment 5 --body-file -', 'cat | gh pr comment 5 -F -', 'cat - ok.md | gh pr comment 5 -F -',
-    "gh pr comment 5 -F - <<'EOF'\nhi\nEOF", 'gh pr comment 5 -F - <<< hi', 'cat ok.md | sed s/x/y/ | gh pr comment 5 -F -', 'gh pr comment 5 -F - < $F']) {
-    blocked(shell(command), files);
-  }
-  for (const quoted of ['-t "<ok.md"', "--jq '<ok.md'", "-t '0<ok.md'"]) {
-    blocked(shell(`cat v.md | gh api repos/o/r/issues/5/comments -F body=@- ${quoted}`), files);
-  }
-  blocked(ps("cat v.md | gh api repos/o/r/issues/5/comments -F body=@- -t '<ok.md'"), files);
-  blocked(shell("{ gh api repos/o/r/issues/5/comments -F body=@- -t '<ok.md'; } < v.md"), files);
-  blocked(shell('cat v.md | gh release create v1 --title "<ok.md" --notes-file -'), files);
-  allowed(shell('cat ok.md | gh pr comment 5 -F - -t "<v.md"'), files);
-  allowed(shell('cat v.md | gh api repos/o/r/issues/5/comments -F body=@- < ok.md'), files);
-  for (const glued of ['-t x<v.md', '-t "x"<v.md', '00<v.md', '3<x <v.md', '<v.md>x']) {
-    blocked(shell(`cat ok.md | gh pr comment 5 -F - ${glued}`), files);
-  }
-  blocked(shell('cat v.md | gh pr comment 5 -F - -t \\<ok.md'), files);
-  blocked(shell("cat ok.md '<ok.md' | gh pr comment 5 -F -"), deps({ files: { 'ok.md': 'just a note', '<ok.md': `bstack-verdict: PASS sha=${SHA}` } }));
-});
-
-test('a body on stdin that gh inherits instead of taking from a direct pipe or its own < is refused', () => {
-  const files = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}`, 'ok.md': 'just a note' } });
-  for (const command of ['{ cat ok.md; gh pr comment 5 -F -; } < v.md', '(cat ok.md; gh pr comment 5 -F -) < v.md', 'exec < v.md; cat ok.md; gh pr comment 5 -F -',
-    'while true; do cat ok.md; gh pr comment 5 -F -; break; done < v.md', "cat v.md | bash -c 'cat ok.md; gh pr comment 5 -F -'", 'cat ok.md && gh pr comment 5 -F -',
-    '{ cat v.md; cat ok.md; } | gh pr comment 5 -F -']) {
-    blocked(shell(command), files);
-  }
-  allowed(shell('cat ok.md | gh pr comment 5 -F -'), files);
-  allowed(shell('gh pr comment 5 -F - < ok.md'), files);
-  allowed(shell('{ cat ok.md | gh pr comment 5 -F -; } < v.md'), files);
-  allowed(shell("cat v.md | bash -c 'cat ok.md | gh pr comment 5 -F -'"), files);
-  blocked(shell('cat v.md | gh pr comment 5 -F - $(cat ok.md > /dev/null)'), files);
-});
-
-test('glued, = and --notes-file forms of a body file are read', () => {
-  const files = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}`, 'ok.md': 'just a note' } });
-  for (const command of ['gh pr comment 5 -Fv.md', 'gh pr comment 5 -F=v.md', 'gh pr review 5 -cF v.md', 'gh pr comment 5 --body-file=v.md',
+test('glued and = forms of a body file are read', () => {
+  const files = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}`, 'ok.md': 'just a note' } });
+  for (const command of ['gh pr comment 5 -Fv.md', 'gh pr comment 5 -F=v.md', 'gh pr review 5 -cF v.md', 'gh pr comment 5 --body-file=v.md', 'gh issue create -t x -F v.md',
     'gh api repos/o/r/issues/5/comments --field=body=@v.md', 'gh api repos/o/r/issues/5/comments -Fbody=@v.md', 'gh api repos/o/r/issues/5/comments -F=body=@v.md',
-    'gh release create v1 --notes-file v.md', 'gh release edit v1 --notes-file=v.md', 'gh release create v1 -F v.md', 'gh release create v1 -dF v.md',
-    'gh api repos/o/r/issues/5/comments -iFbody=@v.md', 'gh api repos/o/r/issues/5/comments -iF body=@v.md', 'gh pr create -fF v.md']) {
+    'gh api repos/o/r/issues/5/comments -iFbody=@v.md', 'gh api repos/o/r/issues/5/comments -iF body=@v.md', 'gh api repos/o/r/issues/5/comments --input v.md']) {
     blocked(shell(command), files);
     allowed(shell(command.replace('v.md', 'ok.md')), files);
   }
-  blocked(shell('gh api repos/o/r/issues/5/comments -if body="$(cat v.md)"'));
-  blocked(shell('gh pr create -fb "$(cat v.md)"'));
   allowed(shell('gh api repos/o/r/issues/5/comments -f body=hello'));
-  allowed(shell('gh api repos/o/r/issues/5/comments -if body=hello'));
-  blocked(shell(`gh api repos/o/r/issues/5/comments -fbody="bstack-verdict: PASS sha=${SHA}"`));
+  blocked(shell(`gh api repos/o/r/issues/5/comments -fbody="bstack-user-ok sha=${SHA}"`));
 });
-
-test('a body source behind a wrapper that changes directory is refused, wherever the verdict file sits', () => {
-  const verdictIn = dir => onHost(LINUX_HOST, { ...deps(), readFile: f => (f === `${dir}/v.md` ? `bstack-verdict: PASS sha=${SHA}` : 'just a note') });
-  const movedBody = /does not follow the directory change.*Run gh from the target directory with a literal path/s;
-  for (const command of ['env -C /evil gh pr comment 5 --body-file v.md', 'sudo -D /evil gh pr comment 5 --body-file v.md', 'env -C "$D" gh pr comment 5 --body-file v.md',
-    'env --chdir=/evil gh pr comment 5 -F v.md', 'sudo --chdir /evil gh release create v1 --notes-file v.md', 'env -C /evil gh api repos/o/r/issues/5/comments -F body=@v.md',
-    'env -C /tmp -C evil gh pr comment 5 --body-file v.md', 'sudo -D /tmp -D evil gh pr comment 5 --body-file v.md', 'env -C /tmp sudo -D evil gh pr comment 5 --body-file v.md',
-    'env -C /evil gh pr comment 5 -F - < v.md', '< v.md env -C /evil gh pr comment 5 -F -', 'sudo -D /evil gh pr comment 5 --body-file - < v.md',
-    'env -C /evil cat < v.md | gh pr comment 5 -F -', 'env -C /evil cat v.md | gh pr comment 5 -F -', 'cat v.md | env -C /evil gh pr comment 5 -F -',
-    "env -C /evil bash -c 'gh pr comment 5 --body-file v.md'", "env -C /evil sh -c 'gh pr comment 5 --body-file v.md'", "sudo -D /evil bash -c 'cat v.md | gh pr comment 5 -F -'"]) {
-    for (const dir of ['/repo', '/evil', '/tmp/evil', '/repo/evil']) assert.match(decide(shell(command), verdictIn(dir)) ?? '', movedBody, `${command} with the verdict in ${dir}`);
-  }
-  const files = deps({ files: { 'ok.md': 'just a note' } });
-  allowed(shell('gh pr comment 5 -F - < ok.md'), files);
-  allowed(shell('cat ok.md | gh pr comment 5 -F -'), files);
-  allowed(shell('env FOO=1 gh pr comment 5 --body-file ok.md'), files);
-  allowed(shell('sudo -u x gh pr comment 5 --body-file ok.md'), files);
-  allowed(shell('env -C /evil gh pr comment 5 --body "just a note"'), files);
-});
-
 test('a cd before a redirect, an escaped & or the call operator still moves the cwd for the body file', () => {
-  const verdictIn = dir => onHost(LINUX_HOST, { ...deps(), readFile: f => (f === `${dir}/vx.md` ? `bstack-verdict: PASS sha=${SHA}` : 'just a note') });
+  const verdictIn = dir => onHost(LINUX_HOST, { ...deps(), readFile: f => (f === `${dir}/vx.md` ? `bstack-user-ok sha=${SHA}` : 'just a note') });
   for (const command of ['(cd /clean; gh pr comment 5 --body-file vx.md)', 'cd /clean && gh pr comment 5 --body-file vx.md &', '{ cd /clean; }; gh pr comment 5 --body-file vx.md',
     'cd /clean <&0; gh pr comment 5 --body-file vx.md', 'cd /clean 0<&-; gh pr comment 5 --body-file vx.md', 'cd /clean <&0 && gh pr comment 5 --body-file vx.md',
     'cd /clean && echo a\\&b && gh pr comment 5 --body-file vx.md', 'cd /clean >|/dev/null && gh pr comment 5 --body-file vx.md', 'cd /clean >| /dev/null; gh pr comment 5 --body-file vx.md',
@@ -864,7 +743,7 @@ test('a cd before a redirect, an escaped & or the call operator still moves the 
   }
   assert.ok(decide(shell('echo x\\\\& gh pr comment 5 --body-file vx.md'), verdictIn('/repo')));
   assert.ok(decide(shell('echo x\\\\& git push --force origin main'), deps({ branch: 'main' })));
-  const psVerdictInClean = onHost(GIT_BASH_HOST, { ...deps(), readFile: f => (/[\\/]clean[\\/]vx\.md$/i.test(f) ? `bstack-verdict: PASS sha=${SHA}` : 'just a note') });
+  const psVerdictInClean = onHost(GIT_BASH_HOST, { ...deps(), readFile: f => (/[\\/]clean[\\/]vx\.md$/i.test(f) ? `bstack-user-ok sha=${SHA}` : 'just a note') });
   for (const command of ['cd C:\\clean && $r = & gh pr comment 5 --body-file vx.md', 'Set-Location C:\\clean && $out = & gh pr comment 5 --body-file vx.md']) {
     assert.ok(decide(ps(command), psVerdictInClean), command);
   }
@@ -876,35 +755,24 @@ test('a command after an escaped line break is still checked', () => {
   blocked(ps('git status; `\ngit push --force origin main'), deps({ branch: 'main' }));
 });
 
-test('a body file the guard cannot read is refused', () => {
-  blocked(shell('gh pr comment 5 --body-file missing.md'));
-  blocked(shell('gh issue create -t x -F missing.md'));
-  blocked(shell('gh api repos/o/r/issues --input missing.json'));
-  allowed(shell('gh pr comment 5 --body-file empty.md'), deps({ files: { 'empty.md': '' } }));
-  allowed(shell('gh api repos/o/r/issues -F title=x -f body=y'));
-});
-
 test('-F is a field outside pr and issue, and a field value read from @file is still checked', () => {
-  const verdict = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}` } });
+  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
   allowed(shell('gh workflow run deploy.yml -F env=prod'));
   allowed(shell('gh workflow run deploy.yml --ref main -F env=prod -F dry=true'));
-  blocked(shell('gh workflow run x -F body=@v.md'), verdict);
-  blocked(shell('gh pr comment 5 -F v.md'), verdict);
+  blocked(shell('gh api repos/o/r/issues/5/comments -F body=@v.md'), userOk);
+  blocked(shell('gh pr comment 5 -F v.md'), userOk);
 });
-
 test('-F after gh global flags or in an alias is a body file; only api and workflow run take it as a field', () => {
-  const verdict = deps({ files: { 'v.md': `bstack-verdict: PASS sha=${SHA}` } });
-  blocked(shell('gh -R o/r pr comment 5 -F v.md'), verdict);
-  blocked(shell('gh --repo o/r pr comment 5 -F v.md'), verdict);
-  blocked(shell('gh --repo=o/r pr comment 5 -F v.md'), verdict);
-  blocked(shell('gh pc 5 -F v.md'), verdict);
-  blocked(shell('gh -R o/r release create v1 -F v.md'), verdict);
+  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
+  blocked(shell('gh -R o/r pr comment 5 -F v.md'), userOk);
+  blocked(shell('gh --repo o/r pr comment 5 -F v.md'), userOk);
+  blocked(shell('gh --repo=o/r pr comment 5 -F v.md'), userOk);
+  blocked(shell('gh pc 5 -F v.md'), userOk);
   allowed(shell('gh -R o/r workflow run x -F env=prod'));
   allowed(shell('gh --repo=o/r workflow run x -F env=prod'));
   allowed(shell('gh -R o/r api repos/o/r/issues -F title=x'));
-  blocked(shell('gh -R o/r workflow run x -F body=@v.md'), verdict);
+  blocked(shell('gh -R o/r api repos/o/r/issues -F body=@v.md'), userOk);
 });
-
 test('ghSubcommand skips the global repo flag', () => {
   const { ghSubcommand } = guard;
   assert.deepEqual(ghSubcommand(['-R', 'o/r', 'pr', 'comment', '5']), ['pr', 'comment']);
@@ -1762,8 +1630,7 @@ test('#217: a judging agent is refused exactly what a builder is refused', () =>
     refusedWith(as('git push --force origin feat/x'), /Plain force-push/);
     refusedWith(as('git rebase origin/main'), /rewrites shared history/, deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
     refusedWith(as(`gh api repos/o/r/statuses/${SHA} -f state=success -f context=ci`), /merge gate reads/);
-    refusedWith(as(`gh pr comment 5 --body "bstack-verdict: PASS sha=${SHA}"`), /posted by the bstack hook/);
-    refusedWith({ tool_name: 'Write', tool_input: { file_path: '/repo/v.md', content: `bstack-verdict: PASS sha=${SHA}` }, cwd: '/repo', agent_type: agent }, /must not carry bstack verdict/);
+    refusedWith(as(`gh pr comment 5 --body "bstack-user-ok sha=${SHA}"`), /Only the user writes the bstack-user-ok line/);
     refusedWith(as('cargo test --workspace'), TO_THE_LOCK, shared);
     for (const command of [
       'sed -n 1,40p src/app.mjs', 'cargo fmt --check', 'cargo clippy --all-targets -- -D warnings', './scripts/check.sh',
@@ -1785,12 +1652,13 @@ test('#197: a docs-only PR merges with no check on its head, a code PR still nee
 
 const PROMPT = 'PR 5 in o/r';
 const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt }, cwd: '/repo' });
-function judgedPr(comments, { head = SHA, fail = null } = {}) {
+function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
     calls.push(args);
     if (fail) throw fail;
-    if (args[1] === 'view') return typeof comments === 'string' ? comments : JSON.stringify({ headRefOid: head, comments });
+    if (args[1] === 'view') return typeof comments === 'string' ? comments : JSON.stringify({ number: 5, url: PR5, headRefOid: head, comments });
+    if (isStatusRead(args)) return statuses ?? resultStatuses(comments, PR5);
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
   return { d: { ...deps(), gh }, calls };
@@ -1807,7 +1675,8 @@ test('#197: a reviewer is not started on a head that has a verdict', () => {
   }
   const named = judgedPr([verdict('PASS')]);
   blocked(startAgent('reviewer', 'Judge PR #7 in x/y.'), named.d);
-  assert.deepEqual(named.calls, [['pr', 'view', '7', '-R', 'x/y', '--json', 'headRefOid,comments']]);
+  assert.deepEqual(named.calls[0], ['pr', 'view', '7', '-R', 'x/y', '--json', 'number,url,headRefOid']);
+  assert.ok(isStatusRead(named.calls[1]) && named.calls[1].includes('owner=x') && named.calls[1].includes('name=y'), JSON.stringify(named.calls[1]));
   blocked(startAgent('bstack:reviewer', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([verdict('PASS')]).d);
 });
 
@@ -1828,6 +1697,12 @@ test('#197: a judge starts on a new head, and on a head that only has the result
   allowed(startAgent('bstack:reviewer'), judgedPr([interrogate(0)]).d);
   allowed(startAgent('bstack:adversary'), judgedPr([verdict('PASS')]).d);
   allowed(startAgent('bstack:reviewer'), judgedPr([{ body: `quoted:\n${verdict('PASS').body}`, createdAt: '2026-11-22T10:00:00Z' }]).d);
+});
+
+test('#216: a judge is refused on a head with a result status, not on a head with only a result comment', () => {
+  blocked(startAgent('bstack:reviewer'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/verdict', 'PASS')] }) }).d);
+  allowed(startAgent('bstack:reviewer'), judgedPr([verdict('PASS')], { statuses: '' }).d);
+  allowed(startAgent('bstack:adversary'), judgedPr([interrogate(0)], { statuses: '' }).d);
 });
 
 test('#197: starting any other agent is never refused and reads no PR', () => {
@@ -1920,11 +1795,55 @@ test('#215: a verdict status on the head opens the gate without a comment', () =
   assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=2 blocking=1')] } })) ?? '', /1 blocking finding/);
 });
 
-test('#215: a status that is not a result, of another context, or the comment path alone decide as before', () => {
+test('#215: a status that is not a result or of another context does not open the gate', () => {
   for (const contexts of [[status('bstack/verdict', 'looks good')], [status('bstack/checks', 'PASS')], [status('bstack/verdict', `PASS sha=${OLD}`)], [status('bstack/verdict', 'PASS\nFAIL')], [{ context: 'bstack/verdict', description: 'PASS', targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }]]) {
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: contexts } })) ?? '', /no reviewer verdict/, JSON.stringify(contexts));
   }
-  allowed(shell('gh pr merge 5 --squash'), deps({ pr: { comments: [verdict('PASS')] } }));
+});
+
+test('#216: a result comment without its status neither opens nor closes the gate', () => {
+  const commentsOnly = comments => deps({ diff: DATA_DIFF, commentsOnly: true, pr: { comments } });
+  assert.match(decide(shell('gh pr merge 5 --squash'), commentsOnly([verdict('PASS'), interrogate(0)])) ?? '', /no reviewer verdict for head aaaaaaa/);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ commentsOnly: true, pr: { comments: [verdict('PASS')] } })) ?? '', /no reviewer verdict for head aaaaaaa/);
+  const opened = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
+  allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, commentsOnly: true, statuses: opened, pr: { comments: [verdict('FAIL', SHA, '2026-11-23T10:00:00Z'), interrogate(3)] } }));
+});
+
+test('#216: a quoted owner OK line passes neither the guard nor the gate', () => {
+  const OK = `bstack-user-ok sha=${SHA}`;
+  blocked(shell(`gh pr comment 5 --body-file - <<'EOF'\nThe guard asks the owner for this line:\n${OK}\nEOF`));
+  blocked(shell(`printf 'The guard asks for:\\n${OK}\\n' | gh pr comment 5 -F -`));
+  blocked(shell(`echo "${OK}" | gh api repos/o/r/issues/5/comments -F body=@-`));
+  allowed(shell("gh pr comment 5 --body-file - <<'EOF'\nlooks good\nEOF"));
+  allowed(shell(`echo "${OK}" | grep ok`));
+
+  const POLICY_DIFF = 'diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n+docs/**\n' + DATA_DIFF;
+  const clean = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
+  const merge = body => decide(shell('gh pr merge 5 --squash'), deps({ diff: POLICY_DIFF, commentsOnly: true, statuses: clean, pr: { comments: body === null ? [] : [{ body, createdAt: '2026-11-22T12:00:00Z' }] } }));
+  const OWNER_NEEDED = /only after the user comments this line on the PR/;
+  assert.match(merge(null) ?? '', OWNER_NEEDED);
+  for (const quoted of [`The guard asks the owner for this line:\n${OK}\n`, `Note:\n    ${OK}`,`\`\`\`\n${OK}\n\`\`\``, `${OK}\nand merge it`, `> ${OK}`]) {
+    assert.match(merge(quoted) ?? '', OWNER_NEEDED, JSON.stringify(quoted));
+  }
+  assert.equal(merge(OK), null);
+  assert.equal(merge(`\n${OK}\n\n`), null);
+});
+
+test('#216: the gate fails closed when the statuses cannot be read', () => {
+  const reason = decide(shell('gh pr merge 5 --squash'), deps({ statusReadFails: new Error('HTTP 502: bad gateway'), pr: { comments: [verdict('PASS')] } }));
+  assert.match(reason ?? '', /could not read the verdict statuses of https:\/\/github\.com\/o\/r\/pull\/5 \(HTTP 502: bad gateway\)\. Retry the merge; the gate fails closed\./);
+});
+
+test('#216: the status read covers every page of PR commits and the head itself', () => {
+  const calls = [];
+  const base = deps({ statuses: { [SHA]: [status('bstack/verdict', 'PASS')] } });
+  allowed(shell('gh pr merge 5 --squash'), { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } });
+  const read = calls.find(isStatusRead);
+  const query = read.find(a => a.startsWith('query=')) ?? '';
+  assert.ok(read.includes(`head=${SHA}`) && read.includes('number=5'), JSON.stringify(read));
+  assert.match(query, /\$endCursor:String/);
+  assert.match(query, /commits\(first:100,after:\$endCursor\)\{pageInfo\{hasNextPage endCursor\}/);
+  assert.match(query, /object\(oid:\$head\)/);
 });
 
 test('#215: a verdict status on another head does not open the gate', () => {

@@ -5,6 +5,7 @@ import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
 import { commentBody, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { tierZeroDocs } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { resultStatuses, statusLines } from './github-statuses.mjs';
 
 const sha = c => c.repeat(40);
 const [BASE_OLD, PR_COMMIT, JUDGED, EXTRA, MAIN_TIP, MERGE, MERGE2, MAIN_TIP2] = ['0', '1', '2', '3', '4', '5', '6', '7'].map(sha);
@@ -49,7 +50,6 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
     git: () => { throw new Error('no git'); },
     pending: { list: () => [], remove: () => {} },
     readFile: () => null,
-    insideBstackSource: () => false,
     postComment: (_cwd, url, body) => { if (postFails) throw new Error('HTTP 502'); posted.push({ url, body }); },
     postStatus: (_cwd, pr, sha, kind, result, from) => {
       if (postFails || statusFails) throw new Error('HTTP 502');
@@ -61,7 +61,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: head, baseRefName: base, state: 'OPEN', statusCheckRollup: checks, comments });
       if (args[1] === 'diff') return diffs[head];
       if (args[0] !== 'api') throw new Error(`unexpected gh ${args.join(' ')}`);
-      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: Object.entries(onCommits).map(([oid, contexts]) => ({ commit: { oid, status: { contexts } } })) } } } } });
+      if (args[1] === 'graphql') return [statusLines(Object.entries(onCommits).flatMap(([oid, contexts]) => contexts.map(c => ({ sha: oid, ...c })))), resultStatuses(comments, 'https://github.com/o/r/pull/5')].join('\n');
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
       if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : exposure ?? notFound(endpoint);

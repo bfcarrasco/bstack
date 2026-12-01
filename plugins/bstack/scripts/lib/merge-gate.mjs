@@ -103,14 +103,15 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
-  pr.comments = [...pr.comments, ...statusRecords(verdictStatuses(pr, prRepo, cwd, deps), pr.url)];
+  try { pr.results ??= judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }
+  catch (e) { return unreadStatuses(pr, e); }
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:reviewer again.`;
   if (risk.tier === 2) {
     const plan = gatePlan(diff, 2, { extraPaths });
-    const rounds = blockingRounds(pr.comments);
+    const rounds = blockingRounds(pr.results);
     if (rounds >= INTERROGATE_ROUNDS) {
       if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
       return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
@@ -125,26 +126,28 @@ export function mergeGate(args, cwd, deps, c, line) {
   return postCarried(pr, risk, [verdict], cwd, deps);
 }
 
-const STATUSES_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:100){nodes{commit{oid status{contexts{context description targetUrl createdAt}}}}}}}}';
+const CONTEXTS = 'status{contexts{context description targetUrl createdAt}}';
+const STATUSES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$head){...on Commit{oid ${CONTEXTS}}} pullRequest(number:$number){commits(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{commit{oid ${CONTEXTS}}}}}}}`;
+const STATUS_LINES = '.data.repository | ([.object] + [.pullRequest.commits.nodes[].commit])[] | select(. != null) | .oid as $sha | (.status.contexts // [])[] | {sha: $sha} + . | tojson';
 
-// Statuses only open the gate, so when they cannot be read the comments decide alone.
-function verdictStatuses(pr, repo, cwd, deps) {
+// Verdict and interrogate results of a PR, read from the statuses on every commit of the PR and on
+// its head, shaped like the hook's comments. Throws when GitHub does not answer.
+export function judgedResults(pr, repo, gh) {
   const [owner, name] = String(repo).split('/');
-  try {
-    const out = deps.gh(cwd, ['api', 'graphql', '-f', `query=${STATUSES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr.number}`]);
-    return JSON.parse(out).data.repository.pullRequest.commits.nodes
-      .flatMap(({ commit }) => (commit.status?.contexts ?? []).map(s => ({ sha: commit.oid, ...s })));
-  } catch {
-    return [];
-  }
+  const out = gh(['api', 'graphql', '--paginate', '--jq', STATUS_LINES, '-f', `query=${STATUSES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
+    '-f', `head=${pr.headRefOid}`, '-F', `number=${pr.number}`]);
+  const lines = new Set(String(out).split(/\r?\n/).filter(Boolean));
+  return statusRecords([...lines].map(line => JSON.parse(line)), pr.url);
 }
+
+const unreadStatuses = (pr, e) => `bstack could not read the verdict statuses of ${pr.url} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
 
 // Flow once: a result on any commit of the PR counts. A blocking result stays open until a
 // later clean result on the head, or until a PR commit outside the merge-in chain of the head follows
 // it and a verdict is posted after it. A blocking result on a commit not in the PR stays open.
 function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const head = pr.headRefOid;
-  const results = (pr.comments ?? []).filter(c => shaOf('interrogate', c.body));
+  const results = pr.results.filter(c => shaOf('interrogate', c.body));
   let commits = [];
   if (results.some(c => shaOf('interrogate', c.body) !== head)) {
     try { commits = prCommits(args => deps.gh(cwd, ['api', ...args]), repo, pr.number); }
@@ -156,7 +159,7 @@ function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const blockingOf = c => latestFor('interrogate', [c], judgedOn(c)).blocking;
   const lastAt = cs => Math.max(...cs.map(timeOf));
   const cleanOnHeadAt = lastAt(results.filter(c => judgedOn(c) === head && !blockingOf(c)));
-  const verdictAt = lastAt(pr.comments.filter(c => shaOf('verdict', c.body) === verdict.from));
+  const verdictAt = lastAt(pr.results.filter(c => shaOf('verdict', c.body) === verdict.from));
   const fixed = c => inPr.has(judgedOn(c)) && !chain.includes(judgedOn(c)) && verdictAt > timeOf(c);
   const open = results.filter(c => blockingOf(c) && !(cleanOnHeadAt > timeOf(c)) && !fixed(c)).sort((a, b) => timeOf(b) - timeOf(a))[0];
   if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:reviewer on the new head.`;
@@ -200,9 +203,9 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
   };
 
   return kind => {
-    const own = latestFor(kind, pr.comments, head);
+    const own = latestFor(kind, pr.results, head);
     if (own) return { result: own, from: head };
-    const judgedShas = new Set((pr.comments ?? []).map(c => shaOf(kind, c.body)).filter(s => s && s !== head));
+    const judgedShas = new Set(pr.results.map(c => shaOf(kind, c.body)).filter(s => s && s !== head));
     if (!judgedShas.size) return { result: null };
     const named = `The ${kind} on ${[...judgedShas].map(s => s.slice(0, 7)).join(', ')} does not carry to ${head.slice(0, 7)}`;
     try {
@@ -213,7 +216,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
       if (!checks.has(from)) checks.set(from, check(from, chain.slice(0, at)));
       const proof = checks.get(from);
       if (proof.refused) return { result: null, note: ` The ${kind} on ${from.slice(0, 7)} does not carry to ${head.slice(0, 7)}: ${proof.refused}.` };
-      return { result: latestFor(kind, pr.comments, from), from, kind, ...proof };
+      return { result: latestFor(kind, pr.results, from), from, kind, ...proof };
     } catch (e) {
       return { result: null, note: ` ${named}: bstack could not check it (${String(e.message ?? e).split('\n')[0]}).` };
     }
@@ -260,7 +263,9 @@ function postSaved(pr, cwd, deps) {
     const body = String(entry.body ?? '');
     const savedHead = entry.head ?? entry.sha;
     const result = entry.kind in KINDS && latestFor(entry.kind, [{ body }], entry.sha);
-    if (!result || replaced(entry, pr.comments)) { deps.pending.remove(file); continue; }
+    try { pr.results ??= judgedResults(pr, repo, args => deps.gh(cwd, args)); }
+    catch (e) { return unreadStatuses(pr, e); }
+    if (!result || replaced(entry, pr.results)) { deps.pending.remove(file); continue; }
     if (savedHead !== pr.headRefOid) {
       try { chain ??= prMergeInChain(args => deps.gh(cwd, ['api', ...args]), repo, pr.number, pr.headRefOid); }
       catch (e) { return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
@@ -268,10 +273,8 @@ function postSaved(pr, cwd, deps) {
     }
     try {
       deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
-      if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) {
-        deps.postComment(cwd, pr.url, body);
-        pr.comments.push({ body, createdAt: new Date().toISOString() });
-      }
+      pr.results.push({ body, createdAt: new Date().toISOString() });
+      if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
     } catch (e) {
       return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
     }
@@ -280,9 +283,9 @@ function postSaved(pr, cwd, deps) {
   return null;
 }
 
-function replaced(entry, comments) {
+function replaced(entry, results) {
   const savedAt = Date.parse(entry.at ?? '') || 0;
-  return comments.some(c => shaOf(entry.kind, c.body) === entry.sha && timeOf(c) > savedAt);
+  return results.some(c => shaOf(entry.kind, c.body) === entry.sha && timeOf(c) > savedAt);
 }
 
 const runKey = c => `${c.__typename ?? ''}|${c.workflowName ?? ''}|${c.name ?? c.context ?? 'check'}`;

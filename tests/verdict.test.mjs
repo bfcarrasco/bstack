@@ -236,13 +236,13 @@ test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guar
       if (args.at(-1) === 'repos/o/r/contents/.github/risk-paths.txt?ref=main') throw new Error('gh: Not Found (HTTP 404)');
       if (args.at(-1) === 'repos/o/r') return 'o/r';
       if (args[1] === 'diff') return 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
+      if (args[1] === 'graphql') return '';
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
     postComment: (_cwd, url, body) => posted.push({ url, body }),
     postStatus: (_cwd, pr, sha, kind, result) => posted.push({ pr, sha, kind, result }),
     pending: store,
     readFile: () => null,
-    insideBstackSource: () => false,
   };
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 7 -R o/r --squash' }, cwd: '/repo' }, deps), null);
   assert.deepEqual(posted, [{ pr: 'https://github.com/o/r/pull/7', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
