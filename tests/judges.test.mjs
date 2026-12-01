@@ -94,8 +94,9 @@ test('PR open-to-merge minutes come from gh in each given dir, never without one
     asked.push([cwd, args.slice(0, 4).join(' ')]);
     return [{ number: 7, createdAt: '2026-11-24T10:05:00Z', mergedAt: '2026-11-24T12:05:00Z' }];
   };
-  const merges = mergeMinutes({ dirs: ['/home/u/work/shop'], since: '2026-11-21', until: '2026-11-25', home: '/home/u', gh });
-  assert.deepEqual(asked, [['/home/u/work/shop', 'pr list --state merged']]);
+  const dir = path.resolve('/home/u/work/shop');
+  const merges = mergeMinutes({ dirs: [dir], since: '2026-11-21', until: '2026-11-25', home: path.resolve('/home/u'), gh });
+  assert.deepEqual(asked, [[dir, 'pr list --state merged']]);
   assert.deepEqual(merges, { count: 1, medianMinutes: 120, rows: [{ repo: SHOP, pr: '7', minutes: 120 }] });
   assert.deepEqual(githubDirs(['--github', '/a', '--json', '--github', '/b']), { dirs: ['/a', '/b'], rest: ['--json'] });
   assert.throws(() => githubDirs(['--github']), /--github needs a repo dir/);
