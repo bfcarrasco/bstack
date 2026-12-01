@@ -47,7 +47,7 @@ The behaviour this ticket makes work, from the user's side. Current behaviour fi
 - [ ] Each criterion checkable on its own, on the real surface
 
 Expected tier: 0|1|2 (2: schema, deletions, risk-paths; external repos also writes, auth, external calls)
-Proof surface: cargo, adb (commands the proof needs, if any)
+Proof surface: (commands the proof needs, if any)
 
 ## Out of scope
 - What a builder might be tempted to add

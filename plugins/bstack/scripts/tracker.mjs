@@ -55,7 +55,7 @@ const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIs
 
 const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
 const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
-const proofSurface = body => (/^Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').split(',').map(c => c.trim()).filter(Boolean);
+const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => c.trim()).filter(Boolean);
 
 export function frontier(gh, { parent, repo, has = onPath } = {}) {
   if (parent) {

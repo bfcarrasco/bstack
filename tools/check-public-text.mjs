@@ -2,9 +2,10 @@
 // Scans the titles, bodies and comments of every issue and pull request in a GitHub repo for
 // private names. The names live outside the repo; a hit prints where it is and the index of the
 // pattern, never the text or the pattern, because this repo's CI logs are public.
-//   node tools/check-public-text.mjs [--repo owner/name] [--names file]
+//   node tools/check-public-text.mjs [--repo owner/name] [--names file] [--require-list]
 // Names: --names file, else $BSTACK_PRIVATE_NAMES, else ~/.config/bstack/private-names.txt;
-// one case-insensitive regex per line. Exit 0 clean or no list, 1 on hits, 2 on a bad list.
+// one case-insensitive regex per line. Exit 0 clean or no list, 1 on hits, 2 on a bad list;
+// with --require-list no list, or one with no pattern, is also 2.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -80,7 +81,12 @@ export function run({ args = [], env = process.env, read = ghRead, defaultFile =
     log(`cannot read the private-name list: ${e.code ?? e.message}`);
     return 2;
   }
+  const required = args.includes('--require-list');
   if (!source) {
+    if (required) {
+      log('No private-name list (--names, BSTACK_PRIVATE_NAMES or ' + defaultFile + '): --require-list, so this fails.');
+      return 2;
+    }
     log('No private-name list (--names, BSTACK_PRIVATE_NAMES or ' + defaultFile + '): nothing was checked.');
     return 0;
   }
@@ -92,6 +98,10 @@ export function run({ args = [], env = process.env, read = ghRead, defaultFile =
     return 2;
   }
   if (patterns.length === 0) {
+    if (required) {
+      log(`${source.origin} holds no pattern: --require-list, so this fails.`);
+      return 2;
+    }
     log(`${source.origin} holds no pattern: nothing was checked.`);
     return 0;
   }

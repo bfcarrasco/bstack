@@ -30,7 +30,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
-        run: node tools/check-public-text.mjs
+        run: node tools/check-public-text.mjs --require-list
 
       - name: Report the failed night on an issue
         if: failure()
