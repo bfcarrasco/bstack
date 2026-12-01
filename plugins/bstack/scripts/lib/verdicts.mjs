@@ -62,18 +62,26 @@ export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(k
 // Each verdict is also a commit status on the judged head, beside bstack/checks.
 export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack/interrogate' };
 
-export function statusArgs(repo, sha, kind, latest) {
+const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
+
+// A status belongs to a commit that several PRs can share, so it names its PR in the description
+// and as its target URL.
+export function statusArgs(prUrl, sha, kind, latest) {
+  const [, repo, number] = PR_URL.exec(prUrl);
   const result = kind === 'verdict' ? latest.result : latest;
   const passed = kind === 'verdict' ? result !== 'FAIL' : result.blocking === 0;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)} pr=${number}`, '-f', `target_url=${prUrl}`];
 }
 
-// Statuses as { sha, context, description, createdAt }, turned into records shaped like the hook's
-// comments, so the gate reads both alike. A description that is not a result line is dropped.
-export const statusRecords = statuses => (statuses ?? []).flatMap(({ sha, context, description, createdAt }) => {
+// Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
+// hook's comments, so the gate reads both alike. A status for another PR or without a result is dropped.
+export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
-  const body = kind && !/[\r\n]/.test(description ?? '') && resultBody(kind, description, sha, '', createdAt);
+  const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
+  const text = String(description ?? '');
+  const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
+  const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
   return body && shaOf(kind, body) === sha ? [{ body, createdAt }] : [];
 });
 

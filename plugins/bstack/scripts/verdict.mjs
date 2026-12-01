@@ -184,8 +184,8 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   let unposted = out.save;
   if (out.post) {
     try {
-      const { kind, repo, sha, result } = out.post;
-      gh(input.cwd, statusArgs(repo ?? repoOfUrl(out.post.pr), sha, kind, kind === 'verdict' ? { result } : result));
+      const { kind, pr, sha, result } = out.post;
+      gh(input.cwd, statusArgs(pr, sha, kind, kind === 'verdict' ? { result } : result));
       postComment(input.cwd, out.post, gh);
       return { systemMessage: `bstack: verdict posted on ${out.post.pr}` };
     } catch {

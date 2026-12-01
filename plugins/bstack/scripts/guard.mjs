@@ -1245,7 +1245,7 @@ function mergeGate(args, cwd, deps, c, line) {
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
-  pr.comments = [...pr.comments, ...statusRecords(verdictStatuses(pr, prRepo, cwd, deps))];
+  pr.comments = [...pr.comments, ...statusRecords(verdictStatuses(pr, prRepo, cwd, deps), pr.url)];
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
@@ -1267,7 +1267,7 @@ function mergeGate(args, cwd, deps, c, line) {
   return postCarried(pr, risk, [verdict], cwd, deps);
 }
 
-const STATUSES_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:100){nodes{commit{oid status{contexts{context description createdAt}}}}}}}}';
+const STATUSES_QUERY = 'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){commits(last:100){nodes{commit{oid status{contexts{context description targetUrl createdAt}}}}}}}}';
 
 // Statuses only open the gate, so when they cannot be read the comments decide alone.
 function verdictStatuses(pr, repo, cwd, deps) {
@@ -1382,10 +1382,9 @@ function postCarried(pr, risk, results, cwd, deps) {
   const carried = results.filter(r => r.from !== pr.headRefOid);
   if (!carried.length) return null;
   const body = carriedComment(pr, risk, carried);
-  if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return null;
   try {
-    for (const r of carried) deps.postStatus(cwd, repoOfUrl(pr.url), pr.headRefOid, r.kind, r.result);
-    deps.postComment(cwd, pr.url, body);
+    if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
+    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;
@@ -1410,7 +1409,7 @@ function postSaved(pr, cwd, deps) {
       if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
     }
     try {
-      deps.postStatus(cwd, repo, entry.sha, entry.kind, result);
+      deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
       if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) {
         deps.postComment(cwd, pr.url, body);
         pr.comments.push({ body, createdAt: new Date().toISOString() });
@@ -1510,7 +1509,7 @@ export const realDeps = {
     fs.writeFileSync(file, body, 'utf8');
     try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
   },
-  postStatus: (cwd, repo, sha, kind, result) => gh(cwd, statusArgs(repo, sha, kind, result)),
+  postStatus: (cwd, prUrl, sha, kind, result) => gh(cwd, statusArgs(prUrl, sha, kind, result)),
   exists: file => fs.existsSync(file),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
   insideBstackSource: file => {
