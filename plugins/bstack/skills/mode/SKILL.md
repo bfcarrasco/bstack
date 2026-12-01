@@ -53,7 +53,7 @@ Spend weekly quota where risk is.
 
 - A scoped change goes to a `bstack:worker`.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- Big read-only searches go to Explore. Parallel work in one repo uses one worktree per agent. Shared target dir: cargo via `cargo-lock.mjs`.
+- Big read-only searches go to Explore. Parallel work in one repo uses one worktree per agent, each with its own target and temp dir.
 
 ## Gates
 
