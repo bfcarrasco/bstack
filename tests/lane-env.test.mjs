@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, laneCommand, laneRoot, removeStaleLanes } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, laneCommand, laneRoot, retireStaleLanes, sweep } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
@@ -23,6 +23,12 @@ const laneDir = (cache, root) =>
   path.join(cache, 'bstack', 'lanes', `${path.basename(root)}-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
 const bash = (command, cwd, cache) => laneCommand({ tool_name: 'Bash', tool_input: { command }, cwd }, cache);
 const pwsh = (command, cwd, cache) => laneCommand({ tool_name: 'PowerShell', tool_input: { command }, cwd }, cache);
+async function waitFor(done, ms = 15000) {
+  for (const until = Date.now() + ms; !done(); await new Promise(r => setTimeout(r, 50))) {
+    if (Date.now() > until) assert.fail('timed out');
+  }
+}
+const entries = dir => (fs.existsSync(dir) ? fs.readdirSync(dir) : []);
 const q = s => `'${s.replaceAll("'", "'\\''")}'`;
 
 function runHook(input, cache, raw) {
@@ -133,7 +139,7 @@ test('finding 7: the hook never fails, so it can never block a shell call', () =
   assert.equal(runHook(null, fresh('cache'), 'not json'), '');
 });
 
-test('a lane whose worktree is gone is removed on the next run; live lanes stay', () => {
+test('a lane whose worktree is gone is removed after the next run; live lanes stay', async () => {
   const cache = fresh('cache');
   const live = fakeLane('live');
   const dead = fakeLane('dead');
@@ -141,6 +147,33 @@ test('a lane whose worktree is gone is removed on the next run; live lanes stay'
   fs.rmSync(path.dirname(path.dirname(path.dirname(dead))), { recursive: true });
   hookCommand('true', live, cache);
   assert.deepEqual(fs.readdirSync(path.join(cache, 'bstack', 'lanes')), [path.basename(laneDir(cache, live))]);
+  await waitFor(() => entries(path.join(cache, 'bstack', 'lanes-deleting')).length === 0);
+});
+
+test("round 3 B1: a worktree named like a folder being deleted keeps its lane", () => {
+  const cache = fresh('cache');
+  const root = fakeLane('.deleting-x');
+  hookCommand('true', root, cache);
+  fs.writeFileSync(path.join(laneDir(cache, root), 'target', 'built'), '');
+  hookCommand('true', root, cache);
+  assert.ok(fs.existsSync(path.join(laneDir(cache, root), 'target', 'built')));
+});
+
+test('round 3 N1: the hook returns at once and a detached sweep removes a large stale lane', { skip: process.platform === 'win32' }, async () => {
+  const cache = fresh('cache');
+  const stale = path.join(cache, 'bstack', 'lanes', 'big-00000000');
+  fs.mkdirSync(path.join(stale, 'target'), { recursive: true });
+  fs.writeFileSync(path.join(stale, 'worktree'), path.join(tempRoot, 'gone'));
+  for (let i = 0; i < 40000; i++) fs.writeFileSync(path.join(stale, 'target', `f${i}`), '');
+  const root = fakeLane('beside-big');
+  const started = Date.now();
+  hookCommand('true', root, cache);
+  const took = Date.now() - started;
+  const deleting = path.join(cache, 'bstack', 'lanes-deleting');
+  assert.equal(entries(deleting).length, 1, 'the hook returned before its sweep finished');
+  assert.ok(took < 1000, `hook took ${took} ms`);
+  assert.equal(fs.existsSync(stale), false);
+  await waitFor(() => entries(deleting).length === 0);
 });
 
 test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
@@ -182,8 +215,7 @@ test('N5: a relative XDG_CACHE_HOME is ignored', () => {
 
 test('B1: a stale lane that cannot be deleted does not turn the rewrite off', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const cache = fresh('cache');
-  const lanes = path.join(cache, 'bstack', 'lanes');
-  const stuck = path.join(lanes, 'stuck-00000000');
+  const stuck = path.join(cache, 'bstack', 'lanes', 'stuck-00000000');
   fs.mkdirSync(path.join(stuck, 'tmp', 'locked'), { recursive: true });
   fs.writeFileSync(path.join(stuck, 'tmp', 'locked', 'f'), '');
   fs.writeFileSync(path.join(stuck, 'worktree'), path.join(tempRoot, 'gone'));
@@ -191,26 +223,31 @@ test('B1: a stale lane that cannot be deleted does not turn the rewrite off', { 
   try {
     const root = fakeLane('beside-stuck');
     assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
+    sweep(cache);
     assert.match(hookCommand('true', root, cache), /^export CARGO_TARGET_DIR=/);
   } finally {
-    for (const dir of fs.readdirSync(lanes)) {
-      const locked = path.join(lanes, dir, 'tmp', 'locked');
-      if (fs.existsSync(locked)) fs.chmodSync(locked, 0o755);
+    for (const home of ['lanes', 'lanes-deleting']) {
+      for (const dir of entries(path.join(cache, 'bstack', home))) {
+        const locked = path.join(cache, 'bstack', home, dir, 'tmp', 'locked');
+        if (fs.existsSync(locked)) fs.chmodSync(locked, 0o755);
+      }
     }
   }
 });
 
-test('N2+N3: cleanup stops at its deadline and a half-deleted lane is finished on a later run', () => {
-  const lanes = path.join(fresh('cache'), 'bstack', 'lanes');
-  const stale = name => {
+test('stale lanes move aside atomically, and a sweep that died is finished by the next one', () => {
+  const cache = fresh('cache');
+  const lanes = path.join(cache, 'bstack', 'lanes');
+  const deleting = path.join(cache, 'bstack', 'lanes-deleting');
+  const live = fakeLane('kept');
+  for (const [name, worktree] of [['one-00000000', path.join(tempRoot, 'gone')], ['kept-00000000', live]]) {
     fs.mkdirSync(path.join(lanes, name, 'target', 'deep'), { recursive: true });
-    fs.writeFileSync(path.join(lanes, name, 'worktree'), path.join(tempRoot, 'gone'));
-  };
-  stale('one-00000000');
-  stale('two-00000000');
-  fs.mkdirSync(path.join(lanes, '.deleting-half-00000000', 'target'), { recursive: true });
-  removeStaleLanes(lanes, Date.now() - 1);
-  assert.equal(fs.readdirSync(lanes).length, 3);
-  removeStaleLanes(lanes, Date.now() + 1000);
-  assert.deepEqual(fs.readdirSync(lanes), []);
+    fs.writeFileSync(path.join(lanes, name, 'worktree'), worktree);
+  }
+  fs.mkdirSync(path.join(deleting, 'half-00000000-1-0', 'target'), { recursive: true });
+  retireStaleLanes(cache);
+  assert.deepEqual(fs.readdirSync(lanes), ['kept-00000000']);
+  assert.equal(fs.readdirSync(deleting).length, 2);
+  sweep(cache);
+  assert.deepEqual(fs.readdirSync(deleting), []);
 });
