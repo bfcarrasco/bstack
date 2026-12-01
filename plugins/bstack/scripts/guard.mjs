@@ -105,7 +105,23 @@ function changesEnv(c) {
   if (STATIC_MEMBER.test(c.text)) return true;
   if (INVOKED_BY_PATH.test(c.program ?? '')) return true;
   if (!POWERSHELL_PATH_TAKERS.has(c.cmd) && !Object.hasOwn(DIR_MOVES, c.cmd)) return false;
-  return c.args.some((a, i) => c.expressions?.has(i) || REACHES_ENV_DRIVE.test(a.replace(LEADING_ENV_READ, '')));
+  return pathArguments(c).some(({ text, expression }) => expression || REACHES_ENV_DRIVE.test(text.replace(LEADING_ENV_READ, '')));
+}
+
+const POWERSHELL_DATA = `value encoding stream filter include exclude credential itemtype inputobject width variable erroraction ea warningaction wa
+  informationaction infa outvariable ov errorvariable ev warningvariable wv informationvariable iv pipelinevariable pv outbuffer ob`.split(/\s+/);
+
+function pathArguments(c) {
+  const out = [];
+  for (let i = 0; i < c.args.length; i++) {
+    const expression = c.expressions?.has(i) ?? false;
+    const option = !expression && /^-([a-z][\w-]*)(?::(.*))?$/is.exec(c.args[i]);
+    if (!option) { out.push({ text: c.args[i], expression }); continue; }
+    const data = namesParameter(`-${option[1]}`, POWERSHELL_DATA, 'powershell');
+    if (option[2] !== undefined) { if (!data) out.push({ text: option[2], expression }); }
+    else if (data) i++;
+  }
+  return out;
 }
 
 function plainTempNames(line) {
