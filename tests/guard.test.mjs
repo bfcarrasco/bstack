@@ -1477,18 +1477,28 @@ test('comment ratchet: the hook refuses through stdin and exit code 2', () => {
   assert.match(out.stderr, /^bstack guard: This commit adds comment lines over \.github\/comment-baseline\.json/);
 });
 
-test('comment ratchet: a few hundred staged files stay well inside the 90 s hook timeout', t => {
+function ratchetWork(n) {
   const files = {};
-  for (let k = 0; k < 400; k++) files[`src/m${k}.py`] = ONE;
+  for (let k = 0; k < n; k++) files[`src/m${k}.py`] = ONE;
   const repo = fixture(files, Object.fromEntries(Object.keys(files).map(f => [f, 1])));
-  for (let k = 0; k < 400; k++) repo.write(`src/m${k}.py`, k === 399 ? TWO : `${ONE}x = ${k}\n`);
-  const started = Date.now();
-  const reason = repo.run('git add -A && git commit -m "feat: many"');
-  const ms = Date.now() - started;
-  t.diagnostic(`400 changed files checked in ${ms} ms`);
-  assert.match(reason, /src\/m399\.py: baseline 1, this commit 2/);
-  assert.doesNotMatch(reason, /m398/);
-  assert.ok(ms < 30000, `took ${ms} ms`);
+  for (let k = 0; k < n; k++) repo.write(`src/m${k}.py`, k % 2 ? `${ONE}x = ${k}\n` : TWO);
+  const calls = {};
+  const counted = Object.fromEntries(Object.entries(realDeps).map(([name, dep]) => [name, typeof dep !== 'function' ? dep : (...args) => {
+    calls[name] = (calls[name] ?? 0) + 1;
+    return dep(...args);
+  }]));
+  const reason = decide({ tool_name: 'Bash', tool_input: { command: 'git add -A && git commit -m "feat: many"' }, cwd: repo.dir }, counted);
+  return { reason, calls };
+}
+
+test('comment ratchet: the work per commit does not grow with the number of staged files, so a few hundred stay inside the 90 s hook timeout', t => {
+  const few = ratchetWork(40);
+  const many = ratchetWork(400);
+  t.diagnostic(`dependency calls for 40 files ${JSON.stringify(few.calls)}, for 400 files ${JSON.stringify(many.calls)}`);
+  assert.equal(many.reason.match(/: baseline 1, this commit 2/g).length, 200);
+  assert.match(many.reason, /src\/m398\.py: baseline 1, this commit 2/);
+  assert.doesNotMatch(many.reason, /m399/);
+  assert.deepEqual(many.calls, few.calls, 'git, read and exists calls must be batched, not made per staged file');
 });
 
 test('comment ratchet: --git-dir, --work-tree and GIT_DIR point the check at that repo, and an unresolved one is refused', () => {
