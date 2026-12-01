@@ -32,16 +32,37 @@ test('a case needs an id, a repo, full SHAs and exactly one of known or clean', 
 });
 
 test('a known defect counts when the judge blocks and every pattern is in the blocking part of the report', () => {
-  assert.deepEqual(score('verdict', byId('pr198-check-run-reads'), failReport), { result: 'FAIL', blocking: true, found: true });
+  assert.deepEqual(score('verdict', byId('pr198-check-run-reads'), failReport), { result: 'FAIL', blocking: true, found: true, parsed: true });
   const onlyInNotes = { ...byId('pr198-check-run-reads'), known: ['rerequest'] };
   assert.equal(score('verdict', onlyInNotes, failReport).found, false);
   const clean = { ...byId('pr198-check-run-reads'), known: undefined, clean: true };
-  assert.deepEqual(score('verdict', clean, failReport), { result: 'FAIL', blocking: true, found: false });
+  assert.deepEqual(score('verdict', clean, failReport), { result: 'FAIL', blocking: true, found: false, parsed: true });
+});
+
+const fixture = name => fs.readFileSync(path.join(here, 'fixtures', 'judge-bench', name), 'utf8');
+
+test('a FAIL for an unrelated note does not find the known defect in the evidence', () => {
+  const out = score('verdict', byId('pr198-check-run-reads'), fixture('reviewer-fail-on-a-note.txt'));
+  assert.equal(out.blocking, true);
+  assert.equal(out.found, false);
+});
+
+test('known words count only inside the blocking section of an adversary report', () => {
+  const report = fixture('adversary-blocking.txt');
+  const c = byId('pr198-check-run-reads');
+  assert.equal(score('interrogate', c, report).found, true);
+  assert.equal(score('interrogate', { ...c, known: ['annotations'] }, report).found, true, 'a Note: line inside a finding stays in it');
+  assert.equal(score('interrogate', { ...c, known: ['%2F'] }, report).found, false, 'dropped hypotheses are not blocking');
+});
+
+test('a case with an invalid /regex/ is refused before any judge runs', () => {
+  const ok = { id: 'a', repo: 'o/r', base: 'a'.repeat(40), head: 'b'.repeat(40) };
+  assert.match(validCase({ ...ok, known: ['/(unclosed/'] }), /case a: known pattern 1 is not a valid regex/);
 });
 
 test('a report for another head or without a result line never counts', () => {
   assert.equal(score('verdict', byId('pr198-rerequest-query'), failReport).result, 'WRONG SHA');
-  assert.deepEqual(score('verdict', byId('pr198-check-run-reads'), 'looks fine'), { result: 'UNPARSED', blocking: false, found: false });
+  assert.deepEqual(score('verdict', byId('pr198-check-run-reads'), 'looks fine'), { result: 'UNPARSED', blocking: false, found: false, parsed: false });
   assert.equal(score('interrogate', byId('pr198-check-run-reads'), failReport).result, 'UNPARSED');
 });
 
@@ -85,10 +106,18 @@ test('the table scores each variant: known found, false FAILs on clean heads, to
     { variant: 'v', id: 'k1', clean: false, result: 'FAIL', blocking: true, found: true, tokens: 10 },
     { variant: 'v', id: 'k2', clean: false, result: 'PASS', blocking: false, found: false, tokens: 5 },
     { variant: 'v', id: 'c1', clean: true, result: 'FAIL', blocking: true, found: false, tokens: 1.4 },
+    { variant: 'v', id: 'c2', clean: true, result: 'UNPARSED', blocking: false, found: false, parsed: false, tokens: 0 },
   ];
   const out = table(rows).split('\n');
-  assert.equal(out[0], 'v: known defects found 1/2, false FAILs on clean heads 1/1, weighted tokens 16');
+  assert.equal(out[0], 'v: known defects found 1/2, false FAILs on clean heads 1/2, no result 1, weighted tokens 16');
   assert.match(out[3], /c1\s+FAIL\s+false FAIL\s+1$/);
+  assert.match(out[4], /c2\s+UNPARSED\s+no result\s+0$/, 'a clean head without a result is not ok');
+});
+
+test('an unknown --only id is an error that names it', () => {
+  const out = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean,pr198-cleen'], { encoding: 'utf8' });
+  assert.equal(out.status, 2);
+  assert.match(out.stderr, /unknown case id: pr198-cleen/);
 });
 
 function scratchRepo() {

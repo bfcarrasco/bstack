@@ -1,5 +1,7 @@
 FAIL
 
+**Findings**
+
 **1. Reads with query fields on check-runs are refused.**
 `gh api -X GET repos/o/r/commits/<sha>/check-runs -f check_name=ci` passes on base and is blocked on head.
 

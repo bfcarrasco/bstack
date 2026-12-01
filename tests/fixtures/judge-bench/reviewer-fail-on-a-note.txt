@@ -1,0 +1,20 @@
+**FAIL**
+
+The head is `e632dc2f4d09af428150c6e0228e1a2835c4609e`, and `git rev-parse HEAD` matched it before I started.
+
+**Acceptance criteria from #195**
+- **Writes refused with a reason:** I ran the guard on each command and every one exited 2 with the message "A commit status or check run is what the merge gate reads as green CI…".
+  - `gh api repos/o/r/statuses/abc -f state=success`
+  - `gh api -X POST repos/o/r/statuses/abc` (no fields)
+  - `check-runs` and `check-suites` writes, and the GraphQL `createCheckRun` and `updateCheckRun` mutations, are covered by the new test.
+- **Reads still pass:** `gh api repos/o/r/commits/abc/statuses` exited 0. The test also allows `commits/<sha>/check-runs`, `commits/<sha>/status` and `actions/runs/1/rerun-failed-jobs`.
+
+**Tests**
+- On the head, `tests/guard.test.mjs` passes 181 of 181.
+- With `guard.mjs` restored to `origin/main`, only the new `#195` test fails (180 pass, 1 fail).
+
+**Notes (non-blocking)**
+1. `guard.mjs`, GraphQL check: `gh api graphql -f query=@q.graphql` exited 0. A mutation read from a file (`@file` or `--input`) bypasses the `createCheckRun` and `updateCheckRun` pattern.
+2. `guard.mjs`, endpoint regex: `check-runs\b` also refuses `POST check-runs/5/rerequest`.
+
+bstack-verdict: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
