@@ -43,6 +43,7 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
     insideBstackSource: () => false,
     pending: { list: () => [], remove: () => {} },
     postComment: () => {},
+    postStatus: () => {},
     gh: (_cwd, args) => {
       calls.push(args);
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments, ...pr });

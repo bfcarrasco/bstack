@@ -37,10 +37,12 @@ const interrogate = (blocking, at = JUDGED) => ({ body: commentBody('interrogate
 const POLICY_READ = /\/contents\/\.github\/(risk-paths|bstack-exposure)\.txt\?ref=/;
 const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endpoint}`); };
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
-const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c);
+const STATUS_READ = /^api graphql /;
+const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
 
-function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, base = 'main' }) {
+function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, base = 'main', onCommits = {} }) {
   const posted = [];
+  const statuses = [];
   const calls = [];
   const deps = {
     git: () => { throw new Error('no git'); },
@@ -48,11 +50,13 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
     readFile: () => null,
     insideBstackSource: () => false,
     postComment: (_cwd, url, body) => { if (postFails) throw new Error('HTTP 502'); posted.push({ url, body }); },
+    postStatus: (_cwd, repo, sha, kind, result) => { if (postFails) throw new Error('HTTP 502'); statuses.push({ repo, sha, kind, result }); },
     gh: (_cwd, args) => {
       calls.push(args.join(' '));
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: head, baseRefName: base, state: 'OPEN', statusCheckRollup: checks, comments });
       if (args[1] === 'diff') return diffs[head];
       if (args[0] !== 'api') throw new Error(`unexpected gh ${args.join(' ')}`);
+      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: Object.entries(onCommits).map(([oid, contexts]) => ({ commit: { oid, status: { contexts } } })) } } } } });
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
       if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : exposure ?? notFound(endpoint);
@@ -65,7 +69,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       return notFound(endpoint);
     },
   };
-  return { deps, posted, calls };
+  return { deps, posted, statuses, calls };
 }
 
 const merge = (github, cwd = '/repo') => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash --delete-branch' }, cwd }, github.deps);
@@ -395,4 +399,17 @@ test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a doc
   const renamedCode = sameChange(diffOf(moved('3333333', 'a')), diffOf(moved('7777777', 'changed on main')), docs);
   assert.equal(renamedCode.same, false);
   assert.deepEqual(renamedCode.overlap, ['docs/pay.md']);
+});
+
+test('#215: a verdict status on the judged head carries across a merge of main and is posted on the new head', () => {
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [], onCommits: { [JUDGED]: [{ context: 'bstack/verdict', description: 'PASS', createdAt: '2026-11-25T10:00:00Z' }] } });
+  assert.equal(merge(github), null);
+  assert.deepEqual(github.statuses, [{ repo: 'o/r', sha: MERGE, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
+});
+
+test('#215: a carried verdict whose status cannot be posted keeps the gate closed', () => {
+  const github = fakeGitHub({ postFails: true, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
+  assert.match(merge(github) ?? '', /could not post why the result on 2222222 holds for 5555555 \(HTTP 502\)/);
+  assert.deepEqual(github.statuses, []);
 });

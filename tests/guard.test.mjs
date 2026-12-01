@@ -27,7 +27,10 @@ const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
 const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false } = {}) {
+const statusNodes = statuses => JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: Object.entries(statuses).map(([oid, contexts]) => ({ commit: { oid, status: { contexts } } })) } } } } });
+const status = (context, description, at = '2026-11-22T10:00:00Z') => ({ context, description, createdAt: at });
+
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -40,12 +43,14 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
       if (args[0] === 'api' && REPO.test(args.at(-1))) { if (repoGone) throw NOT_FOUND(); return 'o/r'; }
+      if (args[0] === 'api' && args[1] === 'graphql' && statuses) return statusNodes(statuses);
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
     readFile: f => files[f.replace(/\\/g, '/').split('/').pop()] ?? null,
     insideBstackSource: f => f.includes('bstack-src'),
     pending: { list: () => [], remove: () => {} },
     postComment: () => { throw new Error('unexpected comment'); },
+    postStatus: () => { throw new Error('unexpected status'); },
   };
 }
 
@@ -233,7 +238,7 @@ test('a merge in another repo reads the PR, diff and verdict from that repo', ()
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
     allowed(shell(command), d);
     const named = args => args.includes('https://github.com/o/r/pull/7') || args.join(' ').includes('-R o/r');
-    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r'], command);
+    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r', 'number=7'], command);
     assert.ok(calls.filter(a => a[0] === 'pr').every(named), `${command}: ${JSON.stringify(calls)}`);
   }
 });
@@ -276,7 +281,7 @@ test('a merge in another repo reads risk-paths.txt from that repo\'s base branch
   const base = deps({ riskPaths: 'app/*.py\n', pr: { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0', comments: [verdict('PASS')] } });
   const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
   assert.match(decide(shell('gh pr merge 7 -R x/y --squash'), d) ?? '', /^Tier 2 /);
-  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y']);
+  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y', 'number=7']);
 });
 
 test('a merge whose repo is a shell variable is refused with the name to write out', () => {
@@ -296,7 +301,7 @@ test('a repo flag before pr merge hits the same merge gate', () => {
     const base = deps({ pr: { number: 7, url: 'https://github.com/o/r/pull/7', comments: [verdict('PASS')] } });
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
     allowed(shell(`gh ${repoFlag} pr merge 7 --squash --delete-branch`), d);
-    assert.ok(calls.length > 0 && calls.every(a => a.join(' ').includes('-R o/r') || a.includes('https://github.com/o/r/pull/7') || /^repos\/o\/r(\/|$)/.test(a.at(-1))), `${repoFlag}: ${JSON.stringify(calls)}`);
+    assert.ok(calls.length > 0 && calls.every(a => a.join(' ').includes('-R o/r') || a.includes('https://github.com/o/r/pull/7') || /^repos\/o\/r(\/|$)/.test(a.at(-1)) || (a.includes('owner=o') && a.includes('name=r'))), `${repoFlag}: ${JSON.stringify(calls)}`);
   }
 });
 
@@ -1998,8 +2003,10 @@ function withPending(entries, { post = () => {}, pr = {} } = {}) {
   const posted = [];
   const d = deps({ pr });
   d.pending = { list: (repo, number) => (repo === 'o/r' && number === '5' ? entries.map((entry, i) => ({ file: `f${i}`, entry })) : []), remove: f => removed.push(f) };
+  const statuses = [];
   d.postComment = (cwd, url, body) => { post(); posted.push({ url, body }); };
-  return { d, removed, posted };
+  d.postStatus = (cwd, repo, sha, kind, result) => { post(); statuses.push({ repo, sha, kind, result }); };
+  return { d, removed, posted, statuses };
 }
 const saved = (sha = SHA, kind = 'verdict') => ({ repo: 'o/r', pr: '5', sha, kind, body: commentBody(kind, 'PASS', sha, 'report') });
 
@@ -2927,4 +2934,49 @@ test('PR 200 round 2: code files named like the docs names, agent instructions a
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1.*: no reviewer verdict for head aaaaaaa/, diff);
   }
   for (const diff of [d('LICENSE', 'words'), d('LICENSE.txt', 'words'), d('docs/README.rst', 'words')]) allowed(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } }));
+});
+
+test('#215: a verdict status on the head opens the gate without a comment', () => {
+  allowed(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [status('bstack/verdict', 'PASS')] } }));
+  allowed(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [status('bstack/verdict', 'PASS+NOTES')] } }));
+  allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=1 blocking=0')] } }));
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [status('bstack/verdict', 'FAIL')] } })) ?? '', /latest verdict for aaaaaaa is FAIL/);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=2 blocking=1')] } })) ?? '', /1 blocking finding/);
+});
+
+test('#215: a status that is not a result, of another context, or the comment path alone decide as before', () => {
+  for (const contexts of [[status('bstack/verdict', 'looks good')], [status('bstack/checks', 'PASS')], [status('bstack/verdict', `PASS sha=${OLD}`)], [status('bstack/verdict', 'PASS\nFAIL')]]) {
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: contexts } })) ?? '', /no reviewer verdict/, JSON.stringify(contexts));
+  }
+  allowed(shell('gh pr merge 5 --squash'), deps({ pr: { comments: [verdict('PASS')] } }));
+});
+
+test('#215: a verdict status on another head does not open the gate', () => {
+  const d = deps({ statuses: { [OLD]: [status('bstack/verdict', 'PASS')] } });
+  const gh = d.gh;
+  d.gh = (cwd, args) => (args[0] === 'api' && args.some(a => a.includes('/pulls/5/commits')) ? `${OLD}\n${SHA} ${OLD}` : gh(cwd, args));
+  assert.match(decide(shell('gh pr merge 5 --squash'), d) ?? '', /no reviewer verdict for head aaaaaaa\. The verdict on bbbbbbb does not carry to aaaaaaa: the commits after it are not only merges of main\./);
+});
+
+test('#215: an agent cannot write the verdict or interrogate status by hand', () => {
+  for (const context of ['bstack/verdict', 'bstack/interrogate']) {
+    for (const command of [
+      `gh api repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f description=PASS`,
+      `gh api -X POST repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f "description=confirmed=0 blocking=0"`,
+    ]) assert.match(decide(shell(command), deps()) ?? '', /merge gate reads/, command);
+    assert.match(decide({ tool_name: 'mcp__github__create_commit_status', tool_input: { sha: SHA, state: 'success', context } }, deps()) ?? '', /merge gate reads/);
+  }
+});
+
+test('#215: verdict statuses are not CI, so they neither make CI green nor red', () => {
+  assert.match(ciState([{ __typename: 'StatusContext', context: 'bstack/verdict', state: 'SUCCESS' }]).detail, /no checks ran/);
+  assert.equal(ciState([...GREEN, { __typename: 'StatusContext', context: 'bstack/interrogate', state: 'FAILURE' }]).ok, true);
+});
+
+test('#215: a saved verdict is posted as status and comment at the next merge', () => {
+  const { d, removed, posted, statuses } = withPending([saved()]);
+  allowed(shell('gh pr merge 5 --squash'), d);
+  assert.deepEqual(statuses, [{ repo: 'o/r', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.equal(posted.length, 1);
+  assert.deepEqual(removed, ['f0']);
 });

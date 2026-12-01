@@ -170,7 +170,7 @@ test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: () => assert.fail('nothing should be saved') });
   assert.match(out.systemMessage, /verdict posted/);
-  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'comment']);
+  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'repos/o/r/statuses/' + SHA, 'comment']);
 });
 
 test('a refused connection is retried like a timeout', () => {
@@ -221,13 +221,13 @@ test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guar
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
     postComment: (_cwd, url, body) => posted.push({ url, body }),
+    postStatus: (_cwd, repo, sha, kind, result) => posted.push({ repo, sha, kind, result }),
     pending: store,
     readFile: () => null,
     insideBstackSource: () => false,
   };
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 7 -R o/r --squash' }, cwd: '/repo' }, deps), null);
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].url, 'https://github.com/o/r/pull/7');
+  assert.deepEqual(posted, [{ repo: 'o/r', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
   assert.deepEqual(store.list('o/r', '7'), []);
 });
 
@@ -290,4 +290,37 @@ test('a transcript that stops growing without a hand-back is read once it is qui
   const entries = readSettled(file, { pause: () => pauses++, step: 100, quiet: 500, limit: 5000 });
   assert.equal(entries.length, 2);
   assert.equal(pauses, 5);
+});
+
+test('#215: the hook posts the result as a commit status on the judged head, then the comment', () => {
+  const INTERROGATED = `Two findings.\n${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=1 pr=7 sha=${SHA}`;
+  for (const [agent, report, state, context, description] of [
+    ['bstack:reviewer', `Works.\n${['bstack', 'verdict'].join('-')}: PASS+NOTES pr=7 sha=${SHA}`, 'success', 'bstack/verdict', 'PASS+NOTES'],
+    ['bstack:reviewer', `Broken.\n${['bstack', 'verdict'].join('-')}: FAIL pr=7 sha=${SHA}`, 'failure', 'bstack/verdict', 'FAIL'],
+    ['bstack:adversary', INTERROGATED, 'failure', 'bstack/interrogate', 'confirmed=2 blocking=1'],
+  ]) {
+    const calls = [];
+    const gh = (_cwd, args) => {
+      calls.push(args);
+      return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
+    };
+    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
+    assert.match(out.systemMessage, /verdict posted/);
+    assert.deepEqual(calls[1], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`]);
+    assert.equal(calls[2][1], 'comment');
+    assert.equal(calls.length, 3);
+  }
+});
+
+test('#215: a status post that fails saves the verdict, so the guard posts status and comment later', () => {
+  const saved = [];
+  const calls = [];
+  const gh = (_cwd, args) => {
+    calls.push(args[1]);
+    if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] });
+    throw new Error('gh: Server Error (HTTP 502)');
+  };
+  deliver(reviewed(), { gh, save: e => saved.push(e) });
+  assert.deepEqual(calls, ['view', `repos/o/r/statuses/${SHA}`]);
+  assert.equal(saved.length, 1);
 });
