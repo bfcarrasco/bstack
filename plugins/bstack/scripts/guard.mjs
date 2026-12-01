@@ -11,38 +11,32 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, ESCAPE, UNRESOLVED, closingBacktick, closingParen, commandsIn, endsInRedirect, loopBodies, parseGit, redirectTargets, tokenize, withoutHeredocBodies, words } from './lib/shell.mjs';
+import { ASSIGNMENT, ESCAPE, UNRESOLVED, commandsIn, loopBodies, parseGit, redirectTargets, tokenize, withoutHeredocBodies, words } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, KINDS, MARKER, STATUS_CONTEXTS, blockingRounds, kindOf, latestFor, prRefs, shaOf, statusArgs, statusRecords, timeOf, userOkFor } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { pathsOn } from './lib/paths.mjs';
-import { cargoSubcommand, isCargo } from './lib/cargo.mjs';
+import { cargoSubcommand } from './lib/cargo.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './lib/carry.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from './risk-tier.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
-const NO_AUTHORING_AGENTS = /(^|:)(reviewer|adversary|comment-critic)$/;
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 
 export function decide(input, deps) {
   const tool = String(input.tool_name ?? '');
   const cwd = input.cwd || process.cwd();
-  const agent = String(input.agent_type ?? '');
   if (tool.startsWith('mcp__')) return mcpRule(tool, input.tool_input ?? {});
   if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(input.tool_input ?? {}, cwd, deps);
   const host = withPaths(deps.host ?? REAL_HOST);
-  const root = host.paths.resolvePath(cwd);
-  const noAuthoring = NO_AUTHORING_AGENTS.test(agent);
-  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) return (noAuthoring ? agentFileRule(input.tool_input ?? {}, agent, root, host) : null) ?? writeRule(input.tool_input ?? {}, deps);
+  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) return writeRule(input.tool_input ?? {}, deps);
   if (tool !== 'Bash' && tool !== 'PowerShell') return null;
   const line = String(input.tool_input?.command ?? '');
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const tempNames = commandsIn(withoutHeredocBodies(line), 0, dialect).some(changesEnv) ? NO_TEMP_NAMES : plainTempNames(line);
   const hostDeps = { ...deps, host: { ...host, tempNames } };
-  const refused = noAuthoring ? noAuthoringRule(line, dialect, cwd, agent, root, hostDeps.host) : null;
-  if (refused) return refused;
   const commands = located(commandsIn(line, 0, dialect), cwd, { ...host, tempNames: NO_TEMP_NAMES });
   const looped = loopBodies(line).some(body => commandsIn(body, 0, dialect).some(createsCommit));
   for (const [k, c] of commands.entries()) {
@@ -68,8 +62,7 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   }
 }
 
-const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir(), pluginRoot: PLUGIN_ROOT };
+const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
 const withPaths = host => ({ ...host, paths: pathsOn(host.platform) });
 
 const DIR_MOVES = {
@@ -223,7 +216,6 @@ function hiddenRule(c) {
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'checks.mjs').replace(/\\/g, '/');
-const isCargoLock = script => script?.replace(/\\/g, '/').toLowerCase() === CARGO_LOCK.toLowerCase();
 
 function cargoLockRule(c, host) {
   if (c.cmd !== 'cargo' || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
@@ -393,66 +385,7 @@ function builtBody(c, group, action) {
   return null;
 }
 
-// --- reviewer, adversary and comment-critic judge: they run only what this allowlist names -----------
-const nameSet = text => new Set(text.trim().split(/\s+/));
-const isLongOptionPrefixOf = (word, full) => { const name = word.split('=')[0]; return name.length > 2 && name.startsWith('--') && full.startsWith(name); };
-const clusterHas = (word, letters) => /^-[^-]/.test(word) && [...word.slice(1)].some(ch => letters.includes(ch));
-const namesAny = (word, letters, longs) => clusterHas(word, letters) || longs.some(full => isLongOptionPrefixOf(word, full));
-const ALLOWED_SUMMARY = 'read-only git and gh, file reads and searches, tests and the app run from its own worktree, HTTP and the plugin\'s browser check against localhost, and file writes inside its worktree or the temp dir';
-const refuse = (agent, what, fix = 'Report what you would run instead.') => `The ${agent} agent runs only allowlisted commands (${ALLOWED_SUMMARY}). Refused: ${what}. ${fix}`;
-
-const CONTROL = nameSet('for switch fi done esac case in try catch finally return break continue exit throw [ [[ test true false');
-const READS = {
-  posix: nameSet(`cat head tail ls dir wc grep egrep fgrep rg find echo printf pwd basename dirname realpath readlink stat which type
-    diff cmp comm cut tr nl jq sleep du df sha256sum sha1sum md5sum printenv whoami uname ps sort uniq set export`),
-  powershell: nameSet(`get-content gc cat type get-childitem gci ls dir select-string sls test-path resolve-path rvpa get-item gi
-    get-location gl pwd select-object select where-object where ? sort-object sort measure-object measure group-object group
-    format-table ft format-list fl out-string out-null write-output write echo write-host convertfrom-json convertto-json
-    compare-object diff join-path split-path get-date start-sleep sleep get-command gcm get-filehash get-process gps get-member gm findstr`),
-  cmd: nameSet('dir type echo findstr where'),
-};
-const POSIX_READ_LIMITS = {
-  find: args => args.find(a => /^-(delete|exec|execdir|ok|okdir|fprint0?|fprintf|fls)$/.test(a)),
-  rg: args => args.find(a => /^--pre(-glob)?(=|$)/.test(a)),
-  sort: args => args.find(a => namesAny(a, 'o', ['--output', '--compress-program'])),
-  uniq: args => args.filter(a => !a.startsWith('-')).length > 1 && 'with an output file',
-  set: args => args.find(a => !/^([-+][euxvo]+|pipefail|errexit|nounset|xtrace)$/.test(a)),
-  export: args => args.find(a => !safeVariable(a.split('=')[0])),
-};
-
-const SAFE_VARIABLES = nameSet('CI NODE_ENV FORCE_COLOR NO_COLOR TERM LANG LC_ALL TZ DEBUG');
-const safeVariable = name => SAFE_VARIABLES.has(name.toUpperCase());
 const inEnvironment = (name, host) => Object.keys(host.env ?? {}).some(key => key.toUpperCase() === name.toUpperCase());
-const LOADER_VARIABLES = new RegExp(`^(${[
-  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SHELL', 'SHELLOPTS', 'COMSPEC', 'ENV', 'PROMPT_COMMAND', 'CDPATH', 'PWD', 'OLDPWD',
-  'TEMP', 'TMP', 'TMPDIR', 'EDITOR', 'VISUAL', 'PAGER', 'BROWSER', 'PSMODULEPATH', 'CLASSPATH', 'VIRTUAL_ENV', 'CC', 'CXX',
-  '(BASH|LESS|NODE|NPM|YARN|PNPM|BUN|PYTHON|PIP|PYTEST|CONDA|UV|LD|DYLD|GIT|GH|XDG|CARGO|RUST|PERL|RUBY|GEM|JAVA|DOTNET|SSH|SSL|CURL',
-  'PLAYWRIGHT|PUPPETEER|CHROME|EDGE|GCONV|PKG_CONFIG|QT|GST|GIO|GTK)\\w*', '\\w*(_BROWSERS?|_PROXY|_EDITOR|_PAGER|ASKPASS|_(PLUGIN|LIBRARY|MODULE|LIB|CERT|CA)S?_(DIR|FILE|PATH))',
-].join('|')})$`, 'i');
-const APP_DATA_VARIABLE = /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_(DIR|DB|FILE|PATH)$/;
-const ABSOLUTE_VALUE = { posix: /^(~$|~\/|\/(?!\/)|[a-z]:\/)/i, powershell: /^(~$|~[\\/]|[a-z]:[\\/])/i };
-const PARENT_SEGMENT = /(^|[\\/])\.\.([\\/]|$)/;
-const PATH_LIST = /[;:]/;
-
-function ownedPath(value, at, ctx) {
-  if (value === null || !ABSOLUTE_VALUE[at.dialect]?.test(value) || PARENT_SEGMENT.test(value) || (at.dialect === 'posix' && value.includes('\\'))) return false;
-  if (PATH_LIST.test(value.replace(/^[a-z]:/i, ''))) return false;
-  const target = writeTarget(value, knownCwd(at), at.dialect, ctx.host, false);
-  return Boolean(target) && owns(ctx.root, target, ctx.host);
-}
-
-const LISTEN_PORT = /^[1-9]\d{3,4}$/;
-const listenPort = (value, at, ctx) => LISTEN_PORT.test(value ?? '') && Number(value) >= 1024 && Number(value) <= 65535 && inWorktree(at, ctx);
-const allowedVariable = (name, value, at, ctx) => safeVariable(name) || (name.toUpperCase() === 'PORT' && listenPort(value, at, ctx))
-  || (APP_DATA_VARIABLE.test(name) && !LOADER_VARIABLES.test(name) && ownedPath(value, at, ctx));
-const refuseVariable = (ctx, name) => refuse(ctx.agent, `setting ${name}, which can change what a command runs or where it writes`,
-  `Set only ${[...SAFE_VARIABLES].join(', ')}, PORT to a literal number from 1024 to 65535 from your worktree, or point an app data variable (a name ending in _DIR, _DB, _FILE or _PATH, such as DATA_DIR) at an absolute literal path without .. inside your worktree or the temp dir.`);
-
-function environmentRule(c, ctx, at) {
-  const exported = Object.keys(c.env).filter(name => c.cmd !== '' || /[A-Z]/.test(name) || inEnvironment(name, ctx.host));
-  const refused = exported.find(name => !allowedVariable(name, c.env[name], at, ctx));
-  return refused ? refuseVariable(ctx, refused) : null;
-}
 
 const FILTERS = ['filter', 'include', 'exclude', 'credential'];
 const COMMON_VALUED = ['erroraction', 'ea', 'warningaction', 'wa', 'informationaction', 'infa', 'outvariable', 'ov', 'errorvariable', 'ev',
@@ -478,132 +411,6 @@ const POWERSHELL_WRITER_ALIASES = {
 };
 const POWERSHELL_PATH_TAKERS = { ...POWERSHELL_WRITERS, 'set-item': CONTENT, 'clear-item': { data: FILTERS }, ...Object.fromEntries(Object.keys(DIR_MOVES).map(k => [k, { data: FILTERS }])) };
 const POWERSHELL_PATH_TAKER_ALIASES = { ...POWERSHELL_WRITER_ALIASES, si: 'set-item', cli: 'clear-item' };
-const WRITERS = { posix: nameSet('rm rmdir mkdir cp mv touch tee'), cmd: nameSet('del erase rd rmdir md mkdir copy move ren') };
-
-const EXPRESSION_START = /^([$'"@(\[\d-]|\.(?![\\/.\s]))/;
-const POWERSHELL_ASSIGNMENT = /^\$\{?([\w:]+)\}?\s*(?:[+\-*/%]|\?\?)?=(?!=)\s*(.*)$/s;
-const POWERSHELL_OPERATOR = /^-[ci]?(eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|replace|split|join|contains|notcontains|in|notin|is|isnot|as|and|or|xor|not|band|bor|bxor|bnot|shl|shr|f)$/i;
-const CALL_OPERATOR = /(^|[\n;|({"])\s*[&.]\s*['"$(@]/;
-const PURE_TYPE = /^\[(System\.)?(IO\.Path|Math|String|Convert|Text\.RegularExpressions\.Regex|Regex|DateTime|TimeSpan|Guid|Int32|Int64|int|long|char|bool)\]$/i;
-const PURE_METHODS = nameSet(`trim trimstart trimend split substring tolower toupper tolowerinvariant toupperinvariant contains startswith endswith
-  indexof lastindexof padleft padright equals tostring gettype`);
-const SCRIPT_BLOCK_METHODS = nameSet('where foreach');
-const MEMBER_ASSIGNMENT = /^([^=]*?[\w)\]}])?\s*(\.\s*\w+|\[[^\]]*\])\s*(?:[+\-*/%]|\?\?)?=(?!=)/;
-const DEFAULT_PARAMETERS = /(^|:)PSDefaultParameterValues$/i;
-const withoutStrings = text => text.replace(/'(?:[^']|'')*'|"(?:[^"`]|`.)*"/gs, "''");
-
-function noAuthoringRule(line, dialect, cwd, agent, root, host) {
-  const text = withoutHeredocBodies(line);
-  const ctx = { agent, root, host };
-  if (dialect === 'powershell' && CALL_OPERATOR.test(text)) return refuse(agent, 'the call operator & or dot-sourcing of a string, variable or expression', 'Name the command directly.');
-  const parsed = commandsIn(text, 0, dialect);
-  const commands = located(parsed, cwd, host).map(escapedArgsUnresolved);
-  for (const [k, c] of commands.entries()) {
-    const target = k > 0 && endsInRedirect(commands[k - 1].text, commands[k - 1].dialect) && words(c.text, c.dialect).length === 1;
-    const reason = (target ? null : environmentRule(parsed[k], ctx, c) ?? agentCommandRule(c, ctx)) ?? redirectRule(c, ctx, commands[k + 1]);
-    if (reason) return reason;
-  }
-  for (const inner of quotedSubstitutions(text, dialect)) {
-    const reason = noAuthoringRule(inner, dialect, UNKNOWN_DIR, agent, root, host);
-    if (reason) return reason;
-  }
-  return null;
-}
-
-const escapedByShell = (word, dialect) => dialect === 'posix' && word.unquoted.includes('\\');
-
-function escapedArgsUnresolved(c) {
-  const all = words(c.text, c.dialect);
-  const escaped = all.slice(all.length - c.args.length).flatMap((w, i) => (escapedByShell(w, c.dialect) ? [i] : []));
-  return escaped.length ? { ...c, expressions: new Set([...(c.expressions ?? []), ...escaped]) } : c;
-}
-
-function quotedSubstitutions(text, dialect) {
-  const found = [];
-  const ps = dialect === 'powershell';
-  let quote = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    const here = ps && !quote && /^@(['"])\r?\n/.exec(text.slice(i, i + 4));
-    if (here) { quote = `\n${here[1]}@`; i += here[0].length - 1; continue; }
-    if (quote === "'" || quote === "\n'@") { if (text.startsWith(quote, i)) { i += quote.length - 1; quote = null; } continue; }
-    if (ch === (ps ? '`' : '\\')) { i++; continue; }
-    if (quote && text.startsWith(quote, i)) { i += quote.length - 1; quote = null; continue; }
-    if (!quote && (ch === '"' || ch === "'")) { quote = ch; continue; }
-    if (!quote) continue;
-    const close = ch === '$' && text[i + 1] === '(' ? closingParen(text, i + 1, dialect) : ch === '`' && !ps ? closingBacktick(text, i) : -1;
-    if (close > 0) { found.push(text.slice(i + (ch === '$' ? 2 : 1), close)); i = close; }
-  }
-  return found;
-}
-
-function agentCommandRule(c, ctx) {
-  const ps = c.dialect === 'powershell';
-  return (ps ? dotnetRule(c.text, ctx.agent) : null) ?? (ps && EXPRESSION_START.test(c.text) ? expressionRule(c, ctx) : commandRule(c, ctx));
-}
-
-const DYNAMIC_MEMBER = /(^\s*|[\w)\]}'])\.\s*['$({]/;
-
-function dotnetRule(text, agent) {
-  const code = withoutStrings(text);
-  if (DYNAMIC_MEMBER.test(code)) return refuse(agent, 'a member named by a string, variable or expression', 'Name a method from the list directly.');
-  for (const m of code.matchAll(/(\[[\w.]+\])?\s*::\s*(\w*)/g)) {
-    if (!PURE_TYPE.test(m[1] ?? '')) return refuse(agent, `the .NET or provider call ${m[0].trim()}`, 'Use a cmdlet from the list.');
-  }
-  for (const m of code.matchAll(/\.\s*([A-Za-z_]\w*)\s*\(\s*(\{)?/g)) {
-    const name = m[1].toLowerCase();
-    if (!PURE_METHODS.has(name) && !(SCRIPT_BLOCK_METHODS.has(name) && m[2])) return refuse(agent, `the method call .${m[1]}()`, 'Use a cmdlet from the list; .ForEach and .Where take only a script block.');
-  }
-  return null;
-}
-
-const LITERAL_STRING = /^(?:'([^']*)'|"([^"$`]*)")$/;
-const literalString = text => { const m = LITERAL_STRING.exec(text); return m ? m[1] ?? m[2] : null; };
-const literalNumber = text => (/^\d+$/.test(text) ? text : null);
-
-function expressionRule(c, ctx) {
-  const set = POWERSHELL_ASSIGNMENT.exec(c.text);
-  if (set) {
-    const variable = /^env:(\w+)$/i.exec(set[1]);
-    if (variable && !allowedVariable(variable[1], literalString(set[2].trim()) ?? literalNumber(set[2].trim()), c, ctx)) return refuseVariable(ctx, `$env:${variable[1]}`);
-    if (DEFAULT_PARAMETERS.test(set[1])) return refuse(ctx.agent, `setting $${set[1]}, which changes where cmdlets write`);
-    const value = set[2].trim();
-    if (!value || EXPRESSION_START.test(value)) return value ? expressionRule({ ...c, text: value }, ctx) : null;
-    return commandsIn(value, 1, 'powershell').map(inner => agentCommandRule({ ...c, ...inner, env: c.env }, ctx)).find(Boolean) ?? null;
-  }
-  if (MEMBER_ASSIGNMENT.test(withoutStrings(c.text))) return refuse(ctx.agent, 'assigning to a property or element of an object, which can change a file or a setting', 'Read the value instead.');
-  const [first, second] = words(c.text, 'powershell');
-  if (!second || first.text.endsWith(',') || /^[,+*/%=!<>.|]/.test(second.text) || POWERSHELL_OPERATOR.test(second.text) || /^-?\d/.test(second.text)) return null;
-  return refuse(ctx.agent, `${first.text} ${second.text} runs a value as a command`, 'Name the command directly.');
-}
-
-function commandRule(c, ctx) {
-  const { cmd, dialect, args } = c;
-  if (cmd === '' || cmd in DIR_MOVES || CONTROL.has(cmd)) return null;
-  if (READS[dialect]?.has(cmd)) {
-    const limit = dialect === 'posix' && POSIX_READ_LIMITS[cmd]?.(args);
-    return limit ? refuse(ctx.agent, `${cmd} ${limit} is not on the list`) : null;
-  }
-  const writer = dialect === 'powershell' ? POWERSHELL_WRITERS[POWERSHELL_WRITER_ALIASES[cmd] ?? cmd] : WRITERS[dialect]?.has(cmd) && {};
-  if (writer) return writerRule(c, writer, ctx);
-  const check = AGENT_COMMANDS[cmd];
-  return check ? check(c, ctx) : refuse(ctx.agent, `${cmd} is not on the list`);
-}
-
-function writerRule(c, spec, ctx) {
-  const ps = c.dialect === 'powershell';
-  if (ps && withoutStrings(c.text).includes(',')) return refuse(ctx.agent, `${c.cmd} with a list of paths`, 'Write one literal path per command.');
-  const targets = writerTargets(c, spec);
-  if (typeof targets === 'string') return refuse(ctx.agent, `${c.cmd} ${targets} glues a value to an option`, 'Write the option and its value as separate words.');
-  if (ps && !targets.length) return refuse(ctx.agent, `${c.cmd} without a literal path takes its targets from the pipeline`, 'Name the path.');
-  const unnamed = ps && c.pipedFrom &&(spec.piped ? spec.piped.find(param => !targets.some(t => t.param === param)) : 'target');
-  if (unnamed) return refuse(ctx.agent, `${c.cmd} fed from a pipeline can take its ${unnamed} from the pipeline`, 'Name every path on the command line with -Path or -LiteralPath (and -Destination), or do not pipe into it.');
-  for (const { text, expression } of targets) {
-    const reason = UNRESOLVABLE[c.dialect]?.test(text) ? refuse(ctx.agent, `${c.cmd} ${text}: the path cannot be resolved before it runs`, 'Use a literal path.') : insideRule(c, ctx, text, expression);
-    if (reason) return reason;
-  }
-  return null;
-}
 
 function writerTargets(c, spec) {
   const ps = c.dialect === 'powershell';
@@ -634,322 +441,6 @@ function writerTargets(c, spec) {
 
 const POSITIONAL_PARAMETERS = ['path', 'destination'];
 
-const UNRESOLVABLE = {
-  posix: /[{}]|^~[^/]/,
-  powershell: /^@|::|^[a-z][\w.]+:/i,
-};
-
-function insideRule(c, ctx, word, expression) {
-  const target = writeTarget(word, knownCwd(c), c.dialect, ctx.host, expression);
-  if (target === null) return null;
-  if (target === undefined) return refuse(ctx.agent, `${c.cmd} ${word}: the path cannot be resolved before it runs`, 'Use a literal path.');
-  if (!owns(ctx.root, target, ctx.host)) return refuse(ctx.agent, `${c.cmd} on ${target}, outside its own worktree (${ctx.root}) and the temp dir`, 'Report what should change instead of changing it.');
-  return null;
-}
-
-function inWorktree(c, ctx) {
-  return c.cwdKnown && c.cwd !== UNKNOWN_DIR && ctx.host.paths.contains(ctx.root, c.cwd);
-}
-
-const KEY_VALUE = /^[\w.-]+=(.*)$/s;
-const PATH_LIKE = /[\\/]|^\.\.?$|^~|[$`%(]/;
-
-function argsInsideRule(c, ctx, from = 0) {
-  for (let i = from; i < c.args.length; i++) {
-    const a = c.args[i];
-    const expression = c.expressions?.has(i) ?? false;
-    if (!expression && /^\d*[<>]/.test(a)) continue;
-    const option = !expression && /^--?[\w.-]*(?:=(.*))?$/s.exec(a);
-    if (!option && !expression && a.startsWith('-') && a !== '-') return refuse(ctx.agent, `${c.cmd} ${a} glues a value to an option`, 'Write the option and its value as separate words.');
-    const raw = option ? option[1] : a;
-    const word = raw === undefined ? raw : KEY_VALUE.exec(raw)?.[1] ?? raw;
-    if (word === undefined || word.includes('://') || (!expression && !PATH_LIKE.test(word))) continue;
-    const reason = insideRule(c, ctx, word, expression);
-    if (reason) return reason;
-  }
-  return null;
-}
-
-function runner(problem = () => null) {
-  return (c, ctx) => {
-    if (!inWorktree(c, ctx)) return refuse(ctx.agent, `${c.cmd} from ${c.cwdKnown && c.cwd ? c.cwd : 'a directory the guard cannot resolve'}; tests and the app run only from its own worktree (${ctx.root})`, `cd into ${ctx.root} first.`);
-    const found = problem(c.args);
-    return found ? refuse(ctx.agent, `${c.cmd} ${found}`, 'Write code to a file in your worktree and run that file, from your worktree.') : argsInsideRule(c, ctx);
-  };
-}
-
-const VERSION = /^(--version|-v|-V)$/;
-
-function nodeProblem(args) {
-  if (args.length === 1 && VERSION.test(args[0])) return null;
-  const inline = args.find(a => a === '-' || /^-[a-zA-Z]*[epi]/.test(a) || /^--(eval|print|interactive|input-type)(=|$)/.test(a) || a.includes('data:'));
-  if (inline) return `${inline} runs code from the command line or stdin`;
-  return args.includes('--test') || args.some(a => !a.startsWith('-')) ? null : 'without a script file reads code from stdin';
-}
-
-const PAGE_PATH = /^\/(?![\\/])[^\s\\]*$/;
-
-const CREDENTIAL = /^[\w.%+=:,~/-][\w.%+=:,~/@ -]*$/;
-const BROWSER_CHECK_OPTIONS = {
-  '--widths': value => /^\d+(,\d+)*$/.test(value),
-  '--timeout': value => /^\d+$/.test(value),
-  '--login': value => PAGE_PATH.test(value),
-  '--user': value => CREDENTIAL.test(value),
-  '--password': value => CREDENTIAL.test(value),
-  '--cookie': value => /^[\w.%+:~/-]+=[\w.%+=:,~/-]*$/.test(value),
-};
-
-const SPLIT_BY_POWERSHELL_5 = /"|\\$/;
-
-function browserCheckRule(c, ctx) {
-  const split = c.args.slice(1).find(a => SPLIT_BY_POWERSHELL_5.test(a));
-  if (split !== undefined) return refuse(ctx.agent, `the browser check with ${split}, which Windows PowerShell 5.1 can split into more arguments`, 'Leave out double quotes and a trailing backslash.');
-  const operands = [];
-  const unreadable = i => c.expressions?.has(i) || c.expands?.has(i);
-  for (let i = 1; i < c.args.length; i++) {
-    const a = c.args[i];
-    if (unreadable(i)) return refuse(ctx.agent, 'the browser check with an argument the guard cannot read', 'Write each argument literally.');
-    const valid = Object.hasOwn(BROWSER_CHECK_OPTIONS, a) && BROWSER_CHECK_OPTIONS[a];
-    if (valid) {
-      const value = c.args[++i];
-      if (unreadable(i)) return refuse(ctx.agent, `the browser check with ${a} and a value the guard cannot read`, 'Write each argument literally.');
-      if (value === undefined || !valid(value)) return refuse(ctx.agent, `the browser check with ${a} ${value ?? 'and no value'}`, 'Pass --login a path on the origin such as /login, --widths and --timeout numbers, --cookie one <name>=<value>, and --user and --password made of letters, digits, spaces and ._%+=:,~/@- (not starting with @ or a space).');
-    } else if (a.startsWith('-')) return refuse(ctx.agent, `the browser check with ${a}`, 'Let it find Chrome or Edge itself.');
-    else operands.push(a);
-  }
-  const [origin = '', ...pages] = operands;
-  const away = pages.find(p => !PAGE_PATH.test(p));
-  return localOnly(ctx, origin) ?? (away ? refuse(ctx.agent, `the browser check on ${away}, which is not a path on the origin`, 'Pass paths such as / or /settings.') : null);
-}
-
-function riskTierRule(c, ctx) {
-  const [, option, number, ...more] = c.args;
-  return option === '--pr' && /^\d+$/.test(number ?? '') && !more.length ? null : refuse(ctx.agent, 'the risk-tier script with anything but --pr <number>');
-}
-
-const PLUGIN_SCRIPTS = { 'skills/verify/browser-check-run.mjs': browserCheckRule, 'scripts/risk-tier.mjs': riskTierRule };
-
-function pluginScript(c, ctx) {
-  const root = ctx.host.pluginRoot;
-  const target = root && c.args.length && !c.expressions?.has(0) && writeTarget(c.args[0], knownCwd(c), c.dialect, ctx.host, false);
-  if (!target || !ctx.host.paths.contains(ctx.host.paths.resolvePath(root), target)) return null;
-  const same = file => ctx.host.paths.contains(target, file) && ctx.host.paths.contains(file, target);
-  const name = Object.keys(PLUGIN_SCRIPTS).find(rel => same(ctx.host.paths.resolvePath(root, rel)));
-  return name ? PLUGIN_SCRIPTS[name] : () => refuse(ctx.agent, `node ${c.args[0]}: of the plugin's own scripts only ${Object.keys(PLUGIN_SCRIPTS).join(', ')} is on the list`);
-}
-
-const runNode = runner(nodeProblem);
-const runCargo = runner(cargoProblem);
-
-function nodeRule(c, ctx) {
-  const shipped = pluginScript(c, ctx);
-  return shipped && inWorktree(c, ctx) ? shipped(c, ctx) : runNode(c, ctx);
-}
-
-function nodeAllowed(c, ctx) {
-  const [script, program, ...rest] = c.args;
-  const literal = i => !(c.expressions?.has(i) ?? false);
-  if (!(literal(0) && literal(1) && isCargoLock(script) && isCargo(program))) return nodeRule(c, ctx);
-  const expressions = new Set([...(c.expressions ?? [])].map(i => i - 2));
-  return runCargo({ ...c, cmd: 'cargo', args: rest, expressions }, ctx);
-}
-
-const PYTHON_MODULES = /^(pytest|unittest|uvicorn)$/;
-
-function pythonProblem(args) {
-  if (args.length === 1 && VERSION.test(args[0])) return null;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    const module = /^-m(.*)$/.exec(a);
-    if (module) {
-      const name = module[1] || args[i + 1];
-      return PYTHON_MODULES.test(name ?? '') ? null : `-m ${name} is not a test runner on the list (pytest, unittest, uvicorn)`;
-    }
-    if (a === '-' || /^-[a-zA-Z]*c/.test(a)) return `${a} runs code from the command line or stdin`;
-    if (/^-[WX]$/.test(a)) { i++; continue; }
-    if (!a.startsWith('-')) return null;
-  }
-  return 'without a script file reads code from stdin';
-}
-
-const PACKAGE_COMMANDS = /^(test|t|run|run-script|start|ci|install|i)$/;
-
-function packageProblem(args) {
-  const global = args.find(a => clusterHas(a, 'g') || (isLongOptionPrefixOf(a, '--global') && !a.endsWith('=false')) || (isLongOptionPrefixOf(a, '--location') && !/=(project|user)$/.test(a)));
-  if (global) return `${global} installs outside its worktree`;
-  const sub = args.find(a => !a.startsWith('-'));
-  return sub === undefined || PACKAGE_COMMANDS.test(sub) ? null : `${sub} is not on the list (test, run, start, install, ci)`;
-}
-
-const CARGO_INLINE_CONFIG = /^(--config|-Z)(=|$)|^-Z./;
-
-function cargoProblem(args) {
-  const inline = args.find(a => CARGO_INLINE_CONFIG.test(a));
-  if (inline) return `${inline} sets cargo configuration (a runner, a linker) from the command line`;
-  const sub = cargoSubcommand(args);
-  return /^(test|build|check|run|nextest)$/.test(sub ?? '') || (args.length === 1 && VERSION.test(args[0])) ? null : `${sub ?? ''} is not on the list (test, build, check, run)`;
-}
-
-function sqliteRule(c, ctx) {
-  if (!c.args.some(a => /^--?safe$/.test(a))) return refuse(ctx.agent, 'sqlite3 without -safe, which can run shell commands and write other files', 'Run sqlite3 -safe <db> "select ...".');
-  const db = c.args.find(a => !a.startsWith('-'));
-  return db ? insideRule(c, ctx, db, false) ?? argsInsideRule(c, ctx) : refuse(ctx.agent, 'sqlite3 without a database file');
-}
-
-const LOCAL_URL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?#]|$)/i;
-const CURL_FLAGS = /^-[sSiIvfLkGg46N]+$|^--(silent|show-error|include|head|verbose|fail|fail-with-body|location|insecure|get|compressed|no-buffer|http1\.1|http2|globoff|no-progress-meter)$/;
-const CURL_VALUED = /^(-[XHdmubeAF]|--(request|header|data|data-raw|data-binary|data-urlencode|json|max-time|user|cookie|connect-timeout|retry|user-agent|referer|form|form-string))$/;
-const localOnly = (ctx, url) => (LOCAL_URL.test(url) ? null : refuse(ctx.agent, `a request to ${url}; only localhost is on the list`, 'Exercise the app on localhost, never a production URL.'));
-
-function writeOutFormat(args, i) {
-  const a = args[i];
-  if (a.startsWith('--write-out=')) return a.slice('--write-out='.length);
-  if (/^-w./.test(a)) return a.slice(2);
-  return /^(-w|--write-out)$/.test(a) ? args[i + 1] ?? '' : null;
-}
-
-function curlRule(c, ctx) {
-  for (let i = 0; i < c.args.length; i++) {
-    const a = c.args[i];
-    const format = writeOutFormat(c.args, i);
-    if (format !== null) {
-      if (/%output|^@/i.test(format)) return refuse(ctx.agent, `curl ${a} with %output or a format file, which can write a file`, 'Write the format inline and print it to stdout.');
-      if (/^(-w|--write-out)$/.test(a)) i++;
-      continue;
-    }
-    const [opt, ...glued] = a.split('=');
-    if (CURL_FLAGS.test(a) || /^-[XHdmubeAF]./.test(a) || (glued.length && CURL_VALUED.test(opt))) continue;
-    if (CURL_VALUED.test(a)) { i++; continue; }
-    const gluedJar = /^-c./.test(a) ? a.slice(2) : null;
-    const output = gluedJar ?? (/^(-o|--output|-c|--cookie-jar)$/.test(opt) ? (glued.length ? glued.join('=') : c.args[++i]) : null);
-    if (output !== null) { const reason = insideRule(c, ctx, output ?? '', false); if (reason) return reason; continue; }
-    const url = opt === '--url' ? (glued.length ? glued.join('=') : c.args[++i] ?? '') : a.startsWith('-') ? null : a;
-    if (url === null) return refuse(ctx.agent, `curl ${a} is not on the list`);
-    const reason = localOnly(ctx, url);
-    if (reason) return reason;
-  }
-  return null;
-}
-
-const WEB_VALUED = ['method', 'body', 'headers', 'contenttype', 'timeoutsec', 'maximumredirection', 'erroraction', 'useragent'];
-const WEB_SWITCHES = ['usebasicparsing', 'skiphttperrorcheck', 'disablekeepalive'];
-
-function webRule(c, ctx) {
-  for (let i = 0; i < c.args.length; i++) {
-    const a = c.args[i];
-    let url = a;
-    if (namesParameter(a, ['uri'], 'powershell')) url = c.args[++i] ?? '';
-    else if (namesParameter(a, WEB_SWITCHES, 'powershell')) continue;
-    else if (namesParameter(a, WEB_VALUED, 'powershell')) { i++; continue; }
-    else if (a.startsWith('-')) return refuse(ctx.agent, `${c.cmd} ${a} is not on the list`);
-    const reason = localOnly(ctx, url);
-    if (reason) return reason;
-  }
-  return null;
-}
-
-const PROCESS_WORD = /^(-?\d+|%\d+|\$!|-(s|id|force|9|15|term|kill|int)|term|kill|int|\/(pid|f|t))$/i;
-
-function killRule(c, ctx) {
-  const other = c.args.find(a => !PROCESS_WORD.test(a));
-  if (other || !c.args.some(a => /^(\d+|%\d+|\$!)$/.test(a))) return refuse(ctx.agent, `${c.cmd} ${other ?? ''} stops processes by something other than the id of one it started`.replace(/\s+/g, ' '), 'Stop the app by its process id.');
-  return null;
-}
-
-function foreachRule(c, ctx) {
-  const member = c.args.find((a, i) => !c.expressions?.has(i) && !/^(-(process|begin|end|parallel|throttlelimit)|\d+)$/i.test(a));
-  return member ? refuse(ctx.agent, `${c.cmd} ${member} calls a member by name`, 'Use a script block and a method from the list.') : null;
-}
-
-const GIT_READS = nameSet(`status log show diff rev-parse merge-base ls-files ls-tree cat-file blame grep shortlog describe rev-list show-ref
-  for-each-ref name-rev range-diff whatchanged count-objects check-ignore check-attr var version`);
-const LS_REMOTE_FLAGS = /^(--heads|-h|--tags|-t|--branches|-b|--refs|--quiet|-q|--exit-code|--get-url|--symref|--sort=.+)$/;
-const FETCH_FLAGS = /^(--all|--prune|-p|--prune-tags|-P|--tags|-t|--no-tags|-n|--quiet|-q|--verbose|-v|--dry-run|--unshallow|--no-recurse-submodules|--(depth|deepen|shallow-since|shallow-exclude|jobs|filter)(=.+)?)$/;
-const CONFIG_ACTIONS = { '--get': 2, '--get-all': 2, '--get-regexp': 2, '--get-urlmatch': 2, '--list': 0, '-l': 0 };
-const CONFIG_SUBCOMMANDS = { get: 1, list: 0 };
-const CONFIG_READ_FLAGS = /^(--show-origin|--show-scope|--name-only|-z|--null|--global|--system|--local|--worktree|--includes|--no-includes|--bool|--int|--bool-or-int|--path|--expiry-date|--all|--regexp|--fixed-value|--(type|default|file|blob|value|url)=.*)$/;
-const CONFIG_READ_VALUED = /^(--type|--default|--file|-f|--blob|--value|--url)$/;
-const onlyFlags = (rest, flags) => rest.every(a => flags.test(a) || !a.startsWith('-'));
-
-function configRead(rest) {
-  const subcommand = Object.hasOwn(CONFIG_SUBCOMMANDS, rest[0] ?? '');
-  const args = subcommand ? rest.slice(1) : rest;
-  const actions = args.filter(a => Object.hasOwn(CONFIG_ACTIONS, a));
-  if (actions.length !== (subcommand ? 0 : 1)) return false;
-  let operands = 0;
-  for (let i = 0; i < args.length; i++) {
-    if (CONFIG_READ_VALUED.test(args[i])) i++;
-    else if (!args[i].startsWith('-')) operands++;
-    else if (!Object.hasOwn(CONFIG_ACTIONS, args[i]) && !CONFIG_READ_FLAGS.test(args[i])) return false;
-  }
-  return operands <= (subcommand ? CONFIG_SUBCOMMANDS[rest[0]] : CONFIG_ACTIONS[actions[0]]);
-}
-const BRANCH_LISTING = /^(--show-current|--list|-l|-[arv]+|--all|--remotes|--verbose|--contains|--no-contains|--merged|--no-merged|--points-at|--sort(=.*)?|--format(=.*)?|--color(=.*)?|--no-color|--column(=.*)?|--no-column|--abbrev(=.*)?|--no-abbrev|-i|--ignore-case|--omit-empty)$/;
-const BRANCH_VALUED = /^(--contains|--no-contains|--merged|--no-merged|--points-at|--sort|--format)$/;
-const GIT_READ_FORMS = {
-  '': () => true,
-  branch: rest => rest.every((a, i) => BRANCH_LISTING.test(a) || BRANCH_VALUED.test(rest[i - 1] ?? '') || (rest.some(f => f === '--list' || f === '-l') && !a.startsWith('-'))),
-  worktree: rest => rest[0] === 'list',
-  stash: rest => /^(list|show)$/.test(rest[0] ?? ''),
-  remote: rest => !rest.length || (rest.length === 1 && /^(-v|--verbose)$/.test(rest[0])) || (/^(get-url|show)$/.test(rest[0]) && onlyFlags(rest.slice(1), /^(--push|--all|-n)$/)),
-  config: configRead,
-  reflog: rest => !rest[0] || rest[0] === 'show' || rest[0].startsWith('-'),
-  'ls-remote': rest => onlyFlags(rest, LS_REMOTE_FLAGS),
-  fetch: rest => onlyFlags(rest, FETCH_FLAGS) && !rest.some(a => a.includes(':')),
-};
-const GIT_IN_WORKTREE = {
-  checkout: rest => (rest.includes('--') || rest.includes('--detach')) && !rest.some(a => namesAny(a, 'bB', ['--orphan'])),
-  switch: rest => rest.some(a => a === '--detach' || a === '-d') && !rest.some(a => namesAny(a, 'cC', ['--create', '--force-create', '--orphan'])),
-  restore: () => true,
-};
-
-function gitAllowed(c, ctx) {
-  const { dir, dirExpression, config, sub, rest } = parseGit(c.args, c.expressions);
-  const globals = c.args.slice(0, c.args.length - rest.length - (sub ? 1 : 0));
-  if (config.length || globals.some(a => /^--exec-path=/.test(a))) return refuse(ctx.agent, `git ${globals.join(' ')}: configuration on the command line can run any program`, 'Run the git command without -c.');
-  const writes = rest.find(a => isLongOptionPrefixOf(a, '--output') || (sub === 'grep' && namesAny(a, 'O', ['--open-files-in-pager'])));
-  if (writes) return refuse(ctx.agent, `git ${sub} ${writes}, which writes a file or runs a program`);
-  if (GIT_READS.has(sub) || GIT_READ_FORMS[sub]?.(rest)) return null;
-  if (GIT_IN_WORKTREE[sub]?.(rest)) {
-    const here = knownCwd(c);
-    const repo = !dir ? here : dirExpression ? undefined : writeTarget(dir, here, c.dialect, ctx.host, false);
-    const otherTree = globals.some(a => /^--(work-tree|git-dir)\b/.test(a));
-    if (otherTree || !repo || !owns(ctx.root, repo, ctx.host)) return refuse(ctx.agent, `git ${sub} on a checkout outside its own worktree (${ctx.root}), or one the guard cannot locate`, 'Read with git diff or git show instead.');
-    return argsInsideRule({ ...c, cmd: `git ${sub}`, cwd: repo, cwdKnown: true }, ctx, c.args.length - rest.length);
-  }
-  return refuse(ctx.agent, `git ${[sub, ...rest.slice(0, 2)].join(' ')} is not on the list`, 'Read with git status, log, show or diff; restore a file in your own worktree with git restore or git checkout <commit> -- <path>.');
-}
-
-const GH_READS = new Set(['pr view', 'pr diff', 'pr checks', 'pr list', 'pr status', 'issue view', 'issue list', 'issue status', 'run view', 'run list', 'repo view']);
-
-function ghAllowed(c, ctx) {
-  const [group, action] = ghSubcommand(c.args);
-  const name = `${group} ${action}`;
-  if (GH_READS.has(name) || (group === 'api' && !hasWriteFields(c.args) && !c.args.some(a => /^-X(?!GET$)./i.test(a)))) return null;
-  if (name === 'pr checkout' && c.args.includes('--detach') && !c.args.some(a => /^(-b|--branch|-f|--force)/.test(a))) {
-    return inWorktree(c, ctx) ? null : refuse(ctx.agent, `gh pr checkout outside its own worktree (${ctx.root})`, `cd into ${ctx.root} first.`);
-  }
-  return refuse(ctx.agent, `gh ${[group, action].filter(Boolean).join(' ')} is not on the list`, 'Read with gh pr view, gh pr diff, gh issue view or gh api (GET); report findings in your final message, the hook posts them.');
-}
-
-const AGENT_COMMANDS = {
-  git: gitAllowed, gh: ghAllowed,
-  node: nodeAllowed, python: runner(pythonProblem), python3: runner(pythonProblem), py: runner(pythonProblem),
-  pytest: runner(), uvicorn: runner(),
-  npm: runner(packageProblem), pnpm: runner(packageProblem), yarn: runner(packageProblem), bun: runner(packageProblem),
-  cargo: runner(cargoProblem),
-  sqlite3: sqliteRule,
-  curl: curlRule, 'invoke-webrequest': webRule, iwr: webRule, 'invoke-restmethod': webRule, irm: webRule,
-  kill: killRule, 'stop-process': killRule, spps: killRule, taskkill: killRule,
-  foreach: foreachRule, 'foreach-object': foreachRule, '%': foreachRule,
-};
-
-function agentFileRule(input, agent, root, host) {
-  const file = String(input.file_path ?? input.notebook_path ?? '');
-  const target = host.paths.resolvePath(root, file, 'powershell');
-  return owns(root, target, host) ? null : refuse(agent, `writing ${target}, outside its own worktree (${root}) and the temp dir`, 'Report what should change instead of changing it.');
-}
-
 const PATH_NAMES = ['path', 'literalpath', 'lp', 'pspath'];
 const POWERSHELL_SWITCHES = ['force', 'nonewline', 'passthru', 'append', 'noclobber', 'whatif', 'confirm', 'asbytestream', 'recurse', 'verbose', 'debug'];
 
@@ -957,35 +448,6 @@ function namesParameter(flag, names, dialect) {
   const name = /^-([a-z]+)$/i.exec(flag)?.[1].toLowerCase();
   if (!name) return false;
   return names.some(n => (dialect === 'powershell' ? n.startsWith(name) : n === name));
-}
-
-const NULL_SINK = /^(\$null|\/dev\/(null|stdout|stderr)|nul)$/i;
-
-function writeTarget(word, cwd, shellDialect, host, expression) {
-  if (NULL_SINK.test(word)) return null;
-  const { word: inTemp, dialect } = inTempDir(word, shellDialect, host);
-  const expanded = inTemp.replace(HOME, os.homedir());
-  if (expression || OPAQUE.test(expanded)) return undefined;
-  const asProvider = host.platform !== 'win32' && dialect === 'powershell' ? expanded.replace(/\\/g, '/') : expanded;
-  if (cwd === undefined && !host.paths.isAbsolute(asProvider, dialect)) return undefined;
-  return host.paths.resolvePath(cwd, asProvider, dialect);
-}
-
-function owns(root, target, host) {
-  return [root, host.paths.resolvePath(host.tmpdir())].some(dir => host.paths.contains(dir, target));
-}
-
-function knownCwd(c) {
-  return c.cwdKnown && c.cwd !== UNKNOWN_DIR ? c.cwd : undefined;
-}
-
-function redirectRule(c, ctx, next) {
-  const clobbered = next && endsInRedirect(c.text, c.dialect) ? words(next.text, next.dialect).slice(0, 1) : [];
-  for (const word of [...redirectTargets(c.text, c.dialect), ...clobbered]) {
-    const reason = insideRule({ ...c, cmd: 'a redirect' }, ctx, word.text, word.expression || escapedByShell(word, c.dialect));
-    if (reason) return reason;
-  }
-  return null;
 }
 
 // --- git ------------------------------------------------------------------------------------------

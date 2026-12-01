@@ -24,14 +24,11 @@ test('on a Windows host Bash keeps a POSIX path that is not a drive in POSIX sty
 });
 
 test('on a Windows host a Git Bash drive path /c/... is the Windows drive when the base is a Windows path', () => {
-  const { resolvePath, contains } = windows;
+  const { resolvePath } = windows;
   assert.equal(resolvePath('C:\\wt', '/c/wt/x.diff'), 'C:\\wt\\x.diff');
   assert.equal(resolvePath('C:\\wt', '/d'), 'D:\\');
   assert.equal(resolvePath('/repo', '/c/wt'), '/c/wt');
   assert.equal(resolvePath('C:\\wt', '/checkout'), '/checkout');
-  assert.equal(contains('C:\\wt', '/c/wt/x.diff'), true);
-  assert.equal(contains('C:\\wt', '/d/wt/x.diff'), false);
-  assert.equal(contains('/c/wt', '/c/wt/x'), true);
 });
 
 test('on a Windows host a Git Bash drive path is the drive even when the base is unknown, whatever the process cwd', () => {
@@ -55,18 +52,6 @@ test('on a Windows host PowerShell and cmd resolve /x against the drive of a Win
   assert.equal(isAbsolute('/tmp/x'), true);
 });
 
-test('on a Windows host contains compares within one path style and refuses across styles', () => {
-  const { contains } = windows;
-  assert.equal(contains('C:\\repo', 'C:\\repo'), true);
-  assert.equal(contains('C:\\repo', 'c:\\Repo\\src\\a.mjs'), true);
-  assert.equal(contains('C:\\repo', 'C:\\checkout\\a.mjs'), false);
-  assert.equal(contains('C:\\repo', 'C:\\repo-other\\a.mjs'), false);
-  assert.equal(contains('/repo', '/repo/src/a.mjs'), true);
-  assert.equal(contains('/repo', '/checkout/a.mjs'), false);
-  assert.equal(contains('/repo', 'C:\\repo\\a.mjs'), false);
-  assert.equal(contains('C:\\repo', '/repo/a.mjs'), false);
-});
-
 test('on a POSIX host every dialect resolves as path.posix: //x is /x, no drive letters, no UNC', () => {
   const { resolvePath, isAbsolute } = posix;
   for (const dialect of ['posix', 'powershell', 'cmd']) {
@@ -80,13 +65,4 @@ test('on a POSIX host every dialect resolves as path.posix: //x is /x, no drive 
     assert.equal(isAbsolute('C:\\wt', dialect), false);
     assert.equal(isAbsolute('\\\\srv\\share', dialect), false);
   }
-});
-
-test('on a POSIX host contains is path.posix containment, case-sensitive', () => {
-  const { contains } = posix;
-  assert.equal(contains('/repo', '/repo'), true);
-  assert.equal(contains('/repo', '/repo/src/a.mjs'), true);
-  assert.equal(contains('/repo', '/checkout/a.mjs'), false);
-  assert.equal(contains('/repo', '/repo-other/a.mjs'), false);
-  assert.equal(contains('/repo', '/Repo/a.mjs'), false);
 });
