@@ -36,7 +36,8 @@ const ASKS = {
 
 function hookNote(judged, sha) {
   if (judged.result.missing) return `Owner: ${unprovenText(judged.result.missing, sha)}. Nothing is asked of the builder.`;
-  return judged.blocking.length ? `Blocking: ${judged.blocking.join(', ')}.` : '';
+  const raised = judged.raised.map(id => `${id} raised to blocking: passes on base, fails on head.`);
+  return [...raised, ...(judged.blocking.length ? [`Blocking: ${judged.blocking.join(', ')}.`] : [])].join('\n');
 }
 
 function readTranscript(file) {

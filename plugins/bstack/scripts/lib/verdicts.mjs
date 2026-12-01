@@ -41,7 +41,8 @@ export function parseReport(kind, text) {
   let last = null;
   for (const m of String(text ?? '').matchAll(re)) last = m;
   if (!last) return null;
-  const body = String(text).replace(last[0], '').trim();
+  const all = String(text);
+  const body = `${all.slice(0, last.index)}${all.slice(last.index + last[0].length)}`.trim();
   if (kind === 'verdict') return { result: last[1].toUpperCase(), pr: last[2], sha: last[3].toLowerCase(), body };
   return { result: findings(last), pr: last.groups.pr, sha: last.groups.sha.toLowerCase(), body };
 }
@@ -102,21 +103,27 @@ export function readFindings(text) {
   return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
 }
 
-export const blocks = f => f.blocks !== 'no';
+// A regression blocks whatever its label: the measured failure is a judge naming one and calling it
+// non-blocking.
+const regressed = f => f.base === 'pass' && f.head === 'fail';
+export const blocks = f => f.blocks !== 'no' || regressed(f);
 
-// The result the hook posts, from the judge's line and its findings block. Returns { result, blocking }
-// with the ids of the blocking findings, or { ask } when the report has to be restated first.
+// The result the hook posts, from the judge's line and its findings block. Returns { result, blocking,
+// raised } with the ids of the blocking findings and of those the hook raised from a `no` label, or
+// { ask } when the report has to be restated first.
 export function computeResult(kind, report) {
   const read = readFindings(report.body);
   if (read.error) return { ask: 'restate', problems: [read.error] };
   const blocking = read.findings.filter(blocks).map(f => f.id);
+  const raised = read.findings.filter(f => f.blocks === 'no' && regressed(f)).map(f => f.id);
+  const posted = result => ({ result, blocking, raised });
   const claimed = kind === 'verdict' ? report.result === 'FAIL' : report.result.blocking > 0;
   if (claimed && !read.findings.length) return { ask: 'findings' };
-  if (kind === 'interrogate') return { result: { confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length }, blocking };
-  if (blocking.length) return { result: { result: 'FAIL' }, blocking };
-  if (report.result === 'FAIL') return { result: { result: 'PASS+NOTES' }, blocking };
-  if (report.result !== 'UNPROVEN') return { result: { result: report.result }, blocking };
-  return read.missing ? { result: { result: 'UNPROVEN', missing: oneLine(read.missing) }, blocking } : { ask: 'missing' };
+  if (kind === 'interrogate') return posted({ confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length });
+  if (blocking.length) return posted({ result: 'FAIL' });
+  if (report.result === 'FAIL') return posted({ result: 'PASS+NOTES' });
+  if (report.result !== 'UNPROVEN') return posted({ result: report.result });
+  return read.missing ? posted({ result: 'UNPROVEN', missing: oneLine(read.missing) }) : { ask: 'missing' };
 }
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
@@ -134,9 +141,22 @@ function resultText(kind, result, room = Infinity) {
 // GitHub refuses a status description over 140 characters; the missing text gives way.
 const STATUS_DESCRIPTION = 140;
 
+const REPORT_LIMIT = 60000;
+
+// A long report loses the middle of its prose; the findings block after it is always kept whole.
+function fitReport(report) {
+  const text = String(report ?? '');
+  if (text.length <= REPORT_LIMIT) return text;
+  const at = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
+  const prose = text.slice(0, at);
+  const room = Math.max(0, REPORT_LIMIT - (text.length - at) - 40);
+  const marker = `\n\n[${prose.length - room} characters cut]\n\n`;
+  return `${prose.slice(0, Math.ceil(room / 2))}${marker}${prose.slice(prose.length - Math.floor(room / 2))}${text.slice(at)}`;
+}
+
 function resultBody(kind, text, sha, report, judgedAt) {
   const stamp = judgedAt ? `<!-- bstack-judged-at ${judgedAt} -->\n` : '';
-  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${String(report ?? '').slice(0, 60000)}\n`;
+  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${fitReport(report)}\n`;
 }
 
 export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(kind, resultText(kind, result), sha, report, judgedAt);
