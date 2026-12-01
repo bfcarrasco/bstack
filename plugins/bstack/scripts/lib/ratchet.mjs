@@ -6,11 +6,13 @@ const COMMENTS_SCRIPT = path.join(path.dirname(path.dirname(fileURLToPath(import
 const ZERO = /^0+$/;
 const REGULAR = /^100(644|755)$/;
 
-export function commentRatchet(base, head, git) {
-  try { git(['cat-file', '-e', `${head}:${BASELINE}`]); } catch { return null; }
+export function commentRatchet(base, head, git, baseBaseline = null) {
+  let text = baseBaseline;
+  try { git(['cat-file', '-e', `${head}:${BASELINE}`]); text = git(['show', `${head}:${BASELINE}`]); } catch {}
+  if (text === null) return null;
   let limits;
   try {
-    limits = readBaseline(git(['show', `${head}:${BASELINE}`]).replace(/^\uFEFF/, ''));
+    limits = readBaseline(text.replace(/^\uFEFF/, ''));
   } catch (e) {
     return `${BASELINE} is not valid (${String(e.message ?? e).split('\n')[0]}). Regenerate it with node "${COMMENTS_SCRIPT}" baseline.`;
   }
@@ -29,17 +31,7 @@ export function commentRatchet(base, head, git) {
   const before = countBlobs(known.map(r => ({ object: r.srcSha, path: r.from ?? r.path })), git);
   known.forEach((r, k) => { r.head = before[k]; });
   const refused = over.filter(r => r.now > (r.head ?? 0));
-  const left = refused.length ? withoutMoves(refused, parseRaw(raw), git) : [];
-  return left.length ? refusal(left) : null;
-}
-
-function withoutMoves(refused, all, git) {
-  const added = refused.filter(r => r.head === undefined);
-  const deleted = all.filter(r => r.status === 'D' && REGULAR.test(r.srcMode) && syntaxFor(r.path));
-  if (!added.length || !deleted.length) return refused;
-  const removed = countBlobs(deleted.map(r => ({ object: r.srcSha, path: r.path })), git).reduce((a, b) => a + b, 0);
-  const grown = added.reduce((sum, r) => sum + r.now - r.base, 0);
-  return grown > removed ? refused : refused.filter(r => r.head !== undefined);
+  return refused.length ? refusal(refused) : null;
 }
 
 function readBaseline(text) {

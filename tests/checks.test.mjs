@@ -124,7 +124,7 @@ test('a missing checks file is a setup error and nothing runs', () => {
   const w = world({ file: null });
   assert.equal(checks([], w.deps), 2);
   assert.deepEqual(w.seen.run, []);
-  assert.deepEqual(w.seen.gh, []);
+  assert.deepEqual(w.posts(), []);
   assert.match(w.seen.log.join('\n'), /\.github\/bstack-checks\.txt.*commands that gate a PR/s);
   assert.equal(w.seen.read[0].replace(/\\/g, '/'), '/repo/.github/bstack-checks.txt');
 });

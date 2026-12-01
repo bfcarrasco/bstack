@@ -237,7 +237,7 @@ test('#218: with a comment baseline on the base branch, a merge needs bstack/che
 test('#218: loading the guard loads neither checks.mjs nor the comment ratchet', () => {
   const hook = `export async function resolve(s, c, next) { const r = await next(s, c); if (/[\\\\/](checks|ratchet)\\.mjs$/.test(r.url)) throw new Error('loaded ' + r.url); return r; }`;
   const script = `import { register } from 'node:module'; register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hook)})); await import(${JSON.stringify(GUARD_URL)});`;
-  const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
+  const out = spawnSync(process.execPath, ['--no-deprecation', '--input-type=module', '-e', script], { encoding: 'utf8' });
   assert.deepEqual([out.status, out.stderr], [0, '']);
 });
 
