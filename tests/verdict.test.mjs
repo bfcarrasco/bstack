@@ -221,13 +221,13 @@ test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guar
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
     postComment: (_cwd, url, body) => posted.push({ url, body }),
-    postStatus: (_cwd, repo, sha, kind, result) => posted.push({ repo, sha, kind, result }),
+    postStatus: (_cwd, pr, sha, kind, result) => posted.push({ pr, sha, kind, result }),
     pending: store,
     readFile: () => null,
     insideBstackSource: () => false,
   };
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 7 -R o/r --squash' }, cwd: '/repo' }, deps), null);
-  assert.deepEqual(posted, [{ repo: 'o/r', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
+  assert.deepEqual(posted, [{ pr: 'https://github.com/o/r/pull/7', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
   assert.deepEqual(store.list('o/r', '7'), []);
 });
 
@@ -306,7 +306,7 @@ test('#215: the hook posts the result as a commit status on the judged head, the
     };
     const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
     assert.match(out.systemMessage, /verdict posted/);
-    assert.deepEqual(calls[1], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`]);
+    assert.deepEqual(calls[1], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
     assert.equal(calls[2][1], 'comment');
     assert.equal(calls.length, 3);
   }

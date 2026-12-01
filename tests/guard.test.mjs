@@ -28,7 +28,8 @@ const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
 const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
 
 const statusNodes = statuses => JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: Object.entries(statuses).map(([oid, contexts]) => ({ commit: { oid, status: { contexts } } })) } } } } });
-const status = (context, description, at = '2026-11-22T10:00:00Z') => ({ context, description, createdAt: at });
+const PR5 = 'https://github.com/o/r/pull/5';
+const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
 function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null } = {}) {
   return {
@@ -2005,7 +2006,7 @@ function withPending(entries, { post = () => {}, pr = {} } = {}) {
   d.pending = { list: (repo, number) => (repo === 'o/r' && number === '5' ? entries.map((entry, i) => ({ file: `f${i}`, entry })) : []), remove: f => removed.push(f) };
   const statuses = [];
   d.postComment = (cwd, url, body) => { post(); posted.push({ url, body }); };
-  d.postStatus = (cwd, repo, sha, kind, result) => { post(); statuses.push({ repo, sha, kind, result }); };
+  d.postStatus = (cwd, pr, sha, kind, result) => { post(); statuses.push({ pr, sha, kind, result }); };
   return { d, removed, posted, statuses };
 }
 const saved = (sha = SHA, kind = 'verdict') => ({ repo: 'o/r', pr: '5', sha, kind, body: commentBody(kind, 'PASS', sha, 'report') });
@@ -2945,7 +2946,7 @@ test('#215: a verdict status on the head opens the gate without a comment', () =
 });
 
 test('#215: a status that is not a result, of another context, or the comment path alone decide as before', () => {
-  for (const contexts of [[status('bstack/verdict', 'looks good')], [status('bstack/checks', 'PASS')], [status('bstack/verdict', `PASS sha=${OLD}`)], [status('bstack/verdict', 'PASS\nFAIL')]]) {
+  for (const contexts of [[status('bstack/verdict', 'looks good')], [status('bstack/checks', 'PASS')], [status('bstack/verdict', `PASS sha=${OLD}`)], [status('bstack/verdict', 'PASS\nFAIL')], [{ context: 'bstack/verdict', description: 'PASS', targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }]]) {
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: contexts } })) ?? '', /no reviewer verdict/, JSON.stringify(contexts));
   }
   allowed(shell('gh pr merge 5 --squash'), deps({ pr: { comments: [verdict('PASS')] } }));
@@ -2976,7 +2977,17 @@ test('#215: verdict statuses are not CI, so they neither make CI green nor red',
 test('#215: a saved verdict is posted as status and comment at the next merge', () => {
   const { d, removed, posted, statuses } = withPending([saved()]);
   allowed(shell('gh pr merge 5 --squash'), d);
-  assert.deepEqual(statuses, [{ repo: 'o/r', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.deepEqual(statuses, [{ pr: PR5, sha: SHA, kind: 'verdict', result: { result: 'PASS' } }]);
   assert.equal(posted.length, 1);
   assert.deepEqual(removed, ['f0']);
+});
+
+test('#215: a status judged for another PR that shares the head commit does not open the gate', () => {
+  const other = { pr: 9, targetUrl: 'https://github.com/o/r/pull/9' };
+  const elsewhere = { targetUrl: 'https://github.com/x/y/pull/5' };
+  for (const where of [other, elsewhere, { pr: 9 }, { targetUrl: 'https://github.com/o/r/pull/9' }, { targetUrl: null }]) {
+    const statuses = { [SHA]: [status('bstack/verdict', 'PASS', where), status('bstack/interrogate', 'confirmed=0 blocking=0', where)] };
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses })) ?? '', /no reviewer verdict/, JSON.stringify(where));
+  }
+  allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] } }));
 });

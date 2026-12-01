@@ -40,7 +40,7 @@ const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql /;
 const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
 
-function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, base = 'main', onCommits = {} }) {
+function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, statusFails = false, base = 'main', onCommits = {} }) {
   const posted = [];
   const statuses = [];
   const calls = [];
@@ -50,7 +50,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
     readFile: () => null,
     insideBstackSource: () => false,
     postComment: (_cwd, url, body) => { if (postFails) throw new Error('HTTP 502'); posted.push({ url, body }); },
-    postStatus: (_cwd, repo, sha, kind, result) => { if (postFails) throw new Error('HTTP 502'); statuses.push({ repo, sha, kind, result }); },
+    postStatus: (_cwd, pr, sha, kind, result) => { if (postFails || statusFails) throw new Error('HTTP 502'); statuses.push({ pr, sha, kind, result }); },
     gh: (_cwd, args) => {
       calls.push(args.join(' '));
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: head, baseRefName: base, state: 'OPEN', statusCheckRollup: checks, comments });
@@ -402,9 +402,9 @@ test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a doc
 });
 
 test('#215: a verdict status on the judged head carries across a merge of main and is posted on the new head', () => {
-  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [], onCommits: { [JUDGED]: [{ context: 'bstack/verdict', description: 'PASS', createdAt: '2026-11-25T10:00:00Z' }] } });
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [], onCommits: { [JUDGED]: [{ context: 'bstack/verdict', description: 'PASS pr=5', targetUrl: 'https://github.com/o/r/pull/5', createdAt: '2026-11-25T10:00:00Z' }] } });
   assert.equal(merge(github), null);
-  assert.deepEqual(github.statuses, [{ repo: 'o/r', sha: MERGE, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.deepEqual(github.statuses, [{ pr: 'https://github.com/o/r/pull/5', sha: MERGE, kind: 'verdict', result: { result: 'PASS' } }]);
   assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
 });
 
@@ -412,4 +412,14 @@ test('#215: a carried verdict whose status cannot be posted keeps the gate close
   const github = fakeGitHub({ postFails: true, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
   assert.match(merge(github) ?? '', /could not post why the result on 2222222 holds for 5555555 \(HTTP 502\)/);
   assert.deepEqual(github.statuses, []);
+});
+
+test('#215: a carried result posts its explanation comment first, and a retry posts the status the first try missed', () => {
+  const first = fakeGitHub({ statusFails: true, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
+  assert.match(merge(first) ?? '', /could not post why the result on 2222222 holds for 5555555 \(HTTP 502\)/);
+  assert.equal(first.posted.length, 1);
+  const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), { body: first.posted[0].body, createdAt: '2026-11-25T12:00:00Z' }] });
+  assert.equal(merge(retry), null);
+  assert.equal(retry.posted.length, 0);
+  assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE]);
 });
