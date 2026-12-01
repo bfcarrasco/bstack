@@ -1,0 +1,9 @@
+FAIL
+
+**1. Reads with query fields on check-runs are refused.**
+`gh api -X GET repos/o/r/commits/<sha>/check-runs -f check_name=ci` passes on base and is blocked on head.
+
+Notes
+- A rerequest of a status is refused too; harmless.
+
+bstack-verdict: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
