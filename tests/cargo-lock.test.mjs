@@ -108,9 +108,21 @@ test('a lock whose wrapper died while its cargo still runs is waited for, not ta
   assert.doesNotMatch(run.stderr, /taking over/);
 });
 
+// The wrapper can only write the command's pid into the lock once the command has started, so the command
+// reads the lock until it names two processes (or 10 s pass) instead of racing that write (#182).
+const PRINT_LOCK_ONCE_IT_NAMES_TWO = `
+const fs = require('fs');
+const read = () => { try { return fs.readFileSync(process.argv[1], 'utf8').trim(); } catch { return ''; } };
+let owners = read();
+for (const until = Date.now() + 10000; owners.split(/\\s+/).length < 2 && Date.now() < until; owners = read()) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+}
+console.log(owners + ' ' + process.pid);
+`;
+
 test('while the command runs, the lock names the wrapper and the command', async () => {
   const target = tempDir('target');
-  const run = await wrapped([process.execPath, '-e', `console.log(require('fs').readFileSync(${JSON.stringify(path.join(target, LOCK_NAME))}, 'utf8') + ' ' + process.pid)`], { cwd: target, targetDir: target });
+  const run = await wrapped([process.execPath, '-e', PRINT_LOCK_ONCE_IT_NAMES_TWO, path.join(target, LOCK_NAME)], { cwd: target, targetDir: target });
   const [wrapperPid, childPid, ownPid] = run.stdout.trim().split(/\s+/);
   assert.equal(childPid, ownPid);
   assert.notEqual(wrapperPid, ownPid);
