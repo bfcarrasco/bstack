@@ -56,7 +56,7 @@ const fakeGit = (cwd, args) => {
 };
 
 test('merged PRs count squash commits on main in the period; a dir without a main branch counts zero', () => {
-  const merged = mergedPrs({ dirs: ['/home/u/work/shop', '/home/u/work/empty'], since: range.since, until: range.until, home: '/home/u', git: fakeGit });
+  const merged = mergedPrs({ dirs: ['/home/u/work/shop', '/home/u/work/empty'], since: range.since, until: range.until, home: path.resolve('/home/u'), git: fakeGit });
   assert.deepEqual(merged, { total: 2, repos: [{ repo: 'work-shop', prs: 2 }, { repo: 'work-empty', prs: 0 }] });
 });
 
