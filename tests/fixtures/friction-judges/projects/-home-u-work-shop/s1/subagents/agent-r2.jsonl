@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T11:30:00Z","isSidechain":true,"message":{"role":"user","content":"Review PR 7."}}
+{"type":"assistant","timestamp":"2026-11-24T11:40:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**PASS**\n\nEvidence:\n1. The tests pass.\n\nbstack-verdict: PASS pr=7 sha=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}}

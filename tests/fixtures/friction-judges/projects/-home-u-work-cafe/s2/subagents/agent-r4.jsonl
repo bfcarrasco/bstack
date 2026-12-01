@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-24T12:30:00Z","isSidechain":true,"message":{"role":"user","content":"Review PR 4."}}
+{"type":"assistant","timestamp":"2026-11-24T12:40:00Z","isSidechain":true,"message":{"role":"assistant","content":[{"type":"text","text":"**PASS+NOTES**\n\n**Evidence**\n1. Tests pass.\n\n**Notes (non-blocking)**\n1. `a.js:1` could be shorter.\n2. `b.js:2` repeats a constant.\n\n**Scope**\n1. Only two files changed.\n\nbstack-verdict: PASS+NOTES pr=4 sha=dddddddddddddddddddddddddddddddddddddddd"}]}}

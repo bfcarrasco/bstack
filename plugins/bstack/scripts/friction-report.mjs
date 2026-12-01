@@ -1,10 +1,12 @@
 #!/usr/bin/env node
 // Reports where the guard stops agents: per plugin version and role, tool calls, shell calls, guard
-// stops and stops per shell call, plus the stops grouped by refusal reason. Read from the Claude Code
-// transcripts like usage-report.mjs. Read-only.
-// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [configDir...]
+// stops and stops per shell call, plus the stops grouped by refusal reason; then what the judges did
+// (judges.mjs). Read from the Claude Code transcripts like usage-report.mjs. Read-only; `--github <repo
+// dir>` (repeatable) adds PR open-to-merge minutes from `gh pr list` run in that dir.
+// Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [configDir...]
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
 import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
@@ -126,12 +128,26 @@ export function report(result) {
   const lines = [`${calls} tool calls in ${result.files} transcript files, ${stops} guard stops`];
   lines.push(...section('All plugin versions', result.total));
   for (const v of result.versions) lines.push(...section(`Plugin version ${v.version}`, v));
+  if (result.judges) lines.push(...judgesReport(result.judges));
   return lines.join('\n');
 }
 
+export function githubDirs(argv) {
+  const rest = [...argv];
+  const dirs = [];
+  for (let i = rest.indexOf('--github'); i >= 0; i = rest.indexOf('--github')) {
+    const [, dir] = rest.splice(i, 2);
+    if (!dir || dir.startsWith('--')) throw new Error('--github needs a repo dir');
+    dirs.push(dir);
+  }
+  return { dirs, rest };
+}
+
 async function main() {
-  const opts = options(process.argv.slice(2), ['--json']);
-  const result = friction(await readCalls(opts));
+  const { dirs, rest } = githubDirs(process.argv.slice(2));
+  const opts = options(rest, ['--json']);
+  const merges = dirs.length ? mergeMinutes({ dirs, since: opts.since, until: opts.until }) : null;
+  const result = { ...friction(await readCalls(opts)), judges: judges(await readJudges(opts), merges) };
   if (opts.json) {
     console.log(JSON.stringify({ since: opts.since, until: opts.until, ...result }, null, 2));
     return;
