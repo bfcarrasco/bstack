@@ -106,12 +106,13 @@ export function mergeGate(args, cwd, deps, c, line) {
     catch (e) { return `bstack could not check whether a blocking result on an earlier commit of ${pr.url} is still open (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
     return open && `${lead}The ${open.label} on ${open.on === sha ? 'head ' : ''}${open.on.slice(0, 7)} is blocking. No later result of another judge clears it, only a commit that changes the PR diff. Fix it, push a new head, and run bstack:judge on it.`;
   };
-  const masked = !(risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS) && stillOpen(true);
+  const capped = risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS;
+  const masked = !capped && stillOpen(true);
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
-  if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
+  if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (risk.tier === 2) {
     const rounds = blockingRounds(pr.results);

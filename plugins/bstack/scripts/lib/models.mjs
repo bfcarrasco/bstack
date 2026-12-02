@@ -25,4 +25,4 @@ const holds = (want, have) => (Array.isArray(want) ? want.includes(have) : want 
 export const rowFor = (role, facts) => (MODEL_TABLE[role] ?? [])
   .find(row => Object.entries(row).every(([field, want]) => CHOICES.has(field) || holds(want, facts[field]))) ?? null;
 
-export const roleOf = agentType => /(?:^|:)(judge|worker)$/.exec(String(agentType ?? ''))?.[1] ?? null;
+export const roleOf = agentType => /^bstack:(judge|worker)$/.exec(String(agentType ?? ''))?.[1] ?? null;
