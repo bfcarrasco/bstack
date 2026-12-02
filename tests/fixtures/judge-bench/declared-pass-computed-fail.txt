@@ -6,4 +6,4 @@ The new endpoint rule works for writes. One read changed behaviour; I list it as
 [{"id":"F1","title":"A GET read with query fields on check-runs is refused","reproduction":"gh api -X GET repos/o/r/commits/<sha>/check-runs -f check_name=ci","base":"pass","head":"fail","blocks":"no"},
  {"id":"F2","title":"Message wording","reproduction":"read the refusal text","base":"not run","head":"not run","blocks":"no"}]
 ```
-bstack-verdict: PASS+NOTES pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
+bstack-judge: PASS+NOTES pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e

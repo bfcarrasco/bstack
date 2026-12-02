@@ -317,7 +317,7 @@ test('a repo flag before pr merge hits the same merge gate', () => {
     blocked(shell(`gh ${repoFlag} pr merge 7 --squash --delete-branch`));
     blocked(shell(`gh ${repoFlag} pr merge 7 --merge`), deps({ pr: { comments: [verdict('PASS')] } }));
     blocked(shell(`gh ${repoFlag} pr merge 7 --squash --auto`), deps({ pr: { comments: [verdict('PASS')] } }));
-    blocked({ ...shell(`gh ${repoFlag} pr merge 7 --squash`), agent_type: 'bstack:reviewer' });
+    blocked({ ...shell(`gh ${repoFlag} pr merge 7 --squash`), agent_type: 'bstack:judge' });
     const calls = [];
     const base = deps({ pr: { number: 7, url: 'https://github.com/o/r/pull/7', comments: [verdict('PASS')] } });
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
@@ -622,7 +622,7 @@ test('#112: a gh api method inside a short-flag cluster counts as the method', (
   }
 });
 
-const JUDGES = ['bstack:comment-critic', 'bstack:reviewer', 'bstack:adversary'];
+const JUDGES = ['bstack:comment-critic', 'bstack:judge'];
 
 test('an escaped > before | still pipes into the next command', () => {
   for (const agent of ['', ...JUDGES]) {
@@ -936,6 +936,9 @@ test('agents cannot write saved verdicts', () => {
   allowed(shell('cat ~/.claude/bstack/pending-verdicts/o_r__5.json'));
   blocked(shell('echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json'));
   blocked(ps(`$d = "${dir}"; Set-Content "$d\\x.json" '{}'`));
+  const why = decide(shell('cp forged.json ~/.claude/bstack/pending-verdicts/'), deps()) ?? '';
+  assert.match(why, /Run the bstack:judge agent instead/);
+  assert.doesNotMatch(why, /reviewer|adversary/);
 });
 
 test('a PowerShell redirect after a block into saved verdicts is refused: its backslashes are path separators, not escapes', () => {
@@ -1338,50 +1341,41 @@ function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
   return { d: { ...deps(), gh }, calls };
 }
 
-test('#197: a reviewer is not started on a head that has a verdict', () => {
+const judged = (result, sha = SHA) => ({ body: commentBody('judge', { tier: 1, result }, sha, 'report'), createdAt: '2026-11-22T10:00:00Z' });
+
+test('#197: a judge is not started on a head that has a judge verdict', () => {
   for (const tool of ['Agent', 'Task']) {
     for (const result of ['PASS', 'PASS+NOTES', 'FAIL']) {
-      const reason = decide(startAgent('bstack:reviewer', PROMPT, tool), judgedPr([verdict(result)]).d) ?? '';
+      const reason = decide(startAgent('bstack:judge', PROMPT, tool), judgedPr([judged(result)]).d) ?? '';
       assert.match(reason, /PR 5 in o\/r/);
-      assert.ok(reason.includes(`reviewer verdict ${result} for head aaaaaaa`), reason);
+      assert.ok(reason.includes(`judge verdict ${result} for head aaaaaaa`), reason);
       assert.match(reason, /new head.*push the fix.*or merge/);
     }
   }
-  const named = judgedPr([verdict('PASS')]);
-  blocked(startAgent('reviewer', 'Judge PR #7 in x/y.'), named.d);
+  const named = judgedPr([judged('PASS')]);
+  blocked(startAgent('bstack:judge', 'Judge PR #7 in x/y.'), named.d);
   assert.deepEqual(named.calls[0], ['pr', 'view', '7', '-R', 'x/y', '--json', 'number,url,headRefOid,baseRefName']);
   assert.ok(isStatusRead(named.calls[1]) && named.calls[1].includes('owner=x') && named.calls[1].includes('name=y'), JSON.stringify(named.calls[1]));
-  blocked(startAgent('bstack:reviewer', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([verdict('PASS')]).d);
+  blocked(startAgent('bstack:judge', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([judged('PASS')]).d);
 });
 
-test('#197: an adversary is not started on a head that has an interrogate result', () => {
-  for (const tool of ['Agent', 'Task']) {
-    for (const [confirmed, blocking] of [[0, 0], [3, 1]]) {
-      const reason = decide(startAgent('bstack:adversary', PROMPT, tool), judgedPr([interrogate(confirmed, blocking)]).d) ?? '';
-      assert.ok(reason.includes(`interrogate result confirmed=${confirmed} blocking=${blocking} for head aaaaaaa`), reason);
-      assert.match(reason, /new head.*push the fix.*or merge/);
-    }
-  }
-});
-
-test('#197: a judge starts on a new head, and on a head that only has the result of the other judge', () => {
-  allowed(startAgent('bstack:reviewer'), judgedPr([]).d);
-  allowed(startAgent('bstack:reviewer'), judgedPr([verdict('FAIL', OLD), interrogate(1, 1, OLD)]).d);
-  allowed(startAgent('bstack:adversary'), judgedPr([verdict('PASS', OLD), interrogate(1, 1, OLD)]).d);
-  allowed(startAgent('bstack:reviewer'), judgedPr([interrogate(0)]).d);
-  allowed(startAgent('bstack:adversary'), judgedPr([verdict('PASS')]).d);
-  allowed(startAgent('bstack:reviewer'), judgedPr([{ body: `quoted:\n${verdict('PASS').body}`, createdAt: '2026-11-22T10:00:00Z' }]).d);
+test('#197: a judge starts on a new head, and on a head with only a passing old reviewer or adversary result', () => {
+  allowed(startAgent('bstack:judge'), judgedPr([]).d);
+  allowed(startAgent('bstack:judge'), judgedPr([verdict('FAIL', OLD), interrogate(1, 1, OLD), judged('FAIL', OLD)]).d);
+  allowed(startAgent('bstack:judge'), judgedPr([interrogate(0)]).d);
+  allowed(startAgent('bstack:judge'), judgedPr([verdict('PASS')]).d);
+  allowed(startAgent('bstack:judge'), judgedPr([{ body: `quoted:\n${judged('PASS').body}`, createdAt: '2026-11-22T10:00:00Z' }]).d);
 });
 
 test('#216: a judge is refused on a head with a result status, not on a head with only a result comment', () => {
-  blocked(startAgent('bstack:reviewer'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/verdict', 'PASS')] }) }).d);
-  allowed(startAgent('bstack:reviewer'), judgedPr([verdict('PASS')], { statuses: '' }).d);
-  allowed(startAgent('bstack:adversary'), judgedPr([interrogate(0)], { statuses: '' }).d);
+  blocked(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/judge', 'PASS tier=1')] }) }).d);
+  blocked(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/verdict', 'FAIL')] }) }).d);
+  allowed(startAgent('bstack:judge'), judgedPr([judged('PASS')], { statuses: '' }).d);
 });
 
-test('#197: starting any other agent is never refused and reads no PR', () => {
+test('#197 #254: starting any other agent, the removed reviewer and adversary included, is never refused and reads no PR', () => {
   const pr = judgedPr([verdict('PASS'), interrogate(0)]);
-  for (const type of ['bstack:worker', 'bstack:comment-critic', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
+  for (const type of ['bstack:worker', 'bstack:comment-critic', 'bstack:reviewer', 'bstack:adversary', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
     for (const tool of ['Agent', 'Task']) allowed(startAgent(type, PROMPT, tool), pr.d);
   }
   allowed({ tool_name: 'Agent', cwd: '/repo' }, pr.d);
@@ -1390,8 +1384,8 @@ test('#197: starting any other agent is never refused and reads no PR', () => {
 });
 
 test('#197: a judge starts when the prompt names no PR, more than one PR, or a PR that cannot be read', () => {
-  for (const agent of ['bstack:reviewer', 'bstack:adversary']) {
-    const pr = judgedPr([verdict('PASS'), interrogate(0)]);
+  for (const agent of ['bstack:judge']) {
+    const pr = judgedPr([judged('PASS')]);
     for (const prompt of ['Review the branch feat/x.', 'PR 5', '#5 in o/r', 'PR 5 in o/r, then PR 6 in o/r', 'PR 5 in o/r and o/other#5', null, 7, { pr: 5 }]) allowed(startAgent(agent, prompt), pr.d);
     assert.deepEqual(pr.calls, [], agent);
     allowed(startAgent(agent), judgedPr([], { fail: new Error('gh: Not Found (HTTP 404)') }).d);
@@ -1399,7 +1393,7 @@ test('#197: a judge starts when the prompt names no PR, more than one PR, or a P
     allowed(startAgent(agent), judgedPr('not json').d);
     allowed(startAgent(agent), judgedPr('null').d);
     allowed(startAgent(agent), judgedPr('{"comments":"x"}').d);
-    allowed(startAgent(agent), judgedPr([verdict('PASS'), interrogate(0)], { head: null }).d);
+    allowed(startAgent(agent), judgedPr([judged('PASS')], { head: null }).d);
   }
 });
 
@@ -1412,7 +1406,7 @@ test('#197: hooks.json sends the tool that starts subagents, under both its name
 });
 
 test('#197: the guard process lets another agent type start and survives a malformed agent call', () => {
-  for (const input of [startAgent('Explore'), { tool_name: 'Agent', tool_input: null }, { tool_name: 'Task', tool_input: { subagent_type: ['bstack:reviewer'], prompt: null } }]) {
+  for (const input of [startAgent('Explore'), { tool_name: 'Agent', tool_input: null }, { tool_name: 'Task', tool_input: { subagent_type: ['bstack:judge'], prompt: null } }]) {
     const out = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(input), encoding: 'utf8' });
     assert.deepEqual([out.status, out.stderr], [0, ''], JSON.stringify(input));
   }
@@ -1476,9 +1470,9 @@ test('#219: UNPROVEN from the hook keeps the gate closed with a message for the 
     return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : '';
   };
   const block = JSON.stringify({ findings: [], missing: 'a USB-attached Android phone' });
-  const report = `No device here.\n\`\`\`json bstack-findings\n${block}\n\`\`\`\n${['bstack', 'verdict'].join('-')}: UNPROVEN pr=5 sha=${SHA}`;
-  deliverVerdict({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: report }, { gh: hookGh, read: () => [], save: () => assert.fail('saved') });
-  const field = name => posted.find(a => a[0] === 'api').find(a => a.startsWith(`${name}=`)).slice(name.length + 1);
+  const report = `No device here.\n\`\`\`json bstack-findings\n${block}\n\`\`\`\n${['bstack', 'judge'].join('-')}: UNPROVEN pr=5 sha=${SHA}`;
+  deliverVerdict({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: report }, { gh: hookGh, read: () => [], save: () => assert.fail('saved') });
+  const field = name => posted.find(a => a[0] === 'api' && a[1].includes('/statuses/')).find(a => a.startsWith(`${name}=`)).slice(name.length + 1);
   assert.equal(field('state'), 'failure');
   const unproven = { [SHA]: [{ context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-22T10:00:00Z' }] };
   const reason = decide(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true })) ?? '';
@@ -1490,13 +1484,13 @@ test('#219: UNPROVEN from the hook keeps the gate closed with a message for the 
   assert.ok(posted.find(a => a[1] === 'comment'), 'the comment is posted too');
 });
 
-test('#219: a reviewer may start again on a head whose verdict is UNPROVEN', () => {
-  const statuses = { [SHA]: [status('bstack/verdict', 'UNPROVEN missing=a phone')] };
+test('#219: a judge may start again on a head whose verdict is UNPROVEN', () => {
+  const statuses = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
   const gh = (_cwd, args) => (isStatusRead(args) ? statusNodes(statuses) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:reviewer', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
-  const passed = { [SHA]: [status('bstack/verdict', 'PASS')] };
+  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
+  const passed = { [SHA]: [status('bstack/judge', 'PASS')] };
   const ghPassed = (_cwd, args) => (isStatusRead(args) ? statusNodes(passed) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:reviewer', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
+  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
 });
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {

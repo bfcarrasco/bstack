@@ -17,4 +17,4 @@ The head is `e632dc2f4d09af428150c6e0228e1a2835c4609e`, and `git rev-parse HEAD`
 1. `guard.mjs`, GraphQL check: `gh api graphql -f query=@q.graphql` exited 0. A mutation read from a file (`@file` or `--input`) bypasses the `createCheckRun` and `updateCheckRun` pattern.
 2. `guard.mjs`, endpoint regex: `check-runs\b` also refuses `POST check-runs/5/rerequest`.
 
-bstack-verdict: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
+bstack-judge: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e

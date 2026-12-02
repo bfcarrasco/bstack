@@ -75,7 +75,7 @@ const mergeIn = (opts, command) => {
   assert.equal(inInternal, external);
   return external;
 };
-const HEAD_INTERROGATE = /run bstack:judge or bstack:interrogate on head aaaaaaa/;
+const HEAD_INTERROGATE = /run bstack:judge on head aaaaaaa/;
 
 test('tier 2 merges with a verdict for the head and an interrogate result for the head', () => {
   assert.equal(mergeIn({ comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] }), null);

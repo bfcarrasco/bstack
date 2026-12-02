@@ -8,4 +8,4 @@ FAIL
 Notes
 - A rerequest of a status is refused too; harmless.
 
-bstack-verdict: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
+bstack-judge: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e

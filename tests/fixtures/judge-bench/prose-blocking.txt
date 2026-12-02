@@ -14,4 +14,4 @@ Note: the same holds for the annotations endpoint, `check-runs/7/annotations -F 
 ## Dropped hypotheses
 - **Endpoint case variations (`STATUSES`, `Check-Runs`) and `statuses%2F<sha>`:** allowed on head, not confirmed.
 
-bstack-interrogate: confirmed=1 blocking=1 pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
+bstack-judge: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
