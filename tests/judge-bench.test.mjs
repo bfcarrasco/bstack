@@ -255,7 +255,9 @@ function fakeClaude(root, body) {
   return { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
 }
 
-test('--jobs runs judges at once, each in a temp dir inside the output dir that is gone afterwards, and keeps every raw report', () => {
+const noShebangSpawn = process.platform === 'win32' && 'Windows cannot spawn the fake claude, a shebang script, without a shell';
+
+test('--jobs runs judges at once, each in a temp dir inside the output dir that is gone afterwards, and keeps every raw report', { skip: noShebangSpawn }, () => {
   const { root, repo, base, head } = scratchRepo();
   const cases = path.join(root, 'cases.json');
   fs.writeFileSync(cases, JSON.stringify([{ id: 'l1', repo, base, head, clean: true }, { id: 'l2', repo, base, head, clean: true }]));
@@ -288,7 +290,7 @@ setTimeout(() => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('a judge that runs past --timeout is killed, scored as an error, and its temp dir removed', () => {
+test('a judge that runs past --timeout is killed, scored as an error, and its temp dir removed', { skip: noShebangSpawn }, () => {
   const { root, repo, base, head, g } = scratchRepo();
   const cases = path.join(root, 'cases.json');
   fs.writeFileSync(cases, JSON.stringify([{ id: 'slow', repo, base, head, clean: true }]));
