@@ -42,7 +42,7 @@ One message: the findings ranked, each with its evidence, its risk tier, and the
 
 - **Checks first.** The first PR turns on the missing checks (strict lint, typecheck, tests, contract tests) per [CI](../mode/ci.md). Fix the existing violations or baseline them per file with a stated reason. No blanket ignores.
 - **Then one PR per finding** or per class of identical findings, each through its playbook: bug-fix for bugs (the evidence from step 3 becomes the failing test), refactor for slop (lock the behaviour first), migration for anything that touches stored data or contracts.
-- Independent PRs can run in parallel worktrees, cargo via `cargo-lock.mjs`. Keep at most three open per repo, to limit merge-ins.
+- Independent PRs can run in parallel worktrees. Keep at most three open per repo, to limit merge-ins.
 
 ## 6. Close
 
