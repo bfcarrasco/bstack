@@ -19,9 +19,9 @@ export function cacheRoot(env = process.env, home = os.homedir()) {
 }
 
 export function parseArgs(argv) {
-  const opts = { runs: '3', model: 'sonnet', concurrency: '4', cases: [], tags: [], maxCost: null, from: null, keepTemp: false };
-  const takes = { '--runs': 'runs', '--model': 'model', '-j': 'concurrency', '--max-cost-usd': 'maxCost', '--from': 'from' };
-  const lists = { '--case': 'cases', '--tag': 'tags' };
+  const opts = { runs: '3', model: 'sonnet', concurrency: '4', case: null, tags: [], maxCost: null, from: null, keepTemp: false };
+  const takes = { '--runs': 'runs', '--model': 'model', '-j': 'concurrency', '--case': 'case', '--max-cost-usd': 'maxCost', '--from': 'from' };
+  const lists = { '--tag': 'tags' };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = argv[i + 1];
@@ -45,7 +45,7 @@ export function evalArgs(pluginDir, runDir, opts) {
     '--json', path.join(runDir, 'result.json'),
     '--output-dir', path.join(runDir, 'out'),
     '--report', path.join(runDir, 'report.html'),
-    ...opts.cases.flatMap(c => ['--case', c]),
+    ...(opts.case ? ['--case', opts.case] : []),
     ...opts.tags.flatMap(t => ['--tag', t]),
     ...(opts.maxCost ? ['--max-cost-usd', opts.maxCost] : []),
     ...(opts.keepTemp ? ['--keep-temp'] : []),
