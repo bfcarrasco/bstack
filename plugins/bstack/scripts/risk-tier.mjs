@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Derives the risk tier of a change from its unified diff, so the tier is computed, not chosen.
 //   0  docs only                                        -> nothing
-//   1  code, config, CI, instructions, weakened checks  -> checks + reviewer verdict
-//   2  data, schema, side effects, auth, concurrency, importers -> + interrogate (the adversary runs)
+//   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict
+//   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
 // Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
@@ -243,11 +243,11 @@ const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {
   0: [],
   1: JUDGED,
-  once: [...JUDGED, 'one judge or interrogate result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
-  rounds: [...JUDGED, 'judge or interrogate result for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
+  once: [...JUDGED, 'one tier 2 judge result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
+  rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
 };
 
-// flow is null below tier 2: no adversary runs.
+// flow is null below tier 2: the judge verdict is the whole gate.
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
   const policyChange = tier === 2 && paths.some(p => POLICY_FILES.includes(p));

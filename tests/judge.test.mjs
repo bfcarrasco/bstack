@@ -64,11 +64,17 @@ test('a judge report with missing posts UNPROVEN, whatever its result line claim
   assert.equal(statusArgs(PR5, SHA, 'judge', { result: 'UNPROVEN', missing: 'x' }).find(a => a.startsWith('state=')), 'state=failure');
 });
 
-test('hooks.json sends bstack:judge to the stop hook, next to the reviewer and the adversary', () => {
+test('#254: hooks.json sends only bstack:judge to the stop hook', () => {
   const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks.SubagentStop;
   const matcher = new RegExp(hooks[0].matcher);
-  for (const agent of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) assert.ok(matcher.test(agent), agent);
-  assert.ok(!matcher.test('bstack:worker'));
+  assert.ok(matcher.test('bstack:judge'));
+  for (const agent of ['bstack:reviewer', 'bstack:adversary', 'bstack:worker']) assert.ok(!matcher.test(agent), agent);
+});
+
+test('#254: the reviewer and adversary agents and the interrogate skill are gone', () => {
+  for (const file of ['agents/reviewer.md', 'agents/adversary.md', 'skills/interrogate/SKILL.md']) {
+    assert.ok(!fs.existsSync(new URL(`../plugins/bstack/${file}`, import.meta.url)), file);
+  }
 });
 
 // GitHub as the merge gate and the guard read it.
@@ -98,7 +104,7 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
 }
 const merge = opts => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github(opts).d);
 
-test('a judge PASS on the head satisfies the reviewer verdict on tier 1 and both requirements on tier 2', () => {
+test('a judge PASS on the head satisfies the verdict on tier 1 and both requirements on tier 2', () => {
   assert.equal(merge({ comments: [judged({ result: 'PASS' })] }), null);
   assert.equal(merge({ comments: [judged({ result: 'PASS+NOTES' })] }), null);
   assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null, 'tier 2, flow once');
@@ -124,10 +130,18 @@ test('a judge UNPROVEN blocks until the owner OK, which then covers the whole ti
   assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [unproven, userOk()] }), null);
 });
 
-test('the reviewer and adversary still satisfy the gate on their own, and a later judge PASS does not clear a FAIL on the same head', () => {
+test('#254: the gate names only the judge when a result is missing', () => {
+  for (const opts of [{}, { diff: DATA_DIFF }, { diff: DATA_DIFF, comments: [verdict('PASS')] }]) {
+    const reason = merge(opts) ?? '';
+    assert.match(reason, /bstack:judge/, JSON.stringify(opts));
+    assert.doesNotMatch(reason, /reviewer|adversary|interrogate/i, JSON.stringify(opts));
+  }
+});
+
+test('old reviewer verdicts and adversary results still satisfy the gate on their own, and a later judge PASS does not clear a FAIL on the same head', () => {
   assert.equal(merge({ comments: [verdict('PASS')] }), null);
   assert.equal(merge({ diff: DATA_DIFF, comments: [verdict('PASS'), interrogate(0)] }), null);
-  assert.match(merge({ diff: DATA_DIFF, comments: [verdict('PASS')] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
+  assert.match(merge({ diff: DATA_DIFF, comments: [verdict('PASS')] }) ?? '', /run bstack:judge on head aaaaaaa/);
   assert.match(merge({ comments: [verdict('FAIL'), judged({ result: 'PASS' })] }) ?? '', /reviewer verdict FAIL on head aaaaaaa.*new head/s);
   assert.match(merge({ comments: [judged({ result: 'PASS' }, { at: '2026-11-22T08:00:00Z' }), verdict('FAIL')] }) ?? '', /FAIL/);
   assert.deepEqual(latestFor('verdict', resultRecords([judged({ result: 'FAIL', blocking: 1 })]), SHA), { result: 'FAIL', by: 'judge' });
@@ -135,13 +149,11 @@ test('the reviewer and adversary still satisfy the gate on their own, and a late
 
 const resultRecords = comments => statusRecords(resultStatuses(comments, PR5).split('\n').filter(Boolean).map(l => JSON.parse(l)), PR5);
 
-test('a judge is not started twice on a judged head, and a judge result also stops a second reviewer or adversary', () => {
+test('a judge is not started twice on a judged head', () => {
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
-  assert.match(start('bstack:reviewer', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL/);
-  assert.match(start('bstack:adversary', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
+  assert.match(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
   assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
-  assert.equal(start('bstack:adversary', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
   assert.equal(start('bstack:judge', [verdict('PASS'), interrogate(0)]), null);
   assert.equal(start('bstack:judge', [judged({ result: 'PASS' }, { sha: OLD })]), null);
 });
@@ -226,9 +238,9 @@ test('PR 267 F1: a blocking result on a head closes the gate for that head, what
   assert.equal(merge({ comments: [verdict('FAIL', OLD), judged({ result: 'PASS' })] }), null, 'a blocking result on an older head does not close the new head');
 });
 
-test('PR 267 F1: no judge, reviewer or adversary is started on a head that already has a blocking result', () => {
+test('PR 267 F1: no judge is started on a head that already has a blocking result, old reviewer and adversary results included', () => {
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
-  for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
+  for (const type of ['bstack:judge']) {
     for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
       assert.match(start(type, blocked) ?? '', /for head aaaaaaa, a blocking result.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
     }
@@ -288,10 +300,10 @@ test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the t
 test('PR 267 round 5 F1: only a judge that ran on a tier 2 change counts as the interrogate result', () => {
   const commits = [OLD, SHA];
   const tier1Pass = judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z', tier: 1 });
-  assert.match(merge({ diff: DATA_DIFF, commits, comments: [tier1Pass, verdict('PASS')] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
-  assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' }, { tier: 1 })] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
+  assert.match(merge({ diff: DATA_DIFF, commits, comments: [tier1Pass, verdict('PASS')] }) ?? '', /run bstack:judge on head aaaaaaa/);
+  assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' }, { tier: 1 })] }) ?? '', /run bstack:judge on head aaaaaaa/);
   const untiered = { body: commentBody('judge', { result: 'PASS' }, SHA, 'report'), createdAt: '2026-11-22T10:00:00Z' };
-  assert.match(merge({ diff: DATA_DIFF, comments: [untiered] }) ?? '', /run bstack:judge or bstack:interrogate/, 'a judge status without a tier is no interrogate result');
+  assert.match(merge({ diff: DATA_DIFF, comments: [untiered] }) ?? '', /run bstack:judge on head/, 'a judge status without a tier is no interrogate result');
   assert.equal(merge({ diff: DATA_DIFF, commits, comments: [judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z' }), verdict('PASS')] }), null, 'a tier 2 judge PASS on an earlier commit still counts');
   assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null);
   assert.equal(merge({ comments: [judged({ result: 'PASS' }, { tier: 1 })] }), null, 'a tier 1 judge is the verdict');

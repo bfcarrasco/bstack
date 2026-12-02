@@ -1,6 +1,6 @@
 # Ticket
 
-Building one issue. The ticket is the contract: its acceptance criteria are the gate, and the reviewer judges against them.
+Building one issue. The ticket is the contract: its acceptance criteria are the gate, and the judge judges against them.
 
 **Done when** every acceptance criterion is proven on the real surface, not just in a unit test; the PR's Request section links the ticket and quotes its criteria, with a line `Closes #<n>`; and after the merge the ticket reads back as closed.
 

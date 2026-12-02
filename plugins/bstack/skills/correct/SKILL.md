@@ -1,6 +1,6 @@
 ---
 name: correct
-description: Turn repeated mistakes into checks and drop checks that catch nothing. Run weekly, or after a revert, a follow-up fix, a reviewer FAIL, a confirmed interrogate finding or a review comment seen before.
+description: Turn repeated mistakes into checks and drop checks that catch nothing. Run weekly, or after a revert, a follow-up fix, a judge FAIL or a review comment seen before.
 ---
 
 # Correct

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SubagentStop hook for bstack:judge, bstack:reviewer and bstack:adversary. It reads the agent's
+// SubagentStop hook for bstack:judge. It reads the judge's
 // final report, checks that the SHA it judged is still the PR head or that only merges of the base
 // branch followed it, and posts the result as a commit status on that SHA and the report as a PR
 // comment with the verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
@@ -15,11 +15,7 @@ import { prMergeInChain } from './lib/carry.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
 
 
-const LAST_LINE = {
-  verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
-  interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
-  judge: 'bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
-};
+const LAST_LINE = 'bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>';
 
 const OUTCOMES = OUTCOME_VALUES.join('|');
 const SCHEMA = [
@@ -131,7 +127,7 @@ export function handle(input, gh, read = readTranscript) {
   const report = texts.map(text => parseReport(kind, text)).find(Boolean);
   if (!report) {
     return fail(promptedPr(entries), `The ${input.agent_type} report has no result line.`,
-      `End your report with exactly one line:\n${LAST_LINE[kind]}\nThe bstack hook posts it; do not post it yourself.`);
+      `End your report with exactly one line:\n${LAST_LINE}\nThe bstack hook posts it; do not post it yourself.`);
   }
   const judged = computeResult(kind, report);
   if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
@@ -146,7 +142,7 @@ export function handle(input, gh, read = readTranscript) {
     return fail(named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`,
       'Check the PR number and end with the line again.');
   }
-  let text = notedFor(pr.headRefOid, kind === 'judge' ? openPosted(pr, repo, report.sha, args => gh(input.cwd, args)) : []);
+  let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(input.cwd, args)));
   if (pr.headRefOid !== report.sha) {
     const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
     const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
@@ -159,7 +155,7 @@ export function handle(input, gh, read = readTranscript) {
     if (!chain.includes(report.sha)) return fail(pr.url, `${moved}.`, recheck);
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
-  const result = kind === 'judge' ? { ...judged.result, ...tierOf(pr, repo, input.cwd, gh) } : judged.result;
+  const result = { ...judged.result, ...tierOf(pr, repo, input.cwd, gh) };
   const body = commentBody(kind, result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
   return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };

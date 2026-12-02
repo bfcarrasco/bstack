@@ -1,14 +1,15 @@
-// What the judges did, read from the transcripts: each reviewer or adversary subagent's last result
-// line, the findings in its report, the rounds per PR, and the minutes from a builder's hand-off to
+// What the judges did, read from the transcripts: each judge subagent's last result line (the reviewer
+// and adversary before #254 too), the findings in its report, the rounds per PR, and the minutes from a builder's hand-off to
 // the judge on its PR. PR open-to-merge minutes come from `gh` only when the caller passes repo dirs.
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, kindOf, parseReport, readFindings } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, parseReport, readFindings } from './lib/verdicts.mjs';
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
 import { UNKNOWN_VERSION, agentTypeOf, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
+const kindOf = agentType => Object.keys(JUDGE).find(kind => new RegExp(`(^|:)${JUDGE[kind]}$`).test(agentType)) ?? null;
 const encode = p => p.replace(/[^a-zA-Z0-9]/g, '-');
 
 export function repoLabel(folder, home = os.homedir()) {

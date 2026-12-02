@@ -38,7 +38,7 @@ A rejected report gets **one** rerun: a fresh critic with the same input and the
 |-|-|
 | tautology, stale; decision `delete` | Delete the comment. |
 | decision, `adr` | Write `docs/adr/NNNN-slug.md` (a paragraph: context, decision, what it costs to reverse) and delete the comment. |
-| external, `keep` | Keep it as `external: <fact> (<proof>)`, the proof in the comment so the reviewer can check it. |
+| external, `keep` | Keep it as `external: <fact> (<proof>)`, the proof in the comment so the judge can check it. |
 | excuse, `fix` | Fix the root cause with the smallest change, with no symptom guard (a retry, catch, default or special case around the symptom). Remove the hack and the comment. |
 | suppression, `fix` | Fix what it hides, then remove it. A suppression with another action follows its class's row. |
 | constraint, `encode` | Find the check that holds it: the existing one the proof names, else add the cheapest in scope (test, type, runtime check, lint rule). Break the constraint on purpose, run the check, see it fail, restore the code, see it pass. Then delete the comment. When no check fails, it is an `issue`. |

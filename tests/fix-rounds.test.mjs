@@ -94,9 +94,7 @@ test('a finding with the id or reproduction of an open posted one is not counted
 test('after three rounds with a blocking finding the guard refuses a fourth judge and the gate asks the owner', () => {
   const rounds = ['1', '2', '3'].map((c, i) => judgedWith([F1], { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }));
-  for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
-    assert.match(start(type, rounds) ?? '', /3 rounds with blocking findings.*not started.*owner.*bstack-user-ok sha=a{40}/s, type);
-  }
+  assert.match(start('bstack:judge', rounds) ?? '', /3 rounds with blocking findings.*not started.*owner.*bstack-user-ok sha=a{40}/s);
   assert.equal(start('bstack:judge', rounds.slice(1)), null, 'two blocking rounds leave room for a third');
   const merge = comments => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github({ comments }));
   const tier1 = [...rounds, judgedWith([], { sha: SHA, result: 'PASS', at: '2026-11-22T10:00:00Z' })];

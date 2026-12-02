@@ -28,51 +28,52 @@ const findingsBlock = findings => `\n\`\`\`json bstack-findings\n${JSON.stringif
 const NONE = findingsBlock([]);
 const REGRESSION = findingsBlock([{ id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' }]);
 
-test('only bstack reviewer and adversary agents are handled', () => {
-  assert.equal(kindOf('bstack:reviewer'), 'verdict');
-  assert.equal(kindOf('bstack:adversary'), 'interrogate');
-  assert.equal(kindOf('Explore'), null);
+test('#254: only the bstack judge is handled; the removed reviewer and adversary post nothing', () => {
+  assert.equal(kindOf('bstack:judge'), 'judge');
+  for (const type of ['bstack:reviewer', 'bstack:adversary', 'Explore']) assert.equal(kindOf(type), null, type);
   assert.deepEqual(handle({ agent_type: 'Explore', last_assistant_message: 'x' }, gh(SHA)), {});
+  assert.deepEqual(handle({ agent_type: 'bstack:reviewer', last_assistant_message: `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh(SHA)), {});
+  assert.deepEqual(handle({ agent_type: 'bstack:adversary', last_assistant_message: `${NONE}bstack-interrogate: confirmed=0 blocking=0 pr=7 sha=${SHA}` }, gh(SHA)), {});
 });
 
 test('a report with a matching head is posted with the marker', () => {
-  const out = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `Works.${NONE}bstack-verdict: PASS+NOTES pr=7 sha=${SHA}` }, gh(SHA));
+  const out = handle({ agent_type: 'bstack:judge', last_assistant_message: `Works.${NONE}bstack-judge: PASS+NOTES pr=7 sha=${SHA}` }, gh(SHA));
   assert.equal(out.post.pr, 'https://github.com/o/r/pull/7');
-  assert.ok(out.post.body.startsWith('<!-- bstack-verdict v1 -->'));
-  assert.equal(latestFor('verdict', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
+  assert.ok(out.post.body.startsWith('<!-- bstack-judge v1 -->'));
+  assert.equal(latestFor('judge', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
 });
 
 test('a report handed back through SubagentHandback is posted on the first stop', () => {
   // The run ends with the hand-back tool call, so Claude Code sends no last_assistant_message.
-  const file = transcript([prompt('PR 7 in o/r.'), said('Checking the diff.'), handback(`Works.${NONE}bstack-verdict: PASS+NOTES pr=7 sha=${SHA}`), delivered]);
-  const out = handle({ agent_type: 'bstack:reviewer', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
+  const file = transcript([prompt('PR 7 in o/r.'), said('Checking the diff.'), handback(`Works.${NONE}bstack-judge: PASS+NOTES pr=7 sha=${SHA}`), delivered]);
+  const out = handle({ agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
   assert.equal(out.post?.pr, 'https://github.com/o/r/pull/7');
   assert.match(out.post.body, /^Works\.$/m);
-  assert.equal(latestFor('verdict', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
+  assert.equal(latestFor('judge', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
 });
 
 test('the newest report in the transcript wins', () => {
   const file = transcript([
     prompt('PR 7 in o/r.'),
-    handback(`${NONE}bstack-interrogate: confirmed=2 blocking=2 pr=7 sha=${SHA}`),
-    said(`Re-ran both.${NONE}bstack-interrogate: confirmed=1 blocking=0 pr=7 sha=${SHA}`),
-    handback(`Re-ran both.${NONE}bstack-interrogate: confirmed=1 blocking=0 pr=7 sha=${SHA}`),
+    handback(`${REGRESSION}bstack-judge: FAIL pr=7 sha=${SHA}`),
+    said(`Re-ran it.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`),
+    handback(`Re-ran it.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`),
   ]);
-  const out = handle({ agent_type: 'bstack:adversary', agent_transcript_path: file }, gh(SHA));
-  assert.match(out.post.body, /^bstack-interrogate: confirmed=1 blocking=0 sha=/m);
-  assert.deepEqual(latestFor('interrogate', [{ body: out.post.body }], SHA), { confirmed: 1, blocking: 0 });
+  const out = handle({ agent_type: 'bstack:judge', agent_transcript_path: file }, gh(SHA));
+  assert.match(out.post.body, /^bstack-judge: PASS sha=/m);
+  assert.deepEqual(latestFor('judge', [{ body: out.post.body }], SHA), { result: 'PASS' });
 });
 
 test('a missing line or a moved head sends the agent back once, then warns the user', () => {
-  assert.ok(handle({ agent_type: 'bstack:reviewer', last_assistant_message: 'looks fine' }, gh(SHA)).block);
+  assert.ok(handle({ agent_type: 'bstack:judge', last_assistant_message: 'looks fine' }, gh(SHA)).block);
   const file = transcript([prompt('PR 7 in o/r. Judge it.'), handback('looks fine')]);
-  const gaveUp = handle({ agent_type: 'bstack:reviewer', last_assistant_message: 'looks fine', stop_hook_active: true, agent_transcript_path: file }, gh(SHA));
+  const gaveUp = handle({ agent_type: 'bstack:judge', last_assistant_message: 'looks fine', stop_hook_active: true, agent_transcript_path: file }, gh(SHA));
   assert.equal(gaveUp.block, undefined);
   assert.match(gaveUp.warn, /PR 7 in o\/r/);
   assert.match(gaveUp.warn, /nothing was posted/i);
-  const moved = handle({ agent_type: 'bstack:reviewer', last_assistant_message: `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
+  const moved = handle({ agent_type: 'bstack:judge', last_assistant_message: `${NONE}bstack-judge: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
   assert.match(moved.block, /head changed while the judge ran/);
-  const movedAgain = handle({ agent_type: 'bstack:reviewer', stop_hook_active: true, last_assistant_message: `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
+  const movedAgain = handle({ agent_type: 'bstack:judge', stop_hook_active: true, last_assistant_message: `${NONE}bstack-judge: PASS pr=7 sha=${SHA}` }, gh('d'.repeat(40)));
   assert.match(movedAgain.warn, /head changed while the judge ran/);
 });
 
@@ -81,29 +82,29 @@ test('#217: a head that moved during the run by anything but a merge-in of the b
   const BASE = 'e'.repeat(40);
   const MERGED = 'f'.repeat(40);
   const withCommits = (head, rows) => (_cwd, args) => (args[0] === 'api' ? rows.join('\n') : JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: head, baseRefName: 'main' }));
-  const line = `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`;
+  const line = `${NONE}bstack-judge: PASS pr=7 sha=${SHA}`;
   const pushedFromJudge = withCommits(PUSHED, [`${SHA} ${BASE}`, `${PUSHED} ${SHA}`]);
-  const sent = handle({ agent_type: 'bstack:reviewer', last_assistant_message: line }, pushedFromJudge);
+  const sent = handle({ agent_type: 'bstack:judge', last_assistant_message: line }, pushedFromJudge);
   assert.equal(sent.post, undefined);
   assert.match(sent.block, new RegExp(`head changed while the judge ran: it is now ${PUSHED}, not the judged ${SHA}`));
-  const warned = handle({ agent_type: 'bstack:adversary', stop_hook_active: true, last_assistant_message: `${NONE}bstack-interrogate: confirmed=0 blocking=0 pr=7 sha=${SHA}` }, pushedFromJudge);
+  const warned = handle({ agent_type: 'bstack:judge', stop_hook_active: true, last_assistant_message: line }, pushedFromJudge);
   assert.equal(warned.post, undefined);
   assert.match(warned.warn, /nothing was posted .*head changed while the judge ran/);
-  const mergedIn = handle({ agent_type: 'bstack:reviewer', last_assistant_message: line }, withCommits(MERGED, [`${SHA} ${BASE}`, `${MERGED} ${SHA} ${'1'.repeat(40)}`]));
+  const mergedIn = handle({ agent_type: 'bstack:judge', last_assistant_message: line }, withCommits(MERGED, [`${SHA} ${BASE}`, `${MERGED} ${SHA} ${'1'.repeat(40)}`]));
   assert.equal(mergedIn.post?.sha, SHA);
   assert.equal(mergedIn.post?.head, MERGED);
 });
 
 test('a run that ended with a hand-back is warned about at once, since a block no longer reaches the agent', () => {
   const file = transcript([prompt('PR 7 in o/r.'), handback('looks fine'), delivered]);
-  const out = handle({ agent_type: 'bstack:reviewer', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
+  const out = handle({ agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
   assert.equal(out.block, undefined);
   assert.match(out.warn, /for PR 7 in o\/r\. The/);
 });
 
 test('a report already on the PR is not posted twice', () => {
-  const file = transcript([prompt('PR 7 in o/r.'), said(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`), handback(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`)]);
-  const input = { agent_type: 'bstack:reviewer', agent_transcript_path: file };
+  const file = transcript([prompt('PR 7 in o/r.'), said(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`)]);
+  const input = { agent_type: 'bstack:judge', agent_transcript_path: file };
   const first = handle(input, gh(SHA));
   const withComment = () => JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [{ body: first.post.body }] });
   assert.deepEqual(handle(input, withComment), {});
@@ -119,8 +120,8 @@ test('a PR in another repo is read and posted there, whatever the cwd', () => {
   const prompts = ['PR 7 in o/r. Judge it.', 'Review o/r#7.', 'Review https://github.com/o/r/pull/7 please.'];
   for (const text of prompts) {
     const { gh, calls } = recording(SHA);
-    const file = transcript([prompt(text), handback(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`), delivered]);
-    const out = handle({ agent_type: 'bstack:reviewer', cwd: '/elsewhere/other-repo', agent_transcript_path: file }, gh);
+    const file = transcript([prompt(text), handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), delivered]);
+    const out = handle({ agent_type: 'bstack:judge', cwd: '/elsewhere/other-repo', agent_transcript_path: file }, gh);
     assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r'], text);
     assert.deepEqual(commentArgs(out.post, 'body.md'), ['pr', 'comment', 'https://github.com/o/r/pull/7', '-R', 'o/r', '--body-file', 'body.md']);
   }
@@ -128,15 +129,15 @@ test('a PR in another repo is read and posted there, whatever the cwd', () => {
 
 test('a repo named only in the report is used too', () => {
   const { gh, calls } = recording(SHA);
-  handle({ agent_type: 'bstack:reviewer', last_assistant_message: `PR 7 in o/r works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh);
+  handle({ agent_type: 'bstack:judge', last_assistant_message: `PR 7 in o/r works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}` }, gh);
   assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r']);
 });
 
 test('a repo named for another PR number is not used, and no repo keeps the cwd', () => {
   for (const text of ['PR 7. It fixes a regression from o/x#3.', 'PR 7. Judge it.']) {
     const { gh, calls } = recording(SHA);
-    const file = transcript([prompt(text), handback(`${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`), delivered]);
-    const out = handle({ agent_type: 'bstack:reviewer', cwd: '/repo', agent_transcript_path: file }, gh);
+    const file = transcript([prompt(text), handback(`${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), delivered]);
+    const out = handle({ agent_type: 'bstack:judge', cwd: '/repo', agent_transcript_path: file }, gh);
     assert.ok(!calls[0].args.includes('-R'), text);
     assert.ok(!commentArgs(out.post, 'body.md').includes('-R'), text);
   }
@@ -154,7 +155,7 @@ test('an interrogate report without a blocking count counts every confirmed find
 });
 
 test('the last verdict line wins and backticks are tolerated', () => {
-  const r = parseReport('verdict', `bstack-verdict: FAIL pr=7 sha=${'e'.repeat(40)}\nre-checked\n\`bstack-verdict: PASS pr=7 sha=${SHA}\``);
+  const r = parseReport('judge', `bstack-judge: FAIL pr=7 sha=${'e'.repeat(40)}\nre-checked\n\`bstack-judge: PASS pr=7 sha=${SHA}\``);
   assert.equal(r.result, 'PASS');
   assert.equal(r.sha, SHA);
 });
@@ -163,9 +164,9 @@ test('a hand-back written after the hook starts is still read and posted', () =>
   const file = transcript([prompt('PR 7 in o/r.'), said('Checking the diff.')]);
   let pauses = 0;
   const pause = () => {
-    if (++pauses === 2) fs.appendFileSync(file, JSON.stringify(handback(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`)) + '\n');
+    if (++pauses === 2) fs.appendFileSync(file, JSON.stringify(handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`)) + '\n');
   };
-  const input = { agent_type: 'bstack:reviewer', stop_hook_active: false, agent_transcript_path: file };
+  const input = { agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file };
   const out = handle(input, gh(SHA), f => readSettled(f, { pause }));
   assert.equal(out.post?.pr, 'https://github.com/o/r/pull/7');
 });
@@ -184,16 +185,16 @@ function outage(ms) {
 }
 
 const reviewed = () => ({
-  agent_type: 'bstack:reviewer',
+  agent_type: 'bstack:judge',
   cwd: '/repo',
-  agent_transcript_path: transcript([prompt('PR 7 in o/r.'), handback(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`), delivered]),
+  agent_transcript_path: transcript([prompt('PR 7 in o/r.'), handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), delivered]),
 });
 
 test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: () => assert.fail('nothing should be saved') });
   assert.match(out.systemMessage, /verdict posted/);
-  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'comment', 'repos/o/r/statuses/' + SHA]);
+  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
 
 test('a refused connection is retried like a timeout', () => {
@@ -250,7 +251,7 @@ test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guar
     readFile: () => null,
   };
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 7 -R o/r --squash' }, cwd: '/repo' }, deps), null);
-  assert.deepEqual(posted, [{ pr: 'https://github.com/o/r/pull/7', sha: SHA, kind: 'verdict', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
+  assert.deepEqual(posted, [{ pr: 'https://github.com/o/r/pull/7', sha: SHA, kind: 'judge', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
   assert.deepEqual(store.list('o/r', '7'), []);
 });
 
@@ -259,8 +260,8 @@ test('a PR the hook cannot read during an outage is saved under the repo the rep
   const clock = outage(Infinity);
   deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: e => saved.push(e) });
   assert.equal(saved.length, 1);
-  assert.deepEqual([saved[0].repo, saved[0].pr, saved[0].sha, saved[0].kind], ['o/r', '7', SHA, 'verdict']);
-  assert.equal(latestFor('verdict', [{ body: saved[0].body }], SHA).result, 'PASS');
+  assert.deepEqual([saved[0].repo, saved[0].pr, saved[0].sha, saved[0].kind], ['o/r', '7', SHA, 'judge']);
+  assert.equal(latestFor('judge', [{ body: saved[0].body }], SHA).result, 'PASS');
 });
 
 test('a saved verdict keeps the time it was judged, so posting it late does not make it newest', () => {
@@ -268,11 +269,11 @@ test('a saved verdict keeps the time it was judged, so posting it late does not 
   const clock = outage(Infinity);
   deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: e => saved.push(e), now: () => '2026-11-22T09:00:00.000Z' });
   assert.equal(saved[0].at, '2026-11-22T09:00:00.000Z');
-  const laterFail = { body: commentBody('verdict', 'FAIL', SHA, 'found a bug'), createdAt: '2026-11-22T10:00:00Z' };
+  const laterFail = { body: commentBody('judge', { result: 'FAIL', blocking: 1 }, SHA, 'found a bug'), createdAt: '2026-11-22T10:00:00Z' };
   const latePosted = { body: saved[0].body, createdAt: '2026-11-22T12:00:00Z' };
-  assert.equal(latestFor('verdict', [laterFail, latePosted], SHA).result, 'FAIL');
-  const earlierFail = { body: commentBody('verdict', 'FAIL', SHA, 'found a bug'), createdAt: '2026-11-22T08:00:00Z' };
-  assert.equal(latestFor('verdict', [earlierFail, latePosted], SHA).result, 'PASS');
+  assert.equal(latestFor('judge', [laterFail, latePosted], SHA).result, 'FAIL');
+  const earlierFail = { body: commentBody('judge', { result: 'FAIL', blocking: 1 }, SHA, 'found a bug'), createdAt: '2026-11-22T08:00:00Z' };
+  assert.equal(latestFor('judge', [earlierFail, latePosted], SHA).result, 'PASS');
 });
 
 const NO_DNS = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
@@ -316,11 +317,9 @@ test('a transcript that stops growing without a hand-back is read once it is qui
 });
 
 test('#215: the hook posts the comment, then the result as a commit status on the judged head', () => {
-  const INTERROGATED = `Two findings.\n${REGRESSION}\n${['bstack', 'interrogate'].join('-')}: confirmed=2 blocking=1 pr=7 sha=${SHA}`;
   for (const [agent, report, state, context, description] of [
-    ['bstack:reviewer', `Works.${NONE}${['bstack', 'verdict'].join('-')}: PASS+NOTES pr=7 sha=${SHA}`, 'success', 'bstack/verdict', 'PASS+NOTES'],
-    ['bstack:reviewer', `Broken.\n${REGRESSION}\n${['bstack', 'verdict'].join('-')}: FAIL pr=7 sha=${SHA}`, 'failure', 'bstack/verdict', 'FAIL'],
-    ['bstack:adversary', INTERROGATED, 'failure', 'bstack/interrogate', 'confirmed=2 blocking=1'],
+    ['bstack:judge', `Works.${NONE}${['bstack', 'judge'].join('-')}: PASS+NOTES pr=7 sha=${SHA}`, 'success', 'bstack/judge', 'PASS+NOTES'],
+    ['bstack:judge', `Broken.\n${REGRESSION}\n${['bstack', 'judge'].join('-')}: FAIL pr=7 sha=${SHA}`, 'failure', 'bstack/judge', 'FAIL blocking=1'],
   ]) {
     const calls = [];
     const gh = (_cwd, args) => {
@@ -329,14 +328,13 @@ test('#215: the hook posts the comment, then the result as a commit status on th
     };
     const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
     assert.match(out.systemMessage, /verdict posted/);
-    assert.equal(calls[1][1], 'comment');
-    assert.deepEqual(calls[2], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
-    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
+    assert.deepEqual(calls[4], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
   }
 });
 
 test('#215: a comment post that fails posts no status, and a failed status post saves the verdict too', () => {
-  for (const [failing, expected] of [['comment', ['view', 'comment']], [`repos/o/r/statuses/${SHA}`, ['view', 'comment', `repos/o/r/statuses/${SHA}`]]]) {
+  for (const [failing, expected] of [['comment', ['view', 'graphql', 'diff', 'comment']], [`repos/o/r/statuses/${SHA}`, ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]]]) {
     const saved = [];
     const calls = [];
     const gh = (_cwd, args) => {

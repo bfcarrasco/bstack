@@ -1,10 +1,10 @@
-// The verdict format shared by the SubagentStop hook (which posts verdicts) and the guard (which reads
-// their statuses before a merge).
+// The verdict format shared by the SubagentStop hook (which posts judge verdicts) and the guard (which
+// reads their statuses before a merge). The verdict and interrogate kinds were written by the reviewer
+// and adversary agents before #254; their stored statuses, comments and transcripts are still read.
 
 export const KINDS = {
   verdict: {
     tag: '<!-- bstack-verdict v1 -->',
-    // What the reviewer agent ends its report with.
     report: /^\s*`?bstack-verdict:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
     // The canonical line the hook writes into the comment.
     line: /^bstack-verdict: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
@@ -21,12 +21,7 @@ export const KINDS = {
   },
 };
 
-export function kindOf(agentType) {
-  if (/(^|:)reviewer$/.test(agentType)) return 'verdict';
-  if (/(^|:)adversary$/.test(agentType)) return 'interrogate';
-  if (/(^|:)judge$/.test(agentType)) return 'judge';
-  return null;
-}
+export const kindOf = agentType => (/(^|:)judge$/.test(agentType) ? 'judge' : null);
 
 const REPO = String.raw`[\w.-]+\/[\w.-]*\w`;
 const PR_REFS = [
