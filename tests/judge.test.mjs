@@ -1,0 +1,201 @@
+// #252: one judge breaks the change and proves each criterion. Its result is one status that the merge
+// gate reads as both the verdict and the interrogate result, and the guard picks its model, and the
+// builder's, from one table when the agent starts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
+import { agentInput, decide } from '../plugins/bstack/scripts/guard.mjs';
+import { commentBody, kindOf, latestFor, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { MODEL_TABLE } from '../plugins/bstack/scripts/lib/models.mjs';
+import { isStatusRead, resultStatuses } from './github-statuses.mjs';
+
+const SHA = 'a'.repeat(40);
+const OLD = 'b'.repeat(40);
+const PR5 = 'https://github.com/o/r/pull/5';
+const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
+const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n+conn.execute("DELETE FROM orders")\n';
+const DOCS_DIFF = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n+more words\n';
+const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
+
+const FENCE = '```';
+const block = value => `${FENCE}json bstack-findings\n${JSON.stringify(value)}\n${FENCE}`;
+const judgeLine = (result, sha = SHA) => `${['bstack', 'judge'].join('-')}: ${result} pr=5 sha=${sha}`;
+const REGRESSION = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
+const CRITERION = { id: 'F2', title: 'Export has no header row', reproduction: 'curl localhost/export', base: 'not run', head: 'fail', blocks: 'criterion', criterion: '"The export starts with a header row"' };
+const NOTE = { id: 'F3', title: 'Slow on huge input', reproduction: 'bench.sh', base: 'fail', head: 'fail', blocks: 'no' };
+
+const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z' } = {}) => ({ body: commentBody('judge', result, sha, 'report'), createdAt: at });
+const verdict = (result, sha = SHA, at = '2026-11-22T09:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
+const interrogate = (blocking, sha = SHA, at = '2026-11-22T09:30:00Z') => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at });
+const userOk = () => ({ body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-22T12:00:00Z' });
+
+// The stop hook on a judge's last message; returns the posted status fields.
+function stop(text) {
+  const calls = [];
+  const gh = (_cwd, args) => { calls.push(args); return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : ''; };
+  const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: text },
+    { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+  const status = calls.find(a => a[0] === 'api');
+  const field = name => status?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
+  return { out, context: field('context'), state: field('state'), description: field('description'), comment: calls.find(a => a[1] === 'comment') };
+}
+
+test('a bstack:judge report is read as its own kind and posted as the bstack/judge status', () => {
+  assert.equal(kindOf('bstack:judge'), 'judge');
+  assert.equal(kindOf('judge'), 'judge');
+  assert.equal(kindOf('bstack:judges'), null);
+  const pass = stop(`All criteria proven.\n\n${block([NOTE])}\n${judgeLine('PASS')}`);
+  assert.deepEqual([pass.context, pass.state, pass.description], ['bstack/judge', 'success', 'PASS pr=5']);
+  assert.ok(pass.comment, 'the report is also a PR comment');
+  const fail = stop(`Two break.\n\n${block([REGRESSION, CRITERION, NOTE])}\n${judgeLine('PASS+NOTES')}`);
+  assert.deepEqual([fail.state, fail.description], ['failure', 'FAIL blocking=2 pr=5']);
+});
+
+test('a judge report with missing posts UNPROVEN, whatever its result line claims', () => {
+  for (const claimed of ['PASS', 'PASS+NOTES', 'UNPROVEN', 'FAIL']) {
+    const out = stop(`No simulator here.\n\n${block({ findings: [NOTE], missing: 'an iPhone simulator' })}\n${judgeLine(claimed)}`);
+    assert.deepEqual([out.state, out.description], ['failure', 'UNPROVEN missing=an iPhone simulator pr=5'], claimed);
+  }
+  assert.deepEqual(stop(`Also broken.\n\n${block({ findings: [REGRESSION], missing: 'a simulator' })}\n${judgeLine('UNPROVEN')}`).description, 'FAIL blocking=1 pr=5');
+  assert.equal(stop(`${block([])}\n${judgeLine('UNPROVEN')}`).out.decision, 'block', 'UNPROVEN without missing is sent back');
+  assert.equal(statusArgs(PR5, SHA, 'judge', { result: 'UNPROVEN', missing: 'x' }).find(a => a.startsWith('state=')), 'state=failure');
+});
+
+test('hooks.json sends bstack:judge to the stop hook, next to the reviewer and the adversary', () => {
+  const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks.SubagentStop;
+  const matcher = new RegExp(hooks[0].matcher);
+  for (const agent of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) assert.ok(matcher.test(agent), agent);
+  assert.ok(!matcher.test('bstack:worker'));
+});
+
+// GitHub as the merge gate and the guard read it.
+function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposure = NOT_FOUND, commits = [], issues = {} } = {}) {
+  const calls = [];
+  const gh = (_cwd, args) => {
+    calls.push(args);
+    const end = String(args.at(-1));
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
+    if (args[0] === 'issue' && args[1] === 'view') { const issue = issues[args[2]]; if (!issue) throw NOT_FOUND(); return JSON.stringify(issue); }
+    if (isStatusRead(args)) return resultStatuses(comments, PR5);
+    if (args[0] === 'pr' && args[1] === 'diff') return diff;
+    const policy = value => { if (typeof value === 'function') throw value(); return value; };
+    if (/\/contents\/\.github\/risk-paths\.txt/.test(end)) return policy(riskPaths);
+    if (/\/contents\/\.github\/bstack-exposure\.txt/.test(end)) return policy(exposure);
+    if (/\/contents\/\.github\/comment-baseline\.json/.test(end)) throw NOT_FOUND();
+    if (/\/pulls\/5\/commits/.test(args.join(' '))) return commits.map(c => [c, ...(c === SHA ? [OLD] : [])].join(' ')).join('\n');
+    if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  const d = {
+    git: () => { throw new Error('no git'); }, gh, readFile: () => null,
+    pending: { list: () => [], remove: () => {} },
+    postComment: () => assert.fail('unexpected comment'), postStatus: () => assert.fail('unexpected status'),
+  };
+  return { d, calls };
+}
+const merge = opts => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github(opts).d);
+
+test('a judge PASS on the head satisfies the reviewer verdict on tier 1 and both requirements on tier 2', () => {
+  assert.equal(merge({ comments: [judged({ result: 'PASS' })] }), null);
+  assert.equal(merge({ comments: [judged({ result: 'PASS+NOTES' })] }), null);
+  assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null, 'tier 2, flow once');
+  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [judged({ result: 'PASS' })] }), null, 'tier 2, risk path rounds');
+  assert.match(merge({ diff: DATA_DIFF }) ?? '', /no verdict for head aaaaaaa.*bstack:judge/s);
+  assert.equal(merge({ diff: DOCS_DIFF }), null, 'tier 0 needs no judge');
+});
+
+test('a judge FAIL blocks the merge and counts as a blocking round', () => {
+  assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/);
+  assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
+  const rounds = ['1', '2'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-2${i}T10:00:00Z` }));
+  const capped = merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [...rounds, judged({ result: 'FAIL', blocking: 1 }, { at: '2026-11-22T10:00:00Z' })] }) ?? '';
+  assert.match(capped, /3 interrogate rounds.*report to the user/s);
+});
+
+test('a judge UNPROVEN blocks until the owner OK, which then covers the whole tier 2 head', () => {
+  const unproven = judged({ result: 'UNPROVEN', missing: 'an iPhone simulator' });
+  for (const diff of [CODE_DIFF, DATA_DIFF]) assert.match(merge({ diff, comments: [unproven] }) ?? '', /is UNPROVEN.*an iPhone simulator/s);
+  assert.equal(merge({ comments: [unproven, userOk()] }), null);
+  assert.equal(merge({ diff: DATA_DIFF, comments: [unproven, userOk()] }), null);
+  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [unproven, userOk()] }), null);
+});
+
+test('the reviewer and adversary still satisfy the gate on their own, and the newest of reviewer and judge counts', () => {
+  assert.equal(merge({ comments: [verdict('PASS')] }), null);
+  assert.equal(merge({ diff: DATA_DIFF, comments: [verdict('PASS'), interrogate(0)] }), null);
+  assert.match(merge({ diff: DATA_DIFF, comments: [verdict('PASS')] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
+  assert.equal(merge({ comments: [verdict('FAIL'), judged({ result: 'PASS' })] }), null);
+  assert.match(merge({ comments: [judged({ result: 'PASS' }, { at: '2026-11-22T08:00:00Z' }), verdict('FAIL')] }) ?? '', /FAIL/);
+  assert.deepEqual(latestFor('verdict', resultRecords([judged({ result: 'FAIL', blocking: 1 })]), SHA), { result: 'FAIL', by: 'judge' });
+});
+
+const resultRecords = comments => statusRecords(resultStatuses(comments, PR5).split('\n').filter(Boolean).map(l => JSON.parse(l)), PR5);
+
+test('a judge is not started twice on a judged head, and a judge result also stops a second reviewer or adversary', () => {
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
+  assert.match(start('bstack:reviewer', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL/);
+  assert.match(start('bstack:adversary', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /interrogate result confirmed=1 blocking=1/);
+  assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
+  assert.equal(start('bstack:adversary', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
+  assert.equal(start('bstack:judge', [verdict('PASS'), interrogate(0)]), null);
+  assert.equal(start('bstack:judge', [judged({ result: 'PASS' }, { sha: OLD })]), null);
+});
+
+const startJudge = (opts, prompt = 'PR 5 in o/r', model) => agentInput({ tool_name: 'Agent', tool_input: { description: 'judge', subagent_type: 'bstack:judge', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
+
+test('the judge starts on opus for tier 2 and risk paths, on sonnet otherwise, whatever the caller asked', () => {
+  assert.equal(startJudge({ diff: DATA_DIFF }).model, 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: 'app/**\n' }).model, 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF }).model, 'sonnet');
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'opus').model, 'sonnet');
+  assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'haiku').model, 'opus');
+  assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }).model, 'sonnet', 'an internal repo lowers a data write to tier 1');
+  const kept = startJudge({ diff: CODE_DIFF });
+  assert.deepEqual({ ...kept, model: undefined }, { description: 'judge', subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', model: undefined }, 'the rest of the input is kept');
+});
+
+test('a judge whose PR cannot be read or named starts on opus', () => {
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'Judge the branch feat/x.').model, 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: () => new Error('HTTP 502') }).model, 'opus');
+  assert.equal(startJudge({ diff: '' }).model, 'opus');
+});
+
+const startWorker = (opts, prompt, model) => agentInput({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
+const ticket = tier => ({ body: `## What to build\nX.\n\nExpected tier: ${tier}\n`, url: 'https://github.com/o/r/issues/12' });
+
+test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an internal repo, else on the session model', () => {
+  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
+  assert.equal(startWorker(internal, 'Build #12.').model, 'sonnet');
+  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.', 'opus').model, 'sonnet');
+  const session = [
+    [{ ...internal, issues: { 12: ticket(2) } }, 'Build #12.'],
+    [{ issues: { 12: ticket(1) } }, 'Build #12.'],
+    [{ exposure: 'external\n', issues: { 12: ticket(1) } }, 'Build #12.'],
+    [{ exposure: () => new Error('HTTP 502'), issues: { 12: ticket(1) } }, 'Build #12.'],
+    [{ ...internal, issues: { 12: { body: 'No tier.', url: 'https://github.com/o/r/issues/12' } } }, 'Build #12.'],
+    [internal, 'Build #13.'],
+    [internal, 'Build #12, see also #14.'],
+  ];
+  for (const [opts, prompt] of session) {
+    assert.equal(startWorker(opts, prompt), null, `${prompt} keeps the session model`);
+    assert.ok(!('model' in startWorker(opts, prompt, 'sonnet')), `${prompt}: a sonnet the caller asked for is dropped`);
+  }
+});
+
+test('other agents start unchanged and read nothing', () => {
+  const { d, calls } = github({});
+  for (const type of ['Explore', 'bstack:reviewer', 'bstack:adversary', 'general-purpose', undefined]) {
+    assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null);
+  }
+  assert.equal(agentInput({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: '/repo' }, d), null);
+  assert.deepEqual(calls, []);
+});
+
+test('the model choice is one table: judge rows by tier and risk path, worker rows by expected tier and exposure', () => {
+  assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'worker']);
+  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'sonnet']);
+  assert.equal(MODEL_TABLE.worker.at(-1).model, null);
+});
