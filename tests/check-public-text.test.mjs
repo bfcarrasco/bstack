@@ -58,6 +58,14 @@ test('no list: exit 0 and say nothing was checked, without reading the API', () 
   assert.match(out, /nothing was checked/);
 });
 
+test('--require-list: no list is exit 2 with a message, a list that holds no pattern too, a real list is unaffected', () => {
+  const none = scan({ args: ['--require-list'], read: () => assert.fail('read without a list') });
+  assert.equal(none.code, 2);
+  assert.match(none.out, /no private-name list/i);
+  assert.equal(scan({ args: ['--require-list'], env: { BSTACK_PRIVATE_NAMES: '# only a comment' }, read: () => assert.fail('read') }).code, 2);
+  assert.equal(scan({ args: ['--require-list'], env: { BSTACK_PRIVATE_NAMES: names } }).code, 1);
+});
+
 test('--names wins over the env variable, which wins over the default file', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'public-text-'));
   const file = path.join(dir, 'names.txt');

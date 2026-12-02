@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readCalls, reasonKey } from './friction-report.mjs';
 import { options } from './transcripts.mjs';
 
-const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub' };
+const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub', errored: 'errored' };
 const NO_AGENT_TYPE = new Set(['main', 'subagent']);
 const DEFAULT_GUARD = path.join(path.dirname(fileURLToPath(import.meta.url)), 'guard.mjs');
 
@@ -43,8 +43,10 @@ function offlineDeps(realDeps = {}) {
 export function replayOne({ decide, realDeps }, call) {
   const { asked, deps } = offlineDeps(realDeps);
   let reason;
-  try { reason = decide(hookInput(call), deps); } catch (e) { reason = `guard failed: ${String(e?.message ?? e).split('\n')[0]}`; }
+  let errored = false;
+  try { reason = decide(hookInput(call), deps); } catch { errored = true; }
   if (asked.online) return { outcome: 'needsGitHub' };
+  if (errored) return { outcome: 'errored' };
   return reason ? { outcome: 'refused', reason: reasonKey(reason) } : { outcome: 'passing' };
 }
 
@@ -61,6 +63,7 @@ export function replay(guard, calls) {
       refused: count('refused'),
       passing: count('passing'),
       needsGitHub: count('needsGitHub'),
+      errored: count('errored'),
       reasons: [...reasons].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason)),
     };
   }).sort((a, b) => b.stopped - a.stopped || a.role.localeCompare(b.role));
@@ -71,10 +74,10 @@ const commandOf = ({ tool, input }) => input?.command ?? input?.file_path ?? inp
 
 export function report({ roles, results }, { show = false } = {}) {
   const width = Math.max(4, ...roles.map(r => r.role.length));
-  const cols = ['stopped', 'refused', 'passing', 'needs GitHub'];
+  const cols = ['stopped', 'refused', 'passing', 'needs GitHub', 'errored'];
   const lines = [`  ${'role'.padEnd(width)} ${cols.map(c => c.padStart(8)).join(' ')}`];
   for (const r of roles) {
-    lines.push(`  ${r.role.padEnd(width)} ${[r.stopped, r.refused, r.passing, r.needsGitHub].map((n, i) => String(n).padStart(Math.max(8, cols[i].length))).join(' ')}`);
+    lines.push(`  ${r.role.padEnd(width)} ${[r.stopped, r.refused, r.passing, r.needsGitHub, r.errored].map((n, i) => String(n).padStart(Math.max(8, cols[i].length))).join(' ')}`);
   }
   for (const r of roles.filter(r => r.reasons.length)) {
     lines.push('', `${r.role}: still refused by reason`);

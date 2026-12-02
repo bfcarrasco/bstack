@@ -8,15 +8,37 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commentBody, kindOf, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 
 
 const LAST_LINE = {
-  verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL> pr=<number> sha=<40-char head sha>',
+  verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
 };
+
+const OUTCOMES = OUTCOME_VALUES.join('|');
+const SCHEMA = [
+  `\`\`\`${FINDINGS_TAG}`,
+  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>"}]`,
+  '```',
+  'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note.',
+  '[] means no findings. For UNPROVEN: {"findings": [...], "missing": "<tool, device or access>"}.',
+].join('\n');
+const RESTATE = `End the report with this block, right before the result line, and end with the line again:\n${SCHEMA}`;
+
+const ASKS = {
+  restate: judged => [judged.problems.join(' '), RESTATE],
+  findings: () => ['The result line claims a blocking result but the block lists no finding.', RESTATE],
+  missing: () => ['UNPROVEN needs the object form with missing: the tool, device or access the proof needs.', RESTATE],
+};
+
+function hookNote(judged, sha) {
+  if (judged.result.missing) return `Owner: ${unprovenText(judged.result.missing, sha)}. Nothing is asked of the builder.`;
+  const raised = judged.raised.map(id => `${id} raised to blocking: passes on base, fails on head.`);
+  return [...raised, ...(judged.blocking.length ? [`Blocking: ${judged.blocking.join(', ')}.`] : [])].join('\n');
+}
 
 function readTranscript(file) {
   if (!file) return [];
@@ -108,17 +130,20 @@ export function handle(input, gh, read = readTranscript) {
     return fail(promptedPr(entries), `The ${input.agent_type} report has no result line.`,
       `End your report with exactly one line:\n${LAST_LINE[kind]}\nThe bstack hook posts it; do not post it yourself.`);
   }
+  const judged = computeResult(kind, report);
+  if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
+  const notedFor = head => [hookNote(judged, head), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   let pr;
   try {
     pr = JSON.parse(gh(input.cwd, ['pr', 'view', report.pr, ...repoArgs(repo), '--json', 'number,url,headRefOid,baseRefName,comments']));
   } catch (e) {
-    if (transient(e)) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: report.result, report: report.body } };
+    if (transient(e)) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
     const named = repo ? `PR ${report.pr} in ${repo}` : `PR ${report.pr}`;
     return fail(named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`,
       'Check the PR number and end with the line again.');
   }
-  let text = report.body;
+  let text = notedFor(pr.headRefOid);
   if (pr.headRefOid !== report.sha) {
     const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
     const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
@@ -129,11 +154,11 @@ export function handle(input, gh, read = readTranscript) {
       return fail(pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck);
     }
     if (!chain.includes(report.sha)) return fail(pr.url, `${moved}.`, recheck);
-    text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${report.body}`;
+    text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
-  const body = commentBody(kind, report.result, report.sha, text);
+  const body = commentBody(kind, judged.result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
-  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result: report.result, report: text } };
+  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result: judged.result, report: text } };
 }
 
 export const commentArgs = (post, file) => ['pr', 'comment', post.pr, ...repoArgs(post.repo), '--body-file', file];
@@ -186,7 +211,7 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
     try {
       const { kind, pr, sha, result } = out.post;
       postComment(input.cwd, out.post, gh);
-      gh(input.cwd, statusArgs(pr, sha, kind, kind === 'verdict' ? { result } : result));
+      gh(input.cwd, statusArgs(pr, sha, kind, result));
       return { systemMessage: `bstack: verdict posted on ${out.post.pr}` };
     } catch {
       const { kind, repo, number, sha, head, result, report } = out.post;

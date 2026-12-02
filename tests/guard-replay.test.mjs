@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { readCalls } from '../plugins/bstack/scripts/friction-report.mjs';
-import { hookInput, replay, replayOne } from '../plugins/bstack/scripts/guard-replay.mjs';
+import { hookInput, replay, replayOne, report } from '../plugins/bstack/scripts/guard-replay.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, 'fixtures', 'guard-replay');
@@ -27,14 +27,14 @@ test('only stopped calls are replayed, each rebuilt with its role as agent type 
 test('against the current guard: a judge\'s checkout and git log now pass, a merge needs GitHub', async () => {
   const { roles } = replay(guard, (await readCalls(range)).calls);
   assert.deepEqual(roles, [
-    { role: 'bstack:reviewer', stopped: 2, refused: 0, passing: 2, needsGitHub: 0, reasons: [] },
-    { role: 'main', stopped: 1, refused: 0, passing: 0, needsGitHub: 1, reasons: [] },
+    { role: 'bstack:reviewer', stopped: 2, refused: 0, passing: 2, needsGitHub: 0, errored: 0, reasons: [] },
+    { role: 'main', stopped: 1, refused: 0, passing: 0, needsGitHub: 1, errored: 0, reasons: [] },
   ]);
 });
 
-test('a guard that throws refuses, and one that reads GitHub before refusing still counts as needs GitHub', () => {
+test('a guard that throws is errored, not refused, and one that reads GitHub before refusing still counts as needs GitHub', () => {
   const call = { role: 'main', tool: 'Bash', input: { command: 'x' } };
-  assert.deepEqual(replayOne({ decide: () => { throw new Error('boom\nstack'); } }, call), { outcome: 'refused', reason: 'guard failed: boom' });
+  assert.deepEqual(replayOne({ decide: () => { throw new Error('boom\nstack'); } }, call), { outcome: 'errored' });
   assert.deepEqual(replayOne({ decide: (_i, deps) => { try { deps.git('/r', ['status']); } catch { return 'No.'; } } }, call), { outcome: 'needsGitHub' });
   assert.deepEqual(replayOne({ decide: (_i, deps) => deps.postComment('/r', 'u', 'b') }, call), { outcome: 'needsGitHub' });
 });
@@ -43,8 +43,8 @@ test('--guard compares another guard: the stub refuses the checkout and lets git
   const run = cli('--guard', stub, fixture);
   assert.equal(run.status, 0, run.stderr);
   assert.match(run.stdout, /^3 stopped tool calls in 2 transcript files, replayed against .*stub-guard\.mjs$/m);
-  assert.match(run.stdout, /^ {2}bstack:reviewer +2 +1 +1 +0$/m);
-  assert.match(run.stdout, /^ {2}main +1 +1 +0 +0$/m);
+  assert.match(run.stdout, /^ {2}bstack:reviewer +2 +1 +1 +0 +0$/m);
+  assert.match(run.stdout, /^ {2}main +1 +1 +0 +0 +0$/m);
   assert.match(run.stdout, /^ {6}1 {2}bstack:reviewer may not switch branches in <path>$/m);
 });
 
@@ -66,4 +66,11 @@ test('--guard without a path, or a file without decide, stops with an error', ()
   const none = cli('--guard', path.join(path.dirname(script), 'transcripts.mjs'), fixture);
   assert.equal(none.status, 1);
   assert.match(none.stderr, /guard-replay failed: .*transcripts\.mjs exports no decide/);
+});
+
+test('a throwing guard gets its own errored column and stays out of the refused count and reasons', () => {
+  const calls = [{ id: 'e1', role: 'main', tool: 'Bash', input: { command: 'x' }, stop: true }];
+  const { roles } = replay({ decide: () => { throw new Error('boom'); } }, calls);
+  assert.deepEqual(roles, [{ role: 'main', stopped: 1, refused: 0, passing: 0, needsGitHub: 0, errored: 1, reasons: [] }]);
+  assert.match(report({ roles, results: [] }), /^ {2}main +1 +0 +0 +0 +1$/m);
 });

@@ -9,6 +9,7 @@ import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
+import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -1320,6 +1321,36 @@ test('#215: a verdict status on the head opens the gate without a comment', () =
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=1 blocking=0')] } }));
   assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [status('bstack/verdict', 'FAIL')] } })) ?? '', /latest verdict for aaaaaaa is FAIL/);
   assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=2 blocking=1')] } })) ?? '', /1 blocking finding/);
+});
+
+test('#219: UNPROVEN from the hook keeps the gate closed with a message for the owner, until the owner OK line', () => {
+  const posted = [];
+  const hookGh = (_cwd, args) => {
+    posted.push(args);
+    return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : '';
+  };
+  const block = JSON.stringify({ findings: [], missing: 'a USB-attached Android phone' });
+  const report = `No device here.\n\`\`\`json bstack-findings\n${block}\n\`\`\`\n${['bstack', 'verdict'].join('-')}: UNPROVEN pr=5 sha=${SHA}`;
+  deliverVerdict({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: report }, { gh: hookGh, read: () => [], save: () => assert.fail('saved') });
+  const field = name => posted.find(a => a[0] === 'api').find(a => a.startsWith(`${name}=`)).slice(name.length + 1);
+  assert.equal(field('state'), 'failure');
+  const unproven = { [SHA]: [{ context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-22T10:00:00Z' }] };
+  const reason = decide(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true })) ?? '';
+  assert.match(reason, /latest verdict for aaaaaaa is UNPROVEN/);
+  assert.match(reason, /Owner: the proof could not be run here: a USB-attached Android phone; run the judge on a machine that has it, or give the owner's OK line/);
+  assert.match(reason, new RegExp(`bstack-user-ok sha=${SHA}`));
+  assert.doesNotMatch(reason, /Fix it|push/i, 'UNPROVEN never asks the builder for a fix');
+  allowed(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true, pr: { comments: [userOk()] } }));
+  assert.ok(posted.find(a => a[1] === 'comment'), 'the comment is posted too');
+});
+
+test('#219: a reviewer may start again on a head whose verdict is UNPROVEN', () => {
+  const statuses = { [SHA]: [status('bstack/verdict', 'UNPROVEN missing=a phone')] };
+  const gh = (_cwd, args) => (isStatusRead(args) ? statusNodes(statuses) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
+  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:reviewer', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
+  const passed = { [SHA]: [status('bstack/verdict', 'PASS')] };
+  const ghPassed = (_cwd, args) => (isStatusRead(args) ? statusNodes(passed) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
+  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:reviewer', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
 });
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {
