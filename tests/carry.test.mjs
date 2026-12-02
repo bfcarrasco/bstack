@@ -427,7 +427,7 @@ test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a doc
 test('#215: a verdict status on the judged head carries across a merge of main and is posted on the new head', () => {
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [], onCommits: { [JUDGED]: [{ context: 'bstack/verdict', description: 'PASS pr=5', targetUrl: 'https://github.com/o/r/pull/5', createdAt: '2026-11-25T10:00:00Z' }] } });
   assert.equal(merge(github), null);
-  assert.deepEqual(github.statuses, [{ pr: 'https://github.com/o/r/pull/5', sha: MERGE, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.deepEqual(github.statuses, ['verdict', 'judge'].map(kind => ({ pr: 'https://github.com/o/r/pull/5', sha: MERGE, kind, result: { result: 'PASS' } })));
   assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
 });
 
@@ -444,21 +444,21 @@ test('#215: a carried result posts its explanation comment first, and a retry po
   const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), { body: first.posted[0].body, createdAt: '2026-11-25T12:00:00Z' }] });
   assert.equal(merge(retry), null);
   assert.equal(retry.posted.length, 0);
-  assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE]);
+  assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE, MERGE]);
 });
 
 test('#215: a carried status never outranks a newer result on the commit it was carried from', () => {
   const laterFail = { body: commentBody('verdict', 'FAIL', JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
   const first = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
   assert.equal(merge(first), null);
-  assert.equal(first.written.length, 1);
+  assert.deepEqual(first.written.map(s => s.context), ['bstack/verdict', 'bstack/judge']);
   const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), first.posted[0], laterFail], onCommits: { [MERGE]: first.written } });
   assert.match(merge(retry) ?? '', /latest verdict for 2222222 is FAIL/);
 
   const laterBlocking = { body: commentBody('interrogate', { confirmed: 1, blocking: 1 }, JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
   const tier2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
   assert.equal(merge(tier2), null);
-  assert.equal(tier2.written.length, 2);
+  assert.deepEqual(tier2.written.map(s => s.context), ['bstack/verdict', 'bstack/judge', 'bstack/interrogate']);
   const retry2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0), tier2.posted[0], laterBlocking], onCommits: { [MERGE]: tier2.written } });
   assert.match(merge(retry2) ?? '', /Interrogate found 1 blocking finding\(s\) on 2222222/);
 });

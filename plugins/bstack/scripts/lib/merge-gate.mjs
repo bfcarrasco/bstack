@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { repoOfUrl } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -86,7 +86,7 @@ export function mergeGate(args, cwd, deps, c, line) {
   const assessed = prRisk(pr, repo, cwd, deps);
   if (assessed.refused) return assessed.refused;
   const { prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan } = assessed;
-  if (risk.tier === 0) return null;
+  if (risk.tier === 0) return postDocsOnly(pr, cwd, deps);
 
   const ci = ciState(pr.statusCheckRollup);
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
@@ -309,13 +309,22 @@ function carriedComment(pr, risk, carried) {
   return `${lines.join('\n')}\n`;
 }
 
+function postDocsOnly(pr, cwd, deps) {
+  try { deps.gh(cwd, docsOnlyStatusArgs(pr.url, pr.headRefOid)); }
+  catch (e) { return `bstack could not post the docs-only ${STATUS_CONTEXTS.judge} status on ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}), and a repo that requires it refuses the merge without it. Retry the merge; the gate fails closed.`; }
+  return null;
+}
+
+// A carried verdict also writes bstack/judge, the context a repo requires on GitHub.
+const carriedStatuses = carried => carried.flatMap(r => (r.kind === 'verdict' ? [r, { ...r, kind: 'judge' }] : [r]));
+
 function postCarried(pr, risk, results, cwd, deps) {
   const carried = results.filter(r => r.from !== pr.headRefOid);
   if (!carried.length) return null;
   const body = carriedComment(pr, risk, carried);
   try {
     if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
-    for (const r of carried) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
+    for (const r of carriedStatuses(carried)) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;

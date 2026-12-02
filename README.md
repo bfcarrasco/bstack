@@ -76,6 +76,22 @@ A new commit changes the head SHA, so an old verdict no longer counts, with one 
 
 The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The checks on the merged head are the only guard against that.
 
+### Required statuses on GitHub
+
+A repo can make GitHub itself refuse a merge without the checks and the judge, with a ruleset that requires the `bstack/judge` status. Every head the gate lets through carries a passing one:
+
+- a judged head: the hook's status;
+- a carried result: the gate writes `bstack/judge` on the current head beside `bstack/verdict`, with `carried-from=<sha>`;
+- a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`. The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts; neither carried nor docs-only statuses count as a judge result when the gate reads them back.
+
+[`.github/ruleset-main.json`](.github/ruleset-main.json) requires this repo's CI jobs and `bstack/judge` on the default branch. Create it once, from the repo root:
+
+```sh
+gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
+```
+
+Another repo copies the file and lists its own CI job names. A head judged UNPROVEN or merged on the owner's OK line after three rounds has a failing `bstack/judge`, so such a repo refuses that merge too.
+
 ### Checks
 
 What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
@@ -135,7 +151,7 @@ The agent maps the repo, runs the existing and the stricter checks, proves each 
 
 ## Limits
 
-- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, required status checks cannot be enforced server-side, so this is the enforcement layer.
+- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, a private repo cannot enforce required status checks server-side, so this is its enforcement layer; a public repo adds them with a [ruleset](#required-statuses-on-github).
 - `risk-tier.mjs` is a heuristic. It errs towards higher tiers. You may treat a change as riskier, never as safer.
 - Weekly quota: the judge runs Opus for tier 2 and risk paths and Sonnet otherwise, only where the tier calls for it.
 

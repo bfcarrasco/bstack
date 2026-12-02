@@ -185,6 +185,14 @@ export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl) {
     '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
 }
 
+// A docs-only head needs no judge, but a repo can require the bstack/judge status on GitHub. The
+// description has no result word, so statusRecords never reads it as a judge result.
+export function docsOnlyStatusArgs(prUrl, sha) {
+  const [, repo, number] = PR_URL.exec(prUrl);
+  return ['api', `repos/${repo}/statuses/${sha}`, '-f', 'state=success', '-f', `context=${STATUS_CONTEXTS.judge}`,
+    '-f', `description=docs only (tier 0), no judge needed pr=${number}`, '-f', `target_url=${prUrl}`];
+}
+
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
 // change and is not UNPROVEN.
 function servedByJudge(sha, judged, createdAt) {
