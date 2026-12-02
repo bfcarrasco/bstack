@@ -952,6 +952,14 @@ test('an escaped quote in a POSIX shell opens no quote, so the commands after it
   blocked(shell("echo \\' > ~/.claude/bstack/pending-verdicts/o_r__5.json"));
 });
 
+test('a # starts a comment only at the start of a word, as bash reads it', () => {
+  blocked(shell('echo a\\ #; git push --force origin main'));
+  blocked(shell('echo a\\\n#; git push --force origin main'));
+  blocked(shell('echo x\\ # > ~/.claude/bstack/pending-verdicts/o_r__5.json'));
+  allowed(shell('echo a #; git push --force origin main'));
+  allowed(shell('echo a \\\n#; git push --force origin main'));
+});
+
 test('commands that only mention saved verdicts in a message are not refused', () => {
   allowed(shell('git commit -m "fix(guard): keep pending-verdicts through outages"'));
   allowed(shell('gh pr create --title "pending-verdicts" --body "The hook saves to ~/.claude/bstack/pending-verdicts/ when GitHub is down."'));

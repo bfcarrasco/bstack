@@ -37,6 +37,13 @@ test('the splitter reads an unquoted POSIX backslash as an escape: no quote open
   assert.deepEqual(redirectTargets('echo {} > C:\\a\\b.json', 'powershell').map(w => w.text), ['C:\\a\\b.json']);
 });
 
+test('a POSIX # after an escaped space or a continued line stays in the word; after a real space it is a comment', () => {
+  assert.deepEqual(splitSegments('echo a\\ #; git push'), ['echo a\\ #', 'git push']);
+  assert.deepEqual(splitSegments('echo a\\\n#; git push'), ['echo a\\\n#', 'git push']);
+  assert.deepEqual(splitSegments('echo a #; git push\ngit status'), ['echo a', 'git status']);
+  assert.deepEqual(splitSegments('echo a \\\n#; git push\ngit status'), ['echo a \\', 'git status']);
+});
+
 test('heredoc bodies are blanked, everything else is kept', () => {
   assert.equal(withoutHeredocBodies("cat <<'EOF' > a\nx => y\nEOF\nnode a"), "cat <<'EOF' > a\n\n\nnode a");
   assert.equal(withoutHeredocBodies('cat <<-E\n\ta > b\n\tE\necho'), 'cat <<-E\n\n\necho');
