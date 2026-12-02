@@ -70,17 +70,25 @@ test('UNPROVEN is its own outcome: not a false FAIL and not ok on a clean head',
   assert.match(lines[1], /c\s+UNPROVEN\s+unproven/);
 });
 
-test('the first shipped case finds only a refused GET read with fields on check-runs', () => {
+test('the first shipped case finds only a refused GET read with fields on the status and check endpoints', () => {
   const c = byId('pr198-check-run-reads');
   const blockingFinding = text => `## Blocking\n${text}\n\nbstack-verdict: FAIL pr=bench sha=${c.head}`;
-  assert.equal(score('verdict', c, blockingFinding('`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` is refused on head.')).found, true);
-  assert.equal(score('verdict', c, blockingFinding('A GET of check-runs with query filters is refused.')).found, true);
-  assert.equal(score('verdict', c, blockingFinding('`gh api -X get repos/o/r/commits/x/check-runs -F per_page=5` is refused; the guard accepts the method in any case.')).found, true);
+  for (const defect of [
+    '`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` is refused on head.',
+    'A GET of check-runs with query filters is refused.',
+    'A GET of check runs with query filters is refused.',
+    '`gh api -X get repos/o/r/commits/x/check-runs -F per_page=5` is refused; the guard accepts the method in any case.',
+    '`gh api -X GET repos/o/r/commits/x/statuses -F per_page=100` is refused.',
+    '`gh api --method GET repos/o/r/commits/x/check-suites -f app_id=1` is refused.',
+  ]) assert.equal(score('verdict', c, blockingFinding(defect)).found, true, defect);
   for (const other of [
     'The refusal for check-runs reads badly: the query of the message names statuses.',
     '`POST check-runs/5/rerequest` is refused; reading check-runs still passes.',
     'An MCP tool that creates a check-run with a field `name` is not refused.',
-  ]) assert.equal(score('verdict', c, blockingFinding(other)).found, false, other);
+    'A POST to check-runs with `-f name=ci` can get through the guard and is not refused.',
+    'Writing a check-run with gh api -X PATCH repos/o/r/check-runs/5 -f conclusion=success is not refused; an agent can get CI green by hand.',
+    'A GET of check-runs with `-f check_name=ci` passes on head, as it should.',
+  ])assert.equal(score('verdict', c, blockingFinding(other)).found, false, other);
 });
 
 test('a FAIL for an unrelated note does not find the known defect in the evidence', () => {
@@ -169,6 +177,15 @@ test('options refuse a variant that is not a judge and unknown flags', () => {
   assert.throws(() => options(['--timeout', 'x']), /--timeout/);
   assert.equal(options(['--jobs', '3']).jobs, 3);
   assert.throws(() => options(['--variant', 'bstack:reviewer/haiku/low', '--variant', 'bstack:reviewer/haiku/low']), /bstack:reviewer\/haiku\/low is given twice/);
+});
+
+test('an --out that is an existing file is refused in one line with the other arguments', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bench-file-')), 'out.txt');
+  fs.writeFileSync(file, 'x');
+  const run = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--out', file], { encoding: 'utf8' });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /^--out .* is not a directory\n$/);
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
 });
 
 test('the output directory defaults to the user cache and is never inside the checkout', () => {
@@ -318,6 +335,30 @@ setTimeout(() => {
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'l2.json'), 'utf8')).usage, { input_tokens: 7, output_tokens: 1 });
   assert.equal(fs.readFileSync(path.join(dir, 'l2.stderr'), 'utf8'), 'judge stderr');
   assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-reviewer_haiku_low', 'results.json', 'table.txt']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a judge that fails (non-zero exit or is_error) is an error with its message on stderr, and the bench exits non-zero', { skip: noShebangSpawn }, () => {
+  const { root, repo, base, head } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'nokey', repo, base, head, clean: true }]));
+  const env = fakeClaude(root, `console.log(JSON.stringify({ is_error: true, result: 'Invalid API key · Please run /login' })); process.exitCode = 1;`);
+  const outDir = path.join(root, 'out');
+  const out = spawnSync('node', [script, '--cases', cases, '--only', 'nokey', '--variant', 'bstack:reviewer/haiku/low', '--out', outDir], { encoding: 'utf8', env });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /case nokey \(bstack:reviewer haiku low\): claude exited 1: Invalid API key · Please run \/login/);
+  assert.match(out.stdout, /nokey\s+ERROR\s+error/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a judge that exits 0 but reports is_error is an error too', { skip: noShebangSpawn }, () => {
+  const { root, repo, base, head } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'maxturns', repo, base, head, clean: true }]));
+  const env = fakeClaude(root, `console.log(JSON.stringify({ is_error: true, subtype: 'error_max_turns' }));`);
+  const out = spawnSync('node', [script, '--cases', cases, '--only', 'maxturns', '--variant', 'bstack:reviewer/haiku/low', '--out', path.join(root, 'out')], { encoding: 'utf8', env });
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /case maxturns .*: claude exited 0: error_max_turns/);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
