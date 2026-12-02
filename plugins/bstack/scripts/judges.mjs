@@ -4,8 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, parseReport, readFindings } from './lib/verdicts.mjs';
-import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
+import { INTERROGATE_ROUNDS, blocks, computeResult, parseReport, readFindings } from './lib/verdicts.mjs';
 import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
@@ -148,13 +147,31 @@ const median = xs => {
 
 const followed = (run, runs) => runs.some(r => prKey(r) === prKey(run) && r.startedAt > run.startedAt && r.sha !== run.sha);
 
-const asComment = r => ({ body: commentBody(Object.keys(JUDGE).find(kind => JUDGE[kind] === r.judge), r.result, r.sha, '', new Date(r.startedAt).toISOString()) });
+const sum = (xs, key) => xs.reduce((n, x) => n + x[key], 0);
+
+// As the guard counts them: a round is a head with a blocking judge or adversary result; the findings
+// of a head are those of its newest run. Nothing for a PR only the reviewer judged.
+function prRounds(runs) {
+  const judged = runs.filter(r => r.judge !== 'reviewer');
+  if (!judged.length) return {};
+  const newest = [...new Map(judged.map(r => [r.sha, r])).values()];
+  return { rounds: new Set(judged.filter(r => r.blocking > 0).map(r => r.sha)).size, confirmed: sum(newest, 'findings'), blocking: sum(newest, 'blocking') };
+}
+
+function roundSummary(prs) {
+  const rounds = sum(prs, 'rounds');
+  return {
+    prs: prs.length,
+    meanRounds: prs.length ? rounds / prs.length : 0,
+    capShare: prs.length ? prs.filter(p => p.rounds >= INTERROGATE_ROUNDS).length / prs.length : 0,
+    blockingPerRound: rounds ? sum(prs, 'blocking') / rounds : 0,
+  };
+}
 
 export function perPr(runs) {
   const prs = [...new Set(runs.map(prKey))].map(key => {
     const mine = runs.filter(r => prKey(r) === key);
-    const comments = mine.map(asComment);
-    return { repo: mine[0].repo, pr: mine[0].pr, reviews: reviewerRuns(comments), heads: new Set(mine.map(r => r.sha)).size, ...prRounds(comments) };
+    return { repo: mine[0].repo, pr: mine[0].pr, reviews: mine.filter(r => r.judge === 'reviewer').length, heads: new Set(mine.map(r => r.sha)).size, ...prRounds(mine) };
   });
   return prs.sort((a, b) => byCodePoint(a.repo, b.repo) || Number(a.pr) - Number(b.pr));
 }
@@ -219,10 +236,10 @@ export function judgesReport(j) {
   if (j.merges) lines.push(`  PR opened to merged: ${j.merges.count} PRs, median ${j.merges.medianMinutes ?? '-'} min`);
   if (j.prs.length) lines.push('  Per PR:');
   for (const p of j.prs) {
-    const rounds = p.rounds === undefined ? 'no adversary' : `rounds=${p.rounds} confirmed=${p.confirmed} blocking=${p.blocking}`;
+    const rounds = p.rounds === undefined ? 'no judge or adversary' : `rounds=${p.rounds} confirmed=${p.confirmed} blocking=${p.blocking}`;
     lines.push(`    ${p.repo} #${p.pr} reviews=${p.reviews} heads=${p.heads} ${rounds}`);
   }
   const s = j.rounds;
-  if (s.prs) lines.push(`  ${s.prs} PRs with adversary, mean ${round1(s.meanRounds)} rounds, ${pct(s.capShare)} hit the ${INTERROGATE_ROUNDS}-round cap, ${round1(s.blockingPerRound)} blocking findings per round`);
+  if (s.prs) lines.push(`  ${s.prs} PRs with a judge or adversary, mean ${round1(s.meanRounds)} rounds, ${pct(s.capShare)} hit the ${INTERROGATE_ROUNDS}-round cap, ${round1(s.blockingPerRound)} blocking findings per round`);
   return lines;
 }
