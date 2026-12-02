@@ -28,6 +28,8 @@ jobs:
       - name: Tests (guard, risk tier, verdict hook, shell parsing)
         run: node --test "tests/*.test.mjs"
       - name: Plugin structure, budgets and public-content check
+        env:
+          BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
         run: node tools/check-plugin.mjs
       - name: Hooks start and emit valid JSON
         shell: bash
