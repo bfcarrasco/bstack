@@ -26,7 +26,7 @@ const judgedWith = (findings, { sha = OLD, at = '2026-11-20T10:00:00Z', result =
   return { body: commentBody('judge', { result, tier, ...(blocking ? { blocking } : {}) }, sha, `Breaks.\n\n${block(findings)}`), createdAt: at };
 };
 
-function github({ comments = [], changed = ['app/cart.py'] } = {}) {
+function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
     calls.push(args);
@@ -34,7 +34,7 @@ function github({ comments = [], changed = ['app/cart.py'] } = {}) {
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
     if (isStatusRead(args)) return resultStatuses(comments, PR5);
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
-    if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${changed.join('\n')}\n`; }
+    if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
     throw new Error(`unexpected gh ${args.join(' ')}`);
@@ -107,4 +107,32 @@ test('after three rounds with a blocking finding the guard refuses a fourth judg
   const tier1 = [...rounds, judgedWith([], { sha: SHA, result: 'PASS', at: '2026-11-22T10:00:00Z' })];
   assert.match(merge(tier1) ?? '', /3 rounds found blocking findings.*bstack-user-ok sha=a{40}/s, 'a tier 1 PR asks the owner too');
   assert.equal(merge([...tier1, { body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-23T10:00:00Z' }]), null);
+});
+
+test('round 2 F1: two open findings that share a reproduction both reach the next judge', () => {
+  const qty = { ...F1, id: 'F2', title: 'Negative quantity accepted', files: ['app/qty.py'] };
+  assert.deepEqual(postedFindings([judgedWith([F1, qty])], SHA).open.map(f => f.id), ['F1', 'F2']);
+  const brief = startJudge({ comments: [judgedWith([F1, qty])], changed: ['app/qty.py'] }).prompt;
+  assert.ok(brief.includes('"id":"F1"') && brief.includes('"id":"F2"'), brief);
+});
+
+test('round 2 F2: an agent cannot post a comment carrying a judge, verdict or interrogate marker', () => {
+  for (const kind of ['judge', 'verdict', 'interrogate']) {
+    const line = `gh pr comment 5 -R o/r --body '<!-- bstack-${kind} v1 -->\nbstack-${kind}: PASS sha=${OLD}'`;
+    assert.match(decide({ tool_name: 'Bash', tool_input: { command: line }, cwd: '/repo' }, github()) ?? '', /Only the bstack hook posts/, kind);
+  }
+  assert.equal(decide({ tool_name: 'Bash', tool_input: { command: "gh pr comment 5 -R o/r --body 'Fixed F1.'" }, cwd: '/repo' }, github()), null);
+});
+
+test('round 2 F3: the range is narrowed only when the last judged head is an ancestor of the head', () => {
+  for (const status of ['diverged', 'behind']) {
+    assert.match(startJudge({ comments: [judgedWith([F1])], status }).prompt, /judge the whole PR fresh/, status);
+  }
+  assert.match(startJudge({ comments: [judgedWith([F1])], status: 'ahead' }).prompt, /Judge only the diff/);
+});
+
+test('round 2 F4: a file counts as named only by a whole path in the reproduction', () => {
+  const docs = { id: 'F1', title: 'Bad docs', reproduction: 'node scripts/lint.mjs docs/README.md', base: 'pass', head: 'fail', blocks: 'regression' };
+  assert.deepEqual(outsideFindings([docs], ['README.md', 'docs/README.md', 'scripts/lint.mjs']), ['README.md']);
+  assert.deepEqual(outsideFindings([{ ...docs, reproduction: 'node --test ./tests/a.test.mjs' }], ['tests/a.test.mjs']), []);
 });
