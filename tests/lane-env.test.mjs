@@ -1,12 +1,12 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, envFileLine, hasLane, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, envFileLine, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
@@ -54,10 +54,10 @@ const inSession = (command, cache) => `. ${q(writeEnvFile(cache))}\n${command}`;
 const runInSession = (command, cwd, cache, env = {}) =>
   spawnSync('bash', ['-c', inSession(command, cache)], { cwd, encoding: 'utf8', env: cacheEnv(cache, env) });
 
-const bashPrefix = tmp => `unset CARGO_TARGET_DIR; __bstack_tmp=${q(tmp)}; `
+const bashPrefix = tmp => `__bstack_tmp=${q(tmp)}; `
   + 'if mkdir -p "$__bstack_tmp" 2>/dev/null && : 2>/dev/null >"$__bstack_tmp/.probe-$$"; '
   + 'then rm -f "$__bstack_tmp/.probe-$$"; export TMPDIR="$__bstack_tmp"; fi; unset __bstack_tmp; ulimit -Sc 0; ';
-const pwshPrefix = tmp => `$env:CARGO_TARGET_DIR = $null; try { $bstackTmp = '${tmp.replaceAll("'", "''")}'; `
+const pwshPrefix = tmp => `try { $bstackTmp = '${tmp.replaceAll("'", "''")}'; `
   + 'New-Item -ItemType Directory -Force -Path $bstackTmp -ErrorAction Stop | Out-Null; '
   + '$bstackProbe = Join-Path $bstackTmp ".probe-$PID"; [IO.File]::WriteAllText($bstackProbe, \'\'); '
   + 'Remove-Item -LiteralPath $bstackProbe -ErrorAction Stop; $env:TMP = $bstackTmp; $env:TEMP = $bstackTmp } catch {}; '
@@ -65,15 +65,17 @@ const pwshPrefix = tmp => `$env:CARGO_TARGET_DIR = $null; try { $bstackTmp = '${
 
 const SHOW_LANE = 'printf "%s|%s|%s\\n" "${CARGO_TARGET_DIR-unset}" "$TMPDIR" "$(ulimit -Sc)"';
 
-test("#265: in every mode, a Bash call inside a worktree builds in the worktree's own target and writes temp files in the lane, with its command text unchanged", { skip: process.platform === 'win32' }, () => {
+test("#260: in every mode, a Bash call inside a worktree keeps the shared target dir and writes temp files in the lane, with its command text unchanged", { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('lane-a');
   const cache = fresh('cache');
   fs.mkdirSync(path.join(root, 'crates', 'app'), { recursive: true });
   const inherited = fresh('inherited-tmp');
   for (const cwd of [root, path.join(root, 'crates', 'app')]) {
     const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
-    assert.deepEqual([out.status, out.stdout, out.stderr], [0, `unset|${path.join(laneDir(cache, root), 'tmp')}|0\n`, ''], cwd);
+    assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${path.join(laneDir(cache, root), 'tmp')}|0\n`, ''], cwd);
   }
+  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8' }).stdout;
+  assert.equal(runInSession('ulimit -Hc', root, cache).stdout, hard, 'only the soft core limit changes');
   for (const permission_mode of ['bypassPermissions', 'auto', 'default', 'acceptEdits', 'plan', 'dontAsk', undefined]) {
     assert.equal(bash('cargo build', root, cache, permission_mode), null, String(permission_mode));
     assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: root, permission_mode }, cache), '', String(permission_mode));
@@ -89,15 +91,14 @@ test('#265: the env file runs the same lane code the PowerShell rewrite proved, 
   assert.deepEqual([outside.status, outside.stdout], [0, '']);
 });
 
-test('#238: from a worktree subfolder that links outside the worktree, the env-file line, the lane script and the guard all see the lane', { skip: process.platform === 'win32' }, () => {
+test('#238: from a worktree subfolder that links outside the worktree, the env-file line and the lane script see the lane', { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('linked');
   const cache = fresh('cache');
   const elsewhere = fresh('elsewhere');
   const link = path.join(root, 'linked-crate');
   fs.symlinkSync(elsewhere, link);
   const out = runInSession(SHOW_LANE, link, cache, { CARGO_TARGET_DIR: '/shared', PWD: link });
-  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `unset|${path.join(laneDir(cache, root), 'tmp')}|0\n`, '']);
-  assert.ok(hasLane({ tool_name: 'Bash', cwd: link, session_id: 's1' }, cache), 'the guard waives the lock only where the lane is set');
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${path.join(laneDir(cache, root), 'tmp')}|0\n`, '']);
 });
 
 test('#265: a Bash call outside agent worktrees, in the same session, keeps its environment', { skip: process.platform === 'win32' }, () => {
@@ -123,17 +124,10 @@ test('#265: the session start adds the lane to the env file once, replaces a sta
   assert.equal(once, `export OTHER=1\nexport LAST=1\n${envFileLine()}`);
   writeEnvFile(cache, file);
   assert.equal(fs.readFileSync(file, 'utf8'), once);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cache, 'bstack', 'sessions', 's1.json'), 'utf8')),
-    { envFile: file, node: process.execPath, script: HOOK });
+  assert.equal(fs.existsSync(path.join(cache, 'bstack')), false, '#260: the guard no longer needs a session record');
   const nocache = fresh('cache');
   const without = spawnSync(process.execPath, [HOOK, '--env-file'], { input: SESSION_START, encoding: 'utf8', env: { ...cacheEnv(nocache), CLAUDE_ENV_FILE: '' } });
   assert.deepEqual([without.status, without.stdout, without.stderr], [0, '', '']);
-  assert.equal(fs.existsSync(path.join(nocache, 'bstack')), false, 'no env file, no record: the guard keeps the target lock');
-  for (const input of ['not json', JSON.stringify({ session_id: '../../escape' })]) {
-    const odd = spawnSync(process.execPath, [HOOK, '--env-file'], { input, encoding: 'utf8', env: cacheEnv(nocache, { CLAUDE_ENV_FILE: path.join(fresh('session-env'), 'f.sh') }) });
-    assert.deepEqual([odd.status, odd.stderr], [0, ''], input);
-  }
-  assert.equal(fs.existsSync(path.join(nocache, 'bstack', 'sessions')), false);
   const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart.flatMap(h => h.hooks);
   assert.ok(hooks.some(h => h.args?.at(-1) === '--env-file' && h.args.some(a => a.endsWith('/scripts/lane-env.mjs'))), JSON.stringify(hooks));
 });
@@ -144,6 +138,17 @@ test('a PowerShell call inside a worktree gets the same in PowerShell syntax, wi
   assert.equal(pwsh('cargo test', root, cache), pwshPrefix(path.join(laneDir(cache, root), 'tmp')) + 'cargo test');
 });
 
+const SHOW_PWSH_LANE = '"$env:CARGO_TARGET_DIR|$env:TMP|$env:TEMP"; $env:CARGO_TARGET_DIR = \'D:\\own\'; "$env:CARGO_TARGET_DIR"';
+test('#260: in real PowerShell, a worktree call keeps the shared CARGO_TARGET_DIR, gets the lane TMP and TEMP, and its own assignment wins', { skip: process.platform !== 'win32' }, () => {
+  const root = fakeLane('pwsh-real');
+  const cache = fresh('cache');
+  const shared = fresh('shared-target');
+  const command = pwshHookCommand(SHOW_PWSH_LANE, root, cache);
+  const out = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { cwd: root, encoding: 'utf8', env: cacheEnv(cache, { CARGO_TARGET_DIR: shared }) });
+  const tmp = path.join(laneDir(cache, root), 'tmp');
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${shared}|${tmp}|${tmp}\r\nD:\\own\r\n`, '']);
+});
+
 function fakeCargo() {
   const bin = fresh('bin');
   fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\nout="${CARGO_TARGET_DIR:-target}/debug"; mkdir -p "$out" && '
@@ -151,15 +156,6 @@ function fakeCargo() {
   return bin;
 }
 const BUILD_AND_RUN = 'cargo build && ./target/debug/app';
-
-test('B1: in a worktree, ./target finds what cargo built even with a shared CARGO_TARGET_DIR inherited', { skip: process.platform === 'win32' }, () => {
-  const root = fakeLane('target-here');
-  const cache = fresh('cache');
-  const shared = fresh('shared-target');
-  const out = runInSession(BUILD_AND_RUN, root, cache, { PATH: `${fakeCargo()}${path.delimiter}${process.env.PATH}`, CARGO_TARGET_DIR: shared });
-  assert.deepEqual([out.status, out.stdout, out.stderr], [0, 'app-ran\n', '']);
-  assert.deepEqual(fs.readdirSync(shared), []);
-});
 
 test('B2: when the lane tmp cannot be written from inside the command, the inherited TMPDIR stays', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const root = fakeLane('ro-tmp');
@@ -232,7 +228,7 @@ test("N1: the lane values are always set first, so a command's own assignment st
   }
   if (process.platform === 'win32') return;
   const out = runInSession('CARGO_TARGET_DIR=/own printenv CARGO_TARGET_DIR; echo "[$CARGO_TARGET_DIR]"; TMPDIR=/t printenv TMPDIR', root, cache, { CARGO_TARGET_DIR: '/shared' });
-  assert.equal(out.stdout, '/own\n[]\n/t\n');
+  assert.equal(out.stdout, '/own\n[/shared]\n/t\n');
   assert.ok(fs.statSync(path.join(lane, 'tmp')).isDirectory());
 });
 
@@ -299,7 +295,7 @@ test('finding 7: the hook never fails, so it can never block a shell call', () =
   if (process.platform === 'win32') return;
   const inherited = fresh('inherited-tmp');
   const out = runInSession('echo "$TMPDIR [${CARGO_TARGET_DIR-unset}]"', root, cacheFile, { TMPDIR: inherited, CARGO_TARGET_DIR: '/shared' });
-  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${inherited} [unset]\n`, ''], 'a lane that cannot be prepared still drops the shared target dir');
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${inherited} [/shared]\n`, ''], 'a lane that cannot be prepared keeps the inherited environment');
 });
 
 test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
@@ -308,28 +304,6 @@ test('finding 1: a temp dir made inside a lane is outside every repo', { skip: p
   const out = runInSession('cd "$(mktemp -d)" && git rev-parse --show-toplevel', root, cache);
   assert.notEqual(out.status, 0, out.stdout);
   assert.match(out.stderr, /not a git repository/);
-});
-
-test('proof: two lanes building at once do not share a build directory', { skip: process.platform === 'win32' }, async () => {
-  const BUILD = 'out="${CARGO_TARGET_DIR:-$PWD/target}"; mkdir -p "$out"; echo $$ > "$out/owner"; sleep 1; echo "$$ $(cat "$out/owner") $out $TMPDIR $(ulimit -Sc) $(ulimit -Hc)"';
-  const cache = fresh('cache');
-  const lanes = ['a', 'b'].map(name => fakeLane(name));
-  const shared = fresh('shared-target');
-  const results = await Promise.all(lanes.map(root => new Promise(resolve => {
-    const child = spawn('bash', ['-c', inSession(BUILD, cache)], { cwd: root, env: cacheEnv(cache, { CARGO_TARGET_DIR: shared }) });
-    let out = '';
-    child.stdout.on('data', d => { out += d; });
-    child.on('close', () => resolve(out.trim().split(' ')));
-  })));
-  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8' }).stdout.trim();
-  results.forEach(([pid, owner, target, tmp, core, hardCore], i) => {
-    assert.equal(owner, pid);
-    assert.equal(target, path.join(lanes[i], 'target'));
-    assert.equal(tmp, path.join(laneDir(cache, lanes[i]), 'tmp'));
-    assert.equal(core, '0');
-    assert.equal(hardCore, hard);
-  });
-  assert.notEqual(results[0][0], results[1][0]);
 });
 
 test('N5: a relative XDG_CACHE_HOME is ignored', () => {
@@ -353,38 +327,6 @@ test('round 4: the shell hook never deletes and starts no child process', () => 
   runHook({ tool_name: 'PowerShell', tool_input: { command: 'true' }, cwd: fakeLane('no-cleanup'), permission_mode: MODE }, cache);
   assert.ok(fs.existsSync(path.join(stale, 'target', 'deep', 'f')));
   assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|spawn/);
-});
-
-test('#265: prune removes session records whose env file Claude Code has removed', () => {
-  const cache = fresh('cache');
-  const live = writeEnvFile(cache);
-  const goneFile = path.join(fresh('session-env'), 'sessionstart-hook-0.sh');
-  spawnSync(process.execPath, [HOOK, '--env-file'], { input: JSON.stringify({ session_id: 's2' }), env: cacheEnv(cache, { CLAUDE_ENV_FILE: goneFile }) });
-  fs.rmSync(goneFile);
-  const sessions = path.join(cache, 'bstack', 'sessions');
-  fs.writeFileSync(path.join(sessions, 'notes.txt'), 'kept');
-  prune(cache);
-  assert.deepEqual(fs.readdirSync(sessions).sort(), ['notes.txt', 's1.json']);
-  assert.ok(fs.existsSync(live));
-});
-
-test('#238: prune keeps a session record whose env file it cannot see for lack of permission; a missing one, or one under a file, is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
-  const cache = fresh('cache');
-  const parent = fresh('locked-session-env');
-  writeEnvFile(cache, path.join(parent, 'sessionstart-hook-0.sh'));
-  const sessions = path.join(cache, 'bstack', 'sessions');
-  const file = path.join(fresh('replaced'), 'was-a-folder');
-  fs.writeFileSync(file, '');
-  for (const [id, envFile] of [['missing', path.join(fresh('session-env'), 'gone.sh')], ['notdir', path.join(file, 'sessionstart-hook-0.sh')]]) {
-    fs.writeFileSync(path.join(sessions, `${id}.json`), JSON.stringify({ envFile }));
-  }
-  fs.chmodSync(parent, 0o000);
-  try {
-    prune(cache);
-  } finally {
-    fs.chmodSync(parent, 0o755);
-  }
-  assert.deepEqual(fs.readdirSync(sessions), ['s1.json']);
 });
 
 test('prune removes lanes whose worktree is gone, keeps live lanes and entries that are not lanes', () => {

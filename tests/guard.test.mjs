@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { writeEnvFile } from '../plugins/bstack/scripts/lane-env.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
 
@@ -1167,49 +1166,32 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
 });
 
-test('#250, #265: inside an agent worktree the lane drops the shared target dir, so cargo builds are not sent to the lock', () => {
+test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode and shell', () => {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
   const cache = path.join(repo, 'cache');
-  const envFile = path.join(repo, 'session-env', 'sessionstart-hook-0.sh');
-  fs.mkdirSync(path.dirname(envFile));
-  writeEnvFile({ file: envFile, sessionId: 's1', cache });
   const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target', XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
-  const pwsh = (command, extra) => ({ ...shell(command, extra), tool_name: 'PowerShell' });
-  for (const cwd of [worktree, path.join(worktree, 'crates')]) {
+  for (const cwd of [worktree, path.join(worktree, 'crates'), repo]) {
     for (const permission_mode of ['bypassPermissions', 'auto', 'default', 'acceptEdits']) {
-      for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd, permission_mode, session_id: 's1' }), shared);
-      for (const session_id of ['other-session', undefined]) {
-        assert.match(decide(shell('cargo build', { cwd, permission_mode, session_id }), shared) ?? '', TO_THE_LOCK, `no env file line recorded for ${session_id}`);
+      for (const tool_name of ['Bash', 'PowerShell']) {
+        for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) {
+          const input = { ...shell(command, { cwd, permission_mode, session_id: 's1' }), tool_name };
+          assert.match(decide(input, shared) ?? '', TO_THE_LOCK, `${tool_name} ${permission_mode} ${cwd}: ${command}`);
+        }
       }
     }
-    allowed(pwsh('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shared);
-    assert.match(decide(pwsh('cargo build', { cwd, permission_mode: 'default' }), shared) ?? '', TO_THE_LOCK, '#259: PowerShell gets no lane in default mode, so the lock still applies');
   }
-  for (const cwd of [repo, path.join(repo, '.claude', 'worktrees', 'removed')]) {
-    for (const input of [shell('cargo build', { cwd, permission_mode: 'bypassPermissions', session_id: 's1' }), shell('cargo build', { cwd, permission_mode: 'default', session_id: 's1' })]) {
-      assert.match(decide(input, shared) ?? '', TO_THE_LOCK, cwd);
-    }
-  }
-  fs.writeFileSync(envFile, 'export OTHER=1\n');
-  assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the line is gone from the env file');
-  writeEnvFile({ file: envFile, sessionId: 's1', cache, node: path.join(repo, 'removed-node') });
-  assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the node the line runs is gone');
 });
 
-test('#238: inside a lane, cargo goes to the lock only when the command line itself gives it a non-empty CARGO_TARGET_DIR', () => {
+test('#238: without a session target dir, cargo goes to the lock only when the command line itself gives it a non-empty CARGO_TARGET_DIR', () => {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
-  const cache = path.join(repo, 'cache');
-  const envFile = path.join(repo, 'session-env', 'sessionstart-hook-0.sh');
-  fs.mkdirSync(path.dirname(envFile));
-  writeEnvFile({ file: envFile, sessionId: 's1', cache });
-  const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target', XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
-  const unset = onHost({ platform: process.platform, env: { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
+  const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => os.tmpdir() });
+  const unset = onHost({ platform: process.platform, env: {}, tmpdir: () => os.tmpdir() });
   const inLane = command => shell(command, { cwd: worktree, permission_mode: 'default', session_id: 's1' });
   const inLanePwsh = command => ({ ...inLane(command), tool_name: 'PowerShell', permission_mode: 'bypassPermissions' });
   const locked = (input, host, why = input.tool_input.command) => assert.match(decide(input, host) ?? '', TO_THE_LOCK, why);
@@ -1222,7 +1204,7 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
-  for (const command of ["$env:CARGO_TARGET_DIR = 'C:/shared'; cargo build", '$env:CARGO_TARGET_DIR="C:/shared"; cargo build']) locked(inLanePwsh(command), shared);
+  for (const command of ["$env:CARGO_TARGET_DIR = 'C:/shared'; cargo build", '$env:CARGO_TARGET_DIR="C:/shared"; cargo build']) locked(inLanePwsh(command), unset);
   for (const command of [
     'cargo build', 'cd crates && cargo build', `cd ${worktree}/crates && cargo test`, 'RUSTFLAGS=-Dwarnings cargo build', 'export RUSTFLAGS=x; cargo test',
     `cd ${repo} && cargo build`, 'cd ../.. && cargo build', 'cd "$HOME/src/app" && cargo build', 'cd - && cargo build', 'cd ~ && cargo build',
@@ -1231,14 +1213,14 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
     'cargo build CARGO_TARGET_DIR=x', 'cargo_target_dir=1 cargo build', 'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
     'CARGO_TARGET_DIR=/s; cargo build', 'bash -c "export CARGO_TARGET_DIR=/s"; cargo build',
   ]) {
-    allowed(inLane(command), shared);
+    allowed(inLane(command), unset);
     allowed(shell(command, { cwd: repo }), unset);
   }
-  for (const command of ['$env:CARGO_TARGET_DIR = $null; cargo build', "$env:CARGO_TARGET_DIR = ''; cargo build", 'Write-Output "$env:CARGO_TARGET_DIR=x"; cargo build']) allowed(inLanePwsh(command), shared);
+  for (const command of ['$env:CARGO_TARGET_DIR = $null; cargo build', "$env:CARGO_TARGET_DIR = ''; cargo build", 'Write-Output "$env:CARGO_TARGET_DIR=x"; cargo build']) allowed(inLanePwsh(command), unset);
 
-  const first = decide(inLane('CARGO_TARGET_DIR=/s cargo build; cargo test'), shared) ?? '';
+  const first = decide(inLane('CARGO_TARGET_DIR=/s cargo build; cargo test'), unset) ?? '';
   assert.match(first, /cargo-lock\.mjs" cargo build$/, 'a prefix assignment gives the value to its own command only');
-  allowed(inLane('cargo build; CARGO_TARGET_DIR=/s cargo fmt; cargo test'), shared);
+  allowed(inLane('cargo build; CARGO_TARGET_DIR=/s cargo fmt; cargo test'), unset);
   locked(shell('unset CARGO_TARGET_DIR; CARGO_TARGET_DIR=/s cargo build', { cwd: repo }), shared);
   locked(shell('cargo build', { cwd: repo }), shared);
   for (const command of [
