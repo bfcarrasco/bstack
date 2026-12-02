@@ -51,12 +51,12 @@ export function parseReport(kind, text) {
 // A judge ends its report, right before the result line, with one fenced block tagged
 // `json bstack-findings`: an array of findings, or { findings, missing } for UNPROVEN. Only the last
 // such block is read; nothing else in the report is interpreted. The judge declares whether each
-// finding blocks, and the hook checks that declaration against the finding's own fields.
+// finding blocks, and the hook checks that declaration against the finding's own fields; it ignores
+// fields it does not know, so a PR that adds one can be judged by the installed hook.
 export const FINDINGS_TAG = 'json bstack-findings';
 const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
 export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
 export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
-const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion', 'files']);
 const filled = value => typeof value === 'string' && value.trim() !== '';
 
 const CONSISTENT = {
@@ -72,7 +72,6 @@ function findingProblems(f, i) {
   const at = name ?? `finding ${i + 1}`;
   const problems = [
     ...(name ? [] : ['id must be F followed by a number']),
-    ...Object.keys(f).filter(k => !FIELDS.has(k)).map(k => `unknown field ${k}`),
     ...(filled(f.title) ? [] : ['title must be a non-empty string']),
     ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
     ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),

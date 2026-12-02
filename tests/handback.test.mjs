@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as verdict from '../plugins/bstack/scripts/verdict.mjs';
 
 const SHA = 'c'.repeat(40);
@@ -117,10 +119,28 @@ test('#282: other agents and other tools are left alone, and a valid report pass
   assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE]))), null);
 });
 
+test('#282: a report written before a short hand-back passes, as the stop hook posts it', () => {
+  const said = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: report([NOTE]) }] } };
+  const s = session([prompt, said]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, 'See the report above.')), null);
+  s.write([prompt, said, handback('See the report above.'), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
+});
+
 test('#282: the hand-back check is wired as a PreToolUse hook on SubagentHandback', () => {
   const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks;
   const entry = hooks.PreToolUse.find(h => new RegExp(h.matcher).test('SubagentHandback'));
   assert.ok(entry, 'a PreToolUse entry matches SubagentHandback');
   assert.ok(!new RegExp(entry.matcher).test('SubagentHandbackX'));
-  assert.match(entry.hooks[0].args.join(' '), /scripts\/verdict\.mjs/);
+  assert.match(entry.hooks[0].args.join(' '), /scripts\/verdict\.mjs handback$/);
+});
+
+test('#282: a crash in the hand-back check lets the hand-back through instead of refusing it on every retry', () => {
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, 'handback'], { input: 'not json', encoding: 'utf8' });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /hand-back check failed, hand-back let through/);
 });
