@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
 import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, ownerOkStatusArgs, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
-import { repoOfUrl } from './pending.mjs';
+import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
@@ -364,17 +364,28 @@ function postSaved(pr, cwd, deps) {
       catch (e) { return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
       if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
     }
-    try {
-      deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
-      pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
-      if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
-    } catch (e) {
-      return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
+    const unposted = e => `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
+    let refused = null;
+    try { deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result, null, entry.comment, entry.at); }
+    catch (e) {
+      if (transient(e)) return unposted(e);
+      refused = e;
     }
+    try {
+      const posted = entry.comment || pr.comments.some(c => String(c.body ?? '').trim() === body.trim());
+      if (!posted) deps.postComment(cwd, pr.url, body);
+      if (refused) deps.postComment(cwd, pr.url, commentOnlyNote(entry, refused));
+    } catch (e) {
+      return unposted(e);
+    }
+    pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
     deps.pending.remove(file);
   }
   return null;
 }
+
+// A status GitHub refuses (a token without commit status permission) would refuse every later merge.
+const commentOnlyNote = (entry, e) => `bstack could not post the ${STATUS_CONTEXTS[entry.kind]} status on ${entry.sha} (${firstLine(e)}), so this merge used the ${entry.kind} result saved for it from its comment only. Later merges read results from statuses: give the token permission to write commit statuses.\n`;
 
 function replaced(entry, results) {
   const savedAt = Date.parse(entry.at ?? '') || 0;

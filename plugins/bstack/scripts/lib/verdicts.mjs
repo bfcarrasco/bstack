@@ -52,9 +52,10 @@ export function parseReport(kind, text) {
 // `json bstack-findings`: an array of findings, or { findings, missing } for UNPROVEN. Only the last
 // such block is read; nothing else in the report is interpreted. The judge declares whether each
 // finding blocks, and the hook checks that declaration against the finding's own fields; it ignores
-// fields it does not know, so a PR that adds one can be judged by the installed hook.
+// fields it does not know, so a PR that adds one can be judged by the installed hook. No line of the
+// block starts with a fence, so an opening fence quoted in the prose never runs into the real block.
 export const FINDINGS_TAG = 'json bstack-findings';
-const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
+const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n((?:(?!```)[^\n]*\n)*)```[ \t]*\r?$/gm;
 export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
 export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
 const filled = value => typeof value === 'string' && value.trim() !== '';
@@ -62,7 +63,7 @@ const filled = value => typeof value === 'string' && value.trim() !== '';
 const CONSISTENT = {
   regression: f => (f.base === 'pass' && f.head === 'fail' ? null : 'blocks regression needs base pass and head fail'),
   criterion: f => (filled(f.criterion) ? null : 'blocks criterion needs criterion, quoting the acceptance criterion that fails'),
-  'weakened-check': f => (filled(f.reproduction) ? null : 'blocks weakened-check needs a reproduction naming the check that was removed, skipped or can no longer fail'),
+  'weakened-check': () => null,
   no: () => null,
 };
 
@@ -73,7 +74,7 @@ function findingProblems(f, i) {
   const problems = [
     ...(name ? [] : ['id must be F followed by a number']),
     ...(filled(f.title) ? [] : ['title must be a non-empty string']),
-    ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
+    ...(filled(f.reproduction) ? [] : ['reproduction must be a command or a file path']),
     ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
     ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
     ...(f.files === undefined || (Array.isArray(f.files) && f.files.every(filled)) ? [] : ['files must be a list of repo-relative paths']),
@@ -122,15 +123,17 @@ export function computeResult(kind, report) {
   if (claimed && !read.findings.length) return { ask: 'findings' };
   if (kind === 'interrogate') return posted({ confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length });
   if (blocking.length) return posted({ result: 'FAIL', ...(kind === 'judge' ? { blocking: blocking.length } : {}) });
-  if (kind === 'judge' && read.missing) return posted({ result: 'UNPROVEN', missing: oneLine(read.missing) });
+  if (kind === 'judge' && read.missing) return posted({ result: 'UNPROVEN', missing: missingText(read.missing) });
   if (report.result === 'FAIL') return posted({ result: 'PASS+NOTES' });
   if (report.result !== 'UNPROVEN') return posted({ result: report.result });
-  return read.missing ? posted({ result: 'UNPROVEN', missing: oneLine(read.missing) }) : { ask: 'missing' };
+  return read.missing ? posted({ result: 'UNPROVEN', missing: missingText(read.missing) }) : { ask: 'missing' };
 }
 
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
 const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, max).trim();
+// ` carried-from=` marks a carried status, which the result line never matches.
+const missingText = s => oneLine(s).replaceAll(' carried-from=', ' carried-from ');
 const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
 function resultText(kind, result, room = Infinity) {
@@ -145,17 +148,50 @@ function resultText(kind, result, room = Infinity) {
 // GitHub refuses a status description over 140 characters; the missing text gives way.
 const STATUS_DESCRIPTION = 140;
 
+// GitHub refuses a comment over 65536 characters; the result lines and the hook's notes fit in the rest.
 const REPORT_LIMIT = 60000;
+const BLOCK_LIMIT = REPORT_LIMIT - 2000;
+const FIELD_LIMIT = 200;
 
-// A long report loses the middle of its prose; the findings block after it is always kept whole.
+const fence = value => `\`\`\`${FINDINGS_TAG}\n${JSON.stringify(value)}\n\`\`\``;
+const shortened = f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === 'string' ? v.trim().slice(0, FIELD_LIMIT) : Array.isArray(v) ? v.slice(0, 10) : v]));
+
+// A findings block too large for a comment keeps what the next fix round reads: the findings that
+// block, then their fields and the missing text cut short, then as many of them as fit. Returns
+// { block, note }.
+function fitBlock(tail) {
+  const read = tail.length > BLOCK_LIMIT ? readFindings(tail) : { error: 'fits' };
+  if (read.error) return { block: tail, note: '' };
+  const wrapWith = missing => list => fence(missing ? { findings: list, missing } : list);
+  const whole = wrapWith(read.missing);
+  const cut = wrapWith(read.missing && oneLine(read.missing, FIELD_LIMIT));
+  const blocking = read.findings.filter(blocks);
+  const tries = [[read.findings, whole], [blocking, whole], [blocking.map(shortened), cut]];
+  const step = tries.findIndex(([list, wrap]) => wrap(list).length <= BLOCK_LIMIT);
+  if (step === 0) return { block: whole(read.findings), note: '' };
+  const [fitting, wrap] = tries.at(step);
+  let list = fitting;
+  while (list.length && wrap(list).length > BLOCK_LIMIT) list = list.slice(0, -1);
+  const parts = [
+    ...(blocking.length < read.findings.length ? [`${read.findings.length - blocking.length} non-blocking findings left out`] : []),
+    ...(step !== 1 ? [`long fields cut to ${FIELD_LIMIT} characters`] : []),
+    ...(list.length < blocking.length ? [`${blocking.length - list.length} blocking findings left out`] : []),
+  ];
+  return { block: wrap(list), note: `[Findings block shortened to fit a GitHub comment: ${parts.join(', ')}.]` };
+}
+
+// A long report loses the middle of its prose; the findings block after it is kept whole while it fits.
 function fitReport(report) {
   const text = String(report ?? '');
   if (text.length <= REPORT_LIMIT) return text;
   const at = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
+  const { block, note } = fitBlock(text.slice(at));
+  const tail = note ? `\n\n${note}\n\n${block}` : block;
   const prose = text.slice(0, at);
-  const room = Math.max(0, REPORT_LIMIT - (text.length - at) - 40);
+  const room = Math.max(0, REPORT_LIMIT - tail.length - 40);
+  if (prose.length <= room) return `${prose}${tail}`;
   const marker = `\n\n[${prose.length - room} characters cut]\n\n`;
-  return `${prose.slice(0, Math.ceil(room / 2))}${marker}${prose.slice(prose.length - Math.floor(room / 2))}${text.slice(at)}`;
+  return `${prose.slice(0, Math.ceil(room / 2))}${marker}${prose.slice(prose.length - Math.floor(room / 2))}${tail}`;
 }
 
 function resultBody(kind, text, sha, report, judgedAt) {
@@ -178,13 +214,25 @@ export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}
 // commit it was judged on, and the gate skips it.
 // lead: a passing bstack/judge the gate writes for a merge it lets through without a judge PASS, which
 // a repo that requires the context needs. statusRecords reads none of them as a PASS.
-export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '') {
+// judgedAt: the time a result saved during an outage was judged, written first as `at=<time> `, so a
+// late post does not outrank a result judged after it.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '', judgedAt = null) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = lead || (kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result));
+  const stamp = judgedAt && Date.parse(judgedAt) ? `at=${new Date(judgedAt).toISOString()} ` : '';
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
-  const text = latest ? resultText(kind, latest, STATUS_DESCRIPTION - suffix.length - lead.length) : '';
+  const text = latest ? resultText(kind, latest, STATUS_DESCRIPTION - suffix.length - lead.length - stamp.length) : '';
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${lead}${text}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${stamp}${lead}${text}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
+}
+
+const STAMP = /^at=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) /;
+
+// The time a status stands for: its own, or the earlier judged time it names.
+function stampOf(text, createdAt) {
+  const stamp = STAMP.exec(text);
+  const at = Date.parse(stamp?.[1] ?? '');
+  return { text: stamp ? text.slice(stamp[0].length) : text, at: at && at < Date.parse(createdAt ?? '') ? stamp[1] : createdAt };
 }
 
 export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'docs only (tier 0), no judge needed');
@@ -208,10 +256,10 @@ function servedByJudge(sha, judged, createdAt) {
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
 // hook's comments. A carried status, one for another PR or one without a
 // result is dropped.
-export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt }) => {
+export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt: postedAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
-  const text = String(description ?? '');
+  const { text, at: createdAt } = stampOf(String(description ?? ''), postedAt);
   const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   if (!ours) return [];
   const ownerOk = kind === 'judge' ? OWNER_OK.exec(text)?.[0] : null;

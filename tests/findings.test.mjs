@@ -102,7 +102,7 @@ test('every consistency rule is enforced, fail closed', () => {
     [{ ...REGRESSION, base: 'not run' }, /F1: blocks regression needs base pass and head fail/],
     [{ ...CANNOT_FAIL, criterion: undefined }, /F1: blocks criterion needs criterion, quoting the acceptance criterion/],
     [{ ...CANNOT_FAIL, criterion: '  ' }, /F1: blocks criterion needs criterion/],
-    [{ ...WEAKENED, reproduction: '' }, /F1: blocks weakened-check needs a reproduction naming the check/],
+    [{ ...WEAKENED, reproduction: '' }, /F1: reproduction must be a command or a file path/],
   ];
   for (const [bad, why] of cases) {
     for (const line of [judgeLine('FAIL'), judgeLine('PASS')]) assert.match(restated('bstack:judge', report('Prose.', [bad], line)), why);
