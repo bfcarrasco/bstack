@@ -1231,6 +1231,7 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
   for (const command of ['if ($false) { $env:CARGO_TARGET_DIR = $null }; cargo build', '$env:CARGO_TARGET_DIR = $null; cargo build']) {
     locked({ ...shell(command, { cwd: repo }), tool_name: 'PowerShell' }, shared, command);
   }
+  locked(inLanePwsh('$env:CARGO_TARGET_DIR = $null; cargo build'), shared, "#260: in a worktree too, nothing in the line takes away the session's dir");
 });
 
 test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
