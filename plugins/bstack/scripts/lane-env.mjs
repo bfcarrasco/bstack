@@ -62,24 +62,54 @@ export function laneCommand({ tool_name, tool_input, cwd, permission_mode }, cac
   return prefix(laneDirs(root, cache).tmp) + command;
 }
 
-export function hasLane(input, cache = cacheRoot()) {
-  if (input?.tool_name === 'Bash') return Boolean(cache && laneRoot(input.cwd));
-  return laneCommand(input ?? {}, cache) !== null;
-}
-
 const ENV_FILE_MARK = '# bstack lane';
+const SCRIPT = fileURLToPath(import.meta.url);
 const posixPath = p => p.replaceAll('\\', '/');
+const sessionsHome = cache => path.join(cache, 'bstack', 'sessions');
+const sessionRecord = (cache, id) => (/^[\w-]{1,128}$/.test(id ?? '') ? path.join(sessionsHome(cache), `${id}.json`) : null);
+const isFile = p => fs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
 
-export function envFileLine(node = process.execPath, script = fileURLToPath(import.meta.url)) {
+export function envFileLine(node = process.execPath, script = SCRIPT) {
   const lane = `${shQuote(posixPath(node))} ${shQuote(posixPath(script))} --bash-lane 2>/dev/null`;
   return `case "$PWD/" in */.claude/worktrees/?*/*) eval "$(${lane})" ;; esac ${ENV_FILE_MARK}\n`;
 }
 
-export function writeEnvFile(file = process.env.CLAUDE_ENV_FILE) {
+// The record lets the guard check that this session's env file runs a lane line whose node and script still exist.
+export function writeEnvFile({ file = process.env.CLAUDE_ENV_FILE, sessionId, cache = cacheRoot(), node = process.execPath, script = SCRIPT } = {}) {
   if (!file) return;
   const written = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-  if (written.includes(ENV_FILE_MARK)) return;
-  fs.appendFileSync(file, `${written && !written.endsWith('\n') ? '\n' : ''}${envFileLine()}`);
+  const kept = written.split('\n').filter(line => !line.endsWith(ENV_FILE_MARK)).join('\n');
+  const next = `${kept}${kept && !kept.endsWith('\n') ? '\n' : ''}${envFileLine(node, script)}`;
+  if (next !== written) fs.writeFileSync(file, next);
+  const record = cache && sessionRecord(cache, sessionId);
+  if (!record) return;
+  fs.mkdirSync(sessionsHome(cache), { recursive: true });
+  fs.writeFileSync(record, JSON.stringify({ envFile: file, node, script }));
+}
+
+function laneLineInPlace(cache, sessionId) {
+  try {
+    const { envFile, node, script } = JSON.parse(fs.readFileSync(sessionRecord(cache, sessionId), 'utf8'));
+    return isFile(node) && isFile(script) && fs.readFileSync(envFile, 'utf8').includes(envFileLine(node, script));
+  } catch {
+    return false;
+  }
+}
+
+export function hasLane(input, cache = cacheRoot()) {
+  if (input?.tool_name === 'Bash') return Boolean(cache && laneRoot(input.cwd) && laneLineInPlace(cache, input.session_id));
+  return laneCommand(input ?? {}, cache) !== null;
+}
+
+function pruneSessions(cache) {
+  const home = sessionsHome(cache);
+  if (!isRealDir(home)) return;
+  for (const name of fs.readdirSync(home).filter(n => n.endsWith('.json'))) {
+    try {
+      const record = path.join(home, name);
+      if (!fs.existsSync(JSON.parse(fs.readFileSync(record, 'utf8')).envFile)) fs.rmSync(record);
+    } catch {}
+  }
 }
 
 export function bashLane(cwd = process.cwd(), cache = cacheRoot()) {
@@ -107,6 +137,7 @@ function removeLane(lane) {
 }
 
 export function prune(cache) {
+  if (isRealDir(path.join(cache, 'bstack'))) pruneSessions(cache);
   const lanes = lanesHome(cache);
   const result = { removed: 0, failed: 0 };
   if (![path.join(cache, 'bstack'), lanes].every(isRealDir)) return result;
@@ -143,7 +174,7 @@ function main() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const mode = process.argv[2];
-    if (mode === '--env-file') writeEnvFile();
+    if (mode === '--env-file') writeEnvFile({ sessionId: JSON.parse(fs.readFileSync(0, 'utf8'))?.session_id });
     else if (mode === '--bash-lane') process.stdout.write(bashLane());
     else if (mode !== '--prune') main();
     else {

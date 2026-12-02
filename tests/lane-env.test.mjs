@@ -99,7 +99,7 @@ test('#265: a Bash call outside agent worktrees, in the same session, keeps its 
     const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
     assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${inherited}|${core}\n`, ''], cwd);
   }
-  assert.equal(fs.existsSync(path.join(cache, 'bstack')), false);
+  assert.equal(fs.existsSync(path.join(cache, 'bstack', 'lanes')), false);
 });
 
 test('#265: the session start adds the lane to the env file once, replaces a stale one, keeps what is there, and does nothing without one', () => {
