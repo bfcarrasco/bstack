@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree builds and writes temp
-// files in that lane's own folders outside every repo, so parallel lanes never share a target dir.
+// PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree drops an inherited
+// CARGO_TARGET_DIR, so cargo builds into the worktree's own ./target, and writes temp files in a lane
+// folder outside every repo. When the command cannot write there (a sandbox), it keeps the TMPDIR it had.
 // Never sets a permission decision, and never fails: any error leaves the command as it is.
 // `--prune` (run at session start) removes the lanes of worktrees that no longer exist.
 import crypto from 'node:crypto';
@@ -15,16 +16,14 @@ const INNERMOST_LANE = new RegExp(`^(.*${SEP}\\.claude${SEP}worktrees${SEP}${NOT
 const WORKTREE_FILE = 'worktree';
 
 const SHELLS = {
-  Bash: {
-    vars: lane => ({ CARGO_TARGET_DIR: lane.target, TMPDIR: lane.tmp }),
-    set: (name, value) => `export ${name}='${value.replaceAll("'", "'\\''")}'; `,
-    tail: 'ulimit -Sc 0; ',
-  },
-  PowerShell: {
-    vars: lane => ({ CARGO_TARGET_DIR: lane.target, TMP: lane.tmp, TEMP: lane.tmp }),
-    set: (name, value) => `$env:${name} = '${value.replaceAll("'", "''")}'; `,
-    tail: '',
-  },
+  Bash: tmp => `unset CARGO_TARGET_DIR; __bstack_tmp='${tmp.replaceAll("'", "'\\''")}'; `
+    + 'if mkdir -p "$__bstack_tmp" 2>/dev/null && : 2>/dev/null >"$__bstack_tmp/.probe-$$"; '
+    + 'then rm -f "$__bstack_tmp/.probe-$$"; export TMPDIR="$__bstack_tmp"; fi; unset __bstack_tmp; ulimit -Sc 0; ',
+  PowerShell: tmp => `$env:CARGO_TARGET_DIR = $null; try { $bstackTmp = '${tmp.replaceAll("'", "''")}'; `
+    + 'New-Item -ItemType Directory -Force -Path $bstackTmp -ErrorAction Stop | Out-Null; '
+    + '$bstackProbe = Join-Path $bstackTmp ".probe-$PID"; [IO.File]::WriteAllText($bstackProbe, \'\'); '
+    + 'Remove-Item -LiteralPath $bstackProbe -ErrorAction Stop; $env:TMP = $bstackTmp; $env:TEMP = $bstackTmp } catch {}; '
+    + 'Remove-Variable bstackTmp, bstackProbe -ErrorAction SilentlyContinue; ',
 };
 
 const isDir = p => fs.statSync(p, { throwIfNoEntry: false })?.isDirectory() ?? false;
@@ -45,16 +44,15 @@ const lanesHome = cache => path.join(cache, 'bstack', 'lanes');
 export function laneDirs(root, cache) {
   const key = `${path.basename(root)}-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 8)}`;
   const dir = path.join(lanesHome(cache), key);
-  return { dir, target: path.join(dir, 'target'), tmp: path.join(dir, 'tmp') };
+  return { dir, tmp: path.join(dir, 'tmp') };
 }
 
 export function laneCommand({ tool_name, tool_input, cwd }, cache = cacheRoot()) {
-  const shell = SHELLS[tool_name];
+  const prefix = SHELLS[tool_name];
   const command = tool_input?.command;
-  const root = shell && typeof command === 'string' ? laneRoot(cwd) : null;
+  const root = prefix && typeof command === 'string' ? laneRoot(cwd) : null;
   if (!root || !cache) return null;
-  const sets = Object.entries(shell.vars(laneDirs(root, cache))).map(([name, value]) => shell.set(name, value));
-  return sets.join('') + shell.tail + command;
+  return prefix(laneDirs(root, cache).tmp) + command;
 }
 
 const LANE_NAME = /^.+-[0-9a-f]{8}$/;
@@ -93,7 +91,6 @@ export function prune(cache) {
 
 export function prepareLane(root, cache) {
   const lane = laneDirs(root, cache);
-  fs.mkdirSync(lane.target, { recursive: true });
   fs.mkdirSync(lane.tmp, { recursive: true });
   fs.writeFileSync(path.join(lane.dir, WORKTREE_FILE), root);
 }
