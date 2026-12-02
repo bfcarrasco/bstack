@@ -106,7 +106,8 @@ export function mergeGate(args, cwd, deps, c, line) {
     catch (e) { return `bstack could not check whether a blocking result on an earlier commit of ${pr.url} is still open (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
     return open && `${lead}The ${open.label} on ${open.on === sha ? 'head ' : ''}${open.on.slice(0, 7)} is blocking. No later result of another judge clears it, only a commit that changes the PR diff. Fix it, push a new head, and run bstack:judge on it.`;
   };
-  const capped = risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS;
+  const rounds = blockingRounds(pr.results);
+  const capped = rounds >= INTERROGATE_ROUNDS;
   const masked = !capped && stillOpen(true);
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
@@ -114,12 +115,11 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
+  if (capped) {
+    if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
+    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+  }
   if (risk.tier === 2) {
-    const rounds = blockingRounds(pr.results);
-    if (rounds >= INTERROGATE_ROUNDS) {
-      if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
-      return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
-    }
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
       return stillOpen(false, "The owner's OK covers the UNPROVEN judge verdict only. ") || postCarried(pr, risk, [verdict], cwd, deps);
     }

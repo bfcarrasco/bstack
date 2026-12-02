@@ -4,7 +4,7 @@
 // branches, merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses and user-OK lines, cargo builds into a shared target dir
-// without the target lock, and a second judge on a judged head.
+// without the target lock, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
 // model from MODEL_TABLE.
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
-import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { postedFindings, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
@@ -46,18 +47,24 @@ export function decide(input, deps) {
   return null;
 }
 
+const singlePr = prompt => {
+  const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
+  return named.size === 1 ? [...named.values()][0] : null;
+};
+
 // Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
 function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   const kind = typeof type === 'string' ? kindOf(type) : null;
-  if (!kind || typeof prompt !== 'string') return null;
-  const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
-  if (named.size !== 1) return null;
-  const [{ pr, repo }] = named.values();
+  const named = kind && typeof prompt === 'string' ? singlePr(prompt) : null;
+  if (!named) return null;
+  const { pr, repo } = named;
   try {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
     const { headRefOid } = view;
     if (!headRefOid) return null;
     const results = judgedResults(view, repo, args => deps.gh(cwd, args));
+    const rounds = blockingRounds(results);
+    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report to the owner what is fixed, what is open and your recommendation; the guard merges only after the owner comments this line on the PR: bstack-user-ok sha=${headRefOid}`;
     const own = latestFor(kind, results, headRefOid);
     const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
     const label = blocked ? `${blocked.label} for ${blocked.on === headRefOid ? 'head ' : ''}${blocked.on.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
@@ -84,17 +91,40 @@ export function agentInput(input, deps) {
   if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
   const role = roleOf(given.subagent_type);
   if (!role || (role === 'worker' && given.model)) return null;
-  const row = agentRow(role, String(given.prompt ?? ''), input.cwd || process.cwd(), deps);
-  return row?.model ? { ...given, model: row.model } : null;
+  const prompt = String(given.prompt ?? '');
+  const cwd = input.cwd || process.cwd();
+  const row = agentRow(role, prompt, cwd, deps);
+  const brief = role === 'judge' ? fixRound(prompt, cwd, deps) : '';
+  if (!row?.model && !brief) return null;
+  return { ...given, ...(row?.model ? { model: row.model } : {}), ...(brief ? { prompt: `${prompt}\n\n${brief}` } : {}) };
+}
+
+// A judge after the first on a PR gets the open posted findings and the range since the last judged
+// head; on any doubt nothing, and the judge judges the whole PR.
+function fixRound(prompt, cwd, deps) {
+  const named = singlePr(prompt);
+  if (!named) return '';
+  const { pr, repo } = named;
+  try {
+    const { headRefOid, comments } = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'headRefOid,comments']));
+    const posted = postedFindings(comments, headRefOid);
+    if (!posted.last) return '';
+    let changed = null;
+    try { changed = deps.gh(cwd, ['api', `repos/${repo}/compare/${posted.last}...${headRefOid}`, '--jq', '.files[].filename']).split(/\r?\n/).filter(Boolean); }
+    catch { changed = null; }
+    return roundBrief(posted, headRefOid, changed);
+  } catch {
+    return '';
+  }
 }
 
 // The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
 export const agentRow = (role, prompt, cwd, deps) => rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(prompt, cwd, deps));
 
 function judgeFacts(prompt, cwd, deps) {
-  const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
-  if (named.size !== 1) return { unknown: true };
-  const [{ pr, repo }] = named.values();
+  const named = singlePr(prompt);
+  if (!named) return { unknown: true };
+  const { pr, repo } = named;
   try {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
     const { risk, plan, refused } = prRisk(view, repo, cwd, deps);

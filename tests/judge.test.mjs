@@ -112,7 +112,7 @@ test('a judge FAIL blocks the merge and counts as a blocking round', () => {
   assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
   const rounds = ['1', '2', '3'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const fixed = [...rounds, judged({ result: 'PASS' })];
-  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 interrogate rounds.*report to the user.*bstack-user-ok sha=a{40}/s);
+  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 rounds.*report to the user.*bstack-user-ok sha=a{40}/s);
   assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed.slice(1) }), null, 'two blocking rounds and a clean head merge');
 });
 
@@ -267,7 +267,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
   };
   for (const [name, comments] of Object.entries(histories)) {
     for (const opts of [{ diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
-      assert.match(merge({ ...opts, comments }) ?? '', /3 interrogate rounds found blocking findings: stop and report to the user.*bstack-user-ok sha=a{40}/s, name);
+      assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*bstack-user-ok sha=a{40}/s, name);
       assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null, `${name} with the owner OK`);
     }
   }

@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
+import { postedFindings, repeatNote } from './lib/rounds.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
@@ -23,7 +24,7 @@ const LAST_LINE = {
 const OUTCOMES = OUTCOME_VALUES.join('|');
 const SCHEMA = [
   `\`\`\`${FINDINGS_TAG}`,
-  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>"}]`,
+  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>", "files": ["<repo-relative files the defect lives in>"]}]`,
   '```',
   'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note.',
   '[] means no findings. For UNPROVEN: {"findings": [...], "missing": "<tool, device or access>"}.',
@@ -134,7 +135,7 @@ export function handle(input, gh, read = readTranscript) {
   }
   const judged = computeResult(kind, report);
   if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
-  const notedFor = head => [hookNote(judged, head), report.body].filter(Boolean).join('\n\n');
+  const notedFor = (head, comments = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], postedFindings(comments, report.sha).open), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   let pr;
   try {
@@ -145,7 +146,7 @@ export function handle(input, gh, read = readTranscript) {
     return fail(named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`,
       'Check the PR number and end with the line again.');
   }
-  let text = notedFor(pr.headRefOid);
+  let text = notedFor(pr.headRefOid, kind === 'judge' ? pr.comments : []);
   if (pr.headRefOid !== report.sha) {
     const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
     const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';

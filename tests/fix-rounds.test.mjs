@@ -53,7 +53,7 @@ test('a second judge gets the open posted findings and the range since the last 
   assert.match(prompt, /Re-run each reproduction/);
   assert.match(prompt, /Judge only the diff/);
   assert.ok(deps.calls.some(a => a[0] === 'api' && a[1] === `repos/o/r/compare/${OLD}...${SHA}`), 'the range is read from GitHub');
-  assert.equal(startJudge({}).prompt, undefined, 'the first judge gets the prompt as it was');
+  assert.equal(startJudge({}).prompt, 'PR 5 in o/r', 'the first judge gets the prompt as it was');
 });
 
 test('a fix that changes files outside those the findings name gets a full fresh judgement', () => {

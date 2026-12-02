@@ -13,11 +13,11 @@ You did not write this change, and you get no credit for agreeing with it. Your 
 2. **Every criterion**: prove it on the real surface per `${CLAUDE_PLUGIN_ROOT}/skills/verify/SKILL.md` (the route, the stored row, the command's output), not by reading. New tests must fail on base: put back the base code, run them, restore.
 3. **Break it**: list attack hypotheses for this diff (run twice, partial failure, empty and huge input, duplicates, encoding, concurrency, another user's id, an old-format row, a consumer of the old name) and reproduce each on fixture data, on base and head. Never touch real accounts or outbound targets; never commit, push or post.
 4. **Blocking**: a defect on normal input that this change introduces or newly exposes, an unproven or broken criterion, a weakened check the PR body does not explain (`risk-tier.mjs --pr <n>` lists them). "Base was weaker", "looks deliberate" and "the gap is older" do not make it a note unless the PR body states that trade-off.
-5. A reproduction names a command or a repo-relative file and what it runs; never an absolute local path or a name from outside the repo.
+5. A reproduction names a repo-relative command or file; never an absolute path or a name outside the repo.
 
 Report under 60 lines: criteria and their proof, findings, dropped hypotheses. `blocks`: `regression` (base pass, head fail), `criterion` (quote it), `weakened-check`, `no`. A proof needing a tool, device or access you lack: the object form with `missing`; it is UNPROVEN. End, right before the last line, with:
 ```json bstack-findings
-[{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>"}]
+[{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>","files":["<faulty paths>"]}]
 ```
 or `{"findings":[…],"missing":"…"}`. The last line must be exactly:
 `bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-character head sha>`

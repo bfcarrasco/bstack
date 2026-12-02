@@ -61,7 +61,7 @@ export const FINDINGS_TAG = 'json bstack-findings';
 const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
 export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
 export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
-const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion']);
+const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion', 'files']);
 const filled = value => typeof value === 'string' && value.trim() !== '';
 
 const CONSISTENT = {
@@ -82,6 +82,7 @@ function findingProblems(f, i) {
     ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
     ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
     ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
+    ...(f.files === undefined || (Array.isArray(f.files) && f.files.every(filled)) ? [] : ['files must be a list of repo-relative paths']),
     ...(Object.hasOwn(CONSISTENT, String(f.blocks)) ? [] : [`blocks must be one of ${BLOCKS_VALUES.join(', ')}`]),
   ];
   if (!problems.length && CONSISTENT[f.blocks](f)) problems.push(CONSISTENT[f.blocks](f));
@@ -214,9 +215,14 @@ export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split(
 
 export const shaOf = (kind, body) => (String(body ?? '').startsWith(KINDS[kind].tag) ? KINDS[kind].line.exec(String(body))?.groups.sha ?? null : null);
 
-export const blockingRounds = comments => new Set((comments ?? [])
-  .filter(c => shaOf('interrogate', c.body) && findings(KINDS.interrogate.line.exec(String(c.body))).blocking > 0)
-  .map(c => shaOf('interrogate', c.body))).size;
+// A round is a head with a blocking interrogate or judge result.
+const blockedHead = c => {
+  const body = String(c.body ?? '');
+  if (shaOf('interrogate', body)) return findings(KINDS.interrogate.line.exec(body)).blocking > 0 ? shaOf('interrogate', body) : null;
+  return Number(shaOf('judge', body) && KINDS.judge.line.exec(body).groups.blocking) > 0 ? shaOf('judge', body) : null;
+};
+
+export const blockingRounds = comments => new Set((comments ?? []).map(blockedHead).filter(Boolean)).size;
 
 // The user writes `bstack-user-ok sha=<head>` on GitHub as the whole comment; the guard refuses the
 // line from agents, and a comment that quotes it among other text never counts.
