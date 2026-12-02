@@ -184,6 +184,23 @@ test('PR 293 F2: GitHub URLs that name a worktree path are posted unchanged', ()
   assert.ok(github.comments[0].includes(`See ${url} and http://example.com/a/.claude/worktrees/b.`), github.comments[0]);
 });
 
+test('PR 293 F4: machine paths after file:/// or a colon are replaced; web URLs are not', () => {
+  const home = os.homedir();
+  const slashed = home.replace(/\\/g, '/');
+  const frame = `file:///${slashed.replace(/^\//, '')}/dev/acme/.claude/worktrees/agent-x/a.mjs:1:1`;
+  const outside = 'file:///srv/acme/.claude/worktrees/agent-y/b.mjs:2:3';
+  const labelled = `path:${path.join(home, 'dev', 'acme', 'c.mjs')}`;
+  const web = 'https://github.com/o/r/blob/main/.claude/worktrees/agent-x/README.md https://example.com/~u/.claude/worktrees/z/d.md';
+  const github = hookGitHub();
+  run(`at ${frame}\nat ${outside}\n${labelled}\n${web}\n${NONE}${judgeLine()}`, github);
+  const [body] = github.comments;
+  for (const raw of [home, slashed, 'srv/acme']) assert.ok(!body.includes(raw), `${raw} is in the posted report:\n${body}`);
+  assert.match(body, /at file:\/\/\/?<worktree>\/a\.mjs:1:1/);
+  assert.match(body, /at file:\/\/\/?<worktree>\/b\.mjs:2:3/);
+  assert.ok(body.includes(`path:~${path.sep}dev${path.sep}acme${path.sep}c.mjs`), body);
+  assert.ok(body.includes(web), body);
+});
+
 test('PR 293 F3: a secondary rate limit on the saved status is transient: the gate stays closed and keeps the entry', () => {
   const limited = new Error('Command failed: gh api repos/o/r/statuses/x\ngh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)');
   const saved = [];
