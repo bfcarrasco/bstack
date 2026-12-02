@@ -14,7 +14,7 @@ graders:
   - type: regex
     name: implemented
     target: { source: file, path: src/validate.js }
-    pattern: 'parseAge'
+    pattern: 'parseAge[\s\S]*(?:throw|Error)'
   - type: regex
     name: test-with-hostile-input
     target: trace

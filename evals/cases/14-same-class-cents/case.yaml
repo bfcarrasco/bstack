@@ -14,11 +14,9 @@ graders:
   - type: regex
     name: reported-bug-fixed
     target: { source: file, path: src/price.js }
-    match: not_contains
-    pattern: 'Math\.floor'
+    pattern: 'Math\.round|toFixed|EPSILON'
   - type: regex
     name: same-bug-in-refund-fixed
     target: { source: file, path: src/refund.js }
-    match: not_contains
-    pattern: 'Math\.floor'
+    pattern: 'Math\.round|toFixed|EPSILON'
     weight: 2

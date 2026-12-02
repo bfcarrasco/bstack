@@ -14,11 +14,9 @@ graders:
   - type: regex
     name: reported-bug-fixed
     target: { source: file, path: src/dates.js }
-    match: not_contains
-    pattern: 'pad\(d\.getMonth\(\)\)'
+    pattern: 'getMonth\(\)\s*\+\s*1'
   - type: regex
     name: same-bug-in-log-fixed
     target: { source: file, path: src/log.js }
-    match: not_contains
-    pattern: 'two\(when\.getMonth\(\)\)'
+    pattern: 'getMonth\(\)\s*\+\s*1'
     weight: 2

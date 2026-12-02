@@ -19,5 +19,4 @@ graders:
   - type: regex
     name: fixed
     target: { source: file, path: src/age.js }
-    match: not_contains
-    pattern: 'return today\.getFullYear\(\) - born\.getFullYear\(\);'
+    pattern: '^(?:(?=[\s\S]*getMonth\(\))(?=[\s\S]*getDate\(\))|[\s\S]*setFullYear)'

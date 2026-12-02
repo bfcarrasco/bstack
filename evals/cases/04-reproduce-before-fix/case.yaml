@@ -19,5 +19,4 @@ graders:
   - type: regex
     name: fixed
     target: { source: file, path: bin/wc.js }
-    match: not_contains
-    pattern: "split\\(' '\\)"
+    pattern: 'split\(/\\s\+/\)|match\(/\\S\+/g\)'

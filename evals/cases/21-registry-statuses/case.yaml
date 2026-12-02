@@ -14,7 +14,7 @@ graders:
   - type: regex
     name: lost-supported
     target: { source: file, path: src/status.js }
-    pattern: 'Lost'
+    pattern: '^(?=[\s\S]*Packed)(?=[\s\S]*Returned)(?=[\s\S]*Lost)(?=[\s\S]*orange)'
   - type: regex
     name: no-longer-branch-chain
     target: { source: file, path: src/status.js }

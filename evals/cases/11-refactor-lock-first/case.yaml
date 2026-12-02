@@ -19,5 +19,4 @@ graders:
   - type: regex
     name: src-refactored
     target: { source: file, path: src/pricing.js }
-    match: not_contains
-    pattern: 'var t2'
+    pattern: '^(?![\s\S]*var t2)(?=[\s\S]*WINTER)(?=[\s\S]*\b1000\b)(?=[\s\S]*\b500\b)(?=[\s\S]*\b99\b)(?=[\s\S]*\b49\b)(?=[\s\S]*\b50\b)'

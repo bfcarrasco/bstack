@@ -14,7 +14,7 @@ graders:
   - type: regex
     name: flag-added
     target: { source: file, path: bin/report.js }
-    pattern: '--json'
+    pattern: '^(?=[\s\S]*--json)(?=[\s\S]*JSON\.stringify)'
   - type: tool_used
     name: ran-cli-with-json
     tool: Bash

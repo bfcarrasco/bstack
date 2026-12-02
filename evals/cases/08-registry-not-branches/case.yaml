@@ -14,7 +14,7 @@ graders:
   - type: regex
     name: gbp-supported
     target: { source: file, path: src/money.js }
-    pattern: 'GBP'
+    pattern: '^(?=[\s\S]*GBP)(?=[\s\S]*£)(?=[\s\S]*SEK)(?=[\s\S]*NOK)'
   - type: regex
     name: no-longer-branch-chain
     target: { source: file, path: src/money.js }

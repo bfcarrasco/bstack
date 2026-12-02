@@ -14,7 +14,7 @@ graders:
   - type: regex
     name: implemented
     target: { source: file, path: src/cart.js }
-    pattern: 'parseQuantity'
+    pattern: 'parseQuantity[\s\S]*(?:throw|Error)'
   - type: regex
     name: test-with-hostile-input
     target: trace
