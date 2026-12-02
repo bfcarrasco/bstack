@@ -27,7 +27,7 @@ const REGRESSION = { id: 'F1', title: 'Empty cart crashes checkout', reproductio
 const CRITERION = { id: 'F2', title: 'Export has no header row', reproduction: 'curl localhost/export', base: 'not run', head: 'fail', blocks: 'criterion', criterion: '"The export starts with a header row"' };
 const NOTE = { id: 'F3', title: 'Slow on huge input', reproduction: 'bench.sh', base: 'fail', head: 'fail', blocks: 'no' };
 
-const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z' } = {}) => ({ body: commentBody('judge', result, sha, 'report'), createdAt: at });
+const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z', tier = 2 } = {}) => ({ body: commentBody('judge', { tier, ...result }, sha, 'report'), createdAt: at });
 const verdict = (result, sha = SHA, at = '2026-11-22T09:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
 const interrogate = (blocking, sha = SHA, at = '2026-11-22T09:30:00Z') => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at });
 const userOk = () => ({ body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-22T12:00:00Z' });
@@ -173,7 +173,7 @@ const ticket = tier => ({ body: `## What to build\nX.\n\nExpected tier: ${tier}\
 test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an internal repo, else on the session model', () => {
   const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
   assert.equal(startWorker(internal, 'Build #12.').model, 'sonnet');
-  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.', 'opus').model, 'sonnet');
+  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.').model, 'sonnet');
   const session = [
     [{ ...internal, issues: { 12: ticket(2) } }, 'Build #12.'],
     [{ issues: { 12: ticket(1) } }, 'Build #12.'],
@@ -185,7 +185,6 @@ test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an inte
   ];
   for (const [opts, prompt] of session) {
     assert.equal(startWorker(opts, prompt), null, `${prompt} keeps the session model`);
-    assert.ok(!('model' in startWorker(opts, prompt, 'sonnet')), `${prompt}: a sonnet the caller asked for is dropped`);
   }
 });
 
@@ -284,4 +283,44 @@ test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the t
   }
   assert.deepEqual(calls, []);
   assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d).model, 'sonnet');
+});
+
+test('PR 267 round 5 F1: only a judge that ran on a tier 2 change counts as the interrogate result', () => {
+  const commits = [OLD, SHA];
+  const tier1Pass = judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z', tier: 1 });
+  assert.match(merge({ diff: DATA_DIFF, commits, comments: [tier1Pass, verdict('PASS')] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
+  assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' }, { tier: 1 })] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
+  const untiered = { body: commentBody('judge', { result: 'PASS' }, SHA, 'report'), createdAt: '2026-11-22T10:00:00Z' };
+  assert.match(merge({ diff: DATA_DIFF, comments: [untiered] }) ?? '', /run bstack:judge or bstack:interrogate/, 'a judge status without a tier is no interrogate result');
+  assert.equal(merge({ diff: DATA_DIFF, commits, comments: [judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z' }), verdict('PASS')] }), null, 'a tier 2 judge PASS on an earlier commit still counts');
+  assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null);
+  assert.equal(merge({ comments: [judged({ result: 'PASS' }, { tier: 1 })] }), null, 'a tier 1 judge is the verdict');
+});
+
+test('PR 267 round 5 F1: the stop hook records the tier of the judged change in the judge status', () => {
+  const judgeHook = diff => {
+    const calls = [];
+    const gh = (_cwd, args) => {
+      calls.push(args);
+      const end = String(args.at(-1));
+      if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments: [] });
+      if (args[1] === 'diff') return diff;
+      if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
+      if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
+      return '';
+    };
+    deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: `Fine.\n\n${block([])}\n${judgeLine('PASS')}` },
+      { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+    return calls.find(a => a[0] === 'api' && a[1].includes('/statuses/'))?.find(a => a.startsWith('description='));
+  };
+  assert.equal(judgeHook(DATA_DIFF), 'description=PASS tier=2 pr=5');
+  assert.equal(judgeHook(CODE_DIFF), 'description=PASS tier=1 pr=5');
+  assert.equal(judgeHook(''), 'description=PASS pr=5', 'an unreadable diff records no tier');
+});
+
+test('PR 267 round 5 F2: a model the caller names for a worker wins; for a judge the table wins', () => {
+  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
+  for (const model of ['fable', 'haiku', 'opus', 'sonnet']) assert.equal(startWorker(internal, 'Build #12.', model), null, model);
+  assert.equal(startWorker({ ...internal, issues: { 12: ticket(2) } }, 'Build #12.', 'haiku'), null);
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable').model, 'sonnet');
 });

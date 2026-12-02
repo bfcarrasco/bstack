@@ -452,7 +452,7 @@ test('#215: a carried status never outranks a newer result on the commit it was 
 });
 
 // PR 267 round 3: a blocking result stays open on every head that carries the same PR diff.
-const judgedAt = (result, at = JUDGED, when = '2026-11-25T12:30:00Z') => ({ body: commentBody('judge', result, at, 'report'), createdAt: when });
+const judgedAt = (result, at = JUDGED, when = '2026-11-25T12:30:00Z') => ({ body: commentBody('judge', { tier: 2, ...result }, at, 'report'), createdAt: when });
 const okFor = head => ({ body: `bstack-user-ok sha=${head}\n`, createdAt: '2026-11-25T13:00:00Z' });
 const startOn = (type, github) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github.deps);
 
