@@ -17,7 +17,7 @@ import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
-import { laneCommand } from './lane-env.mjs';
+import { cacheRoot, hasLane } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -151,7 +151,7 @@ const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|ta
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
 function cargoLockRule(c, host, input) {
-  if (c.cmd !== 'cargo' || laneCommand(input) !== null || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
+  if (c.cmd !== 'cargo' || hasLane(input, cacheRoot(host.env, host.platform)) || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
   if (!SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
