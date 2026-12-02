@@ -14,3 +14,16 @@ export function cargoSubcommand(args) {
 }
 
 export const holdsNoLock = subcommand => /^(run|r)$/.test(subcommand ?? '');
+
+const TEST_BINARY_ARGS = '--';
+
+export function cargoFlagValues(args, names) {
+  const values = [];
+  for (let i = 0; i < args.length && args[i] !== TEST_BINARY_ARGS; i++) {
+    const a = args[i];
+    const joined = names.find(n => n.startsWith('--') && a.startsWith(`${n}=`));
+    if (names.includes(a)) values.push(args[++i] ?? '');
+    else if (joined) values.push(a.slice(joined.length + 1));
+  }
+  return values;
+}

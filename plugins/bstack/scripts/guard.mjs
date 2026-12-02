@@ -3,8 +3,8 @@
 // cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
 // merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
 // of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds outside agent worktrees on a
-// shared CARGO_TARGET_DIR without the target lock, and a second judge on a judged head.
+// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds into a shared target dir
+// without the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -15,9 +15,9 @@ import { UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.m
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
-import { cargoSubcommand } from './lib/cargo.mjs';
+import { cargoFlagValues, cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
-import { cacheRoot, hasLane } from './lane-env.mjs';
+import { cacheRoot, hasLane, laneRoot } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -35,8 +35,8 @@ export function decide(input, deps) {
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
-  for (const c of commands) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+  for (const [i, c] of commands.entries()) {
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -150,9 +150,23 @@ function hiddenRule(c) {
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
-function cargoLockRule(c, host, input) {
-  if (c.cmd !== 'cargo' || hasLane(input, cacheRoot(host.env, host.platform)) || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
-  if (!SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
+const ASSIGNS_TARGET_DIR = /\bCARGO_TARGET_DIR\s*=/i;
+const setsTargetDir = c => Object.keys(c.env ?? {}).some(k => k.toUpperCase() === 'CARGO_TARGET_DIR') || ASSIGNS_TARGET_DIR.test(c.text);
+const namesTargetDir = c => cargoFlagValues(c.args, ['--target-dir']).length > 0;
+const within = (root, p) => p === root || p.startsWith(`${root}/`) || p.startsWith(`${root}\\`);
+const literalPath = p => !UNRESOLVED.test(p) && !TILDE.test(p);
+
+// The lane only drops the inherited target dir; a build that names its own, or runs or builds outside the worktree, still shares one.
+function staysInLane(c, host, input, lineSoFar) {
+  const root = laneRoot(input.cwd);
+  if (!root || !c.cwdKnown || !within(root, c.cwd) || lineSoFar.some(setsTargetDir) || namesTargetDir(c)) return false;
+  return cargoFlagValues(c.args, ['--manifest-path', '-C']).every(p => literalPath(p) && within(root, host.paths.resolvePath(c.cwd, p, c.dialect)));
+}
+
+function cargoLockRule(c, host, input, lineSoFar) {
+  if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
+  if (!inEnvironment('CARGO_TARGET_DIR', host) && !lineSoFar.some(setsTargetDir) && !namesTargetDir(c)) return null;
+  if (staysInLane(c, host, input, lineSoFar) && hasLane(input, cacheRoot(host.env, host.platform))) return null;
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 

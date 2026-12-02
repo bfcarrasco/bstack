@@ -1193,11 +1193,16 @@ test('#238: inside a lane, a cargo build that sets its own target dir or builds 
     'CARGO_TARGET_DIR=/shared cargo build', 'env CARGO_TARGET_DIR=/shared cargo test', 'export CARGO_TARGET_DIR=/shared; cargo test',
     'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
     'cargo build --target-dir /shared', 'cargo test --target-dir=/shared',
+  ]) {
+    for (const host of [shared, unset]) assert.match(decide(inLane(command), host) ?? '', TO_THE_LOCK, command);
+  }
+  for (const command of [
     `cd ${repo} && cargo build`, 'cd ../.. && cargo build', 'cd "$HOME/src/app" && cargo build', 'cd - && cargo build',
     `cargo build --manifest-path ${repo}/Cargo.toml`, `cargo --manifest-path=${repo}/Cargo.toml test`, 'cargo build --manifest-path ../../../Cargo.toml',
     'cargo build --manifest-path "$ROOT/Cargo.toml"', `cargo -C ${repo} build`,
   ]) {
-    for (const host of [shared, unset]) assert.match(decide(inLane(command), host) ?? '', TO_THE_LOCK, command);
+    assert.match(decide(inLane(command), shared) ?? '', TO_THE_LOCK, command);
+    allowed(inLane(command), unset);
   }
   for (const command of ["$env:CARGO_TARGET_DIR = 'C:/shared'; cargo build", '$env:CARGO_TARGET_DIR="C:/shared"; cargo build']) {
     assert.match(decide({ ...inLane(command), tool_name: 'PowerShell', permission_mode: 'bypassPermissions' }, shared) ?? '', TO_THE_LOCK, command);
