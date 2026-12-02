@@ -1177,6 +1177,38 @@ test('#250, #265: inside an agent worktree the lane drops the shared target dir,
   assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the node the line runs is gone');
 });
 
+test('#238: inside a lane, a cargo build that sets its own target dir or builds outside the worktree still goes to the lock', () => {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
+  fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
+  const cache = path.join(repo, 'cache');
+  const envFile = path.join(repo, 'session-env', 'sessionstart-hook-0.sh');
+  fs.mkdirSync(path.dirname(envFile));
+  writeEnvFile({ file: envFile, sessionId: 's1', cache });
+  const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target', XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
+  const unset = onHost({ platform: process.platform, env: { XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
+  const inLane = command => shell(command, { cwd: worktree, permission_mode: 'default', session_id: 's1' });
+  for (const command of [
+    'CARGO_TARGET_DIR=/shared cargo build', 'env CARGO_TARGET_DIR=/shared cargo test', 'export CARGO_TARGET_DIR=/shared; cargo test',
+    'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
+    'cargo build --target-dir /shared', 'cargo test --target-dir=/shared',
+    `cd ${repo} && cargo build`, 'cd ../.. && cargo build', 'cd "$HOME/src/app" && cargo build', 'cd - && cargo build',
+    `cargo build --manifest-path ${repo}/Cargo.toml`, `cargo --manifest-path=${repo}/Cargo.toml test`, 'cargo build --manifest-path ../../../Cargo.toml',
+    'cargo build --manifest-path "$ROOT/Cargo.toml"', `cargo -C ${repo} build`,
+  ]) {
+    for (const host of [shared, unset]) assert.match(decide(inLane(command), host) ?? '', TO_THE_LOCK, command);
+  }
+  for (const command of ["$env:CARGO_TARGET_DIR = 'C:/shared'; cargo build", '$env:CARGO_TARGET_DIR="C:/shared"; cargo build']) {
+    assert.match(decide({ ...inLane(command), tool_name: 'PowerShell', permission_mode: 'bypassPermissions' }, shared) ?? '', TO_THE_LOCK, command);
+  }
+  for (const command of [
+    'cargo build', 'cd crates && cargo build', `cd ${worktree}/crates && cargo test`, 'cargo build --manifest-path crates/Cargo.toml',
+    `cargo test --manifest-path=${worktree}/Cargo.toml`, 'RUSTFLAGS=-Dwarnings cargo build', 'export RUSTFLAGS=x; cargo test', 'unset CARGO_TARGET_DIR; cargo build',
+  ]) allowed(inLane(command), shared);
+  allowed(shell('cargo build', { cwd: repo }), unset);
+});
+
 test('#217: a judging agent is refused exactly what a builder is refused', () => {
   const plain = onHost(linuxHost({}));
   const shared = onHost(linuxHost({ CARGO_TARGET_DIR: '/home/u/.cargo-target' }));
