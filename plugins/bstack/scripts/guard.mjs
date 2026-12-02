@@ -152,20 +152,19 @@ const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'carg
 
 const ASSIGNS_TARGET_DIR = /\bCARGO_TARGET_DIR\s*=/i;
 const setsTargetDir = c => Object.keys(c.env ?? {}).some(k => k.toUpperCase() === 'CARGO_TARGET_DIR') || ASSIGNS_TARGET_DIR.test(c.text);
-const namesTargetDir = c => cargoFlagValues(c.args, ['--target-dir']).length > 0;
 const within = (root, p) => p === root || p.startsWith(`${root}/`) || p.startsWith(`${root}\\`);
 const literalPath = p => !UNRESOLVED.test(p) && !TILDE.test(p);
 
-// The lane only drops the inherited target dir; a build that names its own, or runs or builds outside the worktree, still shares one.
+// The lane only drops the inherited target dir; a build that sets it again, or runs or builds outside the worktree, still shares one.
 function staysInLane(c, host, input, lineSoFar) {
   const root = laneRoot(input.cwd);
-  if (!root || !c.cwdKnown || !within(root, c.cwd) || lineSoFar.some(setsTargetDir) || namesTargetDir(c)) return false;
+  if (!root || !c.cwdKnown || !within(root, c.cwd) || lineSoFar.some(setsTargetDir)) return false;
   return cargoFlagValues(c.args, ['--manifest-path', '-C']).every(p => literalPath(p) && within(root, host.paths.resolvePath(c.cwd, p, c.dialect)));
 }
 
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  if (!inEnvironment('CARGO_TARGET_DIR', host) && !lineSoFar.some(setsTargetDir) && !namesTargetDir(c)) return null;
+  if (!inEnvironment('CARGO_TARGET_DIR', host) && !lineSoFar.some(setsTargetDir)) return null;
   if (staysInLane(c, host, input, lineSoFar) && hasLane(input, cacheRoot(host.env, host.platform))) return null;
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }

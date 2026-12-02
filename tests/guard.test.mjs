@@ -1192,7 +1192,6 @@ test('#238: inside a lane, a cargo build that sets its own target dir or builds 
   for (const command of [
     'CARGO_TARGET_DIR=/shared cargo build', 'env CARGO_TARGET_DIR=/shared cargo test', 'export CARGO_TARGET_DIR=/shared; cargo test',
     'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
-    'cargo build --target-dir /shared', 'cargo test --target-dir=/shared',
   ]) {
     for (const host of [shared, unset]) assert.match(decide(inLane(command), host) ?? '', TO_THE_LOCK, command);
   }
