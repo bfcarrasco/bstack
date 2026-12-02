@@ -124,11 +124,11 @@ test('a judge UNPROVEN blocks until the owner OK, which then covers the whole ti
   assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [unproven, userOk()] }), null);
 });
 
-test('the reviewer and adversary still satisfy the gate on their own, and the newest of reviewer and judge counts', () => {
+test('the reviewer and adversary still satisfy the gate on their own, and a later judge PASS does not clear a FAIL on the same head', () => {
   assert.equal(merge({ comments: [verdict('PASS')] }), null);
   assert.equal(merge({ diff: DATA_DIFF, comments: [verdict('PASS'), interrogate(0)] }), null);
   assert.match(merge({ diff: DATA_DIFF, comments: [verdict('PASS')] }) ?? '', /run bstack:judge or bstack:interrogate on head aaaaaaa/);
-  assert.equal(merge({ comments: [verdict('FAIL'), judged({ result: 'PASS' })] }), null);
+  assert.match(merge({ comments: [verdict('FAIL'), judged({ result: 'PASS' })] }) ?? '', /reviewer verdict FAIL on head aaaaaaa.*new head/s);
   assert.match(merge({ comments: [judged({ result: 'PASS' }, { at: '2026-11-22T08:00:00Z' }), verdict('FAIL')] }) ?? '', /FAIL/);
   assert.deepEqual(latestFor('verdict', resultRecords([judged({ result: 'FAIL', blocking: 1 })]), SHA), { result: 'FAIL', by: 'judge' });
 });
@@ -213,4 +213,45 @@ test('#227: a workflow stage asks the same table for the model on the command li
   assert.equal(ask(['worker', '12', '-R', 'o/r'], { exposure: 'internal\n', issues: { 12: ticket(1) } }), 'sonnet');
   assert.equal(ask(['worker', '12'], { issues: { 12: ticket(1) } }), 'session');
   for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
+});
+
+test('PR 267 F1: a blocking result on a head closes the gate for that head, whatever result comes after it', () => {
+  const blocked = [verdict('PASS'), interrogate(2)];
+  for (const opts of [{ diff: DATA_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }]) {
+    assert.match(merge({ ...opts, comments: blocked }) ?? '', /blocking/);
+    const after = merge({ ...opts, comments: [...blocked, judged({ result: 'PASS' })] }) ?? '';
+    assert.match(after, /interrogate result confirmed=2 blocking=2 on head aaaaaaa.*new head/s, JSON.stringify(opts));
+  }
+  assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 1 }, { at: '2026-11-22T08:00:00Z' }), verdict('PASS')] }) ?? '', /judge verdict FAIL on head aaaaaaa/);
+  assert.equal(merge({ comments: [verdict('FAIL', OLD), judged({ result: 'PASS' })] }), null, 'a blocking result on an older head does not close the new head');
+});
+
+test('PR 267 F1: no judge, reviewer or adversary is started on a head that already has a blocking result', () => {
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
+    for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
+      assert.match(start(type, blocked) ?? '', /blocking.*for head aaaaaaa.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
+    }
+  }
+  assert.equal(start('bstack:judge', [verdict('FAIL', OLD), interrogate(2, OLD)]), null);
+});
+
+test('PR 267 F2: the owner OK on a judge UNPROVEN does not merge past a blocking result on the same head', () => {
+  const comments = [verdict('PASS'), interrogate(2), judged({ result: 'UNPROVEN', missing: 'a phone' }), userOk()];
+  for (const opts of [{ diff: DATA_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }]) {
+    assert.match(merge({ ...opts, comments }) ?? '', /interrogate result confirmed=2 blocking=2 on head aaaaaaa/, JSON.stringify(opts));
+  }
+});
+
+test('PR 267 F3: a judge on a tier 0 PR starts on the smaller model, and the gate still asks no verdict', () => {
+  assert.equal(startJudge({ diff: DOCS_DIFF }, 'PR 5 in o/r', 'opus').model, 'sonnet');
+  assert.equal(merge({ diff: DOCS_DIFF }), null);
+});
+
+test('PR 267: the guard reads GitHub with a short timeout before an agent starts, so a stall gives the safe default', async () => {
+  const { agentDeps } = await import('../plugins/bstack/scripts/guard.mjs');
+  const seen = [];
+  const deps = agentDeps((cwd, args, timeout) => { seen.push(timeout); throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }); });
+  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, deps).model, 'opus');
+  assert.ok(seen.length > 0 && seen.every(t => t <= 10000), JSON.stringify(seen));
 });
