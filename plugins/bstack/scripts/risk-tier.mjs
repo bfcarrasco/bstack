@@ -239,12 +239,12 @@ export const tierZeroDocs = extraPaths => {
 export const exposureOf = text => (policyLines(text).join('\n') === 'internal' ? 'internal' : 'external');
 
 const OWNER_OK = 'the owner comments bstack-user-ok sha=<head>';
-const JUDGED = ['checks green', 'reviewer verdict for the head'];
+const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {
   0: [],
   1: JUDGED,
-  once: [...JUDGED, 'one interrogate result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
-  rounds: [...JUDGED, 'interrogate for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
+  once: [...JUDGED, 'one judge or interrogate result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
+  rounds: [...JUDGED, 'judge or interrogate result for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
 };
 
 // flow is null below tier 2: no adversary runs.

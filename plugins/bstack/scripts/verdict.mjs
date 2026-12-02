@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// SubagentStop hook for bstack:reviewer and bstack:adversary. It reads the agent's final report,
-// checks that the SHA it judged is still the PR head or that only merges of the base branch followed
-// it, and posts the result as a commit status on that SHA and the report as a PR comment with the
-// verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
+// SubagentStop hook for bstack:judge, bstack:reviewer and bstack:adversary. It reads the agent's
+// final report, checks that the SHA it judged is still the PR head or that only merges of the base
+// branch followed it, and posts the result as a commit status on that SHA and the report as a PR
+// comment with the verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,6 +16,7 @@ import { prMergeInChain } from './lib/carry.mjs';
 const LAST_LINE = {
   verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
+  judge: 'bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
 };
 
 const OUTCOMES = OUTCOME_VALUES.join('|');

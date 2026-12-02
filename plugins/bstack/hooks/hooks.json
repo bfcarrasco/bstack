@@ -1,5 +1,5 @@
 {
-  "description": "bstack: always-on rules at session and subagent start, a fail-closed guard on shell, file, subagent and MCP tools, and a hook that posts reviewer verdicts.",
+  "description": "bstack: always-on rules at session and subagent start, a fail-closed guard on shell, file, subagent and MCP tools, and a hook that posts judge verdicts.",
   "hooks": {
     "SessionStart": [
       {
@@ -43,7 +43,7 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "^bstack:(reviewer|adversary)$",
+        "matcher": "^bstack:(judge|reviewer|adversary)$",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs"], "timeout": 210 }
         ]

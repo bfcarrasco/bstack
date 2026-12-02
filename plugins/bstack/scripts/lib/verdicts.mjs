@@ -14,11 +14,17 @@ export const KINDS = {
     report: /^\s*`?bstack-interrogate:\s*confirmed=(\d+)(?:\s+blocking=(?<blocking>\d+))?\s+pr=#?(?<pr>\S+?)\s+sha=(?<sha>[0-9a-f]{40})`?\s*$/gim,
     line: /^bstack-interrogate: confirmed=(\d+)(?: blocking=(?<blocking>\d+))? sha=(?<sha>[0-9a-f]{40})$/m,
   },
+  judge: {
+    tag: '<!-- bstack-judge v1 -->',
+    report: /^\s*`?bstack-judge:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
+    line: /^bstack-judge: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: blocking=(?<blocking>\d+))?(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
+  },
 };
 
 export function kindOf(agentType) {
   if (/(^|:)reviewer$/.test(agentType)) return 'verdict';
   if (/(^|:)adversary$/.test(agentType)) return 'interrogate';
+  if (/(^|:)judge$/.test(agentType)) return 'judge';
   return null;
 }
 
@@ -43,7 +49,7 @@ export function parseReport(kind, text) {
   if (!last) return null;
   const all = String(text);
   const body = `${all.slice(0, last.index)}${all.slice(last.index + last[0].length)}`.trim();
-  if (kind === 'verdict') return { result: last[1].toUpperCase(), pr: last[2], sha: last[3].toLowerCase(), body };
+  if (kind !== 'interrogate') return { result: last[1].toUpperCase(), pr: last[2], sha: last[3].toLowerCase(), body };
   return { result: findings(last), pr: last.groups.pr, sha: last.groups.sha.toLowerCase(), body };
 }
 
@@ -117,10 +123,11 @@ export function computeResult(kind, report) {
   const blocking = read.findings.filter(blocks).map(f => f.id);
   const raised = read.findings.filter(f => f.blocks === 'no' && regressed(f)).map(f => f.id);
   const posted = result => ({ result, blocking, raised });
-  const claimed = kind === 'verdict' ? report.result === 'FAIL' : report.result.blocking > 0;
+  const claimed = kind === 'interrogate' ? report.result.blocking > 0 : report.result === 'FAIL';
   if (claimed && !read.findings.length) return { ask: 'findings' };
   if (kind === 'interrogate') return posted({ confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length });
-  if (blocking.length) return posted({ result: 'FAIL' });
+  if (blocking.length) return posted({ result: 'FAIL', ...(kind === 'judge' ? { blocking: blocking.length } : {}) });
+  if (kind === 'judge' && read.missing) return posted({ result: 'UNPROVEN', missing: oneLine(read.missing) });
   if (report.result === 'FAIL') return posted({ result: 'PASS+NOTES' });
   if (report.result !== 'UNPROVEN') return posted({ result: report.result });
   return read.missing ? posted({ result: 'UNPROVEN', missing: oneLine(read.missing) }) : { ask: 'missing' };
@@ -133,7 +140,8 @@ const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
 function resultText(kind, result, room = Infinity) {
   if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
-  const { result: said, missing } = verdictOf(result);
+  const { result: said, missing, blocking } = verdictOf(result);
+  if (blocking) return `${said} blocking=${blocking}`;
   const head = `${said} missing=`;
   return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : said;
 }
@@ -162,7 +170,7 @@ function resultBody(kind, text, sha, report, judgedAt) {
 export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(kind, resultText(kind, result), sha, report, judgedAt);
 
 // Each verdict is also a commit status on the judged head, beside bstack/checks.
-export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack/interrogate' };
+export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack/interrogate', judge: 'bstack/judge' };
 
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 
@@ -170,10 +178,19 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 // and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
 export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
   const [, repo, number] = PR_URL.exec(prUrl);
-  const passed = kind === 'verdict' ? /^PASS/.test(latest.result) : latest.blocking === 0;
+  const passed = kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result);
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
     '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
+}
+
+// A judge result is also the verdict and, unless UNPROVEN, the interrogate result of its head.
+function servedByJudge(sha, judged, createdAt) {
+  const { result, missing, blocking } = latestFor('judge', [{ body: judged }], sha);
+  const verdict = { body: resultBody('verdict', resultText('verdict', { result, missing }), sha, '', createdAt), createdAt, by: 'judge' };
+  const count = blocking ?? 0;
+  const interrogate = { body: resultBody('interrogate', resultText('interrogate', { confirmed: count, blocking: count }), sha, '', createdAt), createdAt, by: 'judge' };
+  return result === 'UNPROVEN' ? [verdict] : [verdict, interrogate];
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
@@ -185,7 +202,8 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const text = String(description ?? '');
   const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
   const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
-  return body && shaOf(kind, body) === sha ? [{ body, createdAt }] : [];
+  if (!body || shaOf(kind, body) !== sha) return [];
+  return [{ body, createdAt }, ...(kind === 'judge' ? servedByJudge(sha, body, createdAt) : [])];
 });
 
 export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split('\n')[2] ?? '')?.[1] ?? c.createdAt ?? 0) || 0;
@@ -209,9 +227,11 @@ export const userOkFor = (comments, sha) => (comments ?? []).some(c => USER_OK.e
 export function latestFor(kind, comments, sha) {
   const hits = (comments ?? [])
     .filter(c => shaOf(kind, c.body) === sha)
-    .map(c => ({ at: timeOf(c), m: KINDS[kind].line.exec(String(c.body)) }))
+    .map(c => ({ at: timeOf(c), m: KINDS[kind].line.exec(String(c.body)), by: c.by }))
     .sort((a, b) => a.at - b.at);
   if (!hits.length) return null;
-  const m = hits.at(-1).m;
-  return kind === 'verdict' ? { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}) } : findings(m);
+  const { m, by } = hits.at(-1);
+  const result = kind === 'interrogate' ? findings(m)
+    : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}) };
+  return by ? { ...result, by } : result;
 }

@@ -150,7 +150,7 @@ test('#197: the tier on the judged head is computed with the exposure of the rep
 test('a non-merge commit after the judged head means a new verdict', () => {
   const commits = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(EXTRA, JUDGED), commit(MERGE, EXTRA, MAIN_TIP)];
   const github = fakeGitHub({ commits, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
-  assert.match(merge(github) ?? '', /no reviewer verdict for head 5555555\. The verdict on 2222222 does not carry to 5555555: the commits after it are not only merges of main\./);
+  assert.match(merge(github) ?? '', /no verdict for head 5555555\. The verdict on 2222222 does not carry to 5555555: the commits after it are not only merges of main\./);
   assert.equal(github.posted.length, 0);
 });
 
@@ -374,7 +374,7 @@ test('a verdict saved for a head that a PR commit followed is removed without po
     const saved = savedOn(JUDGED);
     const github = fakeGitHub({ head, commits, diffs: { [JUDGED]: JUDGED_CODE, [head]: MERGED_CODE }, comments: [] });
     const removed = withSaved(github, saved);
-    assert.match(merge(github) ?? '', /no reviewer verdict/);
+    assert.match(merge(github) ?? '', /no verdict/);
     assert.equal(github.posted.length, 0);
     assert.deepEqual(removed, ['f0']);
   }
@@ -398,7 +398,7 @@ test('a verdict saved after a merge-in is dropped once the head moves again', ()
   deliver(reviewedAt(), { gh: before.deps.gh, read: () => [], save: e => saved.push(e) });
   const github = fakeGitHub({ head: EXTRA, commits: [...MERGED_ONCE, commit(EXTRA, MERGE)], diffs: { [EXTRA]: MERGED_CODE }, comments: [] });
   github.deps.pending = { list: () => saved.map((entry, i) => ({ file: `f${i}`, entry })), remove: () => {} };
-  assert.match(merge(github), /no reviewer verdict/);
+  assert.match(merge(github), /no verdict/);
   assert.equal(github.posted.length, 0);
 });
 

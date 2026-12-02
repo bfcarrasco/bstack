@@ -457,7 +457,7 @@ test('the merge gate reads a prose file that names a weakening at the PR head to
   const named = gate('# CI\n\nNever add `|| true`.\n');
   allowed(shell('gh pr merge 5 --squash'), named.d);
   assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1)) && !isStatusRead(a)),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
-  const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no reviewer verdict/;
+  const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no verdict/;
   const executed = '```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n';
   assert.match(decide(shell('gh pr merge 5 --squash'), gate(executed).d) ?? '', WEAKENED);
   assert.match(decide(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404')).d) ?? '', WEAKENED);
@@ -1150,7 +1150,7 @@ test('#217: a judging agent is refused exactly what a builder is refused', () =>
   for (const agent of [...JUDGES, '', 'bstack:worker']) {
     const as = command => ({ ...shell(command), agent_type: agent });
     const refusedWith = (input, why, d = deps()) => assert.match(decide(input, d) ?? '', why, `${agent}: ${input.tool_input.command ?? input.tool_input.file_path}`);
-    refusedWith(as('gh pr merge 5 --squash --delete-branch'), /no reviewer verdict for head/);
+    refusedWith(as('gh pr merge 5 --squash --delete-branch'), /no verdict for head/);
     refusedWith(as('gh pr merge 5 --squash --admin'), /--admin bypasses/);
     refusedWith(as('gh api -X PUT repos/o/r/pulls/5/merge'), /Merging through gh api/);
     refusedWith(as('git push origin main'), /Direct push to main is blocked/);
@@ -1278,7 +1278,7 @@ test('PR 200 findings 1 and 4: a dependency pin in a .txt file and code renamed 
   const moved = ['diff --git a/app/payments.py b/docs/payments.md', 'similarity index 100%', 'rename from app/payments.py', 'rename to docs/payments.md', ''].join('\n');
   for (const diff of [pin, moved]) {
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } })) ?? '', /^CI is not green on aaaaaaa/);
-    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1: no reviewer verdict for head aaaaaaa/);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1: no verdict for head aaaaaaa/);
     allowed(shell('gh pr merge 5 --squash'), deps({ diff, pr: { comments: [verdict('PASS')] } }));
   }
 });
@@ -1310,7 +1310,7 @@ test('PR 200 round 2: code files named like the docs names, agent instructions a
   ];
   for (const diff of diffs) {
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } })) ?? '', /^CI is not green on aaaaaaa/, diff);
-    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1.*: no reviewer verdict for head aaaaaaa/, diff);
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff })) ?? '', /^Tier 1.*: no verdict for head aaaaaaa/, diff);
   }
   for (const diff of [d('LICENSE', 'words'), d('LICENSE.txt', 'words'), d('docs/README.rst', 'words')]) allowed(shell('gh pr merge 5 --squash'), deps({ diff, pr: { statusCheckRollup: FAILED } }));
 });
@@ -1355,14 +1355,14 @@ test('#219: a reviewer may start again on a head whose verdict is UNPROVEN', () 
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {
   for (const contexts of [[status('bstack/verdict', 'looks good')], [status('bstack/checks', 'PASS')], [status('bstack/verdict', `PASS sha=${OLD}`)], [status('bstack/verdict', 'PASS\nFAIL')], [{ context: 'bstack/verdict', description: 'PASS', targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }]]) {
-    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: contexts } })) ?? '', /no reviewer verdict/, JSON.stringify(contexts));
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: contexts } })) ?? '', /no verdict/, JSON.stringify(contexts));
   }
 });
 
 test('#216: a result comment without its status neither opens nor closes the gate', () => {
   const commentsOnly = comments => deps({ diff: DATA_DIFF, commentsOnly: true, pr: { comments } });
-  assert.match(decide(shell('gh pr merge 5 --squash'), commentsOnly([verdict('PASS'), interrogate(0)])) ?? '', /no reviewer verdict for head aaaaaaa/);
-  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ commentsOnly: true, pr: { comments: [verdict('PASS')] } })) ?? '', /no reviewer verdict for head aaaaaaa/);
+  assert.match(decide(shell('gh pr merge 5 --squash'), commentsOnly([verdict('PASS'), interrogate(0)])) ?? '', /no verdict for head aaaaaaa/);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ commentsOnly: true, pr: { comments: [verdict('PASS')] } })) ?? '', /no verdict for head aaaaaaa/);
   const opened = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, commentsOnly: true, statuses: opened, pr: { comments: [verdict('FAIL', SHA, '2026-11-23T10:00:00Z'), interrogate(3)] } }));
 });
@@ -1408,7 +1408,7 @@ test('#215: a verdict status on another head does not open the gate', () => {
   const d = deps({ statuses: { [OLD]: [status('bstack/verdict', 'PASS')] } });
   const gh = d.gh;
   d.gh = (cwd, args) => (args[0] === 'api' && args.some(a => a.includes('/pulls/5/commits')) ? `${OLD}\n${SHA} ${OLD}` : gh(cwd, args));
-  assert.match(decide(shell('gh pr merge 5 --squash'), d) ?? '', /no reviewer verdict for head aaaaaaa\. The verdict on bbbbbbb does not carry to aaaaaaa: the commits after it are not only merges of main\./);
+  assert.match(decide(shell('gh pr merge 5 --squash'), d) ?? '', /no verdict for head aaaaaaa\. The verdict on bbbbbbb does not carry to aaaaaaa: the commits after it are not only merges of main\./);
 });
 
 test('#215: an agent cannot write the verdict or interrogate status by hand', () => {
@@ -1439,7 +1439,7 @@ test('#215: a status judged for another PR that shares the head commit does not 
   const elsewhere = { targetUrl: 'https://github.com/x/y/pull/5' };
   for (const where of [other, elsewhere, { pr: 9 }, { targetUrl: 'https://github.com/o/r/pull/9' }, { targetUrl: null }]) {
     const statuses = { [SHA]: [status('bstack/verdict', 'PASS', where), status('bstack/interrogate', 'confirmed=0 blocking=0', where)] };
-    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses })) ?? '', /no reviewer verdict/, JSON.stringify(where));
+    assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses })) ?? '', /no verdict/, JSON.stringify(where));
   }
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] } }));
 });

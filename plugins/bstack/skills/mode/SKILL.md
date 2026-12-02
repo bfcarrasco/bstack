@@ -36,8 +36,8 @@ When several fit, the riskiest wins. Every route that changes code ends in ship,
 Computed, not chosen. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/risk-tier.mjs"` after the first diff (or `--pr <n>`); it prints the gate steps. The guard recomputes it from the PR diff. Treat a change as riskier, never as safer.
 
 - **0** docs only: nothing.
-- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:reviewer` verdict.
-- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus `bstack:interrogate`, plus the user's OK when a revert cannot undo it. An [internal](../interrogate/SKILL.md#exposure) repo reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
+- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.
+- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus `bstack:interrogate` (the judge breaking it), plus the user's OK when a revert cannot undo it. An [internal](../interrogate/SKILL.md#exposure) repo reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 
@@ -45,7 +45,7 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 
 Spend weekly quota where risk is.
 - Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
-- Builder: the ticket's `Expected tier` sets the worker's `model`. Sonnet for tier 0-1 in an internal repo, else the session's model, also for `risk-paths.txt` paths. A higher computed tier mid-build changes nothing; the gate decides.
+- Worker and judge: the guard sets their `model` from a table in code when they start.
 - Mechanical work (polling CI, bulk renames): a Haiku subagent.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
 

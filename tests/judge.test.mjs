@@ -16,6 +16,7 @@ const PR5 = 'https://github.com/o/r/pull/5';
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
 const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n+conn.execute("DELETE FROM orders")\n';
+const OUTBOUND_DIFF = 'diff --git a/app/notify.py b/app/notify.py\n--- a/app/notify.py\n+++ b/app/notify.py\n+httpx.post(url, json=payload)\n';
 const DOCS_DIFF = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n+more words\n';
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 
@@ -109,9 +110,10 @@ test('a judge PASS on the head satisfies the reviewer verdict on tier 1 and both
 test('a judge FAIL blocks the merge and counts as a blocking round', () => {
   assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/);
   assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
-  const rounds = ['1', '2'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-2${i}T10:00:00Z` }));
-  const capped = merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [...rounds, judged({ result: 'FAIL', blocking: 1 }, { at: '2026-11-22T10:00:00Z' })] }) ?? '';
-  assert.match(capped, /3 interrogate rounds.*report to the user/s);
+  const rounds = ['1', '2', '3'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
+  const fixed = [...rounds, judged({ result: 'PASS' })];
+  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 interrogate rounds.*report to the user.*bstack-user-ok sha=a{40}/s);
+  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed.slice(1) }), null, 'two blocking rounds and a clean head merge');
 });
 
 test('a judge UNPROVEN blocks until the owner OK, which then covers the whole tier 2 head', () => {
@@ -152,7 +154,9 @@ test('the judge starts on opus for tier 2 and risk paths, on sonnet otherwise, w
   assert.equal(startJudge({ diff: CODE_DIFF }).model, 'sonnet');
   assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'opus').model, 'sonnet');
   assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'haiku').model, 'opus');
-  assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }).model, 'sonnet', 'an internal repo lowers a data write to tier 1');
+  assert.equal(startJudge({ diff: OUTBOUND_DIFF }).model, 'opus');
+  assert.equal(startJudge({ diff: OUTBOUND_DIFF, exposure: 'internal\n' }).model, 'sonnet', 'an internal repo lowers an outbound call to tier 1');
+  assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }).model, 'opus', 'but not a deletion');
   const kept = startJudge({ diff: CODE_DIFF });
   assert.deepEqual({ ...kept, model: undefined }, { description: 'judge', subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', model: undefined }, 'the rest of the input is kept');
 });
@@ -196,6 +200,6 @@ test('other agents start unchanged and read nothing', () => {
 
 test('the model choice is one table: judge rows by tier and risk path, worker rows by expected tier and exposure', () => {
   assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'worker']);
-  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'sonnet']);
+  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet']);
   assert.equal(MODEL_TABLE.worker.at(-1).model, null);
 });

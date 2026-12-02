@@ -10,6 +10,7 @@ import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
 import { CHECKS_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
+import { rowFor } from './models.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
 
@@ -81,24 +82,9 @@ export function mergeGate(args, cwd, deps, c, line) {
   const unposted = postSaved(pr, cwd, deps);
   if (unposted) return unposted;
 
-  let diff;
-  try { diff = deps.gh(cwd, ['pr', 'diff', pr.url, ...(repo ? ['-R', repo] : [])]); }
-  catch (e) { return `bstack could not read the PR diff to compute the risk tier (${String(e.message ?? e).split('\n')[0]}). The gate fails closed.`; }
-  if (!parseDiff(diff).length) return `The PR diff bstack read for ${short} names no file, so it could not be read or the PR changes nothing. Retry the merge; the gate fails closed.`;
-  const prRepo = repoOfUrl(pr.url) ?? repo;
-  const readPolicy = file => readBasePolicy(args => deps.gh(cwd, args), prRepo, pr.baseRefName, file);
-  const unreadable = (file, e) => `bstack could not read ${file} from ${pr.baseRefName} in ${prRepo} (${String(e?.stderr || e?.message || e).trim().split('\n')[0]}). Retry the merge once gh auth status and the network are fine; the gate fails closed.`;
-  let extraPaths;
-  try { extraPaths = policyLines(readPolicy(RISK_PATHS)); }
-  catch (e) { return unreadable(RISK_PATHS, e); }
-  const readFile = ghFileReader(args => deps.gh(cwd, args), prRepo, sha);
-  let exposure = 'external';
-  let risk = riskTier(diff, { extraPaths, readFile });
-  if (risk.tier === 2) {
-    try { exposure = exposureOf(readPolicy(EXPOSURE)); }
-    catch (e) { return unreadable(EXPOSURE, e); }
-    if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
-  }
+  const assessed = prRisk(pr, repo, cwd, deps);
+  if (assessed.refused) return assessed.refused;
+  const { prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan } = assessed;
   if (risk.tier === 0) return null;
 
   const ci = ciState(pr.statusCheckRollup);
@@ -108,30 +94,56 @@ export function mergeGate(args, cwd, deps, c, line) {
   catch (e) { return unreadable(BASELINE, e); }
   const checked = pr.statusCheckRollup.some(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS');
   if (baseline.trim() && !checked) return `${pr.baseRefName} carries ${BASELINE}, so the comment ratchet must pass on ${short}, and it has no ${CHECKS_CONTEXT} success. Run node "${CHECKS_SCRIPT}" on the pushed head; it posts ${CHECKS_CONTEXT}.`;
+  if (!rowFor('judge', { tier: risk.tier, riskPath: plan.flow === 'rounds' })) return null;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   try { pr.results ??= judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }
   catch (e) { return unreadStatuses(pr, e); }
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
-  if (!verdict.result) return `Tier ${risk.tier}${why}: no reviewer verdict for head ${short}.${verdict.note ?? ''} Run the bstack:reviewer agent on ${pr.url}; its hook posts the verdict.`;
-  if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:reviewer again.`;
+  if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
+  if (verdict.result.result === 'FAIL') return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (risk.tier === 2) {
-    const plan = gatePlan(diff, 2, { extraPaths });
     const rounds = blockingRounds(pr.results);
     if (rounds >= INTERROGATE_ROUNDS) {
       if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
       return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     }
+    if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') return postCarried(pr, risk, [verdict], cwd, deps);
     if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
     const inter = judged('interrogate');
-    if (!inter.result) return `Tier 2${why}: run bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
+    if (!inter.result) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
     if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, then review again.`;
     if (plan.policyChange && !userOkFor(pr.comments, sha)) return `This PR changes ${RISK_PATHS} or ${EXPOSURE}. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     return postCarried(pr, risk, [verdict, inter], cwd, deps);
   }
   return postCarried(pr, risk, [verdict], cwd, deps);
+}
+
+// The PR's risk tier and gate plan, from its diff and the base branch's policy files: { refused } when
+// they cannot be read.
+export function prRisk(pr, repo, cwd, deps) {
+  const short = pr.headRefOid.slice(0, 7);
+  let diff;
+  try { diff = deps.gh(cwd, ['pr', 'diff', pr.url, ...(repo ? ['-R', repo] : [])]); }
+  catch (e) { return { refused: `bstack could not read the PR diff to compute the risk tier (${String(e.message ?? e).split('\n')[0]}). The gate fails closed.` }; }
+  if (!parseDiff(diff).length) return { refused: `The PR diff bstack read for ${short} names no file, so it could not be read or the PR changes nothing. Retry the merge; the gate fails closed.` };
+  const prRepo = repoOfUrl(pr.url) ?? repo;
+  const readPolicy = file => readBasePolicy(args => deps.gh(cwd, args), prRepo, pr.baseRefName, file);
+  const unreadable = (file, e) => `bstack could not read ${file} from ${pr.baseRefName} in ${prRepo} (${String(e?.stderr || e?.message || e).trim().split('\n')[0]}). Retry the merge once gh auth status and the network are fine; the gate fails closed.`;
+  let extraPaths;
+  try { extraPaths = policyLines(readPolicy(RISK_PATHS)); }
+  catch (e) { return { refused: unreadable(RISK_PATHS, e) }; }
+  const readFile = ghFileReader(args => deps.gh(cwd, args), prRepo, pr.headRefOid);
+  let exposure = 'external';
+  let risk = riskTier(diff, { extraPaths, readFile });
+  if (risk.tier === 2) {
+    try { exposure = exposureOf(readPolicy(EXPOSURE)); }
+    catch (e) { return { refused: unreadable(EXPOSURE, e) }; }
+    if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
+  }
+  return { diff, prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan: gatePlan(diff, risk.tier, { extraPaths }) };
 }
 
 const CONTEXTS = 'status{contexts{context description targetUrl createdAt}}';
@@ -170,14 +182,15 @@ function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const verdictAt = lastAt(pr.results.filter(c => shaOf('verdict', c.body) === verdict.from));
   const fixed = c => inPr.has(judgedOn(c)) && !chain.includes(judgedOn(c)) && verdictAt > timeOf(c);
   const open = results.filter(c => blockingOf(c) && !(cleanOnHeadAt > timeOf(c)) && !fixed(c)).sort((a, b) => timeOf(b) - timeOf(a))[0];
-  if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:reviewer on the new head.`;
-  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:interrogate on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
+  if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:judge on the new head.`;
+  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
   return null;
 }
 
 // --- results judged on an older head, carried across merge-ins of the base branch -------------------
 export const LABELS = {
-  verdict: r => `reviewer verdict ${r.result}`,
+  verdict: r => `${r.by ?? 'reviewer'} verdict ${r.result}`,
+  judge: r => `judge verdict ${r.result}`,
   interrogate: r => `interrogate result confirmed=${r.confirmed} blocking=${r.blocking}`,
 };
 const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;

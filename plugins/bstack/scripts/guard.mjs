@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// PreToolUse guard for Bash, PowerShell, file writes and MCP tools. It blocks what a rule in prose
-// cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
-// merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
-// of the base branch that left the PR diff unchanged), merges through side doors
+// PreToolUse guard for Bash, PowerShell, file writes, subagents and MCP tools. It blocks what a rule
+// in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
+// branches, merges without green CI and a judge verdict for the head SHA (or one carried across
+// merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses and user-OK lines, cargo builds on a shared CARGO_TARGET_DIR
 // outside the target lock, and a second judge on a judged head.
-// Exit 2 with a message that names the right alternative.
+// Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
+// model from MODEL_TABLE.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +17,9 @@ import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
+import { LABELS, ciState, judgedResults, mergeGate, prRisk } from './lib/merge-gate.mjs';
+import { roleOf, rowFor } from './lib/models.mjs';
+import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -55,6 +58,60 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
     return result && result.result !== 'UNPROVEN' ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
+  }
+}
+
+// The tool input a judge or a worker starts with, its model taken from MODEL_TABLE, or null to keep
+// the call as it is.
+export function agentInput(input, deps) {
+  const given = input.tool_input;
+  if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
+  const role = roleOf(given.subagent_type);
+  if (!role) return null;
+  const cwd = input.cwd || process.cwd();
+  const row = rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(String(given.prompt ?? ''), cwd, deps));
+  if (!row) return null;
+  if (row.model) return { ...given, model: row.model };
+  if (!('model' in given)) return null;
+  const { model: _asked, ...rest } = given;
+  return rest;
+}
+
+function judgeFacts(prompt, cwd, deps) {
+  const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
+  if (named.size !== 1) return { unknown: true };
+  const [{ pr, repo }] = named.values();
+  try {
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
+    const { risk, plan, refused } = prRisk(view, repo, cwd, deps);
+    return refused ? { unknown: true } : { tier: risk.tier, riskPath: plan.flow === 'rounds' };
+  } catch {
+    return { unknown: true };
+  }
+}
+
+const TICKET_REF = /(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
+const EXPECTED_TIER = /^Expected tier:\s*([0-2])\b/m;
+
+function repoExposure(repo, cwd, deps) {
+  try {
+    return exposureOf(deps.gh(cwd, ['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${EXPOSURE}`]));
+  } catch {
+    return 'external';
+  }
+}
+
+function workerFacts(prompt, cwd, deps) {
+  const refs = [...prompt.matchAll(TICKET_REF)];
+  if (new Set(refs.map(m => m[2])).size !== 1) return {};
+  const repo = refs.map(m => m[1]).find(Boolean);
+  try {
+    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', refs[0][2], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
+    const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
+    const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
+    return { expectedTier, exposure: home ? repoExposure(home, cwd, deps) : 'external' };
+  } catch {
+    return {};
   }
 }
 
@@ -440,6 +497,8 @@ async function main() {
     process.stderr.write(`bstack guard: ${reason}\n`);
     process.exit(2);
   }
+  const updatedInput = agentInput(input, realDeps);
+  if (updatedInput) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }));
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

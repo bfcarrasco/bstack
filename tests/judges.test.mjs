@@ -31,10 +31,11 @@ test('verdicts per judge kind and per repo', async () => {
   assert.deepEqual(j.byJudge, {
     reviewer: { FAIL: 2, PASS: 1, 'PASS+NOTES': 1 },
     adversary: { blocking: 1, none: 1 },
+    judge: {},
   });
   assert.deepEqual(j.byRepo, [
-    { repo: CAFE, reviewer: { FAIL: 1, 'PASS+NOTES': 1 }, adversary: {} },
-    { repo: SHOP, reviewer: { FAIL: 1, PASS: 1 }, adversary: { blocking: 1, none: 1 } },
+    { repo: CAFE, reviewer: { FAIL: 1, 'PASS+NOTES': 1 }, adversary: {}, judge: {} },
+    { repo: SHOP, reviewer: { FAIL: 1, PASS: 1 }, adversary: { blocking: 1, none: 1 }, judge: {} },
   ]);
 });
 
@@ -151,4 +152,14 @@ test('the CLI prints the judges after the stop tables and puts them in --json', 
   assert.equal(json.judges.merges, null);
   const bad = spawnSync(process.execPath, [script, '--github'], { encoding: 'utf8' });
   assert.match(bad.stderr, /--github needs a repo dir/);
+});
+
+test('#252: a bstack:judge run is counted under judge with the result the hook posts', () => {
+  const block = value => `${'`'.repeat(3)}json bstack-findings\n${JSON.stringify(value)}\n${'`'.repeat(3)}\n`;
+  const line = result => `${['bstack', 'judge'].join('-')}: ${result} pr=7 sha=${'c'.repeat(40)}`;
+  const regression = { id: 'F1', title: 'x', reproduction: 'y', base: 'pass', head: 'fail', blocks: 'regression' };
+  const run = text => judgeRun({ repo: SHOP, kind: 'judge', startedAt: 1, text });
+  assert.deepEqual(['judge', 'FAIL', 1, 1], ['judge', 'outcome', 'findings', 'blocking'].map(k => run(`${block([regression])}${line('PASS')}`)[k]));
+  assert.deepEqual([run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).outcome, run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).cause], ['UNPROVEN', 'proof']);
+  assert.equal(run(`${block([])}${line('PASS')}`).outcome, 'PASS');
 });

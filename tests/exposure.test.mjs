@@ -75,7 +75,7 @@ const mergeIn = (opts, command) => {
   assert.equal(inInternal, external);
   return external;
 };
-const HEAD_INTERROGATE = /run bstack:interrogate on head aaaaaaa/;
+const HEAD_INTERROGATE = /run bstack:judge or bstack:interrogate on head aaaaaaa/;
 
 test('tier 2 merges with a verdict for the head and an interrogate result for the head', () => {
   assert.equal(mergeIn({ comments: [verdict(HEAD, 1), interrogate(HEAD, 2)] }), null);
@@ -90,7 +90,7 @@ test('tier 2 refuses an interrogate result for a commit outside the PR', () => {
 });
 
 test('tier 2 still needs a verdict for the head and an interrogate result', () => {
-  assert.match(mergeIn({ comments: [interrogate(HEAD, 1)] }) ?? '', /no reviewer verdict/);
+  assert.match(mergeIn({ comments: [interrogate(HEAD, 1)] }) ?? '', /no verdict/);
   assert.match(mergeIn({ comments: [verdict(HEAD, 1)] }) ?? '', /interrogate/);
 });
 
@@ -175,7 +175,7 @@ test('#197: internal exposure lowers a tier 2 PR without schema or deletions to 
   }
   for (const value of ['internal', '  internal  \r\n', '# exposure of this repo\n\ninternal\n']) {
     assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments })), null, JSON.stringify(value));
-    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments: [] })) ?? '', /Tier 1 \(outbound call with side effects: app\/notify\.py\): no reviewer verdict/, JSON.stringify(value));
+    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments: [] })) ?? '', /Tier 1 \(outbound call with side effects: app\/notify\.py\): no verdict/, JSON.stringify(value));
     assert.match(merge(github({ policy: { 'o/r': { exposure: value } }, comments })) ?? '', HEAD_INTERROGATE, JSON.stringify(value));
   }
 });
@@ -246,12 +246,12 @@ test('exposureOf reads exactly one internal line, everything else is external', 
 test('#197: gatePlan gives rounds to policy files and risk-paths, once to every other tier 2 PR, and no flow below tier 2', () => {
   const once = gatePlan(DATA_DIFF, 2);
   assert.equal(once.flow, 'once');
-  assert.deepEqual(once.steps.slice(0, 2), ['checks green', 'reviewer verdict for the head']);
-  assert.match(once.steps[2], /^one interrogate result on a commit of this PR/);
+  assert.deepEqual(once.steps.slice(0, 2), ['checks green', 'judge verdict for the head']);
+  assert.match(once.steps[2], /^one judge or interrogate result on a commit of this PR/);
   assert.deepEqual(gatePlan(DATA_DIFF, 2, { extraPaths: ['docs/**'] }), once);
   const listed = gatePlan(DATA_DIFF, 2, { extraPaths: ['app/**'] });
   assert.equal(listed.flow, 'rounds');
-  assert.match(listed.steps[2], /^interrogate for the head without blocking findings/);
+  assert.match(listed.steps[2], /^judge or interrogate result for the head without blocking findings/);
   assert.equal(listed.steps.length, 3);
   for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
     const policy = gatePlan(diff, 2);
@@ -259,7 +259,7 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
     assert.equal(policy.policyChange, true);
     assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>']);
   }
-  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, steps: ['checks green', 'reviewer verdict for the head'] });
+  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, steps: ['checks green', 'judge verdict for the head'] });
   assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, steps: [] });
 });
 
@@ -285,7 +285,7 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'reviewer verdict for the head'] });
+    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'] });
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
     assert.deepEqual([cli().tier, cli().flow], [2, 'once']);
   } finally {
