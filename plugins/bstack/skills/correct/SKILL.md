@@ -20,10 +20,10 @@ A class of mistake seen twice gets a check at the highest level that holds: arch
 
 ## Remove
 
-A gate, check or rule text block with no unique catch over at least 50 merged PRs gets an issue proposing removal, with the numbers; once a text test set exists, only if removing it changes no result there. Never a silent deletion.
+A gate, check or rule text block with no unique catch over at least 50 merged PRs gets an issue proposing removal, with the numbers; once a text test set exists, only if removing it changes no result there. The table counts all catches, not unique ones. Never a silent deletion.
 
 ## Output
 
 - One PR per check, in its repo; a rule for several repos goes to the shared layer, then rolls out by PR. The error names the fix.
-- **Merge:** when green on main in every affected repo and seen failing on the old mistake. Adding or removing bstack's own rules needs the user's OK: it changes every session.
+- **Merge:** once the Add proof holds. Adding or removing bstack's own rules needs the user's OK: it changes every session.
 - "Nothing to add or remove" is valid; no quota. Say what was looked at.

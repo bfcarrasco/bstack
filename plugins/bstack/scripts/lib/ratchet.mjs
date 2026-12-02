@@ -77,9 +77,9 @@ function countBlobs(blobs, git) {
 }
 
 function refusal(files) {
-  const lines = files.map(f => `  ${f.path}: baseline ${f.base}, this commit ${f.now}${f.head > f.base ? ` (${f.head} before it)` : ''}`);
+  const lines = files.map(f => `  ${f.path}: baseline ${f.base}, PR head ${f.now}${f.head > f.base ? ` (${f.head} before the PR)` : ''}`);
   return [
-    `This commit adds comment lines over ${BASELINE}:`,
+    `This PR adds comment lines over ${BASELINE}:`,
     ...lines,
     'Remove them instead: rename or extract so the code says it, or encode the constraint as a test, type or runtime check.',
     `A comment about something outside this code (a third-party API, a browser or library bug) may stay, prefixed external: with proof. Then run node "${COMMENTS_SCRIPT}" baseline and commit the new baseline with it.`,
