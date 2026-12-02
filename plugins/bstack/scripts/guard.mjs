@@ -68,14 +68,16 @@ export function agentInput(input, deps) {
   if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
   const role = roleOf(given.subagent_type);
   if (!role) return null;
-  const cwd = input.cwd || process.cwd();
-  const row = rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(String(given.prompt ?? ''), cwd, deps));
+  const row = agentRow(role, String(given.prompt ?? ''), input.cwd || process.cwd(), deps);
   if (!row) return null;
   if (row.model) return { ...given, model: row.model };
   if (!('model' in given)) return null;
   const { model: _asked, ...rest } = given;
   return rest;
 }
+
+// The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
+export const agentRow = (role, prompt, cwd, deps) => rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(prompt, cwd, deps));
 
 function judgeFacts(prompt, cwd, deps) {
   const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
