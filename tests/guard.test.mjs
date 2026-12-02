@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
-import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { writeEnvFile } from '../plugins/bstack/scripts/lane-env.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
@@ -36,7 +36,7 @@ const statusNodes = statuses => statusLines(Object.entries(statuses).flatMap(([s
 const PR5 = 'https://github.com/o/r/pull/5';
 const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null } = {}) {
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null, statusWrites = [], statusWriteFails = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -50,6 +50,7 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
         return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5)].join('\n');
       }
       if (args[1] === 'diff') return diff;
+      if (args[0] === 'api' && /^repos\/o\/r\/statuses\//.test(args[1])) { if (statusWriteFails) throw statusWriteFails; statusWrites.push(args); return '{}'; }
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
       if (args[0] === 'api' && BASE_BASELINE.test(args.at(-1))) { if (baseline === null) throw NOT_FOUND(); return baseline; }
@@ -1325,6 +1326,19 @@ test('#197: a docs-only PR merges with no check on its head, a code PR still nee
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { statusCheckRollup, comments: [verdict('PASS'), interrogate(0)] } })) ?? '', /^CI is not green on aaaaaaa/);
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, riskPaths: 'README.md\n', pr: { statusCheckRollup, comments: [verdict('PASS'), interrogate(0)] } })) ?? '', /^CI is not green on aaaaaaa/);
   }
+});
+
+test('#221: a docs-only merge writes the required bstack/judge status as a pass the gate never reads as a judge result', () => {
+  const statusWrites = [];
+  allowed(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, statusWrites }));
+  const description = `docs only (tier 0), no judge needed pr=5`;
+  assert.deepEqual(statusWrites, [['api', `repos/o/r/statuses/${SHA}`, '-f', 'state=success', '-f', 'context=bstack/judge', '-f', `description=${description}`, '-f', `target_url=${PR5}`]]);
+  assert.deepEqual(statusRecords([{ sha: SHA, context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }], PR5), []);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [{ context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }] } })) ?? '', /^Tier 1.*: no verdict for head aaaaaaa/);
+  const codeWrites = [];
+  allowed(shell('gh pr merge 5 --squash'), deps({ statusWrites: codeWrites, pr: { comments: [verdict('PASS')] } }));
+  assert.deepEqual(codeWrites, []);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, statusWriteFails: new Error('HTTP 502') })) ?? '', /could not post the docs-only bstack\/judge status on aaaaaaa \(HTTP 502\).*fails closed/);
 });
 
 const PROMPT = 'PR 5 in o/r';

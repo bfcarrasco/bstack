@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
-import { commentBody, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { tierZeroDocs } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { resultStatuses, statusLines } from './github-statuses.mjs';
 
@@ -79,7 +79,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
 
 const asStatus = args => {
   const field = name => args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
-  return { sha: args[1].split('/').at(-1), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
+  return { sha: args[1].split('/').at(-1), state: field('state'), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
 };
 
 const merge = (github, cwd = '/repo') => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash --delete-branch' }, cwd }, github.deps);
@@ -329,6 +329,18 @@ test('the guard carries a verdict the hook posted after a merge-in to the new he
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [{ body: out.post.body, createdAt: '2026-11-25T10:00:00Z' }] });
   assert.equal(merge(github), null);
   assert.ok(github.posted[0].body.includes(`- judge verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
+});
+
+test('#221: a carried verdict also writes the required bstack/judge status on the new head, which the gate never reads as a judge result', () => {
+  const out = handle(reviewedAt(), fakeGitHub({ diffs: {}, comments: [] }).deps.gh);
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [{ body: out.post.body, createdAt: '2026-11-25T10:00:00Z' }] });
+  assert.equal(merge(github), null);
+  const judge = github.written.filter(s => s.context === 'bstack/judge');
+  assert.deepEqual(judge.map(s => [s.sha, s.state, s.description]), [[MERGE, 'success', `PASS carried-from=${JUDGED} pr=5`]]);
+  assert.deepEqual(statusRecords(judge, 'https://github.com/o/r/pull/5'), []);
+  const failed = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('FAIL')] });
+  assert.match(merge(failed) ?? '', /is FAIL/);
+  assert.deepEqual(failed.written, []);
 });
 
 test('a verdict saved during an outage after a merge-in is posted and carried at the next merge', () => {
