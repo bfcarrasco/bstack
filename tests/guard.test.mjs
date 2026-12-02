@@ -1131,7 +1131,7 @@ test('a -C path that is an expression stays unresolved: $(...), @(...) and an un
 });
 
 const CARGO_LOCK = fileURLToPath(new URL('../plugins/bstack/scripts/cargo-lock.mjs', import.meta.url)).replace(/\\/g, '/');
-const TO_THE_LOCK = /under the target lock: (?:CARGO_TARGET_DIR=\S+ |\$env:CARGO_TARGET_DIR = '[^']*'; )?node ".*\/scripts\/cargo-lock\.mjs" cargo /;
+const TO_THE_LOCK = /under the target lock: (?:CARGO_TARGET_DIR=\S+ |\$env:CARGO_TARGET_DIR\s*=[^;]*; )?node ".*\/scripts\/cargo-lock\.mjs" cargo /;
 
 test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target lock', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });

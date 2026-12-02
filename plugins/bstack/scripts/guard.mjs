@@ -151,52 +151,70 @@ const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|ta
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
 const TARGET_DIR = 'CARGO_TARGET_DIR';
-const ASSIGNING_BUILTINS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
 const POWERSHELL_TARGET_DIR = /^\$env:CARGO_TARGET_DIR(?:=(.*))?$/is;
-const POWERSHELL_UNSET = new Set(['', '$null']);
-
+const POWERSHELL_EMPTY = new Set(['', '$null']);
 const EXPORT_FLAG = /^-\w*x/;
-const UNSET = { value: undefined, exported: false, fromLine: false };
 
-const marksExported = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
-const assignedIn = args => args.map(a => ASSIGNMENT.exec(a)).filter(m => m?.[1] === TARGET_DIR).map(m => m[2]);
+const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
+const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
 const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
 
-function afterCommand(state, c) {
-  const powershell = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
-  if (powershell) {
-    const value = powershell[1] ?? (c.args[0] === '=' ? c.args[1] : '');
-    return POWERSHELL_UNSET.has(value ?? '') ? UNSET : { value, exported: true, fromLine: true };
+// The word as the user wrote it, quotes included, so the lock command expands ~ and $ exactly as the original did.
+function writtenAssignment(text) {
+  let quote = null;
+  let start = -1;
+  let wordStart = true;
+  for (let i = 0; i <= text.length; i++) {
+    const ch = text[i];
+    if (start >= 0 && !quote && (ch === undefined || /\s/.test(ch))) return text.slice(start, i);
+    if (ch === undefined) break;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === '\\') i++;
+      continue;
+    }
+    if (start < 0 && wordStart && text.startsWith(`${TARGET_DIR}=`, i)) start = i;
+    wordStart = /\s/.test(ch);
+    if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
   }
-  if (c.cmd === 'unset' && c.args.includes(TARGET_DIR)) return UNSET;
-  if (c.cmd === '' && Object.hasOwn(c.env ?? {}, TARGET_DIR)) state = { ...state, value: c.env[TARGET_DIR], fromLine: true };
-  if (!ASSIGNING_BUILTINS.has(c.cmd)) return state;
-  for (const value of assignedIn(c.args)) state = { ...state, value, fromLine: true };
-  return marksExported(c) && (c.args.includes(TARGET_DIR) || assignedIn(c.args).length) ? { ...state, exported: true } : state;
+  return null;
 }
 
-// A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts toward the lock.
-function targetDirGiven(c, lineBefore, start) {
-  if (Object.hasOwn(c.env ?? {}, TARGET_DIR)) return { value: c.env[TARGET_DIR], fromLine: true };
-  const state = lineBefore.filter(before => reaches(before, c)).reduce(afterCommand, start);
-  return state.exported ? state : UNSET;
+function powershellValue(c) {
+  const set = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
+  return set ? set[1] ?? (c.args[0] === '=' ? c.args[1] : '') : undefined;
+}
+
+// Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
+// A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
+function lockPrefixFromLine(c, lineBefore) {
+  if (c.env?.[TARGET_DIR]) return `${writtenAssignment(c.text)} `;
+  let given = null;
+  let bare = null;
+  for (const before of lineBefore.filter(b => reaches(b, c))) {
+    const powershell = powershellValue(before);
+    if (powershell !== undefined) {
+      if (!POWERSHELL_EMPTY.has(powershell ?? '')) given = `${before.text}; `;
+    } else if (before.cmd === '' && before.env?.[TARGET_DIR]) {
+      bare = writtenAssignment(before.text);
+    } else if (exportsIn(before) && assignsValue(before.args)) {
+      given = `${writtenAssignment(before.text)} `;
+    } else if (exportsIn(before) && before.args.includes(TARGET_DIR) && bare) {
+      given = `${bare} `;
+    }
+  }
+  return given;
 }
 
 const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
-const shDoubleQuoted = v => (/^[\w./:@%+,=-]+$/.test(v) ? v : `"${v.replace(/["\\`]/g, '\\$&')}"`);
-const LINE_VALUE_PREFIX = {
-  posix: v => `${TARGET_DIR}=${shDoubleQuoted(v)} `,
-  powershell: v => `$env:${TARGET_DIR} = '${v.replaceAll("'", "''")}'; `,
-};
 
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const session = sessionValue(TARGET_DIR, host);
-  const start = session && !hasLane(input, cacheRoot(host.env, host.platform)) ? { value: session, exported: true, fromLine: false } : UNSET;
-  const given = targetDirGiven(c, lineSoFar.slice(0, -1), start);
-  if (!given.value) return null;
-  const prefix = given.fromLine ? LINE_VALUE_PREFIX[c.dialect]?.(given.value) ?? '' : '';
-  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
+  const prefix = lockPrefixFromLine(c, lineSoFar.slice(0, -1));
+  const fromSession = Boolean(sessionValue(TARGET_DIR, host)) && !hasLane(input, cacheRoot(host.env, host.platform));
+  if (prefix === null && !fromSession) return null;
+  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix ?? ''}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
