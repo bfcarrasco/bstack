@@ -247,7 +247,29 @@ function stopRun(run) {
   run.watchdog?.kill();
   if (run.child) killTree(run.child);
   if (run.repo) spawnSync('git', ['-C', run.repo, 'worktree', 'remove', '--force', run.work]);
-  fs.rmSync(run.scratch, { recursive: true, force: true });
+  removeTree(run.scratch);
+  if (run.repo) spawnSync('git', ['-C', run.repo, 'worktree', 'prune']);
+}
+
+function makeWritable(dir) {
+  fs.chmodSync(dir, 0o700);
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) makeWritable(path.join(dir, entry.name));
+  }
+}
+
+// A judge can leave read-only directories behind; failing to remove them never replaces a run's score.
+function removeTree(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch {
+    try {
+      makeWritable(dir);
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch (e) {
+      console.error(`could not remove ${dir}: ${e.message}`);
+    }
+  }
 }
 
 // A bench that dies without running its handlers (SIGKILL, a crash of node) cannot stop its judges,
@@ -366,6 +388,7 @@ export function options(argv) {
     else if (a === '--variant') {
       const [agent, model, effort] = value().split('/');
       if (!kindOf(agent ?? '') || !model || !effort) throw new Error(`${a}: expected <agent>/<model>/<effort> with a reviewer or adversary agent`);
+      if (opts.variants.some(v => slug(v) === slug({ agent, model, effort }))) throw new Error(`${a} ${agent}/${model}/${effort} is given twice; each variant's reports are saved under its name`);
       opts.variants.push({ agent, model, effort });
     } else throw new Error(USAGE);
   }
