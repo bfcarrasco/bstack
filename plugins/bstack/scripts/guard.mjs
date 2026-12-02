@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets, words } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -159,44 +159,6 @@ const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) 
 const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
 const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
 
-const PASSES_ON = new Set(['env', 'sudo']);
-
-// The name and = may be quoted in an argument; reopening the quote after = gives the same value as an assignment.
-function asAssignment(raw) {
-  let quote = '';
-  let name = '';
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '=') return name === TARGET_DIR ? `${TARGET_DIR}=${quote}${raw.slice(i + 1)}` : null;
-    if (ch === quote) quote = '';
-    else if (!quote && (ch === '"' || ch === "'")) quote = ch;
-    else name += ch;
-  }
-  return null;
-}
-
-// The last CARGO_TARGET_DIR= word, as written, so the lock command expands ~, $ and substitutions as the original did.
-// A word env or sudo passes on stays one of theirs, since bash splits it as an argument, not as an assignment.
-function carriedAssignment(c) {
-  const all = words(c.text, c.dialect);
-  const program = c.cmd === '' ? all.length : all.length - c.args.length - 1;
-  let carried = { reason: 'the guard cannot read the assignment as written' };
-  let passedOn = false;
-  all.forEach((word, i) => {
-    const declared = i > program && exportsIn(c);
-    if (i < program && PASSES_ON.has(path.posix.basename(word.text))) passedOn = true;
-    if ((i >= program && !declared) || ASSIGNMENT.exec(word.text)?.[1] !== TARGET_DIR) return;
-    if (passedOn) { carried = { prefix: `env ${word.raw} ` }; return; }
-    if (!declared && ASSIGNMENT.exec(word.unquoted)?.[1] !== TARGET_DIR) {
-      carried = { reason: `${word.raw} is quoted, so bash runs it as a command, not an assignment` };
-      return;
-    }
-    const assignment = asAssignment(word.raw);
-    carried = assignment ? { prefix: `${assignment} ` } : { reason: `the guard cannot carry ${word.raw} into a command of its own` };
-  });
-  return carried;
-}
-
 function powershellValue(c) {
   const set = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
   return set ? set[1] ?? (c.args[0] === '=' ? c.args[1] : '') : undefined;
@@ -204,40 +166,29 @@ function powershellValue(c) {
 
 // Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
 // A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
-function lockPrefixFromLine(c, lineBefore) {
-  if (c.env?.[TARGET_DIR]) return carriedAssignment(c);
-  let given = null;
-  let bare = null;
-  let exported = false;
+function lineGivesTargetDir(c, lineBefore) {
+  if (c.env?.[TARGET_DIR]) return true;
+  let given = false;
+  let bare = false;
   for (const before of lineBefore.filter(b => reaches(b, c))) {
     const powershell = powershellValue(before);
-    if (powershell !== undefined) {
-      if (!POWERSHELL_EMPTY.has(powershell ?? '')) given = { prefix: `${before.text}; ` };
-    } else if (before.cmd === '' && before.env?.[TARGET_DIR]) {
-      bare = carriedAssignment(before);
-      if (exported) given = bare;
-    } else if (exportsIn(before) && assignsValue(before.args)) {
-      given = carriedAssignment(before);
-      exported = true;
-    } else if (exportsIn(before) && before.args.includes(TARGET_DIR)) {
-      exported = true;
-      if (bare) given = bare;
-    }
+    if (powershell !== undefined) given ||= !POWERSHELL_EMPTY.has(powershell ?? '');
+    else if (before.cmd === '' && before.env?.[TARGET_DIR]) bare = true;
+    else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
   }
   return given;
 }
 
 const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
 
+// The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const prefix = lockPrefixFromLine(c, lineSoFar.slice(0, -1));
+  const fromLine = lineGivesTargetDir(c, lineSoFar.slice(0, -1));
   const fromSession = Boolean(sessionValue(TARGET_DIR, host)) && !hasLane(input, cacheRoot(host.env, host.platform));
-  if (prefix === null && !fromSession) return null;
-  const locked = `node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
-  const why = 'CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run.';
-  if (prefix?.reason) return `${why} Run it under the target lock, with the CARGO_TARGET_DIR assignment written unquoted in front of ${locked}. The guard cannot write that command for you: ${prefix.reason}.`;
-  return `${why} Run it under the target lock: ${prefix?.prefix ?? ''}${locked}`;
+  if (!fromLine && !fromSession) return null;
+  const lock = `node "${CARGO_LOCK}"`;
+  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so its CARGO_TARGET_DIR reaches the lock too: ${lock} cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

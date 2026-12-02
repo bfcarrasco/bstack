@@ -1250,7 +1250,7 @@ test('#238: your own command with the lock put right before cargo gives cargo th
     [`CARGO_TARGET_DIR=${root}/first CARGO_TARGET_DIR='${target}' cargo test --workspace`, target],
     [`export CARGO_TARGET_DIR=${root}/first; CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
     [`export CARGO_TARGET_DIR='${target}'; (CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
-    [`export CARGO_TARGET_DIR='${target}'; echo $(CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
+    [`export CARGO_TARGET_DIR='${target}'; : $(CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
     [`CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace], [`X=1 CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace],
     [`export CARGO_TARGET_DIR=${root}/a\\ b; cargo test --workspace`, escapedSpace],
   ]) {

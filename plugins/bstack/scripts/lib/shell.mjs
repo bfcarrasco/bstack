@@ -223,7 +223,7 @@ function expandsAt(segment, i, dialect, quoted) {
 
 const QUOTED_CHAR = '\0';
 
-// Split one segment into words, removing quotes; raw keeps the word as written. Only an unquoted ( is an expression;
+// Split one segment into words, removing quotes and POSIX backslash escapes. Only an unquoted ( is an expression;
 // PowerShell reads a(b) as two arguments.
 export function words(segment, dialect = 'posix') {
   const out = [];
@@ -234,8 +234,7 @@ export function words(segment, dialect = 'posix') {
   let expression = false;
   let expands = false;
   let depth = 0;
-  let from = 0;
-  const end = to => { out.push({ text: cur, unquoted, expression, expands, raw: segment.slice(from, to) }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
+  const end = () => { out.push({ text: cur, unquoted, expression, expands }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
   const addQuoted = text => { cur += text; unquoted += QUOTED_CHAR.repeat(text.length); };
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
@@ -246,21 +245,24 @@ export function words(segment, dialect = 'posix') {
       addQuoted(ch);
       continue;
     }
-    if (!started) from = i;
     const here = hereString(segment, i);
     if (here) { expands ||= segment[i + 1] === '"' && /\$[\w{(]/.test(here.body); addQuoted(here.body); started = true; i = here.end - 1; continue; }
+    if (ch === '\\' && dialect === 'posix' && i + 1 < segment.length) {
+      if (segment[++i] !== '\n') { addQuoted(segment[i]); started = true; }
+      continue;
+    }
     if (expandsAt(segment, i, dialect, false)) expands = true;
     if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
-    const backtick = ch === '`' && dialect === 'posix' && segment[i - 1] !== '\\' ? closingBacktick(segment, i) : -1;
+    const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
     if (backtick > 0) { cur += segment.slice(i, backtick + 1); unquoted += segment.slice(i, backtick + 1); started = true; i = backtick; continue; }
-    if (/\s/.test(ch) && depth === 0) { if (started) end(i); continue; }
+    if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
     if (ch === '(') { expression = true; depth++; }
     if (ch === ')' && depth > 0) depth--;
     cur += ch;
     unquoted += ch;
     started = true;
   }
-  if (started) end(segment.length);
+  if (started) end();
   return out;
 }
 
