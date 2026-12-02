@@ -203,3 +203,14 @@ test('the model choice is one table: judge rows by tier and risk path, worker ro
   assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet']);
   assert.equal(MODEL_TABLE.worker.at(-1).model, null);
 });
+
+test('#227: a workflow stage asks the same table for the model on the command line', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const ask = (args, opts) => modelOf(args, github(opts).d, '/repo');
+  assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: DATA_DIFF }), 'opus');
+  assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: CODE_DIFF }), 'sonnet');
+  assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: DOCS_DIFF }), 'none');
+  assert.equal(ask(['worker', '12', '-R', 'o/r'], { exposure: 'internal\n', issues: { 12: ticket(1) } }), 'sonnet');
+  assert.equal(ask(['worker', '12'], { issues: { 12: ticket(1) } }), 'session');
+  for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
+});
