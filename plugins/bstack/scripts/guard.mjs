@@ -52,7 +52,7 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
     const { headRefOid } = view;
     const result = headRefOid ? latestFor(kind, judgedResults(view, repo, args => deps.gh(cwd, args)), headRefOid) : null;
-    return result ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
+    return result && result.result !== 'UNPROVEN' ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
   }
