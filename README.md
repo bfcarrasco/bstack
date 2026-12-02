@@ -93,6 +93,8 @@ The gate runs from the installed plugin, never from the PR, so a PR cannot chang
 gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
 ```
 
+Create it only after every machine that merges in the repo runs a plugin version with this gate; an older gate posts no `bstack/judge` for docs-only or owner-ok heads, so GitHub refuses those merges. A head whose only PASS is a legacy `bstack/verdict` from before the judge has no `bstack/judge` either and needs a fresh `bstack:judge`.
+
 Another repo copies the file and lists its own CI job names. The ruleset has no bypass actors: agents use the owner's account, so an admin bypass would let every agent past it. `bstack/judge` has no `integration_id`, since the gate posts it with the user's token, so any token with `statuses: write` can satisfy it on GitHub; the guard's merge gate still holds for agents.
 
 ### Checks
