@@ -137,7 +137,8 @@ async function main([program, ...args]) {
     say('usage: node cargo-lock.mjs cargo <subcommand> [args...]');
     return 2;
   }
-  const target = (isCargo(program) && optionValue(args, '--target-dir')) || process.env.CARGO_TARGET_DIR;
+  const given = isCargo(program) ? optionValue(args, '--target-dir') : undefined;
+  const target = given ? path.resolve(optionValue(args, '-C') ?? '.', given) : process.env.CARGO_TARGET_DIR;
   if (!target) return run(program, args);
   if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
     say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');

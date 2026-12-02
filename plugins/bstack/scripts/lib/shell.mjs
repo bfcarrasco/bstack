@@ -143,7 +143,7 @@ function closingBrace(line, open) {
       else if (quote === '"' && ch === '\\') i++;
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '{') depth++;
+    else if (ch === '{' && line[i - 1] === '$') depth++;
     else if (ch === '}' && --depth === 0) return i;
   }
   return -1;
@@ -205,9 +205,10 @@ function segmentsOf(line, dialect) {
       i = close;
       continue;
     }
+    if (ch === '{' && groups.at(-1)?.parameter && line[i - 1] !== '$') { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
-      groups.push({ closer: CLOSER[ch], splits });
+      groups.push({ closer: CLOSER[ch], splits, parameter: ch === '{' && line[i - 1] === '$' });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
@@ -251,6 +252,7 @@ function expandsAt(segment, i, dialect, quoted) {
 }
 
 const QUOTED_CHAR = '\0';
+const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 // Split one segment into words, removing quotes and POSIX backslash escapes. Only an unquoted ( is an expression;
 // PowerShell reads a(b) as two arguments.
@@ -266,6 +268,7 @@ export function words(segment, dialect) {
   let depth = 0;
   const end = () => { out.push({ text: cur, unquoted, expression, expands }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
   const addQuoted = text => { cur += text; unquoted += QUOTED_CHAR.repeat(text.length); };
+  const inPrefixAssignment = () => ASSIGNMENT_NAME.test(unquoted) && out.every(w => ASSIGNMENT_NAME.test(w.unquoted));
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) {
@@ -284,7 +287,7 @@ export function words(segment, dialect) {
     if (expandsAt(segment, i, dialect, false)) expands = true;
     if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
-    const brace = ch === '$' && segment[i + 1] === '{' && dialect === 'posix' ? closingBrace(segment, i + 1) : -1;
+    const brace = ch === '$' && segment[i + 1] === '{' && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1) : -1;
     const verbatimEnd = Math.max(backtick, brace);
     if (verbatimEnd > 0) { cur += segment.slice(i, verbatimEnd + 1); unquoted += segment.slice(i, verbatimEnd + 1); started = true; i = verbatimEnd; continue; }
     if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
