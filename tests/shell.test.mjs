@@ -19,7 +19,29 @@ test('a backslash escapes a quote only in POSIX shells; PowerShell escapes with 
 test('a | after > always splits, even when the > is escaped', () => {
   assert.deepEqual(splitSegments('echo x >| a.txt | tee b'), ['echo x >', 'a.txt', 'tee b']);
   assert.deepEqual(splitSegments('echo \\>|git push'), ['echo \\>', 'git push']);
-  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
+  assert.deepEqual(redirectTargets('echo x >| a.txt', 'posix'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
+});
+
+test('an unquoted backslash in a POSIX shell escapes the next character, so an escaped space stays in the word', () => {
+  assert.deepEqual(tokenize('ls a\\ b c\\"d \\$HOME'), ['ls', 'a b', 'c"d', '$HOME']);
+  assert.deepEqual(commandsIn('X=1 CARGO_TARGET_DIR=/a\\ b cargo build').map(c => [c.cmd, c.args, c.env]), [['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }]]);
+  assert.deepEqual(tokenize('Write-Output C:\\a\\ b', 'powershell'), ['Write-Output', 'C:\\a\\', 'b']);
+});
+
+test('the splitter reads an unquoted POSIX backslash as an escape: no quote opens, a continued line stays one command', () => {
+  assert.deepEqual(splitSegments("echo \\'; git push"), ["echo \\'", 'git push']);
+  assert.deepEqual(splitSegments('cargo \\\nbuild'), ['cargo \\\nbuild']);
+  assert.deepEqual(splitSegments('echo \\; git push'), ['echo \\; git push']);
+  assert.deepEqual(redirectTargets("echo \\' > a.txt", 'posix').map(w => w.text), ['a.txt']);
+  assert.deepEqual(redirectTargets('echo \\> a.txt', 'posix'), []);
+  assert.deepEqual(redirectTargets('echo {} > C:\\a\\b.json', 'powershell').map(w => w.text), ['C:\\a\\b.json']);
+});
+
+test('a POSIX # after an escaped space or a continued line stays in the word; after a real space it is a comment', () => {
+  assert.deepEqual(splitSegments('echo a\\ #; git push'), ['echo a\\ #', 'git push']);
+  assert.deepEqual(splitSegments('echo a\\\n#; git push'), ['echo a\\\n#', 'git push']);
+  assert.deepEqual(splitSegments('echo a #; git push\ngit status'), ['echo a', 'git status']);
+  assert.deepEqual(splitSegments('echo a \\\n#; git push\ngit status'), ['echo a \\', 'git status']);
 });
 
 test('heredoc bodies are blanked, everything else is kept', () => {
@@ -115,6 +137,8 @@ test('quotes, substitutions and ref syntax keep their braces and parentheses', (
 test('a $( ), backtick or argument ( ) substitution adds its commands and stays one word of the outer command', () => {
   assert.deepEqual(gitCalls('echo $(git push origin main)'), ['push origin main']);
   assert.deepEqual(gitCalls('echo `git push origin main`'), ['push origin main']);
+  assert.deepEqual(gitCalls('git push origin `git branch --show-current`'), ['branch --show-current', 'push origin `git branch --show-current`']);
+  assert.deepEqual(commandsIn('X=`git rev-parse --show-toplevel`/t cargo build').map(c => [c.cmd, c.args, c.env]), [['git', ['rev-parse', '--show-toplevel'], {}], ['cargo', ['build'], { X: '`git rev-parse --show-toplevel`/t' }]]);
   assert.deepEqual(gitCalls('echo $(cd x; git push origin $(git branch --show-current))'), ['branch --show-current', 'push origin $(git branch --show-current)']);
   assert.deepEqual(gitCalls('git -C (Get-Location) push origin main'), ['-C (Get-Location) push origin main']);
   assert.deepEqual(gitCalls('git push origin (git branch --show-current)'), ['branch --show-current', 'push origin (git branch --show-current)']);

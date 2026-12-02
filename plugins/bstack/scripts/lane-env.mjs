@@ -107,7 +107,7 @@ function pruneSessions(cache) {
   for (const name of fs.readdirSync(home).filter(n => n.endsWith('.json'))) {
     try {
       const record = path.join(home, name);
-      if (!fs.existsSync(JSON.parse(fs.readFileSync(record, 'utf8')).envFile)) fs.rmSync(record);
+      if (isGone(JSON.parse(fs.readFileSync(record, 'utf8')).envFile)) fs.rmSync(record);
     } catch {}
   }
 }

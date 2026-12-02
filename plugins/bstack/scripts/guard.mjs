@@ -229,28 +229,6 @@ const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) 
 const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
 const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
 
-// The word as the user wrote it, quotes included, so the lock command expands ~ and $ exactly as the original did.
-function writtenAssignment(text) {
-  let quote = null;
-  let start = -1;
-  let wordStart = true;
-  for (let i = 0; i <= text.length; i++) {
-    const ch = text[i];
-    if (start >= 0 && !quote && (ch === undefined || /\s/.test(ch))) return text.slice(start, i);
-    if (ch === undefined) break;
-    if (quote) {
-      if (ch === quote) quote = null;
-      else if (quote === '"' && ch === '\\') i++;
-      continue;
-    }
-    if (start < 0 && wordStart && text.startsWith(`${TARGET_DIR}=`, i)) start = i;
-    wordStart = /\s/.test(ch);
-    if (ch === '\\') i++;
-    else if (ch === '"' || ch === "'") quote = ch;
-  }
-  return null;
-}
-
 function powershellValue(c) {
   const set = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
   return set ? set[1] ?? (c.args[0] === '=' ? c.args[1] : '') : undefined;
@@ -258,33 +236,29 @@ function powershellValue(c) {
 
 // Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
 // A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
-function lockPrefixFromLine(c, lineBefore) {
-  if (c.env?.[TARGET_DIR]) return `${writtenAssignment(c.text)} `;
-  let given = null;
-  let bare = null;
+function lineGivesTargetDir(c, lineBefore) {
+  if (c.env?.[TARGET_DIR]) return true;
+  let given = false;
+  let bare = false;
   for (const before of lineBefore.filter(b => reaches(b, c))) {
     const powershell = powershellValue(before);
-    if (powershell !== undefined) {
-      if (!POWERSHELL_EMPTY.has(powershell ?? '')) given = `${before.text}; `;
-    } else if (before.cmd === '' && before.env?.[TARGET_DIR]) {
-      bare = writtenAssignment(before.text);
-    } else if (exportsIn(before) && assignsValue(before.args)) {
-      given = `${writtenAssignment(before.text)} `;
-    } else if (exportsIn(before) && before.args.includes(TARGET_DIR) && bare) {
-      given = `${bare} `;
-    }
+    if (powershell !== undefined) given ||= !POWERSHELL_EMPTY.has(powershell ?? '');
+    else if (before.cmd === '' && before.env?.[TARGET_DIR]) bare = true;
+    else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
   }
   return given;
 }
 
 const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
 
+// The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const prefix = lockPrefixFromLine(c, lineSoFar.slice(0, -1));
+  const fromLine = lineGivesTargetDir(c, lineSoFar.slice(0, -1));
   const fromSession = Boolean(sessionValue(TARGET_DIR, host)) && !hasLane(input, cacheRoot(host.env, host.platform));
-  if (prefix === null && !fromSession) return null;
-  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix ?? ''}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
+  if (!fromLine && !fromSession) return null;
+  const lock = `node "${CARGO_LOCK}"`;
+  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so its CARGO_TARGET_DIR reaches the lock too: ${lock} cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
@@ -295,7 +269,7 @@ const USER_OK_BY_HAND = 'Only the user writes the bstack-user-ok line on GitHub:
 
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
-  return [...pathArgs(c), ...redirectTargets(c.text).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
+  return [...pathArgs(c), ...redirectTargets(c.text, c.dialect).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
 }
 
 // The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot

@@ -368,6 +368,25 @@ test('#265: prune removes session records whose env file Claude Code has removed
   assert.ok(fs.existsSync(live));
 });
 
+test('#238: prune keeps a session record whose env file it cannot see for lack of permission; a missing one, or one under a file, is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const cache = fresh('cache');
+  const parent = fresh('locked-session-env');
+  writeEnvFile(cache, path.join(parent, 'sessionstart-hook-0.sh'));
+  const sessions = path.join(cache, 'bstack', 'sessions');
+  const file = path.join(fresh('replaced'), 'was-a-folder');
+  fs.writeFileSync(file, '');
+  for (const [id, envFile] of [['missing', path.join(fresh('session-env'), 'gone.sh')], ['notdir', path.join(file, 'sessionstart-hook-0.sh')]]) {
+    fs.writeFileSync(path.join(sessions, `${id}.json`), JSON.stringify({ envFile }));
+  }
+  fs.chmodSync(parent, 0o000);
+  try {
+    prune(cache);
+  } finally {
+    fs.chmodSync(parent, 0o755);
+  }
+  assert.deepEqual(fs.readdirSync(sessions), ['s1.json']);
+});
+
 test('prune removes lanes whose worktree is gone, keeps live lanes and entries that are not lanes', () => {
   const cache = fresh('cache');
   const lanes = path.join(cache, 'bstack', 'lanes');

@@ -74,13 +74,18 @@ function opensGroup(textBefore) {
   return !GLUED_TO_WORD.test(textBefore) || POWERSHELL_OPERATOR.test(textBefore);
 }
 
-function isArgument(textBefore) {
-  const first = words(textBefore)[0]?.text;
+function isArgument(textBefore, dialect) {
+  const first = words(textBefore, dialect)[0]?.text;
   return first !== undefined && !PREFIXES.has(first.toLowerCase());
 }
 
 const DOUBLE_QUOTE_ESCAPE = { posix: '\\', powershell: '`' };
 const escapesInDoubleQuotes = (ch, dialect) => ch === DOUBLE_QUOTE_ESCAPE[dialect];
+const escapesUnquoted = (ch, dialect) => ch === '\\' && dialect === 'posix';
+const startsPosixComment = (ch, dialect, atWordStart) => ch === '#' && dialect === 'posix' && atWordStart;
+function knownDialect(dialect) {
+  if (!Object.hasOwn(ESCAPE, dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
+}
 
 function quotedSubstitution(line, i, dialect, closes) {
   if (line.startsWith('$(', i)) {
@@ -111,7 +116,8 @@ function scanToClosingParen(line, open, dialect, closes) {
     }
     const here = hereString(line, i);
     if (here) { i = here.end - 1; continue; }
-    if (ch === '"' || ch === "'") quote = ch;
+    if (escapesUnquoted(ch, dialect)) i++;
+    else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) i++;
     else if (ch === '(') depth++;
     else if (ch === ')' && --depth === 0) return i;
@@ -139,11 +145,13 @@ function segmentsOf(line, dialect) {
   let cur = '';
   let pipedFrom;
   let quote = null;
+  let wordStart = true;
   const groups = [];
   const closes = new Map();
   const emit = () => {
     const text = cur.trim();
     cur = '';
+    wordStart = true;
     if (!text) return undefined;
     const segment = { text, pipedFrom };
     pipedFrom = undefined;
@@ -166,10 +174,14 @@ function segmentsOf(line, dialect) {
       continue;
     }
     const here = hereString(line, i);
+    const atWordStart = wordStart;
+    wordStart = false;
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
+    if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
+    if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
     if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
-    const close = ch === '(' && (!opensGroup(cur) || isArgument(cur)) ? closingParen(line, i, dialect, closes)
+    const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect)) ? closingParen(line, i, dialect, closes)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
     if (close > 0) {
       segments.push(...segmentsOf(line.slice(i + 1, close), dialect));
@@ -202,10 +214,11 @@ function segmentsOf(line, dialect) {
       const prev = line[i - 1];
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
-      if (cur.trim() === '') { cur += ' '; continue; } // PowerShell call operator
+      if (cur.trim() === '') { cur += ' '; wordStart = true; continue; } // PowerShell call operator
       emit(); continue;
     }
     cur += ch;
+    wordStart = /\s/.test(ch);
   }
   emit();
   return segments;
@@ -223,8 +236,10 @@ function expandsAt(segment, i, dialect, quoted) {
 
 const QUOTED_CHAR = '\0';
 
-// Split one segment into words, removing quotes. Only an unquoted ( is an expression; PowerShell reads a(b) as two arguments.
-export function words(segment, dialect = 'posix') {
+// Split one segment into words, removing quotes and POSIX backslash escapes. Only an unquoted ( is an expression;
+// PowerShell reads a(b) as two arguments.
+export function words(segment, dialect) {
+  knownDialect(dialect);
   const out = [];
   let cur = '';
   let unquoted = '';
@@ -246,8 +261,14 @@ export function words(segment, dialect = 'posix') {
     }
     const here = hereString(segment, i);
     if (here) { expands ||= segment[i + 1] === '"' && /\$[\w{(]/.test(here.body); addQuoted(here.body); started = true; i = here.end - 1; continue; }
+    if (ch === '\\' && dialect === 'posix' && i + 1 < segment.length) {
+      if (segment[++i] !== '\n') { addQuoted(segment[i]); started = true; }
+      continue;
+    }
     if (expandsAt(segment, i, dialect, false)) expands = true;
     if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
+    const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
+    if (backtick > 0) { cur += segment.slice(i, backtick + 1); unquoted += segment.slice(i, backtick + 1); started = true; i = backtick; continue; }
     if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
     if (ch === '(') { expression = true; depth++; }
     if (ch === ')' && depth > 0) depth--;
@@ -265,7 +286,8 @@ export function tokenize(segment, dialect = 'posix') {
 
 const DESCRIPTOR = /^(\d+|-)$/;
 
-export function redirectTargets(segment, dialect = 'posix') {
+export function redirectTargets(segment, dialect) {
+  knownDialect(dialect);
   const targets = [];
   let quote = null;
   for (let i = 0; i < segment.length; i++) {
@@ -277,6 +299,7 @@ export function redirectTargets(segment, dialect = 'posix') {
     }
     const here = hereString(segment, i);
     if (here) { i = here.end - 1; continue; }
+    if (escapesUnquoted(ch, dialect)) { i++; continue; }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch !== '>') continue;
     if (segment[i + 1] === '>') i++;
