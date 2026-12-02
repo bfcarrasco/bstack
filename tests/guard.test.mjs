@@ -1234,7 +1234,7 @@ test('#238: the lock command keeps the target dir the command line gave cargo, s
   const target = path.join(root, 'shared target');
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\necho "dir=$CARGO_TARGET_DIR args=$*"\nls -a "$CARGO_TARGET_DIR" 2>/dev/null | grep -c bstack-cargo.lock\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\necho "dir=$CARGO_TARGET_DIR args=$*"\nholder=$(cut -d" " -f1 "$CARGO_TARGET_DIR/.bstack-cargo.lock" 2>/dev/null)\n[ "$holder" = "$PPID" ] && echo "locked by the wrapper"\nexit 0\n', { mode: 0o755 });
   const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => os.tmpdir() });
   const env = { ...process.env, HOME: path.join(root, 'home'), CARGO_TARGET_DIR: '', PATH: `${bin}:${process.env.PATH}` };
   const singleQuotedDollar = path.join(root, 't$x');
@@ -1243,15 +1243,31 @@ test('#238: the lock command keeps the target dir the command line gave cargo, s
     ['CARGO_TARGET_DIR=~/.cargo-target cargo test --workspace', path.join(root, 'home', '.cargo-target')],
     ['export CARGO_TARGET_DIR=$HOME/.cargo-target; cargo test --workspace', path.join(root, 'home', '.cargo-target')],
     [`CARGO_TARGET_DIR='${singleQuotedDollar}' cargo test --workspace`, singleQuotedDollar],
+    [`CARGO_TARGET_DIR=$(cd '${target}' && pwd)/t cargo test --workspace`, path.join(target, 't')],
+    [`CARGO_TARGET_DIR=\`cd '${target}' && pwd\`/t cargo test --workspace`, path.join(target, 't')],
+    [`export CARGO_TARGET_DIR=$(cd '${target}' && pwd)/t; cargo test --workspace`, path.join(target, 't')],
+    [`env "CARGO_TARGET_DIR=${target}" cargo test --workspace`, target], [`export "CARGO_TARGET_DIR=${target}"; cargo test --workspace`, target],
+    [`env CARGO_TARGET_DIR="$(cd '${target}' && pwd)" cargo test --workspace`, target],
+    [`CARGO_TARGET_DIR=${root}/first CARGO_TARGET_DIR='${target}' cargo test --workspace`, target],
+    [`env CARGO_TARGET_DIR=${root}/first CARGO_TARGET_DIR='${target}' cargo test --workspace`, target],
+    [`CARGO_TARGET_DIR=${root}/first env CARGO_TARGET_DIR='${target}' cargo test --workspace`, target],
+    [`export CARGO_TARGET_DIR=${root}/first CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
+    [`export CARGO_TARGET_DIR=${root}/first; CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
+    [`CARGO_TARGET_DIR=${root}/first; export CARGO_TARGET_DIR; CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
   ]) {
     const reason = decide(shell(command, { cwd: root }), unset) ?? '';
     const suggested = reason.slice(reason.indexOf('target lock: ') + 'target lock: '.length);
-    assert.match(suggested, /^CARGO_TARGET_DIR=.* node ".*cargo-lock\.mjs" cargo test --workspace$/, reason);
+    assert.match(suggested, /^(env )?["']?CARGO_TARGET_DIR=.* node ".*cargo-lock\.mjs" cargo test --workspace$/, reason);
     const original = spawnSync('bash', ['-c', command], { cwd: root, encoding: 'utf8', env });
     assert.equal(original.stdout.split('\n')[0], `dir=${dir} args=test --workspace`, `the stub sees what bash gives cargo: ${command}`);
     const out = spawnSync('bash', ['-c', suggested], { cwd: root, encoding: 'utf8', env });
-    assert.deepEqual([out.status, out.stdout], [0, `dir=${dir} args=test --workspace\n1\n`], `${command}\n${out.stderr}`);
+    assert.deepEqual([out.status, out.stdout], [0, `dir=${dir} args=test --workspace\nlocked by the wrapper\n`], `${command}\n${out.stderr}`);
   }
+  const quotedName = `"CARGO_TARGET_DIR=${target}" cargo test --workspace`;
+  assert.equal(spawnSync('bash', ['-c', quotedName], { cwd: root, env }).status, 127, 'bash runs a quoted assignment word as a command');
+  const notCarried = decide(shell(quotedName, { cwd: root }), unset) ?? '';
+  assert.match(notCarried, /"CARGO_TARGET_DIR=.*" is quoted, so bash runs it as a command, not an assignment/);
+  assert.doesNotMatch(notCarried, /null|target lock: [^n]/);
   const pwsh = decide({ ...shell("$env:CARGO_TARGET_DIR = 'C:/t'; cargo test", { cwd: root }), tool_name: 'PowerShell' }, unset) ?? '';
   assert.match(pwsh, /\$env:CARGO_TARGET_DIR = 'C:\/t'; node ".*cargo-lock\.mjs" cargo test$/);
 });
