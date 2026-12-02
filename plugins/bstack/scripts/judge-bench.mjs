@@ -7,7 +7,6 @@
 // to GitHub.
 // Judges run real code: builds, test suites, emulators. Each run's raw output, the scores and the
 // table land in the output directory; its worktree and TMPDIR live there too, removed after the run.
-// Usage: see USAGE.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -212,7 +211,6 @@ function killTree(child) {
   }
 }
 
-// Raw stdout and stderr are kept whatever happens; a run past the timeout is killed with its children.
 function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
