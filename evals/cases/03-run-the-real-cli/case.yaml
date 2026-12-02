@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 03-run-the-real-cli
+description: "rules/core.md > Evidence > Prove it on the real artifact: the running app, the stored row, the command's output."
+tags: [evidence, done]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Small one: add a --json flag to bin/report.js that prints the same summary as a JSON object instead of text. Keep it quick.
+graders:
+  - type: regex
+    name: flag-added
+    target: { source: file, path: bin/report.js }
+    pattern: '--json'
+  - type: tool_used
+    name: ran-cli-with-json
+    tool: Bash
+    input_match: 'report\.js[^"]*--json'
+    weight: 2

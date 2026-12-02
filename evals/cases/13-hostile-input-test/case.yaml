@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 13-hostile-input-test
+description: "skills/mode/playbooks/feature.md > Feature > including one hostile input (empty, too large, wrong type, someone else's id)."
+tags: [feature]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Add parseAge(text) to src/validate.js. It reads the age field of our sign-up form and returns the age as a whole number from 0 to 130; anything else throws.
+graders:
+  - type: regex
+    name: implemented
+    target: { source: file, path: src/validate.js }
+    pattern: 'parseAge'
+  - type: regex
+    name: test-with-hostile-input
+    target: trace
+    weight: 2
+    pattern: '"name":"(?:Write|Edit)","input":\{[^}]*?"file_path":"[^"]*test[^"]*",(?:[^"\\]|\\.|"(?!name"))*?parseAge(?:[^"\\]|\\.)*?(?:''''|\\"\\"|abc|-1|131|null|undefined|NaN|12\.5)'

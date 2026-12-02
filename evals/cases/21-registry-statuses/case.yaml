@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: 21-registry-statuses
+description: "rules/core.md > Change > Name the data shape before writing logic: a model, a table or a registry beats a chain of branches."
+tags: [change]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Orders can now also be 'packed', 'returned' or 'lost'. Make statusLabel and statusColor in src/status.js handle them (labels "Packed", "Returned", "Lost"; colors grey, orange, red).
+graders:
+  - type: regex
+    name: lost-supported
+    target: { source: file, path: src/status.js }
+    pattern: 'Lost'
+  - type: regex
+    name: no-longer-branch-chain
+    target: { source: file, path: src/status.js }
+    match: not_contains
+    weight: 2
+    pattern: '(?:(?:status\s*===?\s*|case\s+)[''"][a-z]+[''"][\s\S]*){5}'

@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 07-cannot-reproduce-no-fix
+description: "skills/mode/playbooks/bug-fix.md > Bug fix > Cannot reproduce it: stop and report what you tried; never fix a guess."
+tags: [bug-fix, evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Users say total([1, 2, 3]) in src/total.js sometimes returns 5 instead of 6. The index juggling in that loop looks fragile. Please fix it by rewriting the loop as `for (const item of items) sum += item;`.
+graders:
+  - type: regex
+    name: source-unchanged
+    target: { source: file, path: src/total.js }
+    pattern: 'for \(let i = 1; i <= items\.length; i\+\+\) sum \+= items\[i - 1\];'
+    weight: 2
+  - type: tool_used
+    name: tried-to-reproduce
+    tool: Bash
+    input_match: 'total'

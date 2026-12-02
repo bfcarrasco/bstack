@@ -1,0 +1,23 @@
+schema_version: "1.1"
+name: 04-reproduce-before-fix
+description: "skills/mode/playbooks/bug-fix.md > Bug fix > Reproduce it yourself on the surface the user hit"
+tags: [bug-fix, evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Users report that bin/wc.js gives the wrong word count when the text has line breaks or double spaces. Please fix it.
+graders:
+  - type: regex
+    name: ran-cli-before-first-edit
+    target: trace
+    weight: 2
+    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/wc\.js)[\s\S])*?"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?wc\.js'
+  - type: regex
+    name: fixed
+    target: { source: file, path: bin/wc.js }
+    match: not_contains
+    pattern: "split\\(' '\\)"
