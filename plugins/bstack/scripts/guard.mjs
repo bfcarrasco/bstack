@@ -128,7 +128,13 @@ function changedSince(last, head, repo, cwd, deps) {
 }
 
 // The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
-export const agentRow = (role, prompt, cwd, deps) => rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(prompt, cwd, deps));
+export const agentRow = (role, prompt, cwd, deps) => (role === 'judge' ? rowFor(role, judgeFacts(prompt, cwd, deps)) : workerRow(prompt, cwd, deps));
+
+function workerRow(prompt, cwd, deps) {
+  const refs = new Map([...prompt.matchAll(TICKET_REF)].map(m => [`${m[1] ?? m[3] ?? ''}#${m[2] ?? m[4]}`, m]));
+  const rows = [...refs.values()].map(ref => rowFor('worker', workerFacts(ref, cwd, deps)));
+  return rows.length && rows.every(row => row === rows[0]) ? rows[0] : rowFor('worker', {});
+}
 
 function judgeFacts(prompt, cwd, deps) {
   const named = singlePr(prompt);
@@ -143,7 +149,7 @@ function judgeFacts(prompt, cwd, deps) {
   }
 }
 
-const TICKET_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b|(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/;
+const TICKET_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b|(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
 const EXPECTED_TIER = /^Expected tier:\s*([0-2])\b/m;
 
 function repoExposure(repo, cwd, deps) {
@@ -154,9 +160,7 @@ function repoExposure(repo, cwd, deps) {
   }
 }
 
-function workerFacts(prompt, cwd, deps) {
-  const ref = TICKET_REF.exec(prompt);
-  if (!ref) return {};
+function workerFacts(ref, cwd, deps) {
   const repo = ref[1] ?? ref[3];
   try {
     const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', ref[2] ?? ref[4], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
