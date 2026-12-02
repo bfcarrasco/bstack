@@ -8,9 +8,9 @@ description: Adversarial review for tier 2 changes (data writes, schema, migrati
 **When:** tier 2, or the user asks to stress-test, "angrib" or "find huller i" a change.
 
 1. **Spawn `bstack:judge`** with only `PR <n> in owner/repo`; the guard picks its model. The older `bstack:adversary` still counts.
-2. **Blocking findings** go back to the builder through the bug-fix playbook, each reproduction as the failing test, all in one push. The new head gets a fresh judge.
-3. **Notes** worth keeping become `needs-triage` issues, ranked by real-use frequency.
-4. **Rounds** until clean only for `risk-paths.txt` paths and policy files (which also need the user's OK line). After 3 heads with blocking findings, report fixed, open and a recommendation; only the user's OK line for the head reopens the merge. Same component blocked in all 3: propose a redesign.
+2. **Blocking findings** (only these block the merge) go through the bug-fix playbook, each reproduction as the failing test. Fix all, push once; the new head gets a fresh judge.
+3. **Non-blocking findings** become `needs-triage` issues, ranked by real-use frequency; rare edge cases may share one.
+4. **Rounds** until clean only for `risk-paths.txt` paths and policy-file changes; the merge gate counts them and says when to stop and report. Same component blocked in all 3: propose a redesign.
 
 ## Exposure
 
