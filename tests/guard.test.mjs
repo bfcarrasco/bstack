@@ -1195,6 +1195,7 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
     'CARGO_TARGET_DIR=/shared cargo build', 'env CARGO_TARGET_DIR=/shared cargo test', 'export CARGO_TARGET_DIR=/shared; cargo test',
     'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
     `cd ${repo} && CARGO_TARGET_DIR=/shared cargo build`, 'CARGO_TARGET_DIR=$PWD/target cargo build', '(export CARGO_TARGET_DIR=/s); cargo build',
+    'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build',
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
@@ -1205,7 +1206,7 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
     'cd "$(git rev-parse --show-toplevel)" && cargo test', `cargo build --manifest-path ${repo}/scratch/Cargo.toml`, `cargo -C ${repo} build`,
     'grep -rn "CARGO_TARGET_DIR=" . ; cargo build', 'echo "CARGO_TARGET_DIR=x" && cargo test', 'git commit -m "drop CARGO_TARGET_DIR=" && cargo test',
     'cargo build CARGO_TARGET_DIR=x', 'cargo_target_dir=1 cargo build', 'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
-    'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'CARGO_TARGET_DIR=/s; cargo build', 'bash -c "export CARGO_TARGET_DIR=/s"; cargo build',
+    'CARGO_TARGET_DIR=/s; cargo build', 'bash -c "export CARGO_TARGET_DIR=/s"; cargo build',
   ]) {
     allowed(inLane(command), shared);
     allowed(shell(command, { cwd: repo }), unset);
@@ -1216,8 +1217,15 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
   assert.match(first, /cargo-lock\.mjs" cargo build$/, 'a prefix assignment gives the value to its own command only');
   allowed(inLane('cargo build; CARGO_TARGET_DIR=/s cargo fmt; cargo test'), shared);
   locked(shell('unset CARGO_TARGET_DIR; CARGO_TARGET_DIR=/s cargo build', { cwd: repo }), shared);
-  allowed(shell('unset CARGO_TARGET_DIR; cargo build', { cwd: repo }), shared);
   locked(shell('cargo build', { cwd: repo }), shared);
+  for (const command of [
+    'unset CARGO_TARGET_DIR; cargo build', 'false && unset CARGO_TARGET_DIR; cargo build', 'echo hi | unset CARGO_TARGET_DIR; cargo build',
+    'unset CARGO_TARGET_DIR | cat; cargo build', 'unset CARGO_TARGET_DIR & cargo build', 'unset -f CARGO_TARGET_DIR; cargo build',
+    'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
+  ]) locked(shell(command, { cwd: repo }), shared, `nothing in the line takes away the session's dir: ${command}`);
+  for (const command of ['if ($false) { $env:CARGO_TARGET_DIR = $null }; cargo build', '$env:CARGO_TARGET_DIR = $null; cargo build']) {
+    locked({ ...shell(command, { cwd: repo }), tool_name: 'PowerShell' }, shared, command);
+  }
 });
 
 test('#238: the lock command keeps the target dir the command line gave cargo, so the lock is taken on it', { skip: process.platform === 'win32' }, () => {
@@ -1226,14 +1234,23 @@ test('#238: the lock command keeps the target dir the command line gave cargo, s
   const target = path.join(root, 'shared target');
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\nls -a "$CARGO_TARGET_DIR" | grep -c bstack-cargo.lock\necho "dir=$CARGO_TARGET_DIR args=$*"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\necho "dir=$CARGO_TARGET_DIR args=$*"\nls -a "$CARGO_TARGET_DIR" 2>/dev/null | grep -c bstack-cargo.lock\n', { mode: 0o755 });
   const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => os.tmpdir() });
-  for (const command of [`CARGO_TARGET_DIR='${target}' cargo test --workspace`, `export CARGO_TARGET_DIR='${target}'; cargo test --workspace`]) {
+  const env = { ...process.env, HOME: path.join(root, 'home'), CARGO_TARGET_DIR: '', PATH: `${bin}:${process.env.PATH}` };
+  const singleQuotedDollar = path.join(root, 't$x');
+  for (const [command, dir] of [
+    [`CARGO_TARGET_DIR='${target}' cargo test --workspace`, target], [`export CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
+    ['CARGO_TARGET_DIR=~/.cargo-target cargo test --workspace', path.join(root, 'home', '.cargo-target')],
+    ['export CARGO_TARGET_DIR=$HOME/.cargo-target; cargo test --workspace', path.join(root, 'home', '.cargo-target')],
+    [`CARGO_TARGET_DIR='${singleQuotedDollar}' cargo test --workspace`, singleQuotedDollar],
+  ]) {
     const reason = decide(shell(command, { cwd: root }), unset) ?? '';
     const suggested = reason.slice(reason.indexOf('target lock: ') + 'target lock: '.length);
     assert.match(suggested, /^CARGO_TARGET_DIR=.* node ".*cargo-lock\.mjs" cargo test --workspace$/, reason);
-    const out = spawnSync('bash', ['-c', suggested], { cwd: root, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: '', PATH: `${bin}:${process.env.PATH}` } });
-    assert.deepEqual([out.status, out.stdout], [0, `1\ndir=${target} args=test --workspace\n`], `${command}\n${out.stderr}`);
+    const original = spawnSync('bash', ['-c', command], { cwd: root, encoding: 'utf8', env });
+    assert.equal(original.stdout.split('\n')[0], `dir=${dir} args=test --workspace`, `the stub sees what bash gives cargo: ${command}`);
+    const out = spawnSync('bash', ['-c', suggested], { cwd: root, encoding: 'utf8', env });
+    assert.deepEqual([out.status, out.stdout], [0, `dir=${dir} args=test --workspace\n1\n`], `${command}\n${out.stderr}`);
   }
   const pwsh = decide({ ...shell("$env:CARGO_TARGET_DIR = 'C:/t'; cargo test", { cwd: root }), tool_name: 'PowerShell' }, unset) ?? '';
   assert.match(pwsh, /\$env:CARGO_TARGET_DIR = 'C:\/t'; node ".*cargo-lock\.mjs" cargo test$/);
