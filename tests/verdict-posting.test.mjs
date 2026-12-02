@@ -167,6 +167,33 @@ test('an empty reproduction is refused, so the judge is asked to restate', () =>
   assert.equal(computeResult('judge', parsed).ask, 'restate');
 });
 
+test('PR 293 F1: a missing text too large for one comment is shortened, and shortening ends', () => {
+  const parsed = parseReport('judge', `Could not run it.${block({ findings: [finding(1)], missing: 'x '.repeat(40000) })}${judgeLine('UNPROVEN')}`);
+  const body = commentBody('judge', computeResult('judge', parsed).result, SHA, parsed.body);
+  assert.ok(body.length <= 65536, `body has ${body.length} characters`);
+  const back = readFindings(body);
+  assert.deepEqual(back.findings.map(f => f.id), ['F1']);
+  assert.match(back.missing, /^x x /);
+});
+
+test('PR 293 F2: GitHub URLs that name a worktree path are posted unchanged', () => {
+  const url = 'https://github.com/o/r/blob/main/.claude/worktrees/agent-x/README.md';
+  const github = hookGitHub();
+  run(`See ${url} and http://example.com/a/.claude/worktrees/b.${NONE}${judgeLine()}`, github);
+  assert.ok(github.comments[0].includes(`See ${url} and http://example.com/a/.claude/worktrees/b.`), github.comments[0]);
+});
+
+test('PR 293 F3: a secondary rate limit on the saved status is transient: the gate stays closed and keeps the entry', () => {
+  const limited = new Error('Command failed: gh api repos/o/r/statuses/x\ngh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)');
+  const saved = [];
+  const out = run(`Works.${NONE}${judgeLine()}`, hookGitHub({ statusFails: limited }), saved);
+  assert.match(out.systemMessage, /did not answer/);
+  const merged = gate(saved, { statusFails: limited });
+  assert.match(merged.reason ?? '', /could not post/);
+  assert.deepEqual(merged.removed, []);
+  assert.deepEqual(merged.posted, []);
+});
+
 test('the posted report names no absolute machine path: home, scratch dir and worktrees become placeholders', () => {
   const home = os.homedir();
   const worktree = path.join(home, 'dev', 'acme', '.claude', 'worktrees', 'agent-a1b2');
