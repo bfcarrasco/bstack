@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { agentInput, decide } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { newFindings, outsideFindings, postedFindings, repeatNote } from '../plugins/bstack/scripts/lib/rounds.mjs';
+import { newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -136,6 +136,16 @@ test('#275: a posted finding a later report leaves out still reaches the next ju
   assert.match(brief, /judge the whole PR fresh/);
   const reported = judgedWith([F1], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z' });
   assert.match(startJudge({ comments: [judgedWith([F1]), reported], changed: ['app/cart.py'] }).prompt, /Judge only the diff/, 'a re-reported finding still narrows');
+});
+
+test('#275 judge F1: a fresh judgement because the last report left a finding out says so, not that no finding names the file', () => {
+  const export2 = { ...F2, files: ['app/export.py'] };
+  const posted = postedFindings([judgedWith([F1, export2]), judgedWith([{ ...F1, head: 'pass', blocks: 'no' }], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z' })], SHA);
+  const brief = roundBrief(posted, SHA, ['app/export.py']);
+  assert.ok(brief.includes('"id":"F2"'), brief);
+  assert.match(brief, /left out .*app\/export\.py.*judge the whole PR fresh/, brief);
+  assert.doesNotMatch(brief, /no open finding names/);
+  assert.match(roundBrief(posted, SHA, ['app/export.py', 'app/x.py']), /no open finding names \(app\/x\.py\)/, 'an unnamed file is still named as such');
 });
 
 test('#275: a reproduction that quotes a path in backticks or with backslashes names the file', () => {
