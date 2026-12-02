@@ -206,6 +206,7 @@ function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved, run) {
     const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
     const child = spawn('claude', claudeArgs(v, prompt, pluginDir), { cwd: dir, env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     run.child = child;
+    if (child.pid) watch(run);
     const stdout = [];
     const stderr = [];
     child.stdout.on('data', d => stdout.push(d));
@@ -243,9 +244,29 @@ const running = new Set();
 
 function stopRun(run) {
   running.delete(run);
+  run.watchdog?.kill();
   if (run.child) killTree(run.child);
   if (run.repo) spawnSync('git', ['-C', run.repo, 'worktree', 'remove', '--force', run.work]);
   fs.rmSync(run.scratch, { recursive: true, force: true });
+}
+
+// A bench that dies without running its handlers (SIGKILL, a crash of node) cannot stop its judges,
+// which sit in their own process groups; a watchdog per judge does it once the bench is gone.
+const WATCHDOG = `
+const [bench, group, repo, work, scratch] = JSON.parse(process.argv[1]);
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+setInterval(() => {
+  if (alive(bench)) return;
+  try { process.kill(-group, 'SIGKILL'); } catch { try { process.kill(group, 'SIGKILL'); } catch {} }
+  require('node:child_process').spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', work]);
+  require('node:fs').rmSync(scratch, { recursive: true, force: true });
+  process.exit();
+}, 500);`;
+
+function watch(run) {
+  const args = JSON.stringify([process.pid, run.child.pid, run.repo, run.work, run.scratch]);
+  run.watchdog = spawn(process.execPath, ['-e', WATCHDOG, args], { detached: true, stdio: 'ignore', windowsHide: true });
+  run.watchdog.unref();
 }
 
 // The git steps run synchronously, so parallel runs never add or remove worktrees at the same time.
@@ -272,12 +293,16 @@ export async function runCase(c, v, opts) {
   }
 }
 
-function stopAllOn(signal) {
-  process.once(signal, () => {
+function stopRunsAtExit() {
+  process.on('exit', () => {
     for (const run of [...running]) stopRun(run);
-    console.error(`stopped by ${signal}: running judges killed, their worktrees and temp dirs removed`);
-    process.exit(128 + os.constants.signals[signal]);
   });
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+    process.once(signal, () => {
+      console.error(`stopped by ${signal}: running judges killed, their worktrees and temp dirs removed`);
+      process.exit(128 + os.constants.signals[signal]);
+    });
+  }
 }
 
 async function inParallel(tasks, jobs) {
@@ -379,14 +404,14 @@ async function main(argv) {
     opts = options(argv);
     cases = loadCases(opts);
     const top = checkoutHolding(opts.out);
-    if (top) throw new Error(`--out ${opts.out} is inside the checkout ${top}; give a directory outside it`);
+    const dotfilesHome = top === fs.realpathSync(os.homedir()) && !argv.includes('--out');
+    if (top && !dotfilesHome) throw new Error(`--out ${opts.out} is inside the checkout ${top}; give a directory outside it`);
   } catch (e) {
     console.error(e.message);
     return 2;
   }
   fs.mkdirSync(opts.out, { recursive: true });
-  stopAllOn('SIGINT');
-  stopAllOn('SIGTERM');
+  stopRunsAtExit();
   const tasks = opts.variants.flatMap(v => cases.map(c => async () => {
     const row = { variant: variantName(v), id: c.id, clean: c.clean === true };
     try {
