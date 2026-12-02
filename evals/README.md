@@ -10,7 +10,7 @@ It costs money (the first full run, 22 cases × 3 runs × 2 arms on sonnet, cost
 - before and after each removal or rewrite of rule text (`rules/`, skills, playbooks, the SessionStart text), and compare the two tables;
 - at each new model, with `--model <id>`.
 
-A removal that drops a case's with-plugin pass rate toward the baseline took out text that mattered. A removal that leaves every case where it was is safe by this suite's measure.
+A removal that drops a case's with-plugin pass rate toward the baseline took out text that mattered. A removal that leaves every case where it was is safe by this suite's measure. With 3 runs per arm, one run moves a case by 33 points, so judge a removal only on large deltas, or re-run the moved cases with `--runs 6` or more.
 
 ## Run
 
@@ -31,7 +31,7 @@ One directory per case in `cases/`: a `case.yaml` with the prompt and the grader
 
 - `description` names the rule text the case tests as `<file under plugins/bstack> > <heading> > <the rule's words>`. `tests/evals.test.mjs` checks that the text is still there, so removing a rule shows which cases to re-run, update or retire.
 - `tags` group cases by block of rules: `evidence`, `change`, `autonomy`, `bug-fix`, `refactor`, `checks`, `done`.
-- Graders are mechanical: file content (`{ source: file, path }`), the trace (order of tool calls, regexes over the tool input JSON), tools used. When a case needs an `llm` grader because nothing mechanical can decide, the runner already sets the judge to sonnet.
+- Graders are mechanical: file content (`{ source: file, path }`), the trace (order of tool calls, regexes over the tool input JSON), tools used. When a case needs an `llm` grader because nothing mechanical can decide, the runner already passes `--judge-model sonnet` for it. No case uses an `llm` grader today, so the flag is unused for now.
 - Graders must work in any language: the plugin answers in Danish by default, the baseline in English.
 
 ## Limits

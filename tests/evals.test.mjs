@@ -47,13 +47,13 @@ test('the run compares both arms on the larger judge model and writes only under
   assert.equal(opts.runs, '3');
   const runDir = path.join(cacheRoot({}, '/home/u'), 'stamp');
   const args = evalArgs(path.join(runDir, 'bstack'), runDir, opts);
-  assert.equal(runDir, '/home/u/.cache/bstack-evals/stamp');
+  assert.equal(runDir, path.join('/home/u', '.cache', 'bstack-evals', 'stamp'));
   assert.deepEqual(args.slice(args.indexOf('--ablation'), args.indexOf('--ablation') + 2), ['--ablation', 'with-without']);
   assert.equal(args[args.indexOf('--judge-model') + 1], 'sonnet');
   assert.equal(args[args.indexOf('--runs') + 1], '3');
   for (const flag of ['--json', '--output-dir', '--report']) assert.ok(args[args.indexOf(flag) + 1].startsWith(runDir), flag);
   assert.ok(args.includes('--no-publish'));
-  assert.equal(cacheRoot({ XDG_CACHE_HOME: '/c' }, '/home/u'), '/c/bstack-evals');
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: '/c' }, '/home/u'), path.join('/c', 'bstack-evals'));
 });
 
 test('case and tag filters pass through, unknown flags are refused', () => {
