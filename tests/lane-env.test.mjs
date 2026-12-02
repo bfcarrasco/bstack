@@ -211,8 +211,12 @@ test('finding 7: the hook never fails, so it can never block a shell call', () =
   const root = fakeLane('never-fails');
   const cacheFile = path.join(fresh('cache'), 'not-a-dir');
   fs.writeFileSync(cacheFile, '');
-  assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'true' }, cwd: root }, cacheFile), '');
   assert.equal(runHook(null, fresh('cache'), 'not json'), '');
+  const command = hookCommand('echo "$TMPDIR [${CARGO_TARGET_DIR-unset}]"', root, cacheFile);
+  if (process.platform === 'win32') return;
+  const inherited = fresh('inherited-tmp');
+  const out = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, TMPDIR: inherited, CARGO_TARGET_DIR: '/shared' } });
+  assert.deepEqual([out.status, out.stdout], [0, `${inherited} [unset]\n`], 'a lane that cannot be prepared still drops the shared target dir');
 });
 
 test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
