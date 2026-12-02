@@ -137,8 +137,8 @@ test('a case carries its request and the judge is told to judge against it', () 
   assert.match(c.request, /Weakened-check reasons on this PR, and why/, 'the merged head states why its checks were weakened');
   const prompt = judgePrompt('verdict', c);
   assert.ok(prompt.includes(c.request));
-  assert.match(prompt, /request/i);
-  assert.doesNotMatch(judgePrompt('verdict', { ...c, request: undefined }), /request/i);
+  assert.match(prompt, /judge against it:\n<request>\n/);
+  assert.doesNotMatch(judgePrompt('verdict', { ...c, request: undefined }), /<request>|judge against/);
   for (const each of shipped) assert.ok(typeof each.request === 'string' && each.request.length > 0, each.id);
 });
 
@@ -225,7 +225,7 @@ test('a dry run on a machine-local case checks the head out, scores it and shows
   assert.match(out.stdout, /bstack:reviewer sonnet medium: known defects found 0\/0, false FAILs on clean heads 0\/1/);
   assert.match(out.stdout, /local-1\s+PASS\s+ok/);
   assert.match(out.stdout, /local-1\s+blocking=0\s+ok/);
-  assert.doesNotMatch(out.stdout + out.stderr, /secret-client-repo|bench-/);
+  assert.doesNotMatch(out.stdout + out.stderr, /secret-client-repo|tmp-local-1/);
   assert.equal(g('worktree', 'list').split('\n').length, 1);
   fs.rmSync(root, { recursive: true, force: true });
 });
