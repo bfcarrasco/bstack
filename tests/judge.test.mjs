@@ -38,7 +38,7 @@ function stop(text) {
   const gh = (_cwd, args) => { calls.push(args); return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : ''; };
   const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: text },
     { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
-  const status = calls.find(a => a[0] === 'api');
+  const status = calls.find(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
   const field = name => status?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   return { out, context: field('context'), state: field('state'), description: field('description'), comment: calls.find(a => a[1] === 'comment') };
 }

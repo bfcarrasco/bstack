@@ -76,7 +76,7 @@ test('a posted finding that a later round saw pass on the head is fixed and no l
   assert.deepEqual(posted.open.map(f => f.id), ['F2']);
   assert.equal(posted.last, 'c'.repeat(40));
   assert.equal(posted.next, 3);
-  assert.deepEqual(postedFindings([judgedWith([F1], { sha: SHA })], SHA), { last: null, open: [], next: 1 }, 'findings on the head itself are not earlier rounds');
+  assert.deepEqual(postedFindings([judgedWith([F1], { sha: SHA })], SHA), { last: null, open: [], next: 1, unreadable: false }, 'findings on the head itself are not earlier rounds');
 });
 
 test('a finding with the id or reproduction of an open posted one is not counted as new', () => {

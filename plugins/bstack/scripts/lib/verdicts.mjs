@@ -176,14 +176,18 @@ export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack
 
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 
+// The id of a comment URL on the PR, or null.
+export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}#issuecomment-`) ? /#issuecomment-(\d+)$/.exec(url)?.[1] ?? null : null);
+
 // A status belongs to a commit that several PRs can share, so it names its PR in the description
-// and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
-export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
+// and as its target URL: the hook's own comment on that PR when it has one. A carried status names the
+// commit it was judged on, and the gate skips it.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result);
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
 }
 
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
@@ -203,9 +207,9 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
   const text = String(description ?? '');
-  const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
+  const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
-  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt) : [];
+  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
 });
 
 // The records one result stands for: itself, and for a judge also its verdict and interrogate result.

@@ -106,7 +106,7 @@ function fixRound(prompt, cwd, deps) {
   if (!named) return '';
   const { pr, repo } = named;
   try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,comments']));
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
     const { headRefOid } = view;
     const posted = postedOn(view, repo, args => deps.gh(cwd, args));
     if (!posted.last) return '';

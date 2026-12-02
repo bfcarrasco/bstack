@@ -219,7 +219,7 @@ function postComment(cwd, post, gh) {
   const file = path.join(os.tmpdir(), `bstack-verdict-${process.pid}-${Date.now()}.md`);
   fs.writeFileSync(file, post.body, 'utf8');
   try {
-    gh(cwd, commentArgs(post, file));
+    return String(gh(cwd, commentArgs(post, file)) ?? '').trim();
   } finally {
     fs.rmSync(file, { force: true });
   }
@@ -234,8 +234,8 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   if (out.post) {
     try {
       const { kind, pr, sha, result } = out.post;
-      postComment(input.cwd, out.post, gh);
-      gh(input.cwd, statusArgs(pr, sha, kind, result));
+      const commentUrl = postComment(input.cwd, out.post, gh);
+      gh(input.cwd, statusArgs(pr, sha, kind, result, undefined, commentUrl));
       return { systemMessage: `bstack: verdict posted on ${out.post.pr}` };
     } catch {
       const { kind, repo, number, sha, head, result, report } = out.post;

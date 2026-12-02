@@ -7,35 +7,33 @@ const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && 
 const idNumber = f => Number(f.id.slice(1));
 const byCreation = (a, b) => Date.parse(a.createdAt ?? 0) - Date.parse(b.createdAt ?? 0);
 const replaceById = (posted, f) => [...posted.filter(p => p.id !== f.id), f];
+const fixed = f => f.head === 'pass';
 
-// `last` is the newest judged head other than `head`; `next` the first free finding number. A finding
-// last seen passing on its head is fixed.
-export function postedFindings(comments, head) {
-  const judged = (comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body))).sort(byCreation);
-  const findings = judged.flatMap(c => readFindings(c.body).findings ?? []);
+// Judge reports as { body, createdAt, sha? }. `last` is the newest judged head other than `head`, `next`
+// the first free finding number, `unreadable` true when a report is not a judge report for its head.
+export function postedFindings(reports, head) {
+  const rounds = (reports ?? []).map(r => ({ ...r, sha: r.sha ?? shaOf('judge', r.body) })).filter(r => r.sha && r.sha !== head).sort(byCreation);
+  const read = rounds.map(r => (shaOf('judge', r.body) === r.sha ? readFindings(r.body) : { error: 'not a judge report for its head' }));
+  const findings = read.flatMap(r => r.findings ?? []);
   const next = Math.max(1, ...findings.map(f => idNumber(f) + 1));
-  return { last: judged.length ? shaOf('judge', judged.at(-1).body) : null, open: findings.reduce(replaceById, []).filter(f => f.head !== 'pass'), next };
+  return { last: rounds.at(-1)?.sha ?? null, open: findings.reduce(replaceById, []).filter(f => !fixed(f)), next, unreadable: read.some(r => r.error) };
 }
 
-// Anyone can comment, but only the hook posts a judge status: per head with one, the first judge
-// comment GitHub created.
-export function hookJudgeComments(comments, statusRecords) {
-  const judged = new Set(statusRecords.map(c => shaOf('judge', c.body)).filter(Boolean));
-  const first = new Map();
-  for (const c of [...(comments ?? [])].sort(byCreation)) {
-    const sha = shaOf('judge', c.body);
-    if (judged.has(sha) && !first.has(sha)) first.set(sha, c);
-  }
-  return [...first.values()];
-}
+const commentText = (repo, id, gh) => {
+  try { return String(gh(['api', `repos/${repo}/issues/comments/${id}`, '--jq', '.body'])); } catch { return ''; }
+};
 
-// The guard and the stop hook read posted findings only through this; `pr` is `gh pr view` with
-// number, url, headRefOid and comments. Statuses are read only when a judge commented on another head.
+// Only the hook writes judge statuses, and each names the hook's own comment, so per judged head the
+// newest judge status says which comment holds its findings. The guard and the stop hook both read
+// posted findings through this; `pr` is `gh pr view` with number, url and headRefOid.
 export function postedOn(pr, repo, gh, head = pr.headRefOid) {
-  const earlier = (pr.comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body)));
-  return postedFindings(earlier.length ? hookJudgeComments(earlier, judgedResults(pr, repo, gh)) : [], head);
+  const newest = new Map();
+  for (const r of judgedResults(pr, repo, gh)) {
+    const sha = shaOf('judge', r.body);
+    if (sha && !(Date.parse(newest.get(sha)?.createdAt) >= Date.parse(r.createdAt))) newest.set(sha, r);
+  }
+  return postedFindings([...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, gh) : '' })), head);
 }
-
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 
 const pathsIn = text => text.split(/[\s'"=:,;()]+/).map(word => word.replace(/^\.\//, ''));
@@ -45,11 +43,11 @@ export const outsideFindings = (open, changed) => changed.filter(file => !open.s
 
 // The task a later judge gets; `changed` is null when the files changed since the last judged head
 // could not be read.
-export function roundBrief({ last, open, next }, head, changed) {
+export function roundBrief({ last, open, next, unreadable }, head, changed) {
   if (!last) return '';
-  const outside = changed ? outsideFindings(open, changed) : null;
+  const outside = changed && !unreadable ? outsideFindings(open, changed) : null;
   const list = JSON.stringify(open.map(({ id, title, reproduction, files }) => ({ id, title, reproduction, ...(files ? { files } : {}) })));
-  const scope = !outside ? `The files changed since ${last} could not be read: judge the whole PR fresh.`
+  const scope = !outside ? `The findings of a judged head or the files changed since ${last} could not be read: judge the whole PR fresh.`
     : outside.length ? `The fix changes files no open finding names (${outside.slice(0, 5).join(', ')}): judge the whole PR fresh.`
       : `Judge only the diff ${last}..${head} (git diff ${last} ${head}); the rest of the PR was judged.`;
   return [
@@ -59,10 +57,12 @@ export function roundBrief({ last, open, next }, head, changed) {
   ].join('\n');
 }
 
-// The hook's note on a later round's report: which findings repeat an open posted one.
+// The hook's note on a later round's report: which findings repeat an open posted one, and which of
+// those now pass on the head.
 export function repeatNote(findings, open) {
   if (!open.length) return '';
   const fresh = newFindings(findings, open);
-  const repeated = findings.filter(f => !fresh.includes(f)).map(f => f.id);
-  return [repeated.length ? `Posted before and still open, not new: ${repeated.join(', ')}.` : '', fresh.length ? `New: ${fresh.map(f => f.id).join(', ')}.` : ''].filter(Boolean).join('\n');
+  const posted = findings.filter(f => !fresh.includes(f));
+  const line = (lead, list) => (list.length ? `${lead}: ${list.map(f => f.id).join(', ')}.` : '');
+  return [line('Posted before and still open, not new', posted.filter(f => !fixed(f))), line('Fixed', posted.filter(fixed)), line('New', fresh)].filter(Boolean).join('\n');
 }
