@@ -3,7 +3,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, latestFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { repoOfUrl } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -100,10 +100,14 @@ export function mergeGate(args, cwd, deps, c, line) {
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   try { pr.results ??= judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }
   catch (e) { return unreadStatuses(pr, e); }
-  const masked = blockingOnHead(pr.results, sha).find(b => b.masked);
-  if (masked && !(risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS)) {
-    return `The ${masked.label} on head ${short} is blocking, and a later result of another judge on the same head does not clear it. Fix it, push a new head, and run bstack:judge on it.`;
-  }
+  const stillOpen = (maskedOnly, lead = '') => {
+    let open;
+    try { open = openBlocking(pr, { cwd, deps, repo: prRepo, extraPaths, maskedOnly }); }
+    catch (e) { return `bstack could not check whether a blocking result on an earlier commit of ${pr.url} is still open (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
+    return open && `${lead}The ${open.label} on ${open.on === sha ? 'head ' : ''}${open.on.slice(0, 7)} is blocking. No later result of another judge clears it, only a commit that changes the PR diff. Fix it, push a new head, and run bstack:judge on it.`;
+  };
+  const masked = !(risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS) && stillOpen(true);
+  if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
@@ -116,9 +120,7 @@ export function mergeGate(args, cwd, deps, c, line) {
       return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     }
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
-      const open = blockingOnHead(pr.results, sha)[0];
-      if (open) return `The owner's OK covers the UNPROVEN judge verdict, not the ${open.label} on head ${short}, which is blocking. Fix it, push a new head, and run bstack:judge on it.`;
-      return postCarried(pr, risk, [verdict], cwd, deps);
+      return stillOpen(false, "The owner's OK covers the UNPROVEN judge verdict only. ") || postCarried(pr, risk, [verdict], cwd, deps);
     }
     if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
     const inter = judged('interrogate');
@@ -209,6 +211,28 @@ export function blockingOnHead(results, sha) {
       .map(source => latestFor(kind, mine.filter(c => (c.by ?? kind) === source), sha))
       .filter(BLOCKS[kind]).map(r => ({ label: LABELS[kind](r), masked }));
   });
+}
+
+// The blocking result still open for this head: the newest of a judge on the head, or one on an
+// earlier commit that the head carries with the same PR diff (only merges of the base branch followed
+// it). Only a commit that changes the PR diff closes it. maskedOnly keeps only those a newer result of
+// another judge on the same commit hides. Returns { label, on, masked } or null; throws when GitHub
+// does not answer.
+export function openBlocking(pr, { cwd, deps, repo, extraPaths, maskedOnly = false }) {
+  const head = pr.headRefOid;
+  const open = s => blockingOnHead(pr.results, s).filter(b => !maskedOnly || b.masked);
+  if (open(head).length) return { ...open(head)[0], on: head };
+  const blocked = new Set((pr.results ?? []).flatMap(c => Object.keys(BLOCKS).map(kind => shaOf(kind, c.body)))
+    .filter(s => s && s !== head && open(s).length));
+  if (!blocked.size) return null;
+  if (!PLAIN_BRANCH.test(pr.baseRefName ?? '')) throw new Error(`the base branch name ${JSON.stringify(pr.baseRefName)} cannot go into a GitHub API path as it is`);
+  const api = args => deps.gh(cwd, ['api', ...args]);
+  const diffAt = s => api(['-H', 'Accept: application/vnd.github.diff', `repos/${repo}/compare/${pr.baseRefName}...${s}`]);
+  const carried = prMergeInChain(api, repo, pr.number, head).slice(1).filter(s => blocked.has(s));
+  if (!carried.length) return null;
+  const headDiff = diffAt(head);
+  const on = carried.find(s => sameChange(diffAt(s), headDiff, tierZeroDocs(extraPaths)).same);
+  return on ? { ...open(on)[0], on } : null;
 }
 
 // --- results judged on an older head, carried across merge-ins of the base branch -------------------
@@ -318,7 +342,7 @@ function postSaved(pr, cwd, deps) {
     }
     try {
       deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result);
-      pr.results.push({ body, createdAt: new Date().toISOString() });
+      pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
       if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
     } catch (e) {
       return `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;

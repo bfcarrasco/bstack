@@ -17,9 +17,10 @@ import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, prRisk } from './lib/merge-gate.mjs';
+import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
+import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
-import { EXPOSURE, exposureOf } from './risk-tier.mjs';
+import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
 import { cacheRoot, hasLane } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
@@ -53,16 +54,26 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   if (named.size !== 1) return null;
   const [{ pr, repo }] = named.values();
   try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
     const { headRefOid } = view;
     if (!headRefOid) return null;
     const results = judgedResults(view, repo, args => deps.gh(cwd, args));
     const own = latestFor(kind, results, headRefOid);
-    const blocked = blockingOnHead(results, headRefOid)[0]?.label;
-    const label = blocked ? `${blocked} for head ${headRefOid.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
+    const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
+    const label = blocked ? `${blocked.label} for ${blocked.on === headRefOid ? 'head ' : ''}${blocked.on.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
     return label ? `PR ${pr} in ${repo} already has the ${label}, so ${type} is not started on it. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
+  }
+}
+
+// A blocking result the head still carries; on any doubt null, so the judge starts and the gate decides.
+function openBlockingOrNull(pr, repo, cwd, deps) {
+  try {
+    const extraPaths = policyLines(readBasePolicy(args => deps.gh(cwd, args), repo, pr.baseRefName, RISK_PATHS));
+    return openBlocking(pr, { cwd, deps, repo, extraPaths });
+  } catch {
+    return blockingOnHead(pr.results, pr.headRefOid)[0] ? { ...blockingOnHead(pr.results, pr.headRefOid)[0], on: pr.headRefOid } : null;
   }
 }
 

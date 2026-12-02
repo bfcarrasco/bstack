@@ -1236,7 +1236,7 @@ test('#197: a reviewer is not started on a head that has a verdict', () => {
   }
   const named = judgedPr([verdict('PASS')]);
   blocked(startAgent('reviewer', 'Judge PR #7 in x/y.'), named.d);
-  assert.deepEqual(named.calls[0], ['pr', 'view', '7', '-R', 'x/y', '--json', 'number,url,headRefOid']);
+  assert.deepEqual(named.calls[0], ['pr', 'view', '7', '-R', 'x/y', '--json', 'number,url,headRefOid,baseRefName']);
   assert.ok(isStatusRead(named.calls[1]) && named.calls[1].includes('owner=x') && named.calls[1].includes('name=y'), JSON.stringify(named.calls[1]));
   blocked(startAgent('bstack:reviewer', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([verdict('PASS')]).d);
 });

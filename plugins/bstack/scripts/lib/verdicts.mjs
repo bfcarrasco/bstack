@@ -202,9 +202,11 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const text = String(description ?? '');
   const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
   const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
-  if (!body || shaOf(kind, body) !== sha) return [];
-  return [{ body, createdAt }, ...(kind === 'judge' ? servedByJudge(sha, body, createdAt) : [])];
+  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt) : [];
 });
+
+// The records one result stands for: itself, and for a judge also its verdict and interrogate result.
+export const recordsOf = (kind, sha, body, createdAt) => [{ body, createdAt }, ...(kind === 'judge' ? servedByJudge(sha, body, createdAt) : [])];
 
 export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split('\n')[2] ?? '')?.[1] ?? c.createdAt ?? 0) || 0;
 
