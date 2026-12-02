@@ -372,7 +372,7 @@ for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false], ['SIGHUP'
 test('the default --out is accepted when the checkout around it is the home directory itself', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-home-'));
   execFileSync('git', ['-C', home, 'init', '--quiet']);
-  const env = { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache') };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache') };
   const run = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--variant', 'bstack:reviewer/haiku/low'], { encoding: 'utf8', env, cwd: path.join(here, '..') });
   assert.equal(run.status, 0, run.stderr);
   assert.ok(fs.existsSync(path.join(home, '.cache', 'bstack', 'bench-runs')));

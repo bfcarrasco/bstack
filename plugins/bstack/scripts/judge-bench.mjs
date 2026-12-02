@@ -404,7 +404,7 @@ async function main(argv) {
     opts = options(argv);
     cases = loadCases(opts);
     const top = checkoutHolding(opts.out);
-    const dotfilesHome = top === fs.realpathSync(os.homedir()) && !argv.includes('--out');
+    const dotfilesHome = top && !argv.includes('--out') && path.relative(fs.realpathSync.native(top), fs.realpathSync.native(os.homedir())) === '';
     if (top && !dotfilesHome) throw new Error(`--out ${opts.out} is inside the checkout ${top}; give a directory outside it`);
   } catch (e) {
     console.error(e.message);
