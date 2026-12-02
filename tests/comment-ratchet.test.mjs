@@ -74,7 +74,7 @@ test('#218: the checks run fails a PR that adds comment lines over the baseline,
   assert.equal(run.code, 1);
   assert.equal(run.state, 'failure');
   assert.match(run.description, /1 of 2 failed: comment baseline/);
-  assert.match(run.log, /This commit adds comment lines over \.github\/comment-baseline\.json:\n {2}app\.py: baseline 1, this commit 2\n/);
+  assert.match(run.log, /This PR adds comment lines over \.github\/comment-baseline\.json:\n {2}app\.py: baseline 1, PR head 2\n/);
   assert.match(run.log, /rename or extract/);
   assert.match(run.log, /test, type or runtime check/);
   assert.match(run.log, /external: with proof/);
@@ -99,7 +99,7 @@ test('#218: the checks run passes a PR that stays inside the baseline, and a rep
 test('comment ratchet: a new file with comments and no baseline entry is refused', () => {
   const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
   repo.write('src/new.js', 'export const a = 1; // the answer\n');
-  assert.match(repo.ratchet(repo.commit('feat: new')) ?? '', /src\/new\.js: baseline 0, this commit 1/);
+  assert.match(repo.ratchet(repo.commit('feat: new')) ?? '', /src\/new\.js: baseline 0, PR head 1/);
   repo.write('src/new.js', 'export const a = 1;\n');
   assert.equal(repo.ratchet(repo.commit('fix: no comment')), null);
 });
@@ -118,7 +118,7 @@ test('comment ratchet: a file already over its baseline may change but not grow'
   repo.write('app.py', `${TWO}x = 1\n`);
   assert.equal(repo.ratchet(repo.commit('feat: code')), null);
   repo.write('app.py', THREE);
-  assert.match(repo.ratchet(repo.commit('feat: more')) ?? '', /app\.py: baseline 1, this commit 3 \(2 before it\)/);
+  assert.match(repo.ratchet(repo.commit('feat: more')) ?? '', /app\.py: baseline 1, PR head 3 \(2 before the PR\)/);
 });
 
 test('comment ratchet: comments that main added after the PR branched do not count against the PR', () => {
@@ -153,8 +153,8 @@ test('comment ratchet: the work per PR does not grow with the number of changed 
   const few = ratchetWork(40);
   const many = ratchetWork(400);
   t.diagnostic(`git calls for 40 files ${few.calls}, for 400 files ${many.calls}`);
-  assert.equal(many.reason.match(/: baseline 1, this commit 2/g).length, 200);
-  assert.match(many.reason, /src\/m398\.py: baseline 1, this commit 2/);
+  assert.equal(many.reason.match(/: baseline 1, PR head 2/g).length, 200);
+  assert.match(many.reason, /src\/m398\.py: baseline 1, PR head 2/);
   assert.doesNotMatch(many.reason, /m399/);
   assert.equal(many.calls, few.calls, 'git calls must be batched, not made per changed file');
 });
@@ -167,7 +167,7 @@ test('#218 round 1: a repo with a baseline and no checks file still runs the rat
   repo.write('app.py', TWO);
   const over = checksRun(repo, repo.commit('feat: total'), { file: null });
   assert.deepEqual([over.code, over.state], [1, 'failure']);
-  assert.match(over.log, /app\.py: baseline 1, this commit 2/);
+  assert.match(over.log, /app\.py: baseline 1, PR head 2/);
 });
 
 test('#218 round 1: a base commit the clone does not have fails closed, naming the fetch', () => {
@@ -206,7 +206,7 @@ test('#218 round 2: a file renamed in one commit and rewritten in a later one is
   repo.git(['mv', 'app.py', 'lib.py']);
   repo.commit('refactor: rename');
   repo.write('lib.py', 'import math\n\n\ndef everything(xs):\n    # one comment\n    return math.fsum(xs), max(xs), min(xs), sorted(xs)\n\n\nclass Box:\n    # another\n    pass\n');
-  assert.match(repo.ratchet(repo.commit('refactor: rewrite')) ?? '', /lib\.py: baseline 0, this commit 2[\s\S]*comments\.mjs" baseline/);
+  assert.match(repo.ratchet(repo.commit('refactor: rewrite')) ?? '', /lib\.py: baseline 0, PR head 2[\s\S]*comments\.mjs" baseline/);
 });
 
 const COMMENTED = n => `def f():\n${Array.from({ length: n }, (_, k) => `    # note ${k}\n`).join('')}    return ${n}\n`;
@@ -215,19 +215,19 @@ test('#218 round 2: deleting an unrelated commented file does not excuse comment
   const unrelated = pr({ 'dead.py': COMMENTED(3), 'app.py': NONE }, { 'dead.py': 3, 'app.py': 0 });
   unrelated.git(['rm', '-q', 'dead.py']);
   unrelated.write('src/feature.js', 'export const a = 1; // one\n// two\n// three\n');
-  assert.match(unrelated.ratchet(unrelated.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, this commit 3/);
+  assert.match(unrelated.ratchet(unrelated.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, PR head 3/);
 
   const control = pr({ 'app.py': NONE }, { 'app.py': 0 });
   control.write('src/feature.js', 'export const a = 1; // one\n// two\n// three\n');
-  assert.match(control.ratchet(control.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, this commit 3/);
+  assert.match(control.ratchet(control.commit('feat: new')) ?? '', /src\/feature\.js: baseline 0, PR head 3/);
 
   const oldTest = pr({ 'tests/test_old.py': COMMENTED(4), 'app.py': NONE }, { 'tests/test_old.py': 4, 'app.py': 0 });
   oldTest.git(['rm', '-q', 'tests/test_old.py']);
   oldTest.write('src/a.js', 'export const a = 1; // one\n// two\n');
   oldTest.write('src/b.js', 'export const b = 2; // one\n// two\n');
   const reason = oldTest.ratchet(oldTest.commit('feat: two files')) ?? '';
-  assert.match(reason, /src\/a\.js: baseline 0, this commit 2/);
-  assert.match(reason, /src\/b\.js: baseline 0, this commit 2/);
+  assert.match(reason, /src\/a\.js: baseline 0, PR head 2/);
+  assert.match(reason, /src\/b\.js: baseline 0, PR head 2/);
 });
 
 test('#218 round 2: the baseline is read from the PR base branch, so a branch cut before it was adopted is checked', () => {
@@ -240,7 +240,7 @@ test('#218 round 2: the baseline is read from the PR base branch, so a branch cu
   const head = repo.commit('feat: total');
   const run = checksRun(repo, head, { file: null, baseRefOid: adopted });
   assert.deepEqual([run.code, run.state], [1, 'failure']);
-  assert.match(run.log, /app\.py: baseline 1, this commit 2/);
+  assert.match(run.log, /app\.py: baseline 1, PR head 2/);
 });
 
 test('#218 round 2: with neither a checks file nor a baseline on the base, the setup error names both fixes', () => {

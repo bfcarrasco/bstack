@@ -5,9 +5,9 @@ export const KINDS = {
   verdict: {
     tag: '<!-- bstack-verdict v1 -->',
     // What the reviewer agent ends its report with.
-    report: /^\s*`?bstack-verdict:\s*(PASS\+NOTES|PASS|FAIL)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
+    report: /^\s*`?bstack-verdict:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
     // The canonical line the hook writes into the comment.
-    line: /^bstack-verdict: (PASS\+NOTES|PASS|FAIL) sha=(?<sha>[0-9a-f]{40})$/m,
+    line: /^bstack-verdict: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
   },
   interrogate: {
     tag: '<!-- bstack-interrogate v1 -->',
@@ -41,18 +41,122 @@ export function parseReport(kind, text) {
   let last = null;
   for (const m of String(text ?? '').matchAll(re)) last = m;
   if (!last) return null;
-  const body = String(text).replace(last[0], '').trim();
+  const all = String(text);
+  const body = `${all.slice(0, last.index)}${all.slice(last.index + last[0].length)}`.trim();
   if (kind === 'verdict') return { result: last[1].toUpperCase(), pr: last[2], sha: last[3].toLowerCase(), body };
   return { result: findings(last), pr: last.groups.pr, sha: last.groups.sha.toLowerCase(), body };
 }
 
+// A judge ends its report, right before the result line, with one fenced block tagged
+// `json bstack-findings`: an array of findings, or { findings, missing } for UNPROVEN. Only the last
+// such block is read; nothing else in the report is interpreted. The judge declares whether each
+// finding blocks, and the hook checks that declaration against the finding's own fields.
+export const FINDINGS_TAG = 'json bstack-findings';
+const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
+export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
+export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
+const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion']);
+const filled = value => typeof value === 'string' && value.trim() !== '';
+
+const CONSISTENT = {
+  regression: f => (f.base === 'pass' && f.head === 'fail' ? null : 'blocks regression needs base pass and head fail'),
+  criterion: f => (filled(f.criterion) ? null : 'blocks criterion needs criterion, quoting the acceptance criterion that fails'),
+  'weakened-check': f => (filled(f.reproduction) ? null : 'blocks weakened-check needs a reproduction naming the check that was removed, skipped or can no longer fail'),
+  no: () => null,
+};
+
+function findingProblems(f, i) {
+  if (!f || typeof f !== 'object' || Array.isArray(f)) return [`finding ${i + 1} must be an object.`];
+  const name = typeof f.id === 'string' && /^F\d+$/.test(f.id) ? f.id : null;
+  const at = name ?? `finding ${i + 1}`;
+  const problems = [
+    ...(name ? [] : ['id must be F followed by a number']),
+    ...Object.keys(f).filter(k => !FIELDS.has(k)).map(k => `unknown field ${k}`),
+    ...(filled(f.title) ? [] : ['title must be a non-empty string']),
+    ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
+    ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
+    ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
+    ...(Object.hasOwn(CONSISTENT, String(f.blocks)) ? [] : [`blocks must be one of ${BLOCKS_VALUES.join(', ')}`]),
+  ];
+  if (!problems.length && CONSISTENT[f.blocks](f)) problems.push(CONSISTENT[f.blocks](f));
+  return problems.map(p => `${at}: ${p}.`);
+}
+
+// Returns { findings, missing } from the last tagged block, or { error } saying what is wrong with it.
+export function readFindings(text) {
+  const body = String(text ?? '');
+  const last = [...body.matchAll(FINDINGS_FENCE)].at(-1);
+  if (!last) return { error: `There is no \`${FINDINGS_TAG}\` block.` };
+  if (body.slice(last.index + last[0].length).trim()) return { error: 'The findings block must end the report, right before the result line.' };
+  let value;
+  try { value = JSON.parse(last[1]); }
+  catch (e) { return { error: `The findings block is not valid JSON (${e.message}).` }; }
+  const wrapped = value && typeof value === 'object' && !Array.isArray(value);
+  const findings = wrapped ? value.findings : value;
+  if (!Array.isArray(findings) || (wrapped && Object.keys(value).some(k => k !== 'findings' && k !== 'missing'))) {
+    return { error: 'The findings block must be an array of findings, or an object with findings and missing.' };
+  }
+  const problems = findings.flatMap(findingProblems);
+  const ids = findings.map(f => f?.id).filter(id => typeof id === 'string');
+  problems.push(...[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].map(id => `${id} is used twice.`));
+  if (problems.length) return { error: problems.join(' ') };
+  return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
+}
+
+// A regression blocks whatever its label: the measured failure is a judge naming one and calling it
+// non-blocking.
+const regressed = f => f.base === 'pass' && f.head === 'fail';
+export const blocks = f => f.blocks !== 'no' || regressed(f);
+
+// The result the hook posts, from the judge's line and its findings block. Returns { result, blocking,
+// raised } with the ids of the blocking findings and of those the hook raised from a `no` label, or
+// { ask } when the report has to be restated first.
+export function computeResult(kind, report) {
+  const read = readFindings(report.body);
+  if (read.error) return { ask: 'restate', problems: [read.error] };
+  const blocking = read.findings.filter(blocks).map(f => f.id);
+  const raised = read.findings.filter(f => f.blocks === 'no' && regressed(f)).map(f => f.id);
+  const posted = result => ({ result, blocking, raised });
+  const claimed = kind === 'verdict' ? report.result === 'FAIL' : report.result.blocking > 0;
+  if (claimed && !read.findings.length) return { ask: 'findings' };
+  if (kind === 'interrogate') return posted({ confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length });
+  if (blocking.length) return posted({ result: 'FAIL' });
+  if (report.result === 'FAIL') return posted({ result: 'PASS+NOTES' });
+  if (report.result !== 'UNPROVEN') return posted({ result: report.result });
+  return read.missing ? posted({ result: 'UNPROVEN', missing: oneLine(read.missing) }) : { ask: 'missing' };
+}
+
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
-const resultText = (kind, result) => (kind === 'verdict' ? result : `confirmed=${result.confirmed} blocking=${result.blocking}`);
+const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, max).trim();
+const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
+
+function resultText(kind, result, room = Infinity) {
+  if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
+  const { result: said, missing } = verdictOf(result);
+  const head = `${said} missing=`;
+  return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : said;
+}
+
+// GitHub refuses a status description over 140 characters; the missing text gives way.
+const STATUS_DESCRIPTION = 140;
+
+const REPORT_LIMIT = 60000;
+
+// A long report loses the middle of its prose; the findings block after it is always kept whole.
+function fitReport(report) {
+  const text = String(report ?? '');
+  if (text.length <= REPORT_LIMIT) return text;
+  const at = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
+  const prose = text.slice(0, at);
+  const room = Math.max(0, REPORT_LIMIT - (text.length - at) - 40);
+  const marker = `\n\n[${prose.length - room} characters cut]\n\n`;
+  return `${prose.slice(0, Math.ceil(room / 2))}${marker}${prose.slice(prose.length - Math.floor(room / 2))}${text.slice(at)}`;
+}
 
 function resultBody(kind, text, sha, report, judgedAt) {
   const stamp = judgedAt ? `<!-- bstack-judged-at ${judgedAt} -->\n` : '';
-  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${String(report ?? '').slice(0, 60000)}\n`;
+  return `${KINDS[kind].tag}\nbstack-${kind}: ${text} sha=${sha}\n${stamp}\n${fitReport(report)}\n`;
 }
 
 export const commentBody = (kind, result, sha, report, judgedAt) => resultBody(kind, resultText(kind, result), sha, report, judgedAt);
@@ -66,10 +170,10 @@ const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 // and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
 export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
   const [, repo, number] = PR_URL.exec(prUrl);
-  const result = kind === 'verdict' ? latest.result : latest;
-  const passed = kind === 'verdict' ? result !== 'FAIL' : result.blocking === 0;
+  const passed = kind === 'verdict' ? /^PASS/.test(latest.result) : latest.blocking === 0;
+  const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, result)}${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`, '-f', `target_url=${prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
@@ -96,6 +200,9 @@ export const blockingRounds = comments => new Set((comments ?? [])
 // line from agents, and a comment that quotes it among other text never counts.
 const USER_OK = /^bstack-user-ok sha=([0-9a-f]{40})$/i;
 
+// UNPROVEN is for the owner: the builder has nothing to fix.
+export const unprovenText = (missing, sha) => `the proof could not be run here: ${missing}; run the judge on a machine that has it, or give the owner's OK line as the whole PR comment: bstack-user-ok sha=${sha}`;
+
 export const userOkFor = (comments, sha) => (comments ?? []).some(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase() === sha);
 
 // The newest result of a kind for exactly this head SHA, from `gh pr view --json comments`.
@@ -106,5 +213,5 @@ export function latestFor(kind, comments, sha) {
     .sort((a, b) => a.at - b.at);
   if (!hits.length) return null;
   const m = hits.at(-1).m;
-  return kind === 'verdict' ? { result: m[1] } : findings(m);
+  return kind === 'verdict' ? { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}) } : findings(m);
 }

@@ -286,7 +286,8 @@ test('a docs-named file listed in .github/risk-paths.txt compares strictly and c
   assert.match(merge(github) ?? '', /does not carry to 5555555: main changed security\/admin-allowlist\.txt, which this tier 2 PR also changes\./);
 });
 
-const reviewedAt = (at = JUDGED) => ({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: `Works.\nbstack-verdict: PASS pr=5 sha=${at}` });
+const NONE = '\n```json bstack-findings\n[]\n```\n';
+const reviewedAt = (at = JUDGED) => ({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: `Works.${NONE}bstack-verdict: PASS pr=5 sha=${at}` });
 
 test('the verdict hook posts a report whose head moved only by a merge of main, on the judged SHA', () => {
   const out = handle(reviewedAt(), fakeGitHub({ diffs: {}, comments: [] }).deps.gh);
