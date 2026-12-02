@@ -5,15 +5,15 @@ import { readFindings, shaOf, timeOf } from './verdicts.mjs';
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
 
-// Oldest round first, a later report of the same finding replaces it; one last seen passing on its head
-// is fixed. `last` is the newest judged head other than `head`, `next` the first free finding number.
+// Oldest round first, a later report under the same id replaces it; one last seen passing on its head
+// is fixed. A shared reproduction never merges two posted ids: it only marks a new finding as a repeat. `last` is the newest judged head other than `head`, `next` the first free finding number.
 export function postedFindings(comments, head) {
   const judged = (comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body))).sort((a, b) => timeOf(a) - timeOf(b));
   let posted = [];
   let next = 1;
   for (const c of judged) {
     for (const f of readFindings(c.body).findings ?? []) {
-      posted = [...posted.filter(p => !sameFinding(p, f)), f];
+      posted = [...posted.filter(p => p.id !== f.id), f];
       next = Math.max(next, idNumber(f) + 1);
     }
   }
@@ -22,7 +22,8 @@ export function postedFindings(comments, head) {
 
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 
-const names = (f, file) => (f.files ?? []).includes(file) || f.reproduction.includes(file);
+const pathsIn = text => text.split(/[\s'"=:,;()]+/).map(word => word.replace(/^\.\//, ''));
+const names = (f, file) => (f.files ?? []).includes(file) || pathsIn(f.reproduction).includes(file);
 
 export const outsideFindings = (open, changed) => changed.filter(file => !open.some(f => names(f, file)));
 

@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, shaOf, statusArgs } from './lib/verdicts.mjs';
 import { postedFindings, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -100,21 +100,32 @@ export function agentInput(input, deps) {
 }
 
 // A judge after the first on a PR gets the open posted findings and the range since the last judged
-// head; on any doubt nothing, and the judge judges the whole PR.
+// head; on any doubt nothing, and the judge judges the whole PR. Comments are anyone's to write, so only\n// those on a head with a judge status, which only the hook posts, count.
 function fixRound(prompt, cwd, deps) {
   const named = singlePr(prompt);
   if (!named) return '';
   const { pr, repo } = named;
   try {
-    const { headRefOid, comments } = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'headRefOid,comments']));
-    const posted = postedFindings(comments, headRefOid);
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,comments']));
+    const { headRefOid } = view;
+    const judgedHeads = new Set(judgedResults(view, repo, args => deps.gh(cwd, args)).map(c => shaOf('judge', c.body)).filter(Boolean));
+    const posted = postedFindings(view.comments.filter(c => judgedHeads.has(shaOf('judge', c.body))), headRefOid);
     if (!posted.last) return '';
-    let changed = null;
-    try { changed = deps.gh(cwd, ['api', `repos/${repo}/compare/${posted.last}...${headRefOid}`, '--jq', '.files[].filename']).split(/\r?\n/).filter(Boolean); }
-    catch { changed = null; }
-    return roundBrief(posted, headRefOid, changed);
+    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, repo, cwd, deps));
   } catch {
     return '';
+  }
+}
+
+// GitHub compares from the merge base, which equals `git diff last head` only when the last judged head
+// is an ancestor of the head; after a rebase or amend, or at the API's 300-file cap, null (judge fresh).
+const COMPARE_FILES_CAP = 300;
+function changedSince(last, head, repo, cwd, deps) {
+  try {
+    const [status, ...files] = deps.gh(cwd, ['api', `repos/${repo}/compare/${last}...${head}`, '--jq', '.status, .files[].filename']).split(/\r?\n/).filter(Boolean);
+    return ['ahead', 'identical'].includes(status) && files.length < COMPARE_FILES_CAP ? files : null;
+  } catch {
+    return null;
   }
 }
 
