@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, envFileLine, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, envFileLine, hasLane, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
@@ -87,6 +87,17 @@ test('#265: the env file runs the same lane code the PowerShell rewrite proved, 
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, bashPrefix(path.join(laneDir(cache, root), 'tmp')), '']);
   const outside = spawnSync(process.execPath, [HOOK, '--bash-lane'], { cwd: tempRoot, encoding: 'utf8', env: cacheEnv(cache) });
   assert.deepEqual([outside.status, outside.stdout], [0, '']);
+});
+
+test('#238: from a worktree subfolder that links outside the worktree, the env-file line, the lane script and the guard all see the lane', { skip: process.platform === 'win32' }, () => {
+  const root = fakeLane('linked');
+  const cache = fresh('cache');
+  const elsewhere = fresh('elsewhere');
+  const link = path.join(root, 'linked-crate');
+  fs.symlinkSync(elsewhere, link);
+  const out = runInSession(SHOW_LANE, link, cache, { CARGO_TARGET_DIR: '/shared', PWD: link });
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `unset|${path.join(laneDir(cache, root), 'tmp')}|0\n`, '']);
+  assert.ok(hasLane({ tool_name: 'Bash', cwd: link, session_id: 's1' }, cache), 'the guard waives the lock only where the lane is set');
 });
 
 test('#265: a Bash call outside agent worktrees, in the same session, keeps its environment', { skip: process.platform === 'win32' }, () => {
@@ -370,6 +381,26 @@ test('prune removes lanes whose worktree is gone, keeps live lanes and entries t
   assert.deepEqual(prune(cache), { removed: 1, failed: 0 });
   assert.deepEqual(fs.readdirSync(lanes).sort(), keep.sort());
   assert.deepEqual(prune(fresh('empty-cache')), { removed: 0, failed: 0 });
+});
+
+test('#238: prune keeps a lane whose worktree it cannot see for lack of permission; a missing worktree, or one under a file, is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+  const cache = fresh('cache');
+  const lanes = path.join(cache, 'bstack', 'lanes');
+  const parent = fresh('locked');
+  const worktree = path.join(parent, '.claude', 'worktrees', 'live');
+  fs.mkdirSync(worktree, { recursive: true });
+  staleLane(lanes, 'live-0123abcd', worktree);
+  staleLane(lanes, 'dead-0123abcd');
+  const file = path.join(fresh('replaced'), 'was-a-folder');
+  fs.writeFileSync(file, '');
+  staleLane(lanes, 'notdir-0123abcd', path.join(file, '.claude', 'worktrees', 'w'));
+  fs.chmodSync(parent, 0o000);
+  try {
+    assert.deepEqual(prune(cache), { removed: 2, failed: 0 });
+  } finally {
+    fs.chmodSync(parent, 0o755);
+  }
+  assert.deepEqual(fs.readdirSync(lanes), ['live-0123abcd']);
 });
 
 test('prune follows no symlink: a linked bstack, lanes folder or lane entry is left alone', { skip: process.platform === 'win32' }, () => {

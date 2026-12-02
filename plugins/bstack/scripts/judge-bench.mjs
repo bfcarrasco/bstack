@@ -32,7 +32,7 @@ const cacheHome = () => process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.
 const defaultOut = () => path.join(cacheHome(), 'bstack', 'bench-runs', new Date().toISOString().replace(/[:.]/g, '-'));
 
 export function validCase(c) {
-  const id = typeof c?.id === 'string' && /^[\w.-]+$/.test(c.id) ? c.id : null;
+  const id = typeof c?.id === 'string' && /^[\w.-]+$/.test(c.id) && !/^\.+$/.test(c.id) ? c.id : null;
   if (!id) return 'a case needs an id of letters, digits, dot, dash or underscore';
   if (typeof c.repo !== 'string' || !c.repo) return `case ${id}: needs a repo`;
   if (!SHA.test(c.base ?? '') || !SHA.test(c.head ?? '')) return `case ${id}: base and head must be full 40-character SHAs`;
