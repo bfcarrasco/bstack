@@ -28,6 +28,15 @@ test('an unquoted backslash in a POSIX shell escapes the next character, so an e
   assert.deepEqual(tokenize('Write-Output C:\\a\\ b', 'powershell'), ['Write-Output', 'C:\\a\\', 'b']);
 });
 
+test('the splitter reads an unquoted POSIX backslash as an escape: no quote opens, a continued line stays one command', () => {
+  assert.deepEqual(splitSegments("echo \\'; git push"), ["echo \\'", 'git push']);
+  assert.deepEqual(splitSegments('cargo \\\nbuild'), ['cargo \\\nbuild']);
+  assert.deepEqual(splitSegments('echo \\; git push'), ['echo \\; git push']);
+  assert.deepEqual(redirectTargets("echo \\' > a.txt").map(w => w.text), ['a.txt']);
+  assert.deepEqual(redirectTargets('echo \\> a.txt'), []);
+  assert.deepEqual(redirectTargets('echo {} > C:\\a\\b.json', 'powershell').map(w => w.text), ['C:\\a\\b.json']);
+});
+
 test('heredoc bodies are blanked, everything else is kept', () => {
   assert.equal(withoutHeredocBodies("cat <<'EOF' > a\nx => y\nEOF\nnode a"), "cat <<'EOF' > a\n\n\nnode a");
   assert.equal(withoutHeredocBodies('cat <<-E\n\ta > b\n\tE\necho'), 'cat <<-E\n\n\necho');

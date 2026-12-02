@@ -938,6 +938,20 @@ test('agents cannot write saved verdicts', () => {
   blocked(ps(`$d = "${dir}"; Set-Content "$d\\x.json" '{}'`));
 });
 
+test('a PowerShell redirect after a block into saved verdicts is refused: its backslashes are path separators, not escapes', () => {
+  const target = 'C:\\Users\\u\\.claude\\bstack\\pending-verdicts\\o_r__5.json';
+  for (const command of [
+    `echo {} > ${target}`, 'echo {} >> $HOME\\.claude\\bstack\\pending-verdicts\\x.json', `& { 'x' } > ${target}`,
+    `if ($true) { 'x' } > ${target}`, `foreach ($i in 1) { 'x' } > ${target}`,
+  ]) blocked(ps(command));
+});
+
+test('an escaped quote in a POSIX shell opens no quote, so the commands after it are still seen', () => {
+  blocked(shell("echo \\'; git push --force origin main"));
+  blocked(shell('echo \\"; git push --force origin main'));
+  blocked(shell("echo \\' > ~/.claude/bstack/pending-verdicts/o_r__5.json"));
+});
+
 test('commands that only mention saved verdicts in a message are not refused', () => {
   allowed(shell('git commit -m "fix(guard): keep pending-verdicts through outages"'));
   allowed(shell('gh pr create --title "pending-verdicts" --body "The hook saves to ~/.claude/bstack/pending-verdicts/ when GitHub is down."'));
@@ -1196,6 +1210,7 @@ test('#238: inside a lane, cargo goes to the lock only when the command line its
     'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
     `cd ${repo} && CARGO_TARGET_DIR=/shared cargo build`, 'CARGO_TARGET_DIR=$PWD/target cargo build', '(export CARGO_TARGET_DIR=/s); cargo build',
     'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'X=1 CARGO_TARGET_DIR=/a\\ b cargo build',
+    'CARGO_TARGET_DIR=/x cargo \\\nbuild', 'CARGO_TARGET_DIR=/x \\\ncargo build',
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
