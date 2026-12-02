@@ -256,3 +256,32 @@ test('PR 267: the guard reads GitHub with a short timeout before an agent starts
   assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, deps).model, 'opus');
   assert.ok(seen.length > 0 && seen.every(t => t <= 10000), JSON.stringify(seen));
 });
+
+test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the owner like the old agents, and the OK reopens it', () => {
+  const at = i => `2026-11-1${i}T10:00:00Z`;
+  const judgeFail = (c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: at(i) });
+  const advBlock = (c, i) => interrogate(1, c.repeat(40), at(i));
+  const histories = {
+    'judge only': [judgeFail('1', 0), judgeFail('2', 1), judged({ result: 'FAIL', blocking: 1 })],
+    'adversary, then judge on the head': [advBlock('1', 0), advBlock('2', 1), judged({ result: 'FAIL', blocking: 1 })],
+    'judge, then adversary on the head': [judgeFail('1', 0), judgeFail('2', 1), verdict('PASS'), interrogate(1)],
+  };
+  for (const [name, comments] of Object.entries(histories)) {
+    for (const opts of [{ diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
+      assert.match(merge({ ...opts, comments }) ?? '', /3 interrogate rounds found blocking findings: stop and report to the user.*bstack-user-ok sha=a{40}/s, name);
+      assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null, `${name} with the owner OK`);
+    }
+  }
+  const reviewerFail = [advBlock('1', 0), advBlock('2', 1), interrogate(1), verdict('FAIL', SHA, '2026-11-22T11:00:00Z')];
+  assert.match(merge({ diff: DATA_DIFF, comments: reviewerFail }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'a reviewer FAIL is unchanged');
+  assert.match(merge({ diff: DATA_DIFF, comments: [judgeFail('1', 0), judged({ result: 'FAIL', blocking: 1 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'below the cap a judge FAIL asks for a fix');
+});
+
+test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
+  const { d, calls } = github({ diff: DATA_DIFF, exposure: 'internal\n', issues: { 12: ticket(1) } });
+  for (const type of ['worker', 'judge', 'acme:worker', 'acme:judge', 'bstack:workers']) {
+    assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null, type);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d).model, 'sonnet');
+});
