@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Gives a shell call from inside an agent worktree its lane: it drops an inherited CARGO_TARGET_DIR, so cargo
-// builds into the worktree's own ./target, and writes temp files in a lane folder outside every repo. When the
-// command cannot write there (a sandbox), it keeps the TMPDIR it had.
+// Gives a shell call from inside an agent worktree its lane: temp files go to a lane folder outside every repo.
+// When the command cannot write there (a sandbox), it keeps the temp dir it had. An inherited CARGO_TARGET_DIR
+// stays: every worktree builds into the machine's shared target dir, and the guard sends those builds to the lock.
 // Bash: `--env-file` (session start) adds a line to CLAUDE_ENV_FILE, which Claude Code runs before every Bash call
 // in every permission mode, so the command text stays as written; the line runs `--bash-lane` only inside a worktree.
 // PowerShell: as a PreToolUse hook it prefixes the command, in bypass or auto mode only.
-// Never sets a permission decision, and never fails: a lane it cannot prepare still drops the target dir.
+// Never sets a permission decision, and never fails.
 // `--prune` (run at session start) removes the lanes of worktrees that no longer exist.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -19,11 +19,11 @@ const INNERMOST_LANE = new RegExp(`^(.*${SEP}\\.claude${SEP}worktrees${SEP}${NOT
 const WORKTREE_FILE = 'worktree';
 
 const shQuote = s => `'${s.replaceAll("'", "'\\''")}'`;
-const BASH_LANE = tmp => `unset CARGO_TARGET_DIR; __bstack_tmp=${shQuote(tmp)}; `
+const BASH_LANE = tmp => `__bstack_tmp=${shQuote(tmp)}; `
   + 'if mkdir -p "$__bstack_tmp" 2>/dev/null && : 2>/dev/null >"$__bstack_tmp/.probe-$$"; '
   + 'then rm -f "$__bstack_tmp/.probe-$$"; export TMPDIR="$__bstack_tmp"; fi; unset __bstack_tmp; ulimit -Sc 0; ';
 const SHELLS = {
-  PowerShell: tmp => `$env:CARGO_TARGET_DIR = $null; try { $bstackTmp = '${tmp.replaceAll("'", "''")}'; `
+  PowerShell: tmp => `try { $bstackTmp = '${tmp.replaceAll("'", "''")}'; `
     + 'New-Item -ItemType Directory -Force -Path $bstackTmp -ErrorAction Stop | Out-Null; '
     + '$bstackProbe = Join-Path $bstackTmp ".probe-$PID"; [IO.File]::WriteAllText($bstackProbe, \'\'); '
     + 'Remove-Item -LiteralPath $bstackProbe -ErrorAction Stop; $env:TMP = $bstackTmp; $env:TEMP = $bstackTmp } catch {}; '
@@ -65,51 +65,18 @@ export function laneCommand({ tool_name, tool_input, cwd, permission_mode }, cac
 const ENV_FILE_MARK = '# bstack lane';
 const SCRIPT = fileURLToPath(import.meta.url);
 const posixPath = p => p.replaceAll('\\', '/');
-const sessionsHome = cache => path.join(cache, 'bstack', 'sessions');
-const sessionRecord = (cache, id) => (/^[\w-]{1,128}$/.test(id ?? '') ? path.join(sessionsHome(cache), `${id}.json`) : null);
-const isFile = p => fs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
 
 export function envFileLine(node = process.execPath, script = SCRIPT) {
   const lane = `${shQuote(posixPath(node))} ${shQuote(posixPath(script))} --bash-lane "$PWD" 2>/dev/null`;
   return `case "$PWD/" in */.claude/worktrees/?*/*) eval "$(${lane})" ;; esac ${ENV_FILE_MARK}\n`;
 }
 
-// The record lets the guard check that this session's env file runs a lane line whose node and script still exist.
-export function writeEnvFile({ file = process.env.CLAUDE_ENV_FILE, sessionId, cache = cacheRoot(), node = process.execPath, script = SCRIPT } = {}) {
+export function writeEnvFile({ file = process.env.CLAUDE_ENV_FILE, node = process.execPath, script = SCRIPT } = {}) {
   if (!file) return;
   const written = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
   const kept = written.split('\n').filter(line => !line.endsWith(ENV_FILE_MARK)).join('\n');
   const next = `${kept}${kept && !kept.endsWith('\n') ? '\n' : ''}${envFileLine(node, script)}`;
   if (next !== written) fs.writeFileSync(file, next);
-  const record = cache && sessionRecord(cache, sessionId);
-  if (!record) return;
-  fs.mkdirSync(sessionsHome(cache), { recursive: true });
-  fs.writeFileSync(record, JSON.stringify({ envFile: file, node, script }));
-}
-
-function laneLineInPlace(cache, sessionId) {
-  try {
-    const { envFile, node, script } = JSON.parse(fs.readFileSync(sessionRecord(cache, sessionId), 'utf8'));
-    return isFile(node) && isFile(script) && fs.readFileSync(envFile, 'utf8').includes(envFileLine(node, script));
-  } catch {
-    return false;
-  }
-}
-
-export function hasLane(input, cache = cacheRoot()) {
-  if (input?.tool_name === 'Bash') return Boolean(cache && laneRoot(input.cwd) && laneLineInPlace(cache, input.session_id));
-  return laneCommand(input ?? {}, cache) !== null;
-}
-
-function pruneSessions(cache) {
-  const home = sessionsHome(cache);
-  if (!isRealDir(home)) return;
-  for (const name of fs.readdirSync(home).filter(n => n.endsWith('.json'))) {
-    try {
-      const record = path.join(home, name);
-      if (isGone(JSON.parse(fs.readFileSync(record, 'utf8')).envFile)) fs.rmSync(record);
-    } catch {}
-  }
 }
 
 export function bashLane(cwd = process.cwd(), cache = cacheRoot()) {
@@ -148,7 +115,6 @@ function removeLane(lane) {
 }
 
 export function prune(cache) {
-  if (isRealDir(path.join(cache, 'bstack'))) pruneSessions(cache);
   const lanes = lanesHome(cache);
   const result = { removed: 0, failed: 0 };
   if (![path.join(cache, 'bstack'), lanes].every(isRealDir)) return result;
@@ -185,7 +151,7 @@ function main() {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const mode = process.argv[2];
-    if (mode === '--env-file') writeEnvFile({ sessionId: JSON.parse(fs.readFileSync(0, 'utf8'))?.session_id });
+    if (mode === '--env-file') writeEnvFile();
     else if (mode === '--bash-lane') process.stdout.write(bashLane(process.argv[3] || process.cwd()));
     else if (mode !== '--prune') main();
     else {

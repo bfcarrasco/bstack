@@ -22,7 +22,6 @@ import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
-import { cacheRoot, hasLane } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -41,7 +40,7 @@ export function decide(input, deps) {
   const hostDeps = { ...deps, host };
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
   for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -292,11 +291,9 @@ function lineGivesTargetDir(c, lineBefore) {
 const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
 
 // The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
-function cargoLockRule(c, host, input, lineSoFar) {
+function cargoLockRule(c, host, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const fromLine = lineGivesTargetDir(c, lineSoFar.slice(0, -1));
-  const fromSession = Boolean(sessionValue(TARGET_DIR, host)) && !hasLane(input, cacheRoot(host.env, host.platform));
-  if (!fromLine && !fromSession) return null;
+  if (!sessionValue(TARGET_DIR, host) && !lineGivesTargetDir(c, lineSoFar.slice(0, -1))) return null;
   const lock = `node "${CARGO_LOCK}"`;
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so its CARGO_TARGET_DIR reaches the lock too: ${lock} cargo ${c.args.join(' ')}`;
 }
