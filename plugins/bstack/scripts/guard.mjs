@@ -3,8 +3,8 @@
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
 // branches, merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds outside agent worktrees on a
-// shared CARGO_TARGET_DIR without the target lock, and a second judge on a judged head.
+// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds into a shared target dir
+// without the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
 // model from MODEL_TABLE.
 import { execFileSync } from 'node:child_process';
@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -39,8 +39,8 @@ export function decide(input, deps) {
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
-  for (const c of commands) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+  for (const [i, c] of commands.entries()) {
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -224,10 +224,71 @@ function hiddenRule(c) {
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
-function cargoLockRule(c, host, input) {
-  if (c.cmd !== 'cargo' || hasLane(input, cacheRoot(host.env, host.platform)) || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
-  if (!SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
+const TARGET_DIR = 'CARGO_TARGET_DIR';
+const POWERSHELL_TARGET_DIR = /^\$env:CARGO_TARGET_DIR(?:=(.*))?$/is;
+const POWERSHELL_EMPTY = new Set(['', '$null']);
+const EXPORT_FLAG = /^-\w*x/;
+
+const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
+const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
+const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
+
+// The word as the user wrote it, quotes included, so the lock command expands ~ and $ exactly as the original did.
+function writtenAssignment(text) {
+  let quote = null;
+  let start = -1;
+  let wordStart = true;
+  for (let i = 0; i <= text.length; i++) {
+    const ch = text[i];
+    if (start >= 0 && !quote && (ch === undefined || /\s/.test(ch))) return text.slice(start, i);
+    if (ch === undefined) break;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === '\\') i++;
+      continue;
+    }
+    if (start < 0 && wordStart && text.startsWith(`${TARGET_DIR}=`, i)) start = i;
+    wordStart = /\s/.test(ch);
+    if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+  }
+  return null;
+}
+
+function powershellValue(c) {
+  const set = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
+  return set ? set[1] ?? (c.args[0] === '=' ? c.args[1] : '') : undefined;
+}
+
+// Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
+// A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
+function lockPrefixFromLine(c, lineBefore) {
+  if (c.env?.[TARGET_DIR]) return `${writtenAssignment(c.text)} `;
+  let given = null;
+  let bare = null;
+  for (const before of lineBefore.filter(b => reaches(b, c))) {
+    const powershell = powershellValue(before);
+    if (powershell !== undefined) {
+      if (!POWERSHELL_EMPTY.has(powershell ?? '')) given = `${before.text}; `;
+    } else if (before.cmd === '' && before.env?.[TARGET_DIR]) {
+      bare = writtenAssignment(before.text);
+    } else if (exportsIn(before) && assignsValue(before.args)) {
+      given = `${writtenAssignment(before.text)} `;
+    } else if (exportsIn(before) && before.args.includes(TARGET_DIR) && bare) {
+      given = `${bare} `;
+    }
+  }
+  return given;
+}
+
+const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+
+function cargoLockRule(c, host, input, lineSoFar) {
+  if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
+  const prefix = lockPrefixFromLine(c, lineSoFar.slice(0, -1));
+  const fromSession = Boolean(sessionValue(TARGET_DIR, host)) && !hasLane(input, cacheRoot(host.env, host.platform));
+  if (prefix === null && !fromSession) return null;
+  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix ?? ''}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
@@ -314,7 +375,6 @@ function bodyFiles(args) {
   return [...files, ...fields].filter(Boolean);
 }
 
-const inEnvironment = (name, host) => Object.keys(host.env ?? {}).some(key => key.toUpperCase() === name.toUpperCase());
 
 // --- git ------------------------------------------------------------------------------------------
 function gitRule(c, cwd, deps) {

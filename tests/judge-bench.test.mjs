@@ -28,6 +28,8 @@ test('a case needs an id, a repo, full SHAs and exactly one of known or clean', 
   assert.match(validCase({ ...ok, known: [] }), /either known/);
   assert.match(validCase({ ...ok, head: 'abc', clean: true }), /40-character/);
   assert.match(validCase({ ...ok, id: '../x', clean: true }), /needs an id/);
+  for (const id of ['.', '..', '...']) assert.match(validCase({ ...ok, id, clean: true }), /needs an id/, id);
+  assert.equal(validCase({ ...ok, id: 'v1.2', clean: true }), null);
   assert.match(validCase(null), /needs an id/);
 });
 

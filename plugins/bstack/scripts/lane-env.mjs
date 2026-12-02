@@ -70,7 +70,7 @@ const sessionRecord = (cache, id) => (/^[\w-]{1,128}$/.test(id ?? '') ? path.joi
 const isFile = p => fs.statSync(p, { throwIfNoEntry: false })?.isFile() ?? false;
 
 export function envFileLine(node = process.execPath, script = SCRIPT) {
-  const lane = `${shQuote(posixPath(node))} ${shQuote(posixPath(script))} --bash-lane 2>/dev/null`;
+  const lane = `${shQuote(posixPath(node))} ${shQuote(posixPath(script))} --bash-lane "$PWD" 2>/dev/null`;
   return `case "$PWD/" in */.claude/worktrees/?*/*) eval "$(${lane})" ;; esac ${ENV_FILE_MARK}\n`;
 }
 
@@ -125,7 +125,18 @@ const isRealDir = p => fs.lstatSync(p, { throwIfNoEntry: false })?.isDirectory()
 function isStale(lane) {
   const record = path.join(lane, WORKTREE_FILE);
   const worktree = fs.lstatSync(record, { throwIfNoEntry: false })?.isFile() && fs.readFileSync(record, 'utf8');
-  return Boolean(worktree) && !fs.existsSync(worktree);
+  return Boolean(worktree) && isGone(worktree);
+}
+
+const GONE_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+function isGone(p) {
+  try {
+    fs.statSync(p);
+    return false;
+  } catch (error) {
+    return GONE_CODES.has(error.code);
+  }
 }
 
 // The record goes last, so a lane that is only half removed is found again by the next prune.
@@ -175,7 +186,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const mode = process.argv[2];
     if (mode === '--env-file') writeEnvFile({ sessionId: JSON.parse(fs.readFileSync(0, 'utf8'))?.session_id });
-    else if (mode === '--bash-lane') process.stdout.write(bashLane());
+    else if (mode === '--bash-lane') process.stdout.write(bashLane(process.argv[3] || process.cwd()));
     else if (mode !== '--prune') main();
     else {
       const { removed, failed } = prune(cacheRoot());
