@@ -19,7 +19,13 @@ test('a backslash escapes a quote only in POSIX shells; PowerShell escapes with 
 test('a | after > always splits, even when the > is escaped', () => {
   assert.deepEqual(splitSegments('echo x >| a.txt | tee b'), ['echo x >', 'a.txt', 'tee b']);
   assert.deepEqual(splitSegments('echo \\>|git push'), ['echo \\>', 'git push']);
-  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false, raw: 'a.txt' }]);
+  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
+});
+
+test('an unquoted backslash in a POSIX shell escapes the next character, so an escaped space stays in the word', () => {
+  assert.deepEqual(tokenize('ls a\\ b c\\"d \\$HOME'), ['ls', 'a b', 'c"d', '$HOME']);
+  assert.deepEqual(commandsIn('X=1 CARGO_TARGET_DIR=/a\\ b cargo build').map(c => [c.cmd, c.args, c.env]), [['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }]]);
+  assert.deepEqual(tokenize('Write-Output C:\\a\\ b', 'powershell'), ['Write-Output', 'C:\\a\\', 'b']);
 });
 
 test('heredoc bodies are blanked, everything else is kept', () => {
