@@ -200,11 +200,14 @@ test('#238: cargo --target-dir is the dir cargo builds into, so the lock is take
   const cargo = fakeCargo();
   const fromEnv = tempDir('env-target');
   const given = tempDir('given-target');
-  const locked = `const fs = require('fs'); console.log(${JSON.stringify([given, fromEnv])}.map(d => fs.existsSync(d + '/${LOCK_NAME}') ? 'locked' : '-').join(' '))`;
+  const underC = path.join(given, 'sub', 't');
+  fs.mkdirSync(path.dirname(underC));
+  const locked = `const fs = require('fs'); console.log(${JSON.stringify([given, fromEnv, underC])}.map(d => fs.existsSync(d + '/${LOCK_NAME}') ? 'locked' : '-').join(' '))`;
   for (const [args, targetDir, expected] of [
-    [['build', '--target-dir', given], fromEnv, 'locked -'],
-    [['build', `--target-dir=${given}`], undefined, 'locked -'],
-    [['test', '--', '--target-dir', given], fromEnv, '- locked'],
+    [['build', '--target-dir', given], fromEnv, 'locked - -'],
+    [['build', `--target-dir=${given}`], undefined, 'locked - -'],
+    [['test', '--', '--target-dir', given], fromEnv, '- locked -'],
+    [['build', '-C', 'sub', '--target-dir', 't'], fromEnv, '- - locked'],
   ]) {
     const run = await wrapped([cargo, '-e', locked, ...args], { cwd: given, targetDir });
     assert.deepEqual([run.code, run.stdout.trim()], [0, expected], `${args.join(' ')} with CARGO_TARGET_DIR=${targetDir}\n${run.stderr}`);
