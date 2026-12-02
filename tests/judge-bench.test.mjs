@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -179,6 +179,35 @@ test('the output directory defaults to the user cache and is never inside the ch
   assert.equal(fs.existsSync(path.join(here, 'bench-out')), false);
 });
 
+test('--out is refused inside any git checkout, a case repo or a sibling-looking ..name inside it', () => {
+  const { root, repo, base, head, g } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 't', repo, base, head, clean: true }]));
+  for (const [out, cwd] of [[path.join(repo, 'bench-out'), root], [path.join(repo, '..foo'), repo]]) {
+    const run = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 't', '--variant', 'bstack:reviewer/haiku/low', '--out', out], { encoding: 'utf8', cwd });
+    assert.equal(run.status, 2, out);
+    assert.match(run.stderr, /--out .* inside the checkout/);
+  }
+  assert.equal(g('status', '--short', '--untracked-files=all'), '');
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('two cases with one id are refused before any judge runs, so no raw report overwrites another', () => {
+  const { root, repo, base, head } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'dup', repo, base, head, clean: true }, { id: 'dup', repo, base, head, known: ['x'] }]));
+  const run = spawnSync('node', [script, '--dry-run', '--cases', cases, '--out', path.join(root, 'out')], { encoding: 'utf8' });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /case id dup is used twice/);
+  assert.equal(fs.existsSync(path.join(root, 'out')), false);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a --timeout longer than a timer can hold is refused', () => {
+  assert.equal(options(['--timeout', '2147483']).timeout, 2147483);
+  assert.throws(() => options(['--timeout', '2147484']), /--timeout/);
+});
+
 test('the table scores each variant: known found, false FAILs on clean heads, tokens', () => {
   const rows = [
     { variant: 'v', id: 'k1', clean: false, result: 'FAIL', blocking: true, found: true, tokens: 10 },
@@ -294,11 +323,14 @@ test('a judge that runs past --timeout is killed, scored as an error, and its te
   const { root, repo, base, head, g } = scratchRepo();
   const cases = path.join(root, 'cases.json');
   fs.writeFileSync(cases, JSON.stringify([{ id: 'slow', repo, base, head, clean: true }]));
-  const env = fakeClaude(root, `process.stdout.write('partial'); setTimeout(() => {}, 60000);`);
+  const env = fakeClaude(root, `
+process.stdout.write('partial');
+require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { stdio: 'inherit', detached: true }).unref();
+setTimeout(() => {}, 60000);`);
   const outDir = path.join(root, 'out');
   const started = Date.now();
   const out = spawnSync('node', [script, '--cases', cases, '--only', 'slow', '--variant', 'bstack:reviewer/haiku/low', '--timeout', '1', '--out', outDir], { encoding: 'utf8', env });
-  assert.ok(Date.now() - started < 20000, 'the run did not wait for the judge');
+  assert.ok(Date.now() - started < 10000, 'the run waited for a process that still held the judge output');
   assert.equal(out.status, 1);
   assert.match(out.stderr, /case slow \(bstack:reviewer haiku low\): timed out after 1 s/);
   assert.match(out.stdout, /slow\s+ERROR\s+error/);
@@ -307,3 +339,32 @@ test('a judge that runs past --timeout is killed, scored as an error, and its te
   assert.equal(g('worktree', 'list').split('\n').length, 1);
   fs.rmSync(root, { recursive: true, force: true });
 });
+
+const until = async (check, ms = 10000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) if (check()) return;
+  throw new Error('timed out waiting');
+};
+
+for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false]]) {
+  test(`${signal} stops the running judges, removes their worktrees and temp dirs, and exits non-zero`, { skip: noShebangSpawn }, async () => {
+    const { root, repo, base, head, g } = scratchRepo();
+    const cases = path.join(root, 'cases.json');
+    fs.writeFileSync(cases, JSON.stringify([{ id: 't1', repo, base, head, clean: true }, { id: 't2', repo, base, head, clean: true }]));
+    const beats = path.join(root, 'beats');
+    const env = fakeClaude(root, `setInterval(() => require('node:fs').appendFileSync(${JSON.stringify(beats)}, 'x'), 50); setTimeout(() => {}, 20000);`);
+    const outDir = path.join(root, 'out');
+    const bench = spawn('node', [script, '--cases', cases, '--only', 't1,t2', '--variant', 'bstack:reviewer/haiku/low', '--jobs', '2', '--out', outDir],
+      { env, detached: true, stdio: 'ignore' });
+    const exited = new Promise(resolve => bench.on('exit', (code, sig) => resolve(code ?? sig)));
+    await until(() => fs.existsSync(beats) && fs.statSync(beats).size > 4);
+    process.kill(toGroup ? -bench.pid : bench.pid, signal);
+    const code = await exited;
+    assert.notEqual(code, 0);
+    const stopped = fs.statSync(beats).size;
+    await new Promise(r => setTimeout(r, 500));
+    assert.equal(fs.statSync(beats).size, stopped, 'a judge kept running');
+    assert.equal(g('worktree', 'list').split('\n').length, 1);
+    assert.deepEqual(fs.readdirSync(outDir).filter(n => n.startsWith('tmp-')), []);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+}
