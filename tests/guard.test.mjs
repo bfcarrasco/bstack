@@ -482,13 +482,13 @@ test('blocking findings after three interrogate rounds send the agent to the use
   const rounds = n => [...Array(n)].map((_, i) => interrogate(1, 1, i === n - 1 ? SHA : String(i).repeat(40)));
   const d = n => deps({ diff: DATA_DIFF, pr: { comments: [verdict('PASS'), ...rounds(n)] } });
   assert.doesNotMatch(decide(shell('gh pr merge 5 --squash'), d(2)) ?? '', /report to the user/);
-  assert.match(decide(shell('gh pr merge 5 --squash'), d(3)) ?? '', /3 interrogate rounds.*report to the user/);
+  assert.match(decide(shell('gh pr merge 5 --squash'), d(3)) ?? '', /3 rounds.*report to the user/);
 });
 
 test('after three blocking rounds every head needs the user OK for that head', () => {
   const ROUNDS = ['1', '2', '3'].map(c => interrogate(1, 1, c.repeat(40)));
   const merge = comments => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { comments: [verdict('PASS'), ...ROUNDS, ...comments] } }));
-  const CAP = /3 interrogate rounds.*report to the user.*bstack-user-ok sha=a{40}/s;
+  const CAP = /3 rounds.*report to the user.*bstack-user-ok sha=a{40}/s;
   assert.match(merge([]) ?? '', CAP);
   assert.match(merge([interrogate(0)]) ?? '', CAP);
   assert.match(merge([interrogate(2, 0)]) ?? '', CAP);
@@ -502,7 +502,7 @@ test('clean interrogate rounds do not count toward the cap', () => {
   const comments = [verdict('PASS'), interrogate(1, 1, '1'.repeat(40)), interrogate(0, 0, '2'.repeat(40)), interrogate(2, 0, '3'.repeat(40)), interrogate(1, 1, OLD)];
   const merge = head => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, riskPaths: 'app/db.py\n', pr: { comments: [...comments, ...head] } }));
   assert.equal(merge([interrogate(0)]), null);
-  assert.match(merge([interrogate(1)]) ?? '', /3 interrogate rounds.*report to the user/s);
+  assert.match(merge([interrogate(1)]) ?? '', /3 rounds.*report to the user/s);
 });
 
 test('#195: an agent cannot write the commit status or check run the merge gate reads as green CI', () => {

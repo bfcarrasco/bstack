@@ -61,7 +61,7 @@ export const FINDINGS_TAG = 'json bstack-findings';
 const FINDINGS_FENCE = /^```json bstack-findings[ \t]*\r?\n([\s\S]*?)^```[ \t]*\r?$/gm;
 export const OUTCOME_VALUES = ['pass', 'fail', 'not run'];
 export const BLOCKS_VALUES = ['regression', 'criterion', 'weakened-check', 'no'];
-const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion']);
+const FIELDS = new Set(['id', 'title', 'reproduction', 'base', 'head', 'blocks', 'criterion', 'files']);
 const filled = value => typeof value === 'string' && value.trim() !== '';
 
 const CONSISTENT = {
@@ -82,6 +82,7 @@ function findingProblems(f, i) {
     ...(typeof f.reproduction === 'string' ? [] : ['reproduction must be a string']),
     ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
     ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
+    ...(f.files === undefined || (Array.isArray(f.files) && f.files.every(filled)) ? [] : ['files must be a list of repo-relative paths']),
     ...(Object.hasOwn(CONSISTENT, String(f.blocks)) ? [] : [`blocks must be one of ${BLOCKS_VALUES.join(', ')}`]),
   ];
   if (!problems.length && CONSISTENT[f.blocks](f)) problems.push(CONSISTENT[f.blocks](f));
@@ -175,14 +176,18 @@ export const STATUS_CONTEXTS = { verdict: 'bstack/verdict', interrogate: 'bstack
 
 const PR_URL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)$/;
 
+// The id of a comment URL on the PR, or null.
+export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}#issuecomment-`) ? /#issuecomment-(\d+)$/.exec(url)?.[1] ?? null : null);
+
 // A status belongs to a commit that several PRs can share, so it names its PR in the description
-// and as its target URL. A carried status names the commit it was judged on, and the gate skips it.
-export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
+// and as its target URL: the hook's own comment on that PR when it has one. A carried status names the
+// commit it was judged on, and the gate skips it.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result);
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
 }
 
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
@@ -202,9 +207,9 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
   const text = String(description ?? '');
-  const ours = kind && targetUrl === prUrl && text.endsWith(suffix) && !/[\r\n]/.test(text);
+  const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
-  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt) : [];
+  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
 });
 
 // The records one result stands for: itself, and for a judge also its verdict and interrogate result.
@@ -214,9 +219,14 @@ export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split(
 
 export const shaOf = (kind, body) => (String(body ?? '').startsWith(KINDS[kind].tag) ? KINDS[kind].line.exec(String(body))?.groups.sha ?? null : null);
 
-export const blockingRounds = comments => new Set((comments ?? [])
-  .filter(c => shaOf('interrogate', c.body) && findings(KINDS.interrogate.line.exec(String(c.body))).blocking > 0)
-  .map(c => shaOf('interrogate', c.body))).size;
+// A round is a head with a blocking interrogate or judge result.
+const blockedHead = c => {
+  const body = String(c.body ?? '');
+  if (shaOf('interrogate', body)) return findings(KINDS.interrogate.line.exec(body)).blocking > 0 ? shaOf('interrogate', body) : null;
+  return Number(shaOf('judge', body) && KINDS.judge.line.exec(body).groups.blocking) > 0 ? shaOf('judge', body) : null;
+};
+
+export const blockingRounds = comments => new Set((comments ?? []).map(blockedHead).filter(Boolean)).size;
 
 // The user writes `bstack-user-ok sha=<head>` on GitHub as the whole comment; the guard refuses the
 // line from agents, and a comment that quotes it among other text never counts.
