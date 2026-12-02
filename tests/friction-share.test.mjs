@@ -58,7 +58,7 @@ test('refusal reasons are posted as keys with paths, variable names and private 
   const gh = fakeGitHub();
   postSummary({ issue: '7', repo: 'o/r', summary: await summary(), machine: 'abcd1234', config, api: gh.api });
   const posted = parsePost(gh.comments[0].body).summary;
-  assert.deepEqual(posted.total.reasons.map(r => r.reason), ['git <x> -q <sha> is not on the list.', 'cp on <path>, outside its own worktree.', 'Direct push to main is blocked.']);
+  assert.deepEqual(posted.total.reasons.map(r => r.reason), ['git <x> -q <sha> is not on the list.', 'Direct push to main is blocked.', 'cp on <path>, outside its own worktree.']);
   assert.doesNotMatch(gh.comments[0].body, /checkout/i);
 });
 

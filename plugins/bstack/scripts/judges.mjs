@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, parseReport, readFindings } from './lib/verdicts.mjs';
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
-import { UNKNOWN_VERSION, agentTypeOf, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
 const kindOf = agentType => Object.keys(JUDGE).find(kind => new RegExp(`(^|:)${JUDGE[kind]}$`).test(agentType)) ?? null;
@@ -133,7 +133,7 @@ export async function readJudges({ configDirs, since, until, home = os.homedir()
       if (run) runs.push({ ...run, version: version ?? await firstVersion(parentTranscript(file)) ?? UNKNOWN_VERSION });
     }
   }
-  return { runs: runs.sort((a, b) => a.startedAt - b.startedAt || a.judge.localeCompare(b.judge)), handoffs: builders };
+  return { runs: runs.sort((a, b) => a.startedAt - b.startedAt || byCodePoint(a.judge, b.judge)), handoffs: builders };
 }
 
 const tally = (xs, keyOf) => xs.reduce((m, x) => ({ ...m, [keyOf(x)]: (m[keyOf(x)] ?? 0) + 1 }), {});
@@ -156,7 +156,7 @@ export function perPr(runs) {
     const comments = mine.map(asComment);
     return { repo: mine[0].repo, pr: mine[0].pr, reviews: reviewerRuns(comments), heads: new Set(mine.map(r => r.sha)).size, ...prRounds(comments) };
   });
-  return prs.sort((a, b) => a.repo.localeCompare(b.repo) || Number(a.pr) - Number(b.pr));
+  return prs.sort((a, b) => byCodePoint(a.repo, b.repo) || Number(a.pr) - Number(b.pr));
 }
 
 export function handoffMinutes(runs, builders) {

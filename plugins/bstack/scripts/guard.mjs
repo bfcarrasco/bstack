@@ -143,7 +143,7 @@ function judgeFacts(prompt, cwd, deps) {
   }
 }
 
-const TICKET_REF = /(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
+const TICKET_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b|(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/;
 const EXPECTED_TIER = /^Expected tier:\s*([0-2])\b/m;
 
 function repoExposure(repo, cwd, deps) {
@@ -155,11 +155,11 @@ function repoExposure(repo, cwd, deps) {
 }
 
 function workerFacts(prompt, cwd, deps) {
-  const refs = [...prompt.matchAll(TICKET_REF)];
-  if (new Set(refs.map(m => m[2])).size !== 1) return {};
-  const repo = refs.map(m => m[1]).find(Boolean);
+  const ref = TICKET_REF.exec(prompt);
+  if (!ref) return {};
+  const repo = ref[1] ?? ref[3];
   try {
-    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', refs[0][2], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
+    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', ref[2] ?? ref[4], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
     const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
     const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
     return { expectedTier, exposure: home ? repoExposure(home, cwd, deps) : 'external' };

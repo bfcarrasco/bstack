@@ -140,7 +140,7 @@ function commentCheck({ pr, prError, head }, base, baseline, git) {
   if (!pr) return { status: null, message: `${COMMENT_CHECK}: not run, it needs the PR's base (${prError}). Open the PR, then run the checks again.` };
   if (baseline.error) return { status: 1, command: 'base baseline unreadable', message: `${COMMENT_CHECK}: could not read it from ${pr.baseRefName} (${baseline.error}), so the check fails closed. Run the checks again once gh works.` };
   if (!base) return { status: 1, command: `base not fetched: git fetch origin ${pr.baseRefName}`, message: `${COMMENT_CHECK}: this clone lacks the base of #${pr.number}, so the check fails closed. Run git fetch origin ${pr.baseRefName}, then the checks again.` };
-  const over = commentRatchet(base, head, git, baseline.text);
+  const over = commentRatchet(base, head, git, baseline.text, head === pr.headRefOid ? 'PR head' : 'local head');
   return { status: over ? 1 : 0, message: over };
 }
 

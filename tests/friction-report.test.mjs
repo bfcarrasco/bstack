@@ -40,8 +40,8 @@ test('stops group by the refused sentence, or the first one, with shas, numbers 
   const { total } = friction(await readCalls(range));
   assert.deepEqual(total.reasons, [
     { reason: 'git checkout -q <sha> is not on the list.', stops: 2, roles: { 'bstack:reviewer': 2 } },
-    { reason: 'cp on <path>, outside its own worktree.', stops: 1, roles: { 'bstack:adversary': 1 } },
     { reason: 'Direct push to main is blocked.', stops: 1, roles: { main: 1 } },
+    { reason: 'cp on <path>, outside its own worktree.', stops: 1, roles: { 'bstack:adversary': 1 } },
   ]);
 });
 

@@ -14,7 +14,7 @@ import { catchesReport, gateCatches, mergeCatches, mergedPrs } from './gate-catc
 import { escapedDefects, escapedReport, nightlyFailures } from './escaped-defects.mjs';
 import { mergePosts, postSummary, readPosts, shareArgs } from './friction-share.mjs';
 import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
-import { UNKNOWN_VERSION, agentTypeOf, dayRange, options, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, options, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
@@ -96,7 +96,7 @@ export function summarize(calls) {
     reason,
     stops,
     roles: Object.fromEntries(countBy(stopped.filter(c => reasonKey(c.stop) === reason), c => c.role)),
-  })).sort((a, b) => b.stops - a.stops || a.reason.localeCompare(b.reason));
+  })).sort((a, b) => b.stops - a.stops || byCodePoint(a.reason, b.reason));
   return { roles, reasons };
 }
 

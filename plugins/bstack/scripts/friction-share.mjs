@@ -143,7 +143,7 @@ export function mergePosts(posts) {
     machines: [...v.machines].sort(),
     roles: [...v.roles.values()].map(r => ({ ...r, stopShare: r.shell ? r.stops / r.shell : 0 }))
       .sort((a, b) => b.stops - a.stops || b.calls - a.calls),
-    reasons: [...v.reasons.values()].sort((a, b) => b.stops - a.stops || a.reason.localeCompare(b.reason)),
+    reasons: [...v.reasons.values()].sort((a, b) => b.stops - a.stops || byCodePoint(a.reason, b.reason)),
   }));
   const known = list.map(v => v.version).filter(v => v !== UNKNOWN);
   return {
