@@ -1,24 +1,37 @@
 // Fix rounds after the first judgement (#253): the findings judges posted on earlier heads, which of a
 // new report's findings repeat them, and whether the next judge looks only at the diff since then.
-import { readFindings, shaOf, timeOf } from './verdicts.mjs';
+import { readFindings, shaOf } from './verdicts.mjs';
+import { judgedResults } from './merge-gate.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
+const byCreation = (a, b) => Date.parse(a.createdAt ?? 0) - Date.parse(b.createdAt ?? 0);
+const replaceById = (posted, f) => [...posted.filter(p => p.id !== f.id), f];
 
-// Oldest round first, a later report under the same id replaces it; one last seen passing on its head
-// is fixed. A shared reproduction never merges two posted ids: it only marks a new finding as a repeat. `last` is the newest judged head other than `head`, `next` the first free finding number.
+// `last` is the newest judged head other than `head`; `next` the first free finding number. A finding
+// last seen passing on its head is fixed.
 export function postedFindings(comments, head) {
-  const judged = (comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body))).sort((a, b) => timeOf(a) - timeOf(b));
-  let posted = [];
-  let next = 1;
-  for (const c of judged) {
-    for (const f of readFindings(c.body).findings ?? []) {
-      posted = [...posted.filter(p => p.id !== f.id), f];
-      next = Math.max(next, idNumber(f) + 1);
-    }
-  }
-  return { last: judged.length ? shaOf('judge', judged.at(-1).body) : null, open: posted.filter(f => f.head !== 'pass'), next };
+  const judged = (comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body))).sort(byCreation);
+  const findings = judged.flatMap(c => readFindings(c.body).findings ?? []);
+  const next = Math.max(1, ...findings.map(f => idNumber(f) + 1));
+  return { last: judged.length ? shaOf('judge', judged.at(-1).body) : null, open: findings.reduce(replaceById, []).filter(f => f.head !== 'pass'), next };
 }
+
+// Anyone can comment, but only the hook posts a judge status: per head with one, the first judge
+// comment GitHub created.
+export function hookJudgeComments(comments, statusRecords) {
+  const judged = new Set(statusRecords.map(c => shaOf('judge', c.body)).filter(Boolean));
+  const first = new Map();
+  for (const c of [...(comments ?? [])].sort(byCreation)) {
+    const sha = shaOf('judge', c.body);
+    if (judged.has(sha) && !first.has(sha)) first.set(sha, c);
+  }
+  return [...first.values()];
+}
+
+// The guard and the stop hook read posted findings only through this; `pr` is `gh pr view` with
+// number, url, headRefOid and comments.
+export const postedOn = (pr, repo, gh, head = pr.headRefOid) => postedFindings(hookJudgeComments(pr.comments, judgedResults(pr, repo, gh)), head);
 
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 

@@ -13,8 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, shaOf, statusArgs } from './lib/verdicts.mjs';
-import { postedFindings, roundBrief } from './lib/rounds.mjs';
+import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
@@ -100,7 +100,7 @@ export function agentInput(input, deps) {
 }
 
 // A judge after the first on a PR gets the open posted findings and the range since the last judged
-// head; on any doubt nothing, and the judge judges the whole PR. Comments are anyone's to write, so only\n// those on a head with a judge status, which only the hook posts, count.
+// head; on any doubt nothing, and the judge judges the whole PR.
 function fixRound(prompt, cwd, deps) {
   const named = singlePr(prompt);
   if (!named) return '';
@@ -108,8 +108,7 @@ function fixRound(prompt, cwd, deps) {
   try {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,comments']));
     const { headRefOid } = view;
-    const judgedHeads = new Set(judgedResults(view, repo, args => deps.gh(cwd, args)).map(c => shaOf('judge', c.body)).filter(Boolean));
-    const posted = postedFindings(view.comments.filter(c => judgedHeads.has(shaOf('judge', c.body))), headRefOid);
+    const posted = postedOn(view, repo, args => deps.gh(cwd, args));
     if (!posted.last) return '';
     return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, repo, cwd, deps));
   } catch {

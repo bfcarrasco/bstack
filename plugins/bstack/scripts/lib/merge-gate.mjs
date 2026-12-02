@@ -112,13 +112,12 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
+  const atCap = () => (userOkFor(pr.comments, sha) ? postCarried(pr, risk, verdict.result ? [verdict] : [], cwd, deps) : `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`);
+  if (capped && !verdict.result) return atCap();
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
-  if (capped) {
-    if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
-    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
-  }
+  if (capped) return atCap();
   if (risk.tier === 2) {
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
       return stillOpen(false, "The owner's OK covers the UNPROVEN judge verdict only. ") || postCarried(pr, risk, [verdict], cwd, deps);

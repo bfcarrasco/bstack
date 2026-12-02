@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
-import { postedFindings, repeatNote } from './lib/rounds.mjs';
+import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
@@ -135,7 +135,7 @@ export function handle(input, gh, read = readTranscript) {
   }
   const judged = computeResult(kind, report);
   if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
-  const notedFor = (head, comments = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], postedFindings(comments, report.sha).open), report.body].filter(Boolean).join('\n\n');
+  const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   let pr;
   try {
@@ -146,7 +146,7 @@ export function handle(input, gh, read = readTranscript) {
     return fail(named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`,
       'Check the PR number and end with the line again.');
   }
-  let text = notedFor(pr.headRefOid, kind === 'judge' ? pr.comments : []);
+  let text = notedFor(pr.headRefOid, kind === 'judge' ? openPosted(pr, repo, report.sha, args => gh(input.cwd, args)) : []);
   if (pr.headRefOid !== report.sha) {
     const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
     const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
@@ -163,6 +163,15 @@ export function handle(input, gh, read = readTranscript) {
   const body = commentBody(kind, result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
   return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };
+}
+
+// Findings earlier judges posted and that are still open; none when GitHub cannot say.
+function openPosted(pr, repo, sha, gh) {
+  try {
+    return postedOn(pr, repo ?? repoOfUrl(pr.url), gh, sha).open;
+  } catch {
+    return [];
+  }
 }
 
 // The risk tier of the judged PR, recorded with a judge result: only a judge of a tier 2 change is
