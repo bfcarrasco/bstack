@@ -383,7 +383,7 @@ test('prune removes lanes whose worktree is gone, keeps live lanes and entries t
   assert.deepEqual(prune(fresh('empty-cache')), { removed: 0, failed: 0 });
 });
 
-test('#238: prune keeps a lane whose worktree it cannot see for lack of permission; only a missing worktree is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('#238: prune keeps a lane whose worktree it cannot see for lack of permission; a missing worktree, or one under a file, is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const cache = fresh('cache');
   const lanes = path.join(cache, 'bstack', 'lanes');
   const parent = fresh('locked');
@@ -391,9 +391,12 @@ test('#238: prune keeps a lane whose worktree it cannot see for lack of permissi
   fs.mkdirSync(worktree, { recursive: true });
   staleLane(lanes, 'live-0123abcd', worktree);
   staleLane(lanes, 'dead-0123abcd');
+  const file = path.join(fresh('replaced'), 'was-a-folder');
+  fs.writeFileSync(file, '');
+  staleLane(lanes, 'notdir-0123abcd', path.join(file, '.claude', 'worktrees', 'w'));
   fs.chmodSync(parent, 0o000);
   try {
-    assert.deepEqual(prune(cache), { removed: 1, failed: 0 });
+    assert.deepEqual(prune(cache), { removed: 2, failed: 0 });
   } finally {
     fs.chmodSync(parent, 0o755);
   }

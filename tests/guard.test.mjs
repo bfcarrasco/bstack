@@ -1177,7 +1177,7 @@ test('#250, #265: inside an agent worktree the lane drops the shared target dir,
   assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the node the line runs is gone');
 });
 
-test('#238: inside a lane, a cargo build that sets its own target dir or builds outside the worktree still goes to the lock', () => {
+test('#238: inside a lane, a cargo build that sets its own target dir goes to the lock, and one that builds outside the worktree is sent back into it', () => {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
@@ -1200,7 +1200,9 @@ test('#238: inside a lane, a cargo build that sets its own target dir or builds 
     `cargo build --manifest-path ${repo}/Cargo.toml`, `cargo --manifest-path=${repo}/Cargo.toml test`, 'cargo build --manifest-path ../../../Cargo.toml',
     'cargo build --manifest-path "$ROOT/Cargo.toml"', `cargo -C ${repo} build`,
   ]) {
-    assert.match(decide(inLane(command), shared) ?? '', TO_THE_LOCK, command);
+    const reason = decide(inLane(command), shared) ?? '';
+    assert.match(reason, /from inside the worktree/, command);
+    assert.doesNotMatch(reason, TO_THE_LOCK, `${command}: the lane has unset CARGO_TARGET_DIR, so the lock would lock nothing`);
     allowed(inLane(command), unset);
   }
   for (const command of ["$env:CARGO_TARGET_DIR = 'C:/shared'; cargo build", '$env:CARGO_TARGET_DIR="C:/shared"; cargo build']) {
@@ -1211,6 +1213,16 @@ test('#238: inside a lane, a cargo build that sets its own target dir or builds 
     `cargo test --manifest-path=${worktree}/Cargo.toml`, 'RUSTFLAGS=-Dwarnings cargo build', 'export RUSTFLAGS=x; cargo test', 'unset CARGO_TARGET_DIR; cargo build',
   ]) allowed(inLane(command), shared);
   allowed(shell('cargo build', { cwd: repo }), unset);
+  for (const command of [
+    'grep -rn "CARGO_TARGET_DIR=" . ; cargo build', 'echo "CARGO_TARGET_DIR=x" && cargo test', 'git commit -m "drop CARGO_TARGET_DIR=" && cargo test',
+    'cargo build CARGO_TARGET_DIR=x', 'cargo_target_dir=1 cargo build', 'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
+  ]) {
+    allowed(shell(command, { cwd: repo }), unset);
+    allowed(inLane(command), shared);
+  }
+  for (const command of ['$env:CARGO_TARGET_DIR = $null; cargo build', "$env:CARGO_TARGET_DIR = ''; cargo build", 'Write-Output "$env:CARGO_TARGET_DIR=x"; cargo build']) {
+    allowed({ ...inLane(command), tool_name: 'PowerShell', permission_mode: 'bypassPermissions' }, shared);
+  }
 });
 
 test('#217: a judging agent is refused exactly what a builder is refused', () => {
