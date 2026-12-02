@@ -87,13 +87,13 @@ test('every field is checked against the schema', () => {
     [{ ...REGRESSION, head: undefined }, /F1: head must be one of pass, fail, not run/],
     [{ ...REGRESSION, id: 'H1' }, /finding 1: id must be F followed by a number/],
     [{ ...REGRESSION, title: '' }, /F1: title must be a non-empty string/],
-    [{ ...REGRESSION, severity: 'high' }, /F1: unknown field severity/],
     ['not an object', /finding 1 must be an object/],
   ];
   for (const [bad, why] of cases) {
     assert.match(restated('bstack:judge', report('Prose.', [bad], judgeLine('FAIL'))), why, JSON.stringify(bad));
   }
   assert.match(restated('bstack:judge', report('Prose.', [REGRESSION, { ...NOTE, id: 'F1' }], judgeLine('FAIL'))), /F1 is used twice/);
+  assert.equal(posted('bstack:judge', report('Prose.', [{ ...REGRESSION, severity: 'high' }], judgeLine('FAIL'))), 'FAIL blocking=1 pr=7', 'an unknown field is ignored (#282)');
 });
 
 test('every consistency rule is enforced, fail closed', () => {

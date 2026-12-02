@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// SubagentStop hook for bstack:judge. It reads the judge's
+// SubagentStop hook for bstack:judge, and PreToolUse on its hand-back (see handbackCheck). It reads the judge's
 // final report, checks that the SHA it judged is still the PR head or that only merges of the base
 // branch followed it, and posts the result as a commit status on that SHA and the report as a PR
 // comment with the verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
@@ -112,6 +112,50 @@ function repoFor(pr, texts) {
 
 const repoArgs = repo => (repo ? ['-R', repo] : []);
 
+// { report, judged } when the newest report can be posted, or { sendBack: [problem, ask] }.
+function readReport(kind, agentType, texts) {
+  const report = texts.map(text => parseReport(kind, text)).find(Boolean);
+  if (!report) {
+    return { sendBack: [`The ${agentType} report has no result line.`,
+      `End your report with exactly one line:\n${LAST_LINE}\nThe bstack hook posts it; do not post it yourself.`] };
+  }
+  const judged = computeResult(kind, report);
+  return judged.ask ? { sendBack: ASKS[judged.ask](judged) } : { report, judged };
+}
+
+export const HANDBACK_RETRIES = 2;
+const SENT_BACK = 'bstack sent the report back before posting it.';
+
+// The running subagent's transcript, beside the session transcript that PreToolUse names.
+function subagentTranscript({ transcript_path: session, agent_id: id }) {
+  if (!session || !id) return null;
+  return path.join(path.dirname(session), path.basename(session, '.jsonl'), 'subagents', `agent-${id}.jsonl`);
+}
+
+const sentBackBefore = entries => entries.flatMap(blocks)
+  .filter(b => b.type === 'tool_result' && b.is_error && JSON.stringify(b.content ?? '').includes(SENT_BACK)).length;
+
+const handbackDecision = decision => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', ...decision } });
+
+// PreToolUse on SubagentHandback: a block at SubagentStop no longer reaches an agent that handed
+// back, so a judge report that cannot be posted is refused here, while the judge still runs. After
+// HANDBACK_RETRIES refusals, or with no transcript to count them in, the hand-back goes through
+// with a line telling the caller that nothing was posted.
+export function handbackCheck(input) {
+  const kind = kindOf(String(input.agent_type ?? ''));
+  if (!kind || input.tool_name !== 'SubagentHandback') return null;
+  const message = String(input.tool_input?.message ?? '');
+  const file = subagentTranscript(input);
+  const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
+  const { sendBack } = readReport(kind, input.agent_type, [message, ...reportTexts({}, entries ?? [])]);
+  if (!sendBack) return null;
+  if (entries && sentBackBefore(entries) < HANDBACK_RETRIES) {
+    return handbackDecision({ permissionDecision: 'deny', permissionDecisionReason: `${SENT_BACK} ${sendBack.join(' ')}\nThen call SubagentHandback again with the whole report.` });
+  }
+  const note = `bstack: nothing was posted for ${promptedPr(entries ?? [])}. ${sendBack[0]} Run a fresh ${input.agent_type} agent for it.`;
+  return handbackDecision({ permissionDecision: 'allow', updatedInput: { ...input.tool_input, message: `${message}\n\n${note}` } });
+}
+
 // Returns { post: { pr, repo, body } }, { block: reason } for the agent, { warn: message } for the user, or {}.
 export function handle(input, gh, read = readTranscript) {
   const kind = kindOf(String(input.agent_type ?? ''));
@@ -124,13 +168,8 @@ export function handle(input, gh, read = readTranscript) {
     : { warn: `bstack: nothing was posted for ${where}. ${problem} Run a fresh ${input.agent_type} agent for it.` });
 
   const texts = reportTexts(input, entries);
-  const report = texts.map(text => parseReport(kind, text)).find(Boolean);
-  if (!report) {
-    return fail(promptedPr(entries), `The ${input.agent_type} report has no result line.`,
-      `End your report with exactly one line:\n${LAST_LINE}\nThe bstack hook posts it; do not post it yourself.`);
-  }
-  const judged = computeResult(kind, report);
-  if (judged.ask) return fail(promptedPr(entries), ...ASKS[judged.ask](judged));
+  const { report, judged, sendBack } = readReport(kind, input.agent_type, texts);
+  if (sendBack) return fail(promptedPr(entries), ...sendBack);
   const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   let pr;
@@ -249,10 +288,26 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   return { systemMessage: `bstack: GitHub did not answer, so the ${saved.kind} for PR ${saved.pr} in ${saved.repo} (${saved.sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.` };
 }
 
-async function main() {
+async function readInput() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
-  const input = JSON.parse(raw || '{}');
+  return JSON.parse(raw || '{}');
+}
+
+// A crash lets the hand-back through, since onFailure block would refuse it on every retry; the
+// SubagentStop hook still reads the report.
+async function handbackMain() {
+  try {
+    const decision = handbackCheck(await readInput());
+    if (decision) process.stdout.write(JSON.stringify(decision));
+  } catch (e) {
+    process.stderr.write(`bstack hand-back check failed, hand-back let through: ${e.message ?? e}\n`);
+  }
+}
+
+async function main() {
+  if (process.argv[2] === 'handback') return handbackMain();
+  const input = await readInput();
   const gh = retrying((cwd, args) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 25000, maxBuffer: 64 << 20 }));
   const out = deliver(input, { gh });
   if (out) process.stdout.write(JSON.stringify(out));

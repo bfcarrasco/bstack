@@ -1,0 +1,146 @@
+// #282: a judge that hands back a report whose findings block fails validation is asked to restate
+// it while it still runs, since a SubagentStop block after a hand-back never reaches the agent.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import * as verdict from '../plugins/bstack/scripts/verdict.mjs';
+
+const SHA = 'c'.repeat(40);
+const PR7 = 'https://github.com/o/r/pull/7';
+const LINE = `${['bstack', 'judge'].join('-')}: PASS+NOTES pr=7 sha=${SHA}`;
+const block = findings => `\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\``;
+const NOTE = { id: 'F1', title: 'Slow on huge input', reproduction: 'node bench.mjs', base: 'fail', head: 'fail', blocks: 'no' };
+const report = findings => `Works.\n\n${block(findings)}\n${LINE}`;
+
+const prompt = { type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } };
+let calls = 0;
+const handback = message => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${++calls}`, name: 'SubagentHandback', input: { message } }] } });
+const delivered = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_x', content: [{ type: 'text', text: '{"success":true}' }] }] } };
+const refused = reason => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_x', is_error: true, content: `PreToolUse:SubagentHandback hook error: ${reason}` }] } });
+
+// The session layout Claude Code writes: <session>.jsonl, and the subagent's run under <session>/subagents.
+function session(entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-handback-'));
+  const main = path.join(dir, 'sess.jsonl');
+  fs.writeFileSync(main, '');
+  const agent = path.join(dir, 'sess', 'subagents', 'agent-a1.jsonl');
+  fs.mkdirSync(path.dirname(agent), { recursive: true });
+  const write = list => fs.writeFileSync(agent, list.map(e => JSON.stringify(e)).join('\n') + '\n');
+  write(entries);
+  return { main, agent, write };
+}
+
+const preToolUse = (main, message, agent_type = 'bstack:judge') => ({
+  hook_event_name: 'PreToolUse', agent_type, agent_id: 'a1', transcript_path: main, cwd: '/repo',
+  tool_name: 'SubagentHandback', tool_input: { message },
+});
+
+function github() {
+  const posted = [];
+  const gh = (_cwd, args) => {
+    posted.push(args);
+    return args[1] === 'view' ? JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, comments: [] }) : '';
+  };
+  return { gh, posted };
+}
+
+const stop = (agent, gh) => verdict.deliver({ agent_type: 'bstack:judge', cwd: '/repo', stop_hook_active: false, agent_transcript_path: agent },
+  { gh, save: () => assert.fail('nothing should be saved') });
+
+const statusOf = posted => posted.find(a => a[0] === 'api' && a[1].includes('/statuses/'))?.find(a => a.startsWith('description='));
+
+test('#282 PR 273: a finding with a field the installed hook does not know is posted, the field ignored', () => {
+  const text = report([{ ...NOTE, severity: 'low', evidence: ['x'] }]);
+  const s = session([prompt, handback(text), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, text)), null, 'the hand-back goes through');
+});
+
+test('#282 PR 277: a note with id N1 is sent back with the problem and the schema, and the restated report posts', () => {
+  const bad = report([{ ...NOTE, id: 'N1' }]);
+  const s = session([prompt, handback(bad)]);
+  const first = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(first.hookSpecificOutput.permissionDecision, 'deny');
+  const reason = first.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /finding 1: id must be F followed by a number/);
+  assert.match(reason, /```json bstack-findings/, 'the schema is shown');
+  assert.match(reason, /"blocks": "regression\|criterion\|weakened-check\|no"/);
+
+  const good = report([NOTE]);
+  s.write([prompt, handback(bad), refused(reason), handback(good)]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the restated hand-back goes through');
+  s.write([prompt, handback(bad), refused(reason), handback(good), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
+});
+
+test('#282: a hand-back with no result line is sent back with the line to end on', () => {
+  const s = session([prompt]);
+  const out = verdict.handbackCheck(preToolUse(s.main, 'Looks fine.'));
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /has no result line/);
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /bstack-judge: <PASS\|PASS\+NOTES\|FAIL\|UNPROVEN> pr=<number> sha=/);
+});
+
+test('#282: after two refused hand-backs the third goes through and tells the caller that nothing will be posted', () => {
+  const bad = report([{ ...NOTE, id: 'N1' }]);
+  const s = session([prompt]);
+  const reasons = [];
+  for (let i = 0; i < 2; i++) {
+    const out = verdict.handbackCheck(preToolUse(s.main, bad));
+    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', `refusal ${i + 1}`);
+    reasons.push(out.hookSpecificOutput.permissionDecisionReason);
+    s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)])]);
+  }
+  const last = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
+  const message = last.hookSpecificOutput.updatedInput.message;
+  assert.ok(message.startsWith(bad), 'the report is kept');
+  assert.match(message, /bstack: nothing was posted for PR 7 in o\/r\. finding 1: id must be F followed by a number\..* Run a fresh bstack:judge agent for it\.$/s);
+});
+
+test('#282: without a readable transcript the hand-back is not refused, so it cannot loop, and says why nothing posts', () => {
+  const out = verdict.handbackCheck({ ...preToolUse(path.join(os.tmpdir(), 'no-such-session.jsonl'), 'Looks fine.') });
+  assert.equal(out.hookSpecificOutput.permissionDecision, 'allow');
+  assert.match(out.hookSpecificOutput.updatedInput.message, /nothing was posted for its PR\. The bstack:judge report has no result line\./);
+});
+
+test('#282: other agents and other tools are left alone, and a valid report passes', () => {
+  const s = session([prompt]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, 'hello', 'bstack:worker')), null);
+  assert.equal(verdict.handbackCheck({ ...preToolUse(s.main, 'hello'), tool_name: 'Bash' }), null);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE]))), null);
+});
+
+test('#282: a report written before a short hand-back passes, as the stop hook posts it', () => {
+  const said = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: report([NOTE]) }] } };
+  const s = session([prompt, said]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, 'See the report above.')), null);
+  s.write([prompt, said, handback('See the report above.'), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
+});
+
+test('#282: the hand-back check is wired as a PreToolUse hook on SubagentHandback', () => {
+  const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks;
+  const entry = hooks.PreToolUse.find(h => new RegExp(h.matcher).test('SubagentHandback'));
+  assert.ok(entry, 'a PreToolUse entry matches SubagentHandback');
+  assert.ok(!new RegExp(entry.matcher).test('SubagentHandbackX'));
+  assert.match(entry.hooks[0].args.join(' '), /scripts\/verdict\.mjs handback$/);
+});
+
+test('#282: a crash in the hand-back check lets the hand-back through instead of refusing it on every retry', () => {
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
+  const run = spawnSync(process.execPath, [script, 'handback'], { input: 'not json', encoding: 'utf8' });
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, '');
+  assert.match(run.stderr, /hand-back check failed, hand-back let through/);
+});
