@@ -88,7 +88,18 @@ test('#219: finding blocks are counted as the hook posts them, and UNPROVEN coul
   assert.match(judgesReport(tallied).join('\n'), /FAIL causes: 1 could not run the proof, 1 finding/);
 });
 
-test('rounds and blocking findings per PR, as interrogate-rounds.mjs counts them', async () => {
+test('#275: a PR judged only by the judge counts its blocking heads as rounds', () => {
+  const run = (sha, at, findings, blocking) => ({ repo: SHOP, judge: 'judge', pr: '9', sha: sha.repeat(40), startedAt: at, outcome: blocking ? 'FAIL' : 'PASS', result: blocking ? 'FAIL' : 'PASS', cause: null, findings, blocking });
+  const j = judges({ runs: [run('a', 1, 2, 1), run('a', 2, 3, 2), run('b', 3, 1, 1), run('c', 4, 1, 0)], handoffs: [] });
+  assert.deepEqual(j.prs, [{ repo: SHOP, pr: '9', reviews: 0, heads: 3, rounds: 2, confirmed: 5, blocking: 3 }]);
+  assert.deepEqual(j.rounds, { prs: 1, meanRounds: 2, capShare: 0, blockingPerRound: 1.5 });
+  const report = judgesReport(j).join('\n');
+  assert.match(report, /#9 reviews=0 heads=3 rounds=2 confirmed=5 blocking=3/);
+  assert.match(report, /1 PRs with a judge or adversary, mean 2 rounds, 0\.0 % hit the 3-round cap/);
+  assert.deepEqual(judges({ runs: [], handoffs: [] }).rounds, { prs: 0, meanRounds: 0, capShare: 0, blockingPerRound: 0 }, 'nothing does not divide by zero');
+});
+
+test('rounds and blocking findings per PR, as the guard counts them', async () => {
   const j = judges(await readJudges(range));
   assert.deepEqual(j.prs, [
     { repo: CAFE, pr: '3', reviews: 1, heads: 1 },
