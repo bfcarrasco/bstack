@@ -64,6 +64,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (args[1] === 'graphql') return [statusLines(Object.entries(onCommits).flatMap(([oid, contexts]) => contexts.map(c => ({ sha: oid, ...c })))), resultStatuses(comments, 'https://github.com/o/r/pull/5')].join('\n');
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
+      if (/^repos\/o\/r\/statuses\//.test(endpoint)) { if (postFails || statusFails) throw new Error('HTTP 502'); written.push(asStatus(args)); return '{}'; }
       if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : endpoint.includes('exposure') ? exposure ?? notFound(endpoint) : notFound(endpoint);
       if (failApi) throw new Error('HTTP 504: gateway timeout');
       if (/\/pulls\/5\/commits/.test(endpoint)) return commits.map(c => [c.sha, ...c.parents].join(' ')).join('\n');
@@ -475,6 +476,19 @@ test('PR 267 B1: an owner OK on a judge UNPROVEN after a merge of main does not 
   assert.deepEqual(github.posted, []);
   const control = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(2), verdict({ result: 'UNPROVEN', missing: 'a phone' }, MERGE), okFor(MERGE)] });
   assert.match(merge(control) ?? '', /blocking/);
+});
+
+test('PR 280 F1: an owner OK on a carried UNPROVEN keeps the newest bstack/judge a success on every retry', () => {
+  const newest = statuses => [...new Map(statuses.map(s => [s.context, s])).values()];
+  const judgeOn = statuses => newest(statuses).find(s => s.context === 'bstack/judge');
+  const comments = [judgedAt({ result: 'UNPROVEN', missing: 'a phone', tier: 1 }), okFor(MERGE)];
+  let onMerge = [];
+  for (const run of [1, 2, 3]) {
+    const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments, onCommits: { [MERGE]: onMerge } });
+    assert.equal(merge(github), null, `run ${run}`);
+    onMerge = newest([...onMerge, ...github.written]);
+    assert.deepEqual([judgeOn(onMerge).state, judgeOn(onMerge).description], ['success', `owner-ok judge=UNPROVEN tier=1 missing=a phone carried-from=${JUDGED} pr=5`], `run ${run}`);
+  }
 });
 
 test('PR 267 N2: a merge of main does not carry a later judge PASS past a blocking result on the same commit', () => {
