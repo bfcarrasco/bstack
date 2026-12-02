@@ -8,9 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, repeatNote } from './lib/rounds.mjs';
-import { pendingStore, repoOfUrl } from './lib/pending.mjs';
+import { firstLine, pendingStore, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
 
@@ -92,6 +92,31 @@ function reportTexts(input, entries) {
   return [input.last_assistant_message, ...written.reverse()].filter(Boolean);
 }
 
+// A directory as a pattern that matches it with any separators, also JSON-escaped ones and the
+// /c/... form of a drive.
+function dirPattern(dir) {
+  const parts = String(dir ?? '').split(/[\\/]+/).filter(Boolean).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  if (!parts.length) return null;
+  const drive = /^([A-Za-z]):$/.exec(parts[0]);
+  const first = drive ? `(?:${drive[1]}:|[\\\\/]${drive[1]})` : `[\\\\/]+${parts[0]}`;
+  return [first, ...parts.slice(1)].join('[\\\\/]+');
+}
+
+const PATH_END = '(?![\\w.-])';
+const replacing = (pattern, by) => (pattern ? text => text.replace(new RegExp(`(?<![\\w.-])${pattern}${PATH_END}`, 'gi'), by) : text => text);
+
+// Reports are posted on GitHub, where machine paths mean nothing and name the user: the session
+// scratch dir, the temp dir, the home dir and agent worktrees are replaced first.
+function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()) {
+  const tmpDir = dirPattern(tmp);
+  return [
+    replacing(tmpDir && `${tmpDir}[\\\\/]+claude[^\\\\/\\s"'\`]*(?:[\\\\/]+[^\\\\/\\s"'\`]+)*?[\\\\/]+scratchpad`, '<scratchpad>'),
+    replacing(tmpDir, '<tmp>'),
+    replacing(dirPattern(home), '~'),
+    replacing('(?:~|[A-Za-z]:|/)[^\\s"\'`<>]*?[\\\\/]+\\.claude[\\\\/]+worktrees[\\\\/]+[\\w.@+-]+', '<worktree>'),
+  ].reduce((out, replace) => replace(out), String(text));
+}
+
 function promptText(entries) {
   const first = entries.find(e => e.type === 'user');
   const content = first?.message?.content;
@@ -167,7 +192,7 @@ export function handle(input, gh, read = readTranscript) {
     ? { block: `${problem} ${ask}` }
     : { warn: `bstack: nothing was posted for ${where}. ${problem} Run a fresh ${input.agent_type} agent for it.` });
 
-  const texts = reportTexts(input, entries);
+  const texts = reportTexts(input, entries).map(text => withoutMachinePaths(text));
   const { report, judged, sendBack } = readReport(kind, input.agent_type, texts);
   if (sendBack) return fail(promptedPr(entries), ...sendBack);
   const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
@@ -222,9 +247,7 @@ function tierOf(pr, repo, cwd, gh) {
 
 export const commentArgs = (post, file) => ['pr', 'comment', post.pr, ...repoArgs(post.repo), '--body-file', file];
 
-const TRANSIENT = /ETIMEDOUT|timed? ?out|timeout|dial tcp|connectex|connection (reset|refused)|forcibly closed|broken pipe|wsarecv|wsasend|network|no such host|\bEOF\b|TLS handshake|HTTP 50[0234]|error connecting to|check your internet connection|githubstatus\.com/i;
-const errorOutput = e => String(e?.message ?? e).replace(/^Command failed:[^\n]*\n?/, '').replace(/[\w.-]+\/[\w.-]+/g, '');
-export const transient = e => e?.code === 'ETIMEDOUT' || TRANSIENT.test(errorOutput(e));
+export { transient };
 
 // Three tries over about 60 s: a 25 s gh timeout, then waits of 5 s and 15 s. hooks.json allows 210 s
 // for the hook, enough for the PR read and the post to each use all three.
@@ -266,26 +289,33 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   if (out.block) return { decision: 'block', reason: out.block };
   if (out.warn) return { systemMessage: out.warn };
   let unposted = out.save;
+  let failed = null;
   if (out.post) {
-    try {
-      const { kind, pr, sha, result } = out.post;
-      const commentUrl = postComment(input.cwd, out.post, gh);
-      gh(input.cwd, statusArgs(pr, sha, kind, result, undefined, commentUrl));
-      return { systemMessage: `bstack: verdict posted on ${out.post.pr}` };
-    } catch {
-      const { kind, repo, number, sha, head, result, report } = out.post;
-      unposted = { kind, repo: repo ?? repoOfUrl(out.post.pr), pr: number, sha, head, result, report };
+    const { kind, repo, number, sha, head, result, report, pr } = out.post;
+    unposted = { kind, repo: repo ?? repoOfUrl(pr), pr: number, sha, head, result, report };
+    let commentUrl;
+    try { commentUrl = postComment(input.cwd, out.post, gh); }
+    catch (e) { failed = { what: 'comment', e }; }
+    if (!failed) {
+      try {
+        gh(input.cwd, statusArgs(pr, sha, kind, result, undefined, commentUrl));
+        return { systemMessage: `bstack: verdict posted on ${pr}` };
+      } catch (e) {
+        failed = { what: `${STATUS_CONTEXTS[kind]} status`, e, after: ' If GitHub refuses the status again, that merge uses the posted comment only.' };
+        unposted.comment = commentUrl || pr;
+      }
     }
   }
   if (!unposted) return null;
   const { result, report, ...where } = unposted;
   const at = now();
   const saved = { ...where, repo: where.repo ?? origin(input.cwd), at, body: commentBody(where.kind, result, where.sha, report, at) };
+  const why = failed && !transient(failed.e) ? `GitHub refused the ${failed.what} (${firstLine(failed.e)})` : 'GitHub did not answer';
   if (!saved.repo) {
-    return { systemMessage: `bstack: GitHub did not answer and the repository of PR ${saved.pr} is unknown, so nothing was posted. Run a fresh ${input.agent_type} agent for it.` };
+    return { systemMessage: `bstack: ${why} and the repository of PR ${saved.pr} is unknown, so nothing was posted. Run a fresh ${input.agent_type} agent for it.` };
   }
   save(saved);
-  return { systemMessage: `bstack: GitHub did not answer, so the ${saved.kind} for PR ${saved.pr} in ${saved.repo} (${saved.sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.` };
+  return { systemMessage: `bstack: ${why}, so the ${saved.kind} for PR ${saved.pr} in ${saved.repo} (${saved.sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.${failed?.after ?? ''}` };
 }
 
 async function readInput() {

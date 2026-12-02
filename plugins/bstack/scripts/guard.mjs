@@ -574,7 +574,7 @@ export const realDeps = {
     fs.writeFileSync(file, body, 'utf8');
     try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
   },
-  postStatus: (cwd, prUrl, sha, kind, result, carriedFrom) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom)),
+  postStatus: (cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, judgedAt) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', judgedAt)),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
