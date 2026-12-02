@@ -50,10 +50,12 @@ export const outsideFindings = (open, changed) => changed.filter(file => !open.s
 export function roundBrief({ last, open, next, unreadable }, head, changed) {
   if (!last) return '';
   const outside = changed && !unreadable ? outsideFindings(open.filter(f => f.reportedOn === last), changed) : null;
+  const unnamed = outside && outsideFindings(open, outside);
   const list = JSON.stringify(open.map(({ id, title, reproduction, files }) => ({ id, title, reproduction, ...(files ? { files } : {}) })));
   const scope = !outside ? `The findings of a judged head or the files changed since ${last} could not be read: judge the whole PR fresh.`
-    : outside.length ? `The fix changes files no open finding names (${outside.slice(0, 5).join(', ')}): judge the whole PR fresh.`
-      : `Judge only the diff ${last}..${head} (git diff ${last} ${head}); the rest of the PR was judged.`;
+    : unnamed.length ? `The fix changes files no open finding names (${unnamed.slice(0, 5).join(', ')}): judge the whole PR fresh.`
+      : outside.length ? `The fix changes files named only by open findings the report on ${last} left out (${outside.slice(0, 5).join(', ')}): judge the whole PR fresh.`
+        : `Judge only the diff ${last}..${head} (git diff ${last} ${head}); the rest of the PR was judged.`;
   return [
     `bstack fix round: the last judged head is ${last}. Open findings posted on earlier heads: ${list}.`,
     `Re-run each reproduction on base and head and report it under its posted id; number new findings from F${next}. A posted finding is never reported as new.`,
