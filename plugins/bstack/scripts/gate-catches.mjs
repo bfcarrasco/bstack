@@ -4,7 +4,7 @@
 import os from 'node:os';
 import { repoLog } from './escaped-defects.mjs';
 import { dirLabel } from './judges.mjs';
-import { dayRange } from './transcripts.mjs';
+import { byCodePoint, dayRange } from './transcripts.mjs';
 
 const JUDGE_CATCH = {
   reviewer: r => r.judge === 'reviewer' && r.cause === 'finding',
@@ -16,8 +16,8 @@ const add = (into, row, n) => {
   into.set(key, { ...row, catches: (into.get(key)?.catches ?? 0) + n });
 };
 
-const byVersionGateCatches = (a, b) => a.version.localeCompare(b.version) || a.gate.localeCompare(b.gate)
-  || b.catches - a.catches || (a.reason ?? '').localeCompare(b.reason ?? '');
+const byVersionGateCatches = (a, b) => byCodePoint(a.version, b.version) || byCodePoint(a.gate, b.gate)
+  || b.catches - a.catches || byCodePoint(a.reason ?? '', b.reason ?? '');
 
 export function gateCatches({ stops, runs, merged = null }) {
   const rows = new Map();

@@ -30,6 +30,9 @@ const PLUGIN_VERSION = /plugins[\\/]+cache[\\/]+bstack[\\/]+bstack[\\/]+([0-9a-f
 export const UNKNOWN_VERSION = 'unknown';
 export const pluginVersionOf = line => PLUGIN_VERSION.exec(line)?.[1] ?? null;
 
+// Reports from several machines must sort alike; localeCompare in da-DK puts "aa" after "z".
+export const byCodePoint = (a, b) => (a > b) - (a < b);
+
 export const parentTranscript = file => {
   const dir = path.dirname(file);
   return path.basename(dir) === 'subagents' ? `${path.dirname(dir)}.jsonl` : null;
