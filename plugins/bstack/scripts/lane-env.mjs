@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree drops an inherited
+// PreToolUse hook on Bash|PowerShell: in bypass or auto mode, a shell call from inside an agent worktree drops an inherited
 // CARGO_TARGET_DIR, so cargo builds into the worktree's own ./target, and writes temp files in a lane
 // folder outside every repo. When the command cannot write there (a sandbox), it keeps the TMPDIR it had.
 // Never sets a permission decision, and never fails: a lane it cannot prepare still gets the rewrite.
@@ -47,8 +47,11 @@ export function laneDirs(root, cache) {
   return { dir, tmp: path.join(dir, 'tmp') };
 }
 
-export function laneCommand({ tool_name, tool_input, cwd }, cache = cacheRoot()) {
-  const prefix = SHELLS[tool_name];
+// Other modes check the rewritten command against permission rules, and the prefix never passes.
+const MODES_THAT_ACCEPT_THE_PREFIX = new Set(['bypassPermissions', 'auto']);
+
+export function laneCommand({ tool_name, tool_input, cwd, permission_mode }, cache = cacheRoot()) {
+  const prefix = MODES_THAT_ACCEPT_THE_PREFIX.has(permission_mode) && SHELLS[tool_name];
   const command = tool_input?.command;
   const root = prefix && typeof command === 'string' ? laneRoot(cwd) : null;
   if (!root || !cache) return null;
