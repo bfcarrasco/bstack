@@ -37,6 +37,16 @@ test('catches per version: guard stops by rule, reviewer FAILs with a finding, a
   ]);
 });
 
+test('rows sort by version the same under a Danish locale, where "aa" collates as "å" after "z"', () => {
+  const module = new URL('../plugins/bstack/scripts/gate-catches.mjs', import.meta.url).href;
+  const sorted = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    const { gateCatches } = await import(${JSON.stringify(module)});
+    const stops = ['bbbbbbbbbbbb', 'aaaaaaaaaaaa'].map(version => ({ version, reason: 'No.' }));
+    console.log(gateCatches({ stops, runs: [] }).rows.map(r => r.version).join(' '));
+  `], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'da_DK.UTF-8', LANG: 'da_DK.UTF-8' } });
+  assert.equal(sorted.trim(), [...Array(3).fill('aaaaaaaaaaaa'), ...Array(3).fill('bbbbbbbbbbbb')].join(' '));
+});
+
 test('nothing read gives an empty table, not an error', () => {
   assert.deepEqual(gateCatches({ stops: [], runs: [] }), { merged: null, rows: [] });
   assert.deepEqual(catchesReport({ merged: null, rows: [] }), ['', 'Catches per gate']);
