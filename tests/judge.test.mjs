@@ -231,7 +231,7 @@ test('#238: a worker prompt with many references makes a bounded number of gh ca
   assert.ok(long.calls <= 10, `${long.calls} gh calls for 61 references`);
   const mixed = many({ 13: ticket(2) }, 'Build #13, then #12, #14 and #15.');
   assert.equal(mixed.model, null);
-  assert.equal(mixed.calls, 1, 'a tier-2 first reference stops the lookups');
+  assert.equal(mixed.calls, 2, 'a tier-2 first reference stops the lookups after its own two reads');
   const same = many({}, 'Build #12, #100 and #101.');
   assert.equal(same.model, 'sonnet');
   assert.equal(same.calls, 4, 'one issue read per reference and one exposure read for the repo');
