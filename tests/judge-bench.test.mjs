@@ -279,7 +279,7 @@ test('a dry run on a machine-local case checks the head out, scores it and shows
   const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'local-1', '--out', outDir], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
   assert.match(fs.readFileSync(path.join(outDir, 'bstack-reviewer_sonnet_medium', 'local-1.json'), 'utf8'), /Dry run/);
-  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-adversary_opus_high', 'bstack-reviewer_sonnet_medium', 'results.json', 'table.txt']);
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-adversary_opus_high', 'bstack-judge_opus_medium', 'bstack-reviewer_sonnet_medium', 'results.json', 'table.txt']);
   assert.match(out.stdout, /bstack:reviewer sonnet medium: known defects found 0\/0, false FAILs on clean heads 0\/1/);
   assert.match(out.stdout, /local-1\s+PASS\s+ok/);
   assert.match(out.stdout, /local-1\s+blocking=0\s+ok/);
