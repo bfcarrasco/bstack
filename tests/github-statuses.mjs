@@ -8,7 +8,7 @@ export const statusOf = (comment, prUrl) => {
   const kind = Object.keys(KINDS).find(k => shaOf(k, comment.body));
   if (!kind) return null;
   const text = RESULT_TEXT.exec(comment.body)[1];
-  return { sha: shaOf(kind, comment.body), context: STATUS_CONTEXTS[kind], description: `${text} pr=${prUrl.split('/').at(-1)}`, targetUrl: prUrl, createdAt: new Date(timeOf(comment)).toISOString() };
+  return { sha: shaOf(kind, comment.body), context: STATUS_CONTEXTS[kind], description: `${text} pr=${prUrl.split('/').at(-1)}`, targetUrl: comment.id ? `${prUrl}#issuecomment-${comment.id}` : prUrl, createdAt: new Date(timeOf(comment)).toISOString() };
 };
 
 export const statusLines = statuses => statuses.filter(Boolean).map(s => JSON.stringify(s)).join('\n');

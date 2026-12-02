@@ -21,10 +21,13 @@ const block = value => `${FENCE}json bstack-findings\n${JSON.stringify(value)}\n
 
 const F1 = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression', files: ['app/cart.py'] };
 const F2 = { id: 'F2', title: 'Export has no header row', reproduction: 'curl localhost/export', base: 'not run', head: 'fail', blocks: 'criterion', criterion: '"The export starts with a header row"' };
+let commentIds = 100;
 const judgedWith = (findings, { sha = OLD, at = '2026-11-20T10:00:00Z', result = 'FAIL', tier = 1 } = {}) => {
-  const blocking = findings.length;
-  return { body: commentBody('judge', { result, tier, ...(blocking ? { blocking } : {}) }, sha, `Breaks.\n\n${block(findings)}`), createdAt: at };
+  const blocking = findings.filter(f => f.blocks !== 'no').length;
+  return { id: commentIds++, body: commentBody('judge', { result, tier, ...(blocking ? { blocking } : {}) }, sha, `Breaks.\n\n${block(findings)}`), createdAt: at };
 };
+// GitHub's REST read of one issue comment, by the id a status's target_url names.
+const commentById = (comments, args) => comments.find(c => `repos/o/r/issues/comments/${c.id}` === args[1])?.body;
 
 function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } = {}) {
   const calls = [];
@@ -34,6 +37,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
+    if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
@@ -132,6 +136,7 @@ function hookComment(comments, findings) {
   const gh = (_cwd, args) => {
     if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
+    if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? '';
     if (args[1] === 'comment') body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
     if (args[1] === 'diff' || /\/contents\//.test(String(args.at(-1)))) throw NOT_FOUND();
     return '';
@@ -161,4 +166,45 @@ test('round 3 F3: the stop hook reads posted findings through the same judged-st
   const forged = { ...judgedWith([F1], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z' }), noStatus: true };
   const body = hookComment([forged], [F1]);
   assert.doesNotMatch(body, /not new/);
+});
+test('redesign A: a head re-judged after UNPROVEN gives the findings of its newest judgement', () => {
+  const unproven = { id: 90, body: commentBody('judge', { result: 'UNPROVEN', tier: 1, missing: 'a phone' }, OLD, `No device.\n\n${block({ findings: [], missing: 'a phone' })}`), createdAt: '2026-11-20T09:00:00Z' };
+  const brief = startJudge({ comments: [unproven, judgedWith([F1], { at: '2026-11-20T12:00:00Z' })] }).prompt;
+  assert.ok(brief.includes('"id":"F1"') && brief.includes('number new findings from F2'), brief);
+});
+
+test('redesign B: a re-run finding that now passes on the head is fixed, not still open', () => {
+  const body = hookComment([judgedWith([F1])], [{ ...F1, head: 'pass', blocks: 'no' }]);
+  assert.doesNotMatch(body, /still open, not new: F1/);
+  assert.match(body, /Fixed: F1\./);
+});
+
+test('redesign C: only the comment a judge status points to is read, whenever another was posted', () => {
+  const wide = { ...F1, files: ['app/cart.py', 'app/auth.py'] };
+  const outside = { ...judgedWith([wide], { at: '2026-11-20T09:00:00Z' }), noStatus: true };
+  const brief = startJudge({ comments: [outside, judgedWith([F1], { at: '2026-11-20T12:00:00Z' })], changed: ['app/auth.py'] }).prompt;
+  assert.match(brief, /judge the whole PR fresh/);
+});
+
+test('redesign: a judge status whose target_url names no comment gives a fresh judgement', () => {
+  const old = { ...judgedWith([F1]), id: undefined };
+  const brief = startJudge({ comments: [old], changed: ['app/cart.py'] }).prompt;
+  assert.match(brief, /judge the whole PR fresh/);
+  assert.doesNotMatch(brief, /Judge only the diff/);
+});
+
+test('redesign: the stop hook points the judge status at the comment it posted', () => {
+  const calls = [];
+  const gh = (_cwd, args) => {
+    calls.push(args);
+    if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments: [] });
+    if (args[1] === 'comment') return `${PR5}#issuecomment-4242\n`;
+    if (args[1] === 'diff' || /\/contents\//.test(String(args.at(-1)))) throw NOT_FOUND();
+    return '';
+  };
+  deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: `Fine.\n\n${block([])}\nbstack-judge: PASS pr=5 sha=${SHA}` },
+    { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+  const status = calls.find(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
+  assert.ok(status.includes(`target_url=${PR5}#issuecomment-4242`), JSON.stringify(status));
+  assert.ok(calls.indexOf(status) > calls.findIndex(a => a[1] === 'comment'), 'the comment is posted first');
 });
