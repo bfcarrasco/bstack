@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { byCodePoint } from './transcripts.mjs';
 
 export const DEFAULT_REPO = 'bfcarrasco/bstack';
 const COMMENT_LIMIT = 65536;
@@ -137,7 +138,7 @@ export function mergePosts(posts) {
       }
     }
   }
-  const list = [...versions.values()].sort((a, b) => a.version.localeCompare(b.version)).map(v => ({
+  const list = [...versions.values()].sort((a, b) => byCodePoint(a.version, b.version)).map(v => ({
     version: v.version,
     machines: [...v.machines].sort(),
     roles: [...v.roles.values()].map(r => ({ ...r, stopShare: r.shell ? r.stops / r.shell : 0 }))
