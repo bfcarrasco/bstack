@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
+import { cacheRoot, envFileLine, laneCommand, laneRoot, prune } from '../plugins/bstack/scripts/lane-env.mjs';
 
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
@@ -44,8 +44,9 @@ function runHook(input, cache, raw) {
 const pwshHookCommand = (command, cwd, cache) =>
   JSON.parse(runHook({ tool_name: 'PowerShell', tool_input: { command }, cwd, permission_mode: MODE }, cache)).hookSpecificOutput.updatedInput.command;
 
+const SESSION_START = JSON.stringify({ session_id: 's1', hook_event_name: 'SessionStart' });
 function writeEnvFile(cache, file = path.join(fresh('session-env'), 'sessionstart-hook-0.sh')) {
-  const out = spawnSync(process.execPath, [HOOK, '--env-file'], { encoding: 'utf8', env: cacheEnv(cache, { CLAUDE_ENV_FILE: file }) });
+  const out = spawnSync(process.execPath, [HOOK, '--env-file'], { input: SESSION_START, encoding: 'utf8', env: cacheEnv(cache, { CLAUDE_ENV_FILE: file }) });
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, '', '']);
   return file;
 }
@@ -101,17 +102,27 @@ test('#265: a Bash call outside agent worktrees, in the same session, keeps its 
   assert.equal(fs.existsSync(path.join(cache, 'bstack')), false);
 });
 
-test('#265: the session start adds the lane to the env file once, keeps what is there, and does nothing without one', () => {
+test('#265: the session start adds the lane to the env file once, replaces a stale one, keeps what is there, and does nothing without one', () => {
   const cache = fresh('cache');
   const file = path.join(fresh('session-env'), 'sessionstart-hook-0.sh');
-  fs.writeFileSync(file, 'export OTHER=1\n');
+  const stale = envFileLine(path.join(tempRoot, 'removed-node'), path.join(tempRoot, 'old-plugin', 'lane-env.mjs'));
+  fs.writeFileSync(file, `export OTHER=1\n${stale}export LAST=1\n`);
   writeEnvFile(cache, file);
   const once = fs.readFileSync(file, 'utf8');
-  assert.ok(once.startsWith('export OTHER=1\n') && once.length > 'export OTHER=1\n'.length, once);
+  assert.equal(once, `export OTHER=1\nexport LAST=1\n${envFileLine()}`);
   writeEnvFile(cache, file);
   assert.equal(fs.readFileSync(file, 'utf8'), once);
-  const without = spawnSync(process.execPath, [HOOK, '--env-file'], { encoding: 'utf8', env: { ...cacheEnv(cache), CLAUDE_ENV_FILE: '' } });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(cache, 'bstack', 'sessions', 's1.json'), 'utf8')),
+    { envFile: file, node: process.execPath, script: HOOK });
+  const nocache = fresh('cache');
+  const without = spawnSync(process.execPath, [HOOK, '--env-file'], { input: SESSION_START, encoding: 'utf8', env: { ...cacheEnv(nocache), CLAUDE_ENV_FILE: '' } });
   assert.deepEqual([without.status, without.stdout, without.stderr], [0, '', '']);
+  assert.equal(fs.existsSync(path.join(nocache, 'bstack')), false, 'no env file, no record: the guard keeps the target lock');
+  for (const input of ['not json', JSON.stringify({ session_id: '../../escape' })]) {
+    const odd = spawnSync(process.execPath, [HOOK, '--env-file'], { input, encoding: 'utf8', env: cacheEnv(nocache, { CLAUDE_ENV_FILE: path.join(fresh('session-env'), 'f.sh') }) });
+    assert.deepEqual([odd.status, odd.stderr], [0, ''], input);
+  }
+  assert.equal(fs.existsSync(path.join(nocache, 'bstack', 'sessions')), false);
   const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart.flatMap(h => h.hooks);
   assert.ok(hooks.some(h => h.args?.at(-1) === '--env-file' && h.args.some(a => a.endsWith('/scripts/lane-env.mjs'))), JSON.stringify(hooks));
 });
@@ -331,6 +342,19 @@ test('round 4: the shell hook never deletes and starts no child process', () => 
   runHook({ tool_name: 'PowerShell', tool_input: { command: 'true' }, cwd: fakeLane('no-cleanup'), permission_mode: MODE }, cache);
   assert.ok(fs.existsSync(path.join(stale, 'target', 'deep', 'f')));
   assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|spawn/);
+});
+
+test('#265: prune removes session records whose env file Claude Code has removed', () => {
+  const cache = fresh('cache');
+  const live = writeEnvFile(cache);
+  const goneFile = path.join(fresh('session-env'), 'sessionstart-hook-0.sh');
+  spawnSync(process.execPath, [HOOK, '--env-file'], { input: JSON.stringify({ session_id: 's2' }), env: cacheEnv(cache, { CLAUDE_ENV_FILE: goneFile }) });
+  fs.rmSync(goneFile);
+  const sessions = path.join(cache, 'bstack', 'sessions');
+  fs.writeFileSync(path.join(sessions, 'notes.txt'), 'kept');
+  prune(cache);
+  assert.deepEqual(fs.readdirSync(sessions).sort(), ['notes.txt', 's1.json']);
+  assert.ok(fs.existsSync(live));
 });
 
 test('prune removes lanes whose worktree is gone, keeps live lanes and entries that are not lanes', () => {
