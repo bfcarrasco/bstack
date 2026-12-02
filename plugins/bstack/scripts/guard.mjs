@@ -3,8 +3,8 @@
 // cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed branches,
 // merges without green CI and a reviewer verdict for the head SHA (or one carried across merge-ins
 // of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds on a shared CARGO_TARGET_DIR
-// outside the target lock, and a second judge on a judged head.
+// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds outside agent worktrees on a
+// shared CARGO_TARGET_DIR without the target lock, and a second judge on a judged head.
 // Exit 2 with a message that names the right alternative.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -17,6 +17,7 @@ import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
+import { laneRoot } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -35,7 +36,7 @@ export function decide(input, deps) {
   const hostDeps = { ...deps, host };
   const commands = located(commandsIn(line, 0, dialect), cwd, host);
   for (const c of commands) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, input.cwd) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return null;
@@ -149,8 +150,8 @@ function hiddenRule(c) {
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
-function cargoLockRule(c, host) {
-  if (c.cmd !== 'cargo' || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
+function cargoLockRule(c, host, toolCwd) {
+  if (c.cmd !== 'cargo' || laneRoot(toolCwd) || !inEnvironment('CARGO_TARGET_DIR', host)) return null;
   if (!SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }

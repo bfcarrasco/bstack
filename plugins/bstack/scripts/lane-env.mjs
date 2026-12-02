@@ -2,7 +2,7 @@
 // PreToolUse hook on Bash|PowerShell: a shell call from inside an agent worktree drops an inherited
 // CARGO_TARGET_DIR, so cargo builds into the worktree's own ./target, and writes temp files in a lane
 // folder outside every repo. When the command cannot write there (a sandbox), it keeps the TMPDIR it had.
-// Never sets a permission decision, and never fails: any error leaves the command as it is.
+// Never sets a permission decision, and never fails: a lane it cannot prepare still gets the rewrite.
 // `--prune` (run at session start) removes the lanes of worktrees that no longer exist.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -100,7 +100,7 @@ function main() {
   const cache = cacheRoot();
   const command = laneCommand(input, cache);
   if (command === null) return;
-  prepareLane(laneRoot(input.cwd), cache);
+  try { prepareLane(laneRoot(input.cwd), cache); } catch {}
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input.tool_input, command } },
   }));
