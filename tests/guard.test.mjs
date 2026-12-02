@@ -1131,7 +1131,7 @@ test('a -C path that is an expression stays unresolved: $(...), @(...) and an un
 });
 
 const CARGO_LOCK = fileURLToPath(new URL('../plugins/bstack/scripts/cargo-lock.mjs', import.meta.url)).replace(/\\/g, '/');
-const TO_THE_LOCK = /under the target lock: node ".*\/scripts\/cargo-lock\.mjs" cargo /;
+const TO_THE_LOCK = /under the target lock: (?:CARGO_TARGET_DIR=\S+ |\$env:CARGO_TARGET_DIR = '[^']*'; )?node ".*\/scripts\/cargo-lock\.mjs" cargo /;
 
 test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target lock', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
@@ -1226,7 +1226,7 @@ test('#238: the lock command keeps the target dir the command line gave cargo, s
   const target = path.join(root, 'shared target');
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\nls -a "$CARGO_TARGET_DIR" | grep -c bstack-cargo.lock\necho "dir=$CARGO_TARGET_DIR args=$*"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\nls -a "$CARGO_TARGET_DIR" | grep -c bstack-cargo.lock\necho "dir=$CARGO_TARGET_DIR args=$*"\n', { mode: 0o755 });
   const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => os.tmpdir() });
   for (const command of [`CARGO_TARGET_DIR='${target}' cargo test --workspace`, `export CARGO_TARGET_DIR='${target}'; cargo test --workspace`]) {
     const reason = decide(shell(command, { cwd: root }), unset) ?? '';

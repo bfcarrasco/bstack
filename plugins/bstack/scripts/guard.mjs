@@ -15,9 +15,9 @@ import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from '.
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
-import { cargoFlagValues, cargoSubcommand } from './lib/cargo.mjs';
+import { cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, ciState, judgedResults, mergeGate } from './lib/merge-gate.mjs';
-import { cacheRoot, hasLane, laneRoot } from './lane-env.mjs';
+import { cacheRoot, hasLane } from './lane-env.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -155,34 +155,48 @@ const ASSIGNING_BUILTINS = new Set(['export', 'declare', 'typeset', 'local', 're
 const POWERSHELL_TARGET_DIR = /^\$env:CARGO_TARGET_DIR(?:=(.*))?$/is;
 const POWERSHELL_UNSET = new Set(['', '$null']);
 
-function targetDirValues(c) {
-  const values = Object.hasOwn(c.env ?? {}, TARGET_DIR) ? [c.env[TARGET_DIR]] : [];
-  if (ASSIGNING_BUILTINS.has(c.cmd)) values.push(...c.args.map(a => ASSIGNMENT.exec(a)).filter(m => m?.[1] === TARGET_DIR).map(m => m[2]));
+const EXPORT_FLAG = /^-\w*x/;
+const UNSET = { value: undefined, exported: false, fromLine: false };
+
+const marksExported = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
+const assignedIn = args => args.map(a => ASSIGNMENT.exec(a)).filter(m => m?.[1] === TARGET_DIR).map(m => m[2]);
+const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
+
+function afterCommand(state, c) {
   const powershell = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
-  if (powershell) values.push(powershell[1] ?? (c.args[0] === '=' ? c.args[1] : ''));
-  return values;
-}
-const setsTargetDir = c => targetDirValues(c).some(v => !POWERSHELL_UNSET.has(v ?? ''));
-const within = (root, p) => p === root || p.startsWith(`${root}/`) || p.startsWith(`${root}\\`);
-const literalPath = p => !UNRESOLVED.test(p) && !TILDE.test(p);
-
-function buildsInWorktree(c, host, input) {
-  const root = laneRoot(input.cwd);
-  if (!root || !c.cwdKnown || !within(root, c.cwd)) return false;
-  return cargoFlagValues(c.args, ['--manifest-path', '-C']).every(p => literalPath(p) && within(root, host.paths.resolvePath(c.cwd, p, c.dialect)));
+  if (powershell) {
+    const value = powershell[1] ?? (c.args[0] === '=' ? c.args[1] : '');
+    return POWERSHELL_UNSET.has(value ?? '') ? UNSET : { value, exported: true, fromLine: true };
+  }
+  if (c.cmd === 'unset' && c.args.includes(TARGET_DIR)) return UNSET;
+  if (c.cmd === '' && Object.hasOwn(c.env ?? {}, TARGET_DIR)) state = { ...state, value: c.env[TARGET_DIR], fromLine: true };
+  if (!ASSIGNING_BUILTINS.has(c.cmd)) return state;
+  for (const value of assignedIn(c.args)) state = { ...state, value, fromLine: true };
+  return marksExported(c) && (c.args.includes(TARGET_DIR) || assignedIn(c.args).length) ? { ...state, exported: true } : state;
 }
 
-const LEAVES_THE_LANE = 'This cargo build runs or builds a crate outside the agent worktree. The lane unsets CARGO_TARGET_DIR, so it builds into the other checkout\'s target, and the target lock cannot protect that. Build from inside the worktree: cd into it, and point --manifest-path or -C at its own crates.';
+// A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts toward the lock.
+function targetDirGiven(c, lineBefore, start) {
+  if (Object.hasOwn(c.env ?? {}, TARGET_DIR)) return { value: c.env[TARGET_DIR], fromLine: true };
+  const state = lineBefore.filter(before => reaches(before, c)).reduce(afterCommand, start);
+  return state.exported ? state : UNSET;
+}
+
+const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+const shDoubleQuoted = v => (/^[\w./:@%+,=-]+$/.test(v) ? v : `"${v.replace(/["\\`]/g, '\\$&')}"`);
+const LINE_VALUE_PREFIX = {
+  posix: v => `${TARGET_DIR}=${shDoubleQuoted(v)} `,
+  powershell: v => `$env:${TARGET_DIR} = '${v.replaceAll("'", "''")}'; `,
+};
 
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const setInLine = lineSoFar.some(setsTargetDir);
-  if (!inEnvironment(TARGET_DIR, host) && !setInLine) return null;
-  if (hasLane(input, cacheRoot(host.env, host.platform))) {
-    if (!buildsInWorktree(c, host, input)) return LEAVES_THE_LANE;
-    if (!setInLine) return null;
-  }
-  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
+  const session = sessionValue(TARGET_DIR, host);
+  const start = session && !hasLane(input, cacheRoot(host.env, host.platform)) ? { value: session, exported: true, fromLine: false } : UNSET;
+  const given = targetDirGiven(c, lineSoFar.slice(0, -1), start);
+  if (!given.value) return null;
+  const prefix = given.fromLine ? LINE_VALUE_PREFIX[c.dialect](given.value) : '';
+  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
@@ -269,7 +283,6 @@ function bodyFiles(args) {
   return [...files, ...fields].filter(Boolean);
 }
 
-const inEnvironment = (name, host) => Object.keys(host.env ?? {}).some(key => key.toUpperCase() === name.toUpperCase());
 
 // --- git ------------------------------------------------------------------------------------------
 function gitRule(c, cwd, deps) {
