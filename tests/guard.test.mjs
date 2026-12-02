@@ -1206,7 +1206,7 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
     'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'X=1 CARGO_TARGET_DIR=/a\\ b cargo build',
     'CARGO_TARGET_DIR=/x cargo \\\nbuild', 'CARGO_TARGET_DIR=/x \\\ncargo build',
     'CARGO_TARGET_DIR=${X:-a b} cargo build', 'CARGO_TARGET_DIR=${X:-"a }"} cargo build', 'export CARGO_TARGET_DIR=${X:-a b}; cargo test',
-    'CARGO_TARGET_DIR=${X:-{} cargo build', 'X=1 CARGO_TARGET_DIR=${X:-${Y:-a b}} cargo build',
+    'CARGO_TARGET_DIR=${X:-{} cargo build', 'CARGO_TARGET_DIR=${X:-\\${} cargo build }','X=1 CARGO_TARGET_DIR=${X:-${Y:-a b}} cargo build',
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
@@ -1241,7 +1241,7 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
 });
 
 test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
-  for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }']) {
+  for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }', 'X=${Y:-\\${} git push --force }']) {
     assert.match(decide(shell(command), deps({ branch: 'feat/x' })) ?? '', /Plain force-push/, command);
   }
 });

@@ -208,6 +208,7 @@ test('#238: cargo --target-dir is the dir cargo builds into, so the lock is take
     [['build', `--target-dir=${given}`], undefined, 'locked - -'],
     [['test', '--', '--target-dir', given], fromEnv, '- locked -'],
     [['build', '-C', 'sub', '--target-dir', 't'], fromEnv, '- - locked'],
+    [['build', '-Csub', '--target-dir', 't'], fromEnv, '- - locked'],
   ]) {
     const run = await wrapped([cargo, '-e', locked, ...args], { cwd: given, targetDir });
     assert.deepEqual([run.code, run.stdout.trim()], [0, expected], `${args.join(' ')} with CARGO_TARGET_DIR=${targetDir}\n${run.stderr}`);
