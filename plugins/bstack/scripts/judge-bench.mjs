@@ -23,6 +23,7 @@ export const DEFAULT_VARIANTS = [
   { agent: 'bstack:adversary', model: 'opus', effort: 'high' },
 ];
 const DEFAULT_TIMEOUT_SECONDS = 3600;
+const MAX_TIMEOUT_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
 const BENCH_PR = 'bench';
 const SHA = /^[0-9a-f]{40}$/;
 const USAGE = 'usage: judge-bench.mjs [--dry-run] [--cases <file>] [--only <id,id>] [--variant <agent/model/effort>]... [--plugin-dir <dir>] [--jobs <n>] [--timeout <seconds>] [--out <dir>]';
@@ -192,17 +193,6 @@ function ensureCommits(repo, c) {
   git(repo, ['fetch', '--quiet', 'origin', ...(c.pr ? [`refs/pull/${c.pr}/head`] : []), ...missing]);
 }
 
-// The git steps run synchronously, so parallel runs never add or remove worktrees at the same time.
-async function withWorktree(repo, c, dir, fn) {
-  ensureCommits(repo, c);
-  git(repo, ['worktree', 'add', '--quiet', '--detach', dir, c.head]);
-  try {
-    return await fn(dir);
-  } finally {
-    spawnSync('git', ['-C', repo, 'worktree', 'remove', '--force', dir]);
-  }
-}
-
 function killTree(child) {
   try {
     process.kill(-child.pid, 'SIGKILL');
@@ -211,10 +201,11 @@ function killTree(child) {
   }
 }
 
-function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved) {
+function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved, run) {
   return new Promise((resolve, reject) => {
     const env = { ...process.env, TMPDIR: tmp, TMP: tmp, TEMP: tmp };
     const child = spawn('claude', claudeArgs(v, prompt, pluginDir), { cwd: dir, env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    run.child = child;
     const stdout = [];
     const stderr = [];
     child.stdout.on('data', d => stdout.push(d));
@@ -223,6 +214,8 @@ function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved) {
     const timer = setTimeout(() => {
       timedOut = true;
       killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
     }, timeout * 1000);
     child.on('error', e => {
       clearTimeout(timer);
@@ -245,24 +238,46 @@ function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved) {
 
 const slug = v => `${v.agent}_${v.model}_${v.effort}`.replace(/[^\w.-]+/g, '-');
 
+// Runs in progress, so a signal can stop their judges and remove what they left before the bench exits.
+const running = new Set();
+
+function stopRun(run) {
+  running.delete(run);
+  if (run.child) killTree(run.child);
+  if (run.repo) spawnSync('git', ['-C', run.repo, 'worktree', 'remove', '--force', run.work]);
+  fs.rmSync(run.scratch, { recursive: true, force: true });
+}
+
+// The git steps run synchronously, so parallel runs never add or remove worktrees at the same time.
 export async function runCase(c, v, opts) {
   const kind = kindOf(v.agent);
   const saved = path.join(opts.out, slug(v), c.id);
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   const scratch = fs.mkdtempSync(path.join(opts.out, `tmp-${c.id}-`));
-  const tmp = path.join(scratch, 'tmp');
-  fs.mkdirSync(tmp);
+  const run = { scratch, work: path.join(scratch, 'work'), repo: null, child: null };
+  running.add(run);
   try {
-    const json = await withWorktree(resolveRepo(c.repo, opts.cwd), c, path.join(scratch, 'work'), async dir => {
-      if (!opts.dryRun) return runClaude(dir, tmp, v, judgePrompt(kind, c), opts, saved);
-      const canned = cannedReport(kind, c);
-      fs.writeFileSync(`${saved}.json`, JSON.stringify(canned));
-      return canned;
-    });
+    const tmp = path.join(scratch, 'tmp');
+    fs.mkdirSync(tmp);
+    const repo = resolveRepo(c.repo, opts.cwd);
+    ensureCommits(repo, c);
+    git(repo, ['worktree', 'add', '--quiet', '--detach', run.work, c.head]);
+    run.repo = repo;
+    let json = cannedReport(kind, c);
+    if (opts.dryRun) fs.writeFileSync(`${saved}.json`, JSON.stringify(json));
+    else json = await runClaude(run.work, tmp, v, judgePrompt(kind, c), opts, saved, run);
     return { ...score(kind, c, json.result), tokens: weightedTokens(json) };
   } finally {
-    fs.rmSync(scratch, { recursive: true, force: true });
+    stopRun(run);
   }
+}
+
+function stopAllOn(signal) {
+  process.once(signal, () => {
+    for (const run of [...running]) stopRun(run);
+    console.error(`stopped by ${signal}: running judges killed, their worktrees and temp dirs removed`);
+    process.exit(128 + os.constants.signals[signal]);
+  });
 }
 
 async function inParallel(tasks, jobs) {
@@ -304,9 +319,9 @@ export function table(rows) {
 
 export function options(argv) {
   const opts = { dryRun: false, cases: null, only: null, variants: [], pluginDir: null, jobs: 1, timeout: DEFAULT_TIMEOUT_SECONDS, out: null };
-  const positive = (flag, text) => {
+  const positive = (flag, text, max = Infinity) => {
     const n = Number(text);
-    if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} needs a whole number of at least 1`);
+    if (!Number.isInteger(n) || n < 1 || n > max) throw new Error(`${flag} needs a whole number from 1 to ${max}`);
     return n;
   };
   for (let i = 0; i < argv.length; i++) {
@@ -321,7 +336,7 @@ export function options(argv) {
     else if (a === '--only') opts.only = value().split(',').filter(Boolean);
     else if (a === '--plugin-dir') opts.pluginDir = value();
     else if (a === '--jobs') opts.jobs = positive(a, value());
-    else if (a === '--timeout') opts.timeout = positive(a, value());
+    else if (a === '--timeout') opts.timeout = positive(a, value(), MAX_TIMEOUT_SECONDS);
     else if (a === '--out') opts.out = path.resolve(value());
     else if (a === '--variant') {
       const [agent, model, effort] = value().split('/');
@@ -337,6 +352,9 @@ export function options(argv) {
 export function loadCases(opts) {
   const local = opts.cases ?? (fs.existsSync(LOCAL_CASES) ? LOCAL_CASES : null);
   const all = [...readCases(SHIPPED_CASES, { local: false }), ...(local ? readCases(local, { local: true }) : [])];
+  const ids = all.map(c => c.id);
+  const twice = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (twice) throw new Error(`case id ${twice} is used twice; each run's report is saved under its id`);
   if (!opts.only) return all;
   const unknown = opts.only.filter(id => !all.some(c => c.id === id));
   if (unknown.length) throw new Error(`unknown case id: ${unknown.join(', ')}`);
@@ -344,14 +362,13 @@ export function loadCases(opts) {
 }
 
 function checkoutHolding(dir) {
-  let top;
+  let existing = dir;
+  while (!fs.existsSync(existing)) existing = path.dirname(existing);
   try {
-    top = git(process.cwd(), ['rev-parse', '--show-toplevel']);
+    return git(existing, ['rev-parse', '--show-toplevel']);
   } catch {
     return null;
   }
-  const rel = path.relative(top, dir);
-  return rel.startsWith('..') || path.isAbsolute(rel) ? null : top;
 }
 
 // The table names cases by id only, so it can be shared; the terminal gets each error in full.
@@ -368,6 +385,8 @@ async function main(argv) {
     return 2;
   }
   fs.mkdirSync(opts.out, { recursive: true });
+  stopAllOn('SIGINT');
+  stopAllOn('SIGTERM');
   const tasks = opts.variants.flatMap(v => cases.map(c => async () => {
     const row = { variant: variantName(v), id: c.id, clean: c.clean === true };
     try {
