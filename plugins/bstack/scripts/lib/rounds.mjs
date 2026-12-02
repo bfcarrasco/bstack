@@ -1,13 +1,16 @@
 // Fix rounds after the first judgement (#253): the findings judges posted on earlier heads, which of a
 // new report's findings repeat them, and whether the next judge looks only at the diff since then.
-import { readFindings, shaOf } from './verdicts.mjs';
+import { blocks, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
 const byCreation = (a, b) => Date.parse(a.createdAt ?? 0) - Date.parse(b.createdAt ?? 0);
 const replaceById = (posted, f) => [...posted.filter(p => p.id !== f.id), f];
-const fixed = f => f.head === 'pass';
+// Per blocking kind, whether a passing head means the defect is gone. A weakened check is the defect of
+// a check that passes, so only a report that it no longer blocks fixes it.
+const PASSING_HEAD_FIXES = { regression: true, criterion: true, 'weakened-check': false, no: true };
+const fixed = f => !blocks(f) || (PASSING_HEAD_FIXES[f.blocks] && f.head === 'pass');
 
 // Judge reports as { body, createdAt, sha? }. `last` is the newest judged head other than `head`, `next`
 // the first free finding number, `unreadable` true when a report is not a judge report for its head.
