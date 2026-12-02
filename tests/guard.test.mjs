@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
-import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
 
@@ -35,7 +35,7 @@ const statusNodes = statuses => statusLines(Object.entries(statuses).flatMap(([s
 const PR5 = 'https://github.com/o/r/pull/5';
 const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null } = {}) {
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null, statusWrites = [], statusWriteFails = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -49,6 +49,7 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
         return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5)].join('\n');
       }
       if (args[1] === 'diff') return diff;
+      if (args[0] === 'api' && /^repos\/o\/r\/statuses\//.test(args[1])) { if (statusWriteFails) throw statusWriteFails; statusWrites.push(args); return '{}'; }
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
       if (args[0] === 'api' && BASE_BASELINE.test(args.at(-1))) { if (baseline === null) throw NOT_FOUND(); return baseline; }
@@ -1310,6 +1311,19 @@ test('#197: a docs-only PR merges with no check on its head, a code PR still nee
   }
 });
 
+test('#221: a docs-only merge writes the required bstack/judge status as a pass the gate never reads as a judge result', () => {
+  const statusWrites = [];
+  allowed(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, statusWrites }));
+  const description = `docs only (tier 0), no judge needed pr=5`;
+  assert.deepEqual(statusWrites, [['api', `repos/o/r/statuses/${SHA}`, '-f', 'state=success', '-f', 'context=bstack/judge', '-f', `description=${description}`, '-f', `target_url=${PR5}`]]);
+  assert.deepEqual(statusRecords([{ sha: SHA, context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }], PR5), []);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ statuses: { [SHA]: [{ context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }] } })) ?? '', /^Tier 1.*: no verdict for head aaaaaaa/);
+  const codeWrites = [];
+  allowed(shell('gh pr merge 5 --squash'), deps({ statusWrites: codeWrites, pr: { comments: [verdict('PASS')] } }));
+  assert.deepEqual(codeWrites, []);
+  assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DOCS_DIFF, statusWriteFails: new Error('HTTP 502') })) ?? '', /could not post the docs-only bstack\/judge status on aaaaaaa \(HTTP 502\).*fails closed/);
+});
+
 const PROMPT = 'PR 5 in o/r';
 const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt }, cwd: '/repo' });
 function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
@@ -1465,6 +1479,66 @@ test('#219: UNPROVEN from the hook keeps the gate closed with a message for the 
   assert.doesNotMatch(reason, /Fix it|push/i, 'UNPROVEN never asks the builder for a fix');
   allowed(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true, pr: { comments: [userOk()] } }));
   assert.ok(posted.find(a => a[1] === 'comment'), 'the comment is posted too');
+});
+
+const MERGE5 = shell('gh pr merge 5 --squash');
+const COMMENT77 = `${PR5}#issuecomment-77`;
+const statusWrite = (description, targetUrl = PR5) => ['api', `repos/o/r/statuses/${SHA}`, '-f', 'state=success', '-f', 'context=bstack/judge', '-f', `description=${description} pr=5`, '-f', `target_url=${targetUrl}`];
+const judgeView = statuses => statusRecords(statuses.map(s => ({ sha: SHA, ...s })), PR5);
+
+test('#221: on the owner OK the gate writes a passing bstack/judge that keeps the judge result, and a retry writes nothing', () => {
+  const judged = status('bstack/judge', 'UNPROVEN missing=a phone', { targetUrl: COMMENT77 });
+  const writes = [];
+  allowed(MERGE5, deps({ statuses: { [SHA]: [judged] }, commentsOnly: true, statusWrites: writes, pr: { comments: [userOk()] } }));
+  assert.deepEqual(writes, [statusWrite('owner-ok judge=UNPROVEN missing=a phone', COMMENT77)]);
+  const ownerOk = status('bstack/judge', 'owner-ok judge=UNPROVEN missing=a phone', { targetUrl: COMMENT77, at: '2026-11-22T12:30:00Z' });
+  const retry = [];
+  allowed(MERGE5, deps({ statuses: { [SHA]: [ownerOk] }, commentsOnly: true, statusWrites: retry, pr: { comments: [userOk()] } }));
+  assert.deepEqual(retry, []);
+  const without = [];
+  assert.match(decide(MERGE5, deps({ statuses: { [SHA]: [judged] }, commentsOnly: true, statusWrites: without })) ?? '', /is UNPROVEN/);
+  assert.deepEqual(without, []);
+  const failing = deps({ statuses: { [SHA]: [judged] }, commentsOnly: true, statusWriteFails: new Error('HTTP 502'), pr: { comments: [userOk()] } });
+  assert.match(decide(MERGE5, failing) ?? '', /could not post the owner-OK bstack\/judge status on aaaaaaa \(HTTP 502\).*fails closed/);
+});
+
+test('#221: the owner-OK status reads as the judge result it replaced, never as a PASS', () => {
+  for (const result of ['UNPROVEN missing=a phone', 'FAIL tier=2 blocking=2']) {
+    const before = judgeView([status('bstack/judge', result, { targetUrl: COMMENT77 })]);
+    const after = judgeView([status('bstack/judge', `owner-ok judge=${result}`, { targetUrl: COMMENT77 })]);
+    assert.deepEqual(latestFor('judge', after, SHA), latestFor('judge', before, SHA), result);
+    assert.deepEqual(latestFor('verdict', after, SHA), latestFor('verdict', before, SHA), result);
+    assert.deepEqual(after.filter(r => r.comment).map(r => r.comment), ['77'], result);
+    assert.equal(blockingRounds(after), blockingRounds(before), result);
+  }
+  assert.equal(latestFor('judge', judgeView([status('bstack/judge', 'owner-ok judge=PASS tier=1')]), SHA), null);
+  assert.equal(latestFor('verdict', judgeView([status('bstack/judge', 'owner-ok judge=PASS tier=1')]), SHA), null);
+  assert.equal(latestFor('judge', judgeView([status('bstack/judge', `owner-ok judge=FAIL blocking=1 carried-from=${OLD}`)]), SHA), null);
+});
+
+test('#221: after three blocking rounds the owner OK writes the passing status, and the rounds count and judge-start rule do not change', () => {
+  const THIRD = 'c'.repeat(40);
+  const rounds = { [OLD]: [status('bstack/judge', 'FAIL tier=1 blocking=1')], [THIRD]: [status('bstack/judge', 'FAIL tier=1 blocking=1')] };
+  const judged = { ...rounds, [SHA]: [status('bstack/judge', 'FAIL tier=1 blocking=2', { targetUrl: COMMENT77 })] };
+  const okd = { ...rounds, [SHA]: [status('bstack/judge', 'owner-ok judge=FAIL tier=1 blocking=2', { targetUrl: COMMENT77 })] };
+  const writes = [];
+  allowed(MERGE5, deps({ statuses: judged, commentsOnly: true, statusWrites: writes, pr: { comments: [userOk()] } }));
+  assert.deepEqual(writes, [statusWrite('owner-ok judge=FAIL tier=1 blocking=2', COMMENT77)]);
+  const read = statuses => statusRecords(Object.entries(statuses).flatMap(([sha, cs]) => cs.map(c => ({ sha, ...c }))), PR5);
+  assert.equal(blockingRounds(read(okd)), 3);
+  assert.equal(blockingRounds(read(okd)), blockingRounds(read(judged)));
+  const start = statuses => decide(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes(statuses) }).d);
+  assert.match(start(okd) ?? '', /had 3 rounds with blocking findings/);
+  assert.equal(start(okd), start(judged));
+  const unproven = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
+  assert.equal(start({ [SHA]: [status('bstack/judge', 'owner-ok judge=UNPROVEN missing=a phone')] }), start(unproven));
+  const again = [];
+  allowed(MERGE5, deps({ statuses: okd, commentsOnly: true, statusWrites: again, pr: { comments: [userOk()] } }));
+  assert.deepEqual(again, []);
+});
+
+test('#221: an agent cannot write the owner-OK status itself', () => {
+  assert.match(decide(shell(`gh api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f "description=owner-ok judge=FAIL tier=1 blocking=2 pr=5"`), deps()) ?? '', /merge gate reads/);
 });
 
 test('#219: a judge may start again on a head whose verdict is UNPROVEN', () => {

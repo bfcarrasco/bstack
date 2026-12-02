@@ -93,6 +93,7 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
     if (/\/contents\/\.github\/comment-baseline\.json/.test(end)) throw NOT_FOUND();
     if (/\/pulls\/5\/commits/.test(args.join(' '))) return commits.map(c => [c, ...(c === SHA ? [OLD] : [])].join(' ')).join('\n');
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
+    if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}` && args.includes('state=success') && args.includes('context=bstack/judge')) return '{}';
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
   const d = {

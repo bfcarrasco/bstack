@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
-import { commentBody, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { tierZeroDocs } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { resultStatuses, statusLines } from './github-statuses.mjs';
 
@@ -64,6 +64,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (args[1] === 'graphql') return [statusLines(Object.entries(onCommits).flatMap(([oid, contexts]) => contexts.map(c => ({ sha: oid, ...c })))), resultStatuses(comments, 'https://github.com/o/r/pull/5')].join('\n');
       const endpoint = args.find(a => a.startsWith('repos/'));
       if (endpoint === 'repos/o/r') return 'o/r';
+      if (/^repos\/o\/r\/statuses\//.test(endpoint)) { if (postFails || statusFails) throw new Error('HTTP 502'); written.push(asStatus(args)); return '{}'; }
       if (POLICY_READ.test(endpoint)) return endpoint.includes('risk-paths') ? basePolicy ?? notFound(endpoint) : endpoint.includes('exposure') ? exposure ?? notFound(endpoint) : notFound(endpoint);
       if (failApi) throw new Error('HTTP 504: gateway timeout');
       if (/\/pulls\/5\/commits/.test(endpoint)) return commits.map(c => [c.sha, ...c.parents].join(' ')).join('\n');
@@ -79,7 +80,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
 
 const asStatus = args => {
   const field = name => args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
-  return { sha: args[1].split('/').at(-1), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
+  return { sha: args[1].split('/').at(-1), state: field('state'), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
 };
 
 const merge = (github, cwd = '/repo') => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash --delete-branch' }, cwd }, github.deps);
@@ -331,6 +332,18 @@ test('the guard carries a verdict the hook posted after a merge-in to the new he
   assert.ok(github.posted[0].body.includes(`- judge verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
 });
 
+test('#221: a carried verdict also writes the required bstack/judge status on the new head, which the gate never reads as a judge result', () => {
+  const out = handle(reviewedAt(), fakeGitHub({ diffs: {}, comments: [] }).deps.gh);
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [{ body: out.post.body, createdAt: '2026-11-25T10:00:00Z' }] });
+  assert.equal(merge(github), null);
+  const judge = github.written.filter(s => s.context === 'bstack/judge');
+  assert.deepEqual(judge.map(s => [s.sha, s.state, s.description]), [[MERGE, 'success', `PASS carried-from=${JUDGED} pr=5`]]);
+  assert.deepEqual(statusRecords(judge, 'https://github.com/o/r/pull/5'), []);
+  const failed = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('FAIL')] });
+  assert.match(merge(failed) ?? '', /is FAIL/);
+  assert.deepEqual(failed.written, []);
+});
+
 test('a verdict saved during an outage after a merge-in is posted and carried at the next merge', () => {
   const saved = [];
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [] });
@@ -415,7 +428,7 @@ test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a doc
 test('#215: a verdict status on the judged head carries across a merge of main and is posted on the new head', () => {
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [], onCommits: { [JUDGED]: [{ context: 'bstack/verdict', description: 'PASS pr=5', targetUrl: 'https://github.com/o/r/pull/5', createdAt: '2026-11-25T10:00:00Z' }] } });
   assert.equal(merge(github), null);
-  assert.deepEqual(github.statuses, [{ pr: 'https://github.com/o/r/pull/5', sha: MERGE, kind: 'verdict', result: { result: 'PASS' } }]);
+  assert.deepEqual(github.statuses, ['verdict', 'judge'].map(kind => ({ pr: 'https://github.com/o/r/pull/5', sha: MERGE, kind, result: { result: 'PASS' } })));
   assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
 });
 
@@ -432,21 +445,21 @@ test('#215: a carried result posts its explanation comment first, and a retry po
   const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), { body: first.posted[0].body, createdAt: '2026-11-25T12:00:00Z' }] });
   assert.equal(merge(retry), null);
   assert.equal(retry.posted.length, 0);
-  assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE]);
+  assert.deepEqual(retry.statuses.map(s => s.sha), [MERGE, MERGE]);
 });
 
 test('#215: a carried status never outranks a newer result on the commit it was carried from', () => {
   const laterFail = { body: commentBody('verdict', 'FAIL', JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
   const first = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
   assert.equal(merge(first), null);
-  assert.equal(first.written.length, 1);
+  assert.deepEqual(first.written.map(s => s.context), ['bstack/verdict', 'bstack/judge']);
   const retry = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS'), first.posted[0], laterFail], onCommits: { [MERGE]: first.written } });
   assert.match(merge(retry) ?? '', /latest verdict for 2222222 is FAIL/);
 
   const laterBlocking = { body: commentBody('interrogate', { confirmed: 1, blocking: 1 }, JUDGED, 'found a bug'), createdAt: '2026-11-25T13:00:00Z' };
   const tier2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0)] });
   assert.equal(merge(tier2), null);
-  assert.equal(tier2.written.length, 2);
+  assert.deepEqual(tier2.written.map(s => s.context), ['bstack/verdict', 'bstack/judge', 'bstack/interrogate']);
   const retry2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0), tier2.posted[0], laterBlocking], onCommits: { [MERGE]: tier2.written } });
   assert.match(merge(retry2) ?? '', /Interrogate found 1 blocking finding\(s\) on 2222222/);
 });
@@ -463,6 +476,19 @@ test('PR 267 B1: an owner OK on a judge UNPROVEN after a merge of main does not 
   assert.deepEqual(github.posted, []);
   const control = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(2), verdict({ result: 'UNPROVEN', missing: 'a phone' }, MERGE), okFor(MERGE)] });
   assert.match(merge(control) ?? '', /blocking/);
+});
+
+test('PR 280 F1: an owner OK on a carried UNPROVEN keeps the newest bstack/judge a success on every retry', () => {
+  const newest = statuses => [...new Map(statuses.map(s => [s.context, s])).values()];
+  const judgeOn = statuses => newest(statuses).find(s => s.context === 'bstack/judge');
+  const comments = [judgedAt({ result: 'UNPROVEN', missing: 'a phone', tier: 1 }), okFor(MERGE)];
+  let onMerge = [];
+  for (const run of [1, 2, 3]) {
+    const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments, onCommits: { [MERGE]: onMerge } });
+    assert.equal(merge(github), null, `run ${run}`);
+    onMerge = newest([...onMerge, ...github.written]);
+    assert.deepEqual([judgeOn(onMerge).state, judgeOn(onMerge).description], ['success', `owner-ok judge=UNPROVEN tier=1 missing=a phone carried-from=${JUDGED} pr=5`], `run ${run}`);
+  }
 });
 
 test('PR 267 N2: a merge of main does not carry a later judge PASS past a blocking result on the same commit', () => {

@@ -177,13 +177,24 @@ export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}
 // A status belongs to a commit that several PRs can share, so it names its PR in the description
 // and as its target URL: the hook's own comment on that PR when it has one. A carried status names the
 // commit it was judged on, and the gate skips it.
-export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl) {
+// lead: a passing bstack/judge the gate writes for a merge it lets through without a judge PASS, which
+// a repo that requires the context needs. statusRecords reads none of them as a PASS.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '') {
   const [, repo, number] = PR_URL.exec(prUrl);
-  const passed = kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result);
+  const passed = lead || (kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result));
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
+  const text = latest ? resultText(kind, latest, STATUS_DESCRIPTION - suffix.length - lead.length) : '';
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${lead}${text}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
 }
+
+export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'docs only (tier 0), no judge needed');
+
+// The owner's OK on a head whose judge result is not a PASS. The text keeps that result after
+// `judge=`, so the gate and the rounds reader read the head as they did before.
+const OWNER_OK = /^owner-ok(?: judge=)?/;
+export const ownerOkStatusArgs = (prUrl, sha, latest, carriedFrom, commentUrl) =>
+  statusArgs(prUrl, sha, 'judge', latest, carriedFrom, commentUrl, latest ? 'owner-ok judge=' : 'owner-ok');
 
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
 // change and is not UNPROVEN.
@@ -203,8 +214,12 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
   const text = String(description ?? '');
   const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
-  const body = ours && resultBody(kind, text.slice(0, -suffix.length), sha, '', createdAt);
-  return body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
+  if (!ours) return [];
+  const ownerOk = kind === 'judge' ? OWNER_OK.exec(text)?.[0] : null;
+  const result = text.slice(ownerOk?.length ?? 0, -suffix.length);
+  const body = !(ownerOk && /^PASS/.test(result)) && resultBody(kind, result, sha, '', createdAt);
+  const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
+  return ownerOk ? [...records, { body: '', ownerOk: sha, createdAt }] : records;
 });
 
 // The records one result stands for: itself, and for a judge also its verdict and interrogate result.

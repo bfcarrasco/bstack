@@ -76,6 +76,27 @@ A new commit changes the head SHA, so an old verdict no longer counts, with one 
 
 The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The checks on the merged head are the only guard against that.
 
+### Required statuses on GitHub
+
+A repo can make GitHub itself refuse a merge without the checks and the judge, with a ruleset that requires the `bstack/judge` status. Every head the gate lets through carries a passing one:
+
+- a judged head: the hook's status;
+- a carried result: the gate writes `bstack/judge` on the current head beside `bstack/verdict`, with `carried-from=<sha>`;
+- a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`;
+- a head merged on the owner's OK line (judge UNPROVEN, or after three blocking rounds): the gate writes `owner-ok judge=<the judge's result>`, linked to the judge's comment, once per head. GitHub keeps only the newest status per context, so the gate and the rounds reader read this one back as the judge result it replaced, never as a PASS.
+
+The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts. Carried and docs-only statuses do not count as a judge result when the gate reads them back.
+
+[`.github/ruleset-main.json`](.github/ruleset-main.json) requires this repo's CI jobs and `bstack/judge` on the default branch. Create it once, from the repo root:
+
+```sh
+gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
+```
+
+Create it only after every machine that merges in the repo runs a plugin version with this gate; an older gate posts no `bstack/judge` for docs-only or owner-ok heads, so GitHub refuses those merges. A head whose only PASS is a legacy `bstack/verdict` from before the judge has no `bstack/judge` either and needs a fresh `bstack:judge`.
+
+Another repo copies the file and lists its own CI job names. The ruleset has no bypass actors: agents use the owner's account, so an admin bypass would let every agent past it. `bstack/judge` has no `integration_id`, since the gate posts it with the user's token, so any token with `statuses: write` can satisfy it on GitHub; the guard's merge gate still holds for agents.
+
 ### Checks
 
 What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
@@ -135,7 +156,7 @@ The agent maps the repo, runs the existing and the stricter checks, proves each 
 
 ## Limits
 
-- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, required status checks cannot be enforced server-side, so this is the enforcement layer.
+- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, a private repo cannot enforce required status checks server-side, so this is its enforcement layer; a public repo adds them with a [ruleset](#required-statuses-on-github).
 - `risk-tier.mjs` is a heuristic. It errs towards higher tiers. You may treat a change as riskier, never as safer.
 - Weekly quota: the judge runs Opus for tier 2 and risk paths and Sonnet otherwise, only where the tier calls for it.
 
