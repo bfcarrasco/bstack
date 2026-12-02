@@ -98,14 +98,17 @@ function dirPattern(dir) {
   const parts = String(dir ?? '').split(/[\\/]+/).filter(Boolean).map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   if (!parts.length) return null;
   const drive = /^([A-Za-z]):$/.exec(parts[0]);
-  const first = drive ? `(?:${drive[1]}:|[\\\\/]${drive[1]})` : `[\\\\/]+${parts[0]}`;
+  const first = drive ? `(?:${drive[1]}:|[\\\\/]${drive[1]})` : `(?:\\\\\\\\|[\\\\/])${parts[0]}`;
   return [first, ...parts.slice(1)].join('[\\\\/]+');
 }
 
-// A path never starts inside a word or a URL.
-const PATH_START = '(?<![\\w.:/\\\\-])';
 const PATH_END = '(?![\\w.-])';
-const replacing = (pattern, by) => (pattern ? text => text.replace(new RegExp(`${PATH_START}${pattern}${PATH_END}`, 'gi'), by) : text => text);
+const IN_WEB_URL = /https?:\/\/[^\s"'`<>]*$/i;
+// The known machine dirs are replaced wherever they stand, also after file:/// or a colon. A path
+// that only looks like a worktree starts at ~, a drive or a root slash, and never inside a web URL.
+const replacing = (pattern, by, keepInUrl = false) => (pattern ? text => text.replace(new RegExp(`(?<![\\w.-])${pattern}${PATH_END}`, 'gi'),
+  (match, ...rest) => (keepInUrl && IN_WEB_URL.test(rest.at(-1).slice(0, rest.at(-2))) ? match : by)) : text => text);
+const WORKTREE = '(?:~|[A-Za-z]:|(?<=file:\\/\\/)\\/|(?<![:/\\\\])[\\\\/])[^\\s"\'`<>]*?[\\\\/]+\\.claude[\\\\/]+worktrees[\\\\/]+[\\w.@+-]+';
 
 // Reports are posted on GitHub, where machine paths mean nothing and name the user: the session
 // scratch dir, the temp dir, the home dir and agent worktrees are replaced first.
@@ -115,7 +118,7 @@ function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()) {
     replacing(tmpDir && `${tmpDir}[\\\\/]+claude[^\\\\/\\s"'\`]*(?:[\\\\/]+[^\\\\/\\s"'\`]+)*?[\\\\/]+scratchpad`, '<scratchpad>'),
     replacing(tmpDir, '<tmp>'),
     replacing(dirPattern(home), '~'),
-    replacing('(?:~|[A-Za-z]:|/)[^\\s"\'`<>]*?[\\\\/]+\\.claude[\\\\/]+worktrees[\\\\/]+[\\w.@+-]+', '<worktree>'),
+    replacing(WORKTREE, '<worktree>', true),
   ].reduce((out, replace) => replace(out), String(text));
 }
 
