@@ -19,7 +19,7 @@ test('a backslash escapes a quote only in POSIX shells; PowerShell escapes with 
 test('a | after > always splits, even when the > is escaped', () => {
   assert.deepEqual(splitSegments('echo x >| a.txt | tee b'), ['echo x >', 'a.txt', 'tee b']);
   assert.deepEqual(splitSegments('echo \\>|git push'), ['echo \\>', 'git push']);
-  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
+  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false, raw: 'a.txt' }]);
 });
 
 test('heredoc bodies are blanked, everything else is kept', () => {
@@ -115,6 +115,8 @@ test('quotes, substitutions and ref syntax keep their braces and parentheses', (
 test('a $( ), backtick or argument ( ) substitution adds its commands and stays one word of the outer command', () => {
   assert.deepEqual(gitCalls('echo $(git push origin main)'), ['push origin main']);
   assert.deepEqual(gitCalls('echo `git push origin main`'), ['push origin main']);
+  assert.deepEqual(gitCalls('git push origin `git branch --show-current`'), ['branch --show-current', 'push origin `git branch --show-current`']);
+  assert.deepEqual(commandsIn('X=`git rev-parse --show-toplevel`/t cargo build').map(c => [c.cmd, c.args, c.env]), [['git', ['rev-parse', '--show-toplevel'], {}], ['cargo', ['build'], { X: '`git rev-parse --show-toplevel`/t' }]]);
   assert.deepEqual(gitCalls('echo $(cd x; git push origin $(git branch --show-current))'), ['branch --show-current', 'push origin $(git branch --show-current)']);
   assert.deepEqual(gitCalls('git -C (Get-Location) push origin main'), ['-C (Get-Location) push origin main']);
   assert.deepEqual(gitCalls('git push origin (git branch --show-current)'), ['branch --show-current', 'push origin (git branch --show-current)']);
