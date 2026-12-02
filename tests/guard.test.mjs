@@ -1205,6 +1205,8 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
     `cd ${repo} && CARGO_TARGET_DIR=/shared cargo build`, 'CARGO_TARGET_DIR=$PWD/target cargo build', '(export CARGO_TARGET_DIR=/s); cargo build',
     'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'X=1 CARGO_TARGET_DIR=/a\\ b cargo build',
     'CARGO_TARGET_DIR=/x cargo \\\nbuild', 'CARGO_TARGET_DIR=/x \\\ncargo build',
+    'CARGO_TARGET_DIR=${X:-a b} cargo build', 'CARGO_TARGET_DIR=${X:-"a }"} cargo build', 'export CARGO_TARGET_DIR=${X:-a b}; cargo test',
+    'CARGO_TARGET_DIR=${X:-{} cargo build', 'CARGO_TARGET_DIR=${X:-\\${} cargo build }','X=1 CARGO_TARGET_DIR=${X:-${Y:-a b}} cargo build',
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
@@ -1238,6 +1240,12 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
   locked(inLanePwsh('$env:CARGO_TARGET_DIR = $null; cargo build'), shared, "#260: in a worktree too, nothing in the line takes away the session's dir");
 });
 
+test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
+  for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }', 'X=${Y:-\\${} git push --force }']) {
+    assert.match(decide(shell(command), deps({ branch: 'feat/x' })) ?? '', /Plain force-push/, command);
+  }
+});
+
 test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lockcmd-')));
   after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -1263,6 +1271,7 @@ test('#238: your own command with the lock put right before cargo gives cargo th
     [`export CARGO_TARGET_DIR='${target}'; : $(CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
     [`CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace], [`X=1 CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace],
     [`export CARGO_TARGET_DIR=${root}/a\\ b; cargo test --workspace`, escapedSpace],
+    [`CARGO_TARGET_DIR=\${UNSET_X:-${root}/a b} cargo test --workspace`, escapedSpace],
   ]) {
     const reason = decide(shell(command, { cwd: root }), unset) ?? '';
     const lock = /put node "([^"]+\/cargo-lock\.mjs)" right before cargo/.exec(reason)?.[1];
