@@ -345,8 +345,8 @@ const until = async (check, ms = 10000) => {
   throw new Error('timed out waiting');
 };
 
-for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false]]) {
-  test(`${signal} stops the running judges, removes their worktrees and temp dirs, and exits non-zero`, { skip: noShebangSpawn }, async () => {
+for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false], ['SIGHUP', true], ['SIGKILL', false]]) {
+  test(`a bench ended by ${signal} leaves no judge running and no worktree or temp dir behind`, { skip: noShebangSpawn }, async () => {
     const { root, repo, base, head, g } = scratchRepo();
     const cases = path.join(root, 'cases.json');
     fs.writeFileSync(cases, JSON.stringify([{ id: 't1', repo, base, head, clean: true }, { id: 't2', repo, base, head, clean: true }]));
@@ -360,11 +360,23 @@ for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false]]) {
     process.kill(toGroup ? -bench.pid : bench.pid, signal);
     const code = await exited;
     assert.notEqual(code, 0);
+    const cleaned = () => g('worktree', 'list').split('\n').length === 1 && !fs.readdirSync(outDir).some(n => n.startsWith('tmp-'));
+    await until(cleaned, 5000);
     const stopped = fs.statSync(beats).size;
     await new Promise(r => setTimeout(r, 500));
     assert.equal(fs.statSync(beats).size, stopped, 'a judge kept running');
-    assert.equal(g('worktree', 'list').split('\n').length, 1);
-    assert.deepEqual(fs.readdirSync(outDir).filter(n => n.startsWith('tmp-')), []);
     fs.rmSync(root, { recursive: true, force: true });
   });
 }
+
+test('the default --out is accepted when the checkout around it is the home directory itself', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-home-'));
+  execFileSync('git', ['-C', home, 'init', '--quiet']);
+  const env = { ...process.env, HOME: home, XDG_CACHE_HOME: path.join(home, '.cache') };
+  const run = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--variant', 'bstack:reviewer/haiku/low'], { encoding: 'utf8', env, cwd: path.join(here, '..') });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(fs.existsSync(path.join(home, '.cache', 'bstack', 'bench-runs')));
+  const given = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--out', path.join(home, 'out')], { encoding: 'utf8', env });
+  assert.equal(given.status, 2, 'a directory given by hand is still refused inside a checkout');
+  fs.rmSync(home, { recursive: true, force: true });
+});
