@@ -23,7 +23,7 @@ function fixture(files = {}) {
 
 function check(root, { args = [], env = {} } = {}) {
   const lines = [];
-  const code = run({ repo: root, args, env, defaultFile: missing, log: l => lines.push(l) });
+  const code = run({ repo: root, args, env, defaultFile: missing, log: l => lines.push(l), error: l => lines.push(l) });
   return { code, out: lines.join('\n') };
 }
 

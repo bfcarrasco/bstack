@@ -120,7 +120,7 @@ test('a PR in another repo is read and posted there, whatever the cwd', () => {
   for (const text of prompts) {
     const { gh, calls } = recording(SHA);
     const file = transcript([prompt(text), handback(`Works.${NONE}bstack-verdict: PASS pr=7 sha=${SHA}`), delivered]);
-    const out = handle({ agent_type: 'bstack:reviewer', cwd: '/elsewhere/billedcrop', agent_transcript_path: file }, gh);
+    const out = handle({ agent_type: 'bstack:reviewer', cwd: '/elsewhere/other-repo', agent_transcript_path: file }, gh);
     assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r'], text);
     assert.deepEqual(commentArgs(out.post, 'body.md'), ['pr', 'comment', 'https://github.com/o/r/pull/7', '-R', 'o/r', '--body-file', 'body.md']);
   }
