@@ -41,8 +41,17 @@ function runHook(input, cache, raw) {
   assert.deepEqual([out.status, out.stderr], [0, '']);
   return out.stdout;
 }
-const hookCommand = (command, cwd, cache) =>
-  JSON.parse(runHook({ tool_name: 'Bash', tool_input: { command }, cwd, permission_mode: MODE }, cache)).hookSpecificOutput.updatedInput.command;
+const pwshHookCommand = (command, cwd, cache) =>
+  JSON.parse(runHook({ tool_name: 'PowerShell', tool_input: { command }, cwd, permission_mode: MODE }, cache)).hookSpecificOutput.updatedInput.command;
+
+function writeEnvFile(cache, file = path.join(fresh('session-env'), 'sessionstart-hook-0.sh')) {
+  const out = spawnSync(process.execPath, [HOOK, '--env-file'], { encoding: 'utf8', env: cacheEnv(cache, { CLAUDE_ENV_FILE: file }) });
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, '', '']);
+  return file;
+}
+const inSession = (command, cache) => `. ${q(writeEnvFile(cache))}\n${command}`;
+const runInSession = (command, cwd, cache, env = {}) =>
+  spawnSync('bash', ['-c', inSession(command, cache)], { cwd, encoding: 'utf8', env: cacheEnv(cache, env) });
 
 const bashPrefix = tmp => `unset CARGO_TARGET_DIR; __bstack_tmp=${q(tmp)}; `
   + 'if mkdir -p "$__bstack_tmp" 2>/dev/null && : 2>/dev/null >"$__bstack_tmp/.probe-$$"; '
@@ -53,13 +62,58 @@ const pwshPrefix = tmp => `$env:CARGO_TARGET_DIR = $null; try { $bstackTmp = '${
   + 'Remove-Item -LiteralPath $bstackProbe -ErrorAction Stop; $env:TMP = $bstackTmp; $env:TEMP = $bstackTmp } catch {}; '
   + 'Remove-Variable bstackTmp, bstackProbe -ErrorAction SilentlyContinue; ';
 
-test("a Bash call inside a worktree builds in the worktree's own target and writes temp files in the lane outside the repo", () => {
+const SHOW_LANE = 'printf "%s|%s|%s\\n" "${CARGO_TARGET_DIR-unset}" "$TMPDIR" "$(ulimit -Sc)"';
+
+test("#265: in every mode, a Bash call inside a worktree builds in the worktree's own target and writes temp files in the lane, with its command text unchanged", { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('lane-a');
   const cache = fresh('cache');
-  const want = bashPrefix(path.join(laneDir(cache, root), 'tmp')) + 'cargo test';
-  assert.equal(bash('cargo test', root, cache), want);
   fs.mkdirSync(path.join(root, 'crates', 'app'), { recursive: true });
-  assert.equal(bash('cargo test', path.join(root, 'crates', 'app'), cache), want);
+  const inherited = fresh('inherited-tmp');
+  for (const cwd of [root, path.join(root, 'crates', 'app')]) {
+    const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
+    assert.deepEqual([out.status, out.stdout, out.stderr], [0, `unset|${path.join(laneDir(cache, root), 'tmp')}|0\n`, ''], cwd);
+  }
+  for (const permission_mode of ['bypassPermissions', 'auto', 'default', 'acceptEdits', 'plan', 'dontAsk', undefined]) {
+    assert.equal(bash('cargo build', root, cache, permission_mode), null, String(permission_mode));
+    assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: root, permission_mode }, cache), '', String(permission_mode));
+  }
+});
+
+test('#265: the env file runs the same lane code the PowerShell rewrite proved, and only inside a worktree', { skip: process.platform === 'win32' }, () => {
+  const root = fakeLane('same-code');
+  const cache = fresh('cache');
+  const out = spawnSync(process.execPath, [HOOK, '--bash-lane'], { cwd: root, encoding: 'utf8', env: cacheEnv(cache) });
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, bashPrefix(path.join(laneDir(cache, root), 'tmp')), '']);
+  const outside = spawnSync(process.execPath, [HOOK, '--bash-lane'], { cwd: tempRoot, encoding: 'utf8', env: cacheEnv(cache) });
+  assert.deepEqual([outside.status, outside.stdout], [0, '']);
+});
+
+test('#265: a Bash call outside agent worktrees, in the same session, keeps its environment', { skip: process.platform === 'win32' }, () => {
+  const cache = fresh('cache');
+  const repo = fresh('plain');
+  fs.mkdirSync(path.join(repo, '.claude', 'worktrees', 'w1'), { recursive: true });
+  const inherited = fresh('inherited-tmp');
+  const core = spawnSync('bash', ['-c', 'ulimit -Sc'], { encoding: 'utf8' }).stdout.trim();
+  for (const cwd of [repo, path.join(repo, '.claude'), path.join(repo, '.claude', 'worktrees')]) {
+    const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
+    assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${inherited}|${core}\n`, ''], cwd);
+  }
+  assert.equal(fs.existsSync(path.join(cache, 'bstack')), false);
+});
+
+test('#265: the session start adds the lane to the env file once, keeps what is there, and does nothing without one', () => {
+  const cache = fresh('cache');
+  const file = path.join(fresh('session-env'), 'sessionstart-hook-0.sh');
+  fs.writeFileSync(file, 'export OTHER=1\n');
+  writeEnvFile(cache, file);
+  const once = fs.readFileSync(file, 'utf8');
+  assert.ok(once.startsWith('export OTHER=1\n') && once.length > 'export OTHER=1\n'.length, once);
+  writeEnvFile(cache, file);
+  assert.equal(fs.readFileSync(file, 'utf8'), once);
+  const without = spawnSync(process.execPath, [HOOK, '--env-file'], { encoding: 'utf8', env: { ...cacheEnv(cache), CLAUDE_ENV_FILE: '' } });
+  assert.deepEqual([without.status, without.stdout, without.stderr], [0, '', '']);
+  const hooks = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8')).hooks.SessionStart.flatMap(h => h.hooks);
+  assert.ok(hooks.some(h => h.args?.at(-1) === '--env-file' && h.args.some(a => a.endsWith('/scripts/lane-env.mjs'))), JSON.stringify(hooks));
 });
 
 test('a PowerShell call inside a worktree gets the same in PowerShell syntax, with TMP and TEMP', () => {
@@ -80,8 +134,7 @@ test('B1: in a worktree, ./target finds what cargo built even with a shared CARG
   const root = fakeLane('target-here');
   const cache = fresh('cache');
   const shared = fresh('shared-target');
-  const env = { ...process.env, PATH: `${fakeCargo()}${path.delimiter}${process.env.PATH}`, CARGO_TARGET_DIR: shared };
-  const out = spawnSync('bash', ['-c', hookCommand(BUILD_AND_RUN, root, cache)], { cwd: root, env, encoding: 'utf8' });
+  const out = runInSession(BUILD_AND_RUN, root, cache, { PATH: `${fakeCargo()}${path.delimiter}${process.env.PATH}`, CARGO_TARGET_DIR: shared });
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, 'app-ran\n', '']);
   assert.deepEqual(fs.readdirSync(shared), []);
 });
@@ -89,12 +142,12 @@ test('B1: in a worktree, ./target finds what cargo built even with a shared CARG
 test('B2: when the lane tmp cannot be written from inside the command, the inherited TMPDIR stays', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const root = fakeLane('ro-tmp');
   const cache = fresh('cache');
-  const command = hookCommand('f=$(mktemp) && dirname "$f" && echo "[$__bstack_tmp]" && ulimit -Sc', root, cache);
   const laneTmp = path.join(laneDir(cache, root), 'tmp');
+  fs.mkdirSync(laneTmp, { recursive: true });
   const inherited = fresh('inherited-tmp');
   fs.chmodSync(laneTmp, 0o555);
   try {
-    const out = spawnSync('bash', ['-c', command], { cwd: root, env: { ...process.env, TMPDIR: inherited }, encoding: 'utf8' });
+    const out = runInSession('f=$(mktemp) && dirname "$f" && echo "[$__bstack_tmp]" && ulimit -Sc', root, cache, { TMPDIR: inherited });
     assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${inherited}\n[]\n0\n`, '']);
     assert.deepEqual(fs.readdirSync(laneTmp), []);
   } finally {
@@ -107,10 +160,10 @@ test('B2: in a sandbox that only allows the worktree and its own temp dir, temp 
   const root = fakeLane('sandboxed');
   const cache = fresh('cache');
   const sandboxTmp = fresh('sandbox-tmp');
-  const command = hookCommand(`f=$(mktemp) && dirname "$f" && ${BUILD_AND_RUN}`, root, cache);
+  const command = inSession(`f=$(mktemp) && dirname "$f" && ${BUILD_AND_RUN}`, cache);
   const out = spawnSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', root, root,
     '--bind', sandboxTmp, sandboxTmp, '--setenv', 'TMPDIR', sandboxTmp, '--unsetenv', 'CARGO_TARGET_DIR', '--chdir', root,
-    'bash', '-c', command], { encoding: 'utf8', env: { ...process.env, PATH: `${fakeCargo()}${path.delimiter}${process.env.PATH}` } });
+    'bash', '-c', command], { encoding: 'utf8', env: cacheEnv(cache, { PATH: `${fakeCargo()}${path.delimiter}${process.env.PATH}` }) });
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${sandboxTmp}\napp-ran\n`, '']);
 });
 
@@ -120,26 +173,21 @@ test('a call outside a worktree, from another tool, or from a removed worktree i
   fs.mkdirSync(path.join(repo, '.claude', 'worktrees'), { recursive: true });
   const gone = path.join(repo, '.claude', 'worktrees', 'removed');
   for (const cwd of [repo, path.join(repo, '.claude', 'worktrees'), gone, `${gone}/sub`, undefined]) {
-    assert.equal(bash('cargo test', cwd, cache), null, cwd);
     assert.equal(pwsh('cargo test', cwd, cache), null, cwd);
   }
   const root = fakeLane('other-tool');
   assert.equal(laneCommand({ tool_name: 'Write', tool_input: { command: 'x' }, cwd: root, permission_mode: MODE }, cache), null);
-  assert.equal(laneCommand({ tool_name: 'Bash', tool_input: {}, cwd: root, permission_mode: MODE }, cache), null);
+  assert.equal(laneCommand({ tool_name: 'PowerShell', tool_input: {}, cwd: root, permission_mode: MODE }, cache), null);
 });
 
-test('#259: only bypass and auto mode get the rewrite; a mode that checks the rewritten command against permissions is left alone', () => {
+test('#259: only bypass and auto mode get the PowerShell rewrite; a mode that checks the rewritten command against permissions is left alone', () => {
   const root = fakeLane('modes');
   const cache = fresh('cache');
-  for (const mode of ['bypassPermissions', 'auto']) {
-    assert.notEqual(bash('ls', root, cache, mode), null, String(mode));
-    assert.notEqual(pwsh('ls', root, cache, mode), null, String(mode));
-  }
+  for (const mode of ['bypassPermissions', 'auto']) assert.notEqual(pwsh('ls', root, cache, mode), null, String(mode));
   for (const mode of ['default', 'acceptEdits', 'plan', 'dontAsk', undefined]) {
-    const input = tool_name => ({ tool_name, tool_input: { command: 'ls' }, cwd: root, permission_mode: mode });
-    assert.equal(laneCommand(input('Bash'), cache), null, String(mode));
-    assert.equal(laneCommand(input('PowerShell'), cache), null, String(mode));
-    assert.equal(runHook(input('Bash'), cache), '', String(mode));
+    const input = { tool_name: 'PowerShell', tool_input: { command: 'ls' }, cwd: root, permission_mode: mode };
+    assert.equal(laneCommand(input, cache), null, String(mode));
+    assert.equal(runHook(input, cache), '', String(mode));
   }
 });
 
@@ -158,12 +206,10 @@ test("N1: the lane values are always set first, so a command's own assignment st
   const cache = fresh('cache');
   const lane = laneDir(cache, root);
   for (const command of ['CARGO_TARGET_DIR=/x cargo build', 'echo TMPDIR=y', "$ENV:Cargo_Target_Dir='D:\\t'"]) {
-    assert.ok(bash(command, root, cache).endsWith(`ulimit -Sc 0; ${command}`), command);
     assert.ok(pwsh(command, root, cache).endsWith(`-ErrorAction SilentlyContinue; ${command}`), command);
   }
   if (process.platform === 'win32') return;
-  const command = hookCommand('CARGO_TARGET_DIR=/own printenv CARGO_TARGET_DIR; echo "[$CARGO_TARGET_DIR]"; TMPDIR=/t printenv TMPDIR', root, cache);
-  const out = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: '/shared' } });
+  const out = runInSession('CARGO_TARGET_DIR=/own printenv CARGO_TARGET_DIR; echo "[$CARGO_TARGET_DIR]"; TMPDIR=/t printenv TMPDIR', root, cache, { CARGO_TARGET_DIR: '/shared' });
   assert.equal(out.stdout, '/own\n[]\n/t\n');
   assert.ok(fs.statSync(path.join(lane, 'tmp')).isDirectory());
 });
@@ -172,10 +218,9 @@ test("a worktree path with a quote stays one word in either shell", () => {
   const root = fakeLane("it's");
   const cache = fresh("ca'che");
   const tmp = path.join(laneDir(cache, root), 'tmp');
-  assert.ok(bash('true', root, cache).startsWith(bashPrefix(tmp)));
   assert.ok(pwsh('true', root, cache).startsWith(pwshPrefix(tmp)));
   if (process.platform === 'win32') return;
-  const out = spawnSync('bash', ['-c', hookCommand('printenv TMPDIR', root, cache)], { encoding: 'utf8' });
+  const out = runInSession('printenv TMPDIR', root, cache);
   assert.equal(out.stdout.trim(), tmp);
 });
 
@@ -185,7 +230,7 @@ test('a backslash in a worktree name on POSIX is part of the name', { skip: proc
   for (const dir of [a, b]) fs.mkdirSync(dir);
   assert.deepEqual([laneRoot(a), laneRoot(b)], [a, b]);
   const cache = fresh('cache');
-  assert.notEqual(bash('true', a, cache), bash('true', b, cache));
+  assert.notEqual(pwsh('true', a, cache), pwsh('true', b, cache));
 });
 
 test('a prune that cannot be started does not make the session start fail', () => {
@@ -198,7 +243,7 @@ test('a prune that cannot be started does not make the session start fail', () =
 test('the hook output only replaces the command and never decides permission; outside a lane it prints nothing', () => {
   const root = fakeLane('decision');
   const cache = fresh('cache');
-  const input = { tool_name: 'Bash', tool_input: { command: 'cargo test', description: 'Run tests' }, cwd: root, permission_mode: MODE };
+  const input = { tool_name: 'PowerShell', tool_input: { command: 'cargo test', description: 'Run tests' }, cwd: root, permission_mode: MODE };
   const out = JSON.parse(runHook(input, cache));
   assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
   assert.deepEqual(Object.keys(out.hookSpecificOutput), ['hookEventName', 'updatedInput']);
@@ -206,20 +251,20 @@ test('the hook output only replaces the command and never decides permission; ou
   assert.equal(runHook({ ...input, cwd: tempRoot }, cache), '');
 });
 
-test('findings 4 and 6: the hook creates nothing in the worktree, and nothing for a removed one', () => {
+test('findings 4 and 6: the lane creates nothing in the worktree, and nothing for a removed one', { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('untouched');
   fs.mkdirSync(path.join(root, 'target'));
   fs.writeFileSync(path.join(root, 'target', 'keep.txt'), 'tracked');
   fs.writeFileSync(path.join(root, '.tmp'), 'a file');
   spawnSync('git', ['add', '-A'], { cwd: root });
   const cache = fresh('cache');
-  hookCommand('true', root, cache);
+  assert.equal(runInSession('true', root, cache).status, 0);
   assert.deepEqual(fs.readdirSync(root).sort(), ['.git', '.tmp', 'target']);
   assert.deepEqual(fs.readdirSync(path.join(root, 'target')), ['keep.txt']);
   assert.ok(fs.statSync(path.join(laneDir(cache, root), 'tmp')).isDirectory());
 
   const gone = path.join(path.dirname(root), 'removed');
-  assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'true' }, cwd: gone, permission_mode: MODE }, cache), '');
+  assert.equal(runHook({ tool_name: 'PowerShell', tool_input: { command: 'true' }, cwd: gone, permission_mode: MODE }, cache), '');
   assert.equal(fs.existsSync(gone), false);
 });
 
@@ -228,18 +273,17 @@ test('finding 7: the hook never fails, so it can never block a shell call', () =
   const cacheFile = path.join(fresh('cache'), 'not-a-dir');
   fs.writeFileSync(cacheFile, '');
   assert.equal(runHook(null, fresh('cache'), 'not json'), '');
-  const command = hookCommand('echo "$TMPDIR [${CARGO_TARGET_DIR-unset}]"', root, cacheFile);
+  assert.notEqual(pwshHookCommand('true', root, cacheFile), 'true');
   if (process.platform === 'win32') return;
   const inherited = fresh('inherited-tmp');
-  const out = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, TMPDIR: inherited, CARGO_TARGET_DIR: '/shared' } });
-  assert.deepEqual([out.status, out.stdout], [0, `${inherited} [unset]\n`], 'a lane that cannot be prepared still drops the shared target dir');
+  const out = runInSession('echo "$TMPDIR [${CARGO_TARGET_DIR-unset}]"', root, cacheFile, { TMPDIR: inherited, CARGO_TARGET_DIR: '/shared' });
+  assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${inherited} [unset]\n`, ''], 'a lane that cannot be prepared still drops the shared target dir');
 });
 
 test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
   const root = fakeLane('mktemp');
   const cache = fresh('cache');
-  const command = hookCommand('cd "$(mktemp -d)" && git rev-parse --show-toplevel', root, cache);
-  const out = spawnSync('bash', ['-c', command], { cwd: root, encoding: 'utf8' });
+  const out = runInSession('cd "$(mktemp -d)" && git rev-parse --show-toplevel', root, cache);
   assert.notEqual(out.status, 0, out.stdout);
   assert.match(out.stderr, /not a git repository/);
 });
@@ -250,7 +294,7 @@ test('proof: two lanes building at once do not share a build directory', { skip:
   const lanes = ['a', 'b'].map(name => fakeLane(name));
   const shared = fresh('shared-target');
   const results = await Promise.all(lanes.map(root => new Promise(resolve => {
-    const child = spawn('bash', ['-c', hookCommand(BUILD, root, cache)], { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: shared } });
+    const child = spawn('bash', ['-c', inSession(BUILD, cache)], { cwd: root, env: cacheEnv(cache, { CARGO_TARGET_DIR: shared }) });
     let out = '';
     child.stdout.on('data', d => { out += d; });
     child.on('close', () => resolve(out.trim().split(' ')));
@@ -284,7 +328,7 @@ function staleLane(lanes, name, worktree = GONE()) {
 test('round 4: the shell hook never deletes and starts no child process', () => {
   const cache = fresh('cache');
   const stale = staleLane(path.join(cache, 'bstack', 'lanes'), 'old-00000000');
-  hookCommand('true', fakeLane('no-cleanup'), cache);
+  runHook({ tool_name: 'PowerShell', tool_input: { command: 'true' }, cwd: fakeLane('no-cleanup'), permission_mode: MODE }, cache);
   assert.ok(fs.existsSync(path.join(stale, 'target', 'deep', 'f')));
   assert.doesNotMatch(fs.readFileSync(HOOK, 'utf8'), /child_process|lanes-deleting|spawn/);
 });
@@ -293,7 +337,7 @@ test('prune removes lanes whose worktree is gone, keeps live lanes and entries t
   const cache = fresh('cache');
   const lanes = path.join(cache, 'bstack', 'lanes');
   const live = fakeLane('live');
-  hookCommand('true', live, cache);
+  runHook({ tool_name: 'PowerShell', tool_input: { command: 'true' }, cwd: live, permission_mode: MODE }, cache);
   const keep = [path.basename(laneDir(cache, live)), 'notes', 'stale-but-oddly-named', 'short-0000'];
   for (const name of keep.slice(1)) staleLane(lanes, name);
   staleLane(lanes, 'dead-0123abcd');

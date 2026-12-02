@@ -1144,18 +1144,24 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
 });
 
-test('#250: inside an agent worktree the lane hook drops the shared target dir, so cargo builds are not sent to the lock', () => {
+test('#250, #265: inside an agent worktree the lane drops the shared target dir, so cargo builds are not sent to the lock', () => {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
   const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => os.tmpdir() });
+  const pwsh = (command, extra) => ({ ...shell(command, extra), tool_name: 'PowerShell' });
   for (const cwd of [worktree, path.join(worktree, 'crates')]) {
-    for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd, permission_mode: 'bypassPermissions' }), shared);
-    assert.match(decide(shell('cargo build', { cwd, permission_mode: 'default' }), shared) ?? '', TO_THE_LOCK, '#259: no rewrite in default mode, so the lock still applies');
+    for (const permission_mode of ['bypassPermissions', 'auto', 'default', 'acceptEdits']) {
+      for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd, permission_mode }), shared);
+    }
+    allowed(pwsh('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shared);
+    assert.match(decide(pwsh('cargo build', { cwd, permission_mode: 'default' }), shared) ?? '', TO_THE_LOCK, '#259: PowerShell gets no lane in default mode, so the lock still applies');
   }
   for (const cwd of [repo, path.join(repo, '.claude', 'worktrees', 'removed')]) {
-    assert.match(decide(shell('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shared) ?? '', TO_THE_LOCK, cwd);
+    for (const input of [shell('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shell('cargo build', { cwd, permission_mode: 'default' })]) {
+      assert.match(decide(input, shared) ?? '', TO_THE_LOCK, cwd);
+    }
   }
 });
 
