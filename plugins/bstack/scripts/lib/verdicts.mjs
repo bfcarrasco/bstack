@@ -157,17 +157,21 @@ const fence = value => `\`\`\`${FINDINGS_TAG}\n${JSON.stringify(value)}\n\`\`\``
 const shortened = f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === 'string' ? v.trim().slice(0, FIELD_LIMIT) : Array.isArray(v) ? v.slice(0, 10) : v]));
 
 // A findings block too large for a comment keeps what the next fix round reads: the findings that
-// block, then their fields cut short, then as many of them as fit. Returns { block, note }.
+// block, then their fields and the missing text cut short, then as many of them as fit. Returns
+// { block, note }.
 function fitBlock(tail) {
   const read = tail.length > BLOCK_LIMIT ? readFindings(tail) : { error: 'fits' };
   if (read.error) return { block: tail, note: '' };
-  const wrap = list => fence(read.missing ? { findings: list, missing: read.missing } : list);
+  const wrapWith = missing => list => fence(missing ? { findings: list, missing } : list);
+  const whole = wrapWith(read.missing);
+  const cut = wrapWith(read.missing && oneLine(read.missing, FIELD_LIMIT));
   const blocking = read.findings.filter(blocks);
-  const tries = [read.findings, blocking, blocking.map(shortened)];
-  const step = tries.findIndex(l => wrap(l).length <= BLOCK_LIMIT);
-  if (step === 0) return { block: wrap(read.findings), note: '' };
-  let list = tries.at(step);
-  while (wrap(list).length > BLOCK_LIMIT) list = list.slice(0, -1);
+  const tries = [[read.findings, whole], [blocking, whole], [blocking.map(shortened), cut]];
+  const step = tries.findIndex(([list, wrap]) => wrap(list).length <= BLOCK_LIMIT);
+  if (step === 0) return { block: whole(read.findings), note: '' };
+  const [fitting, wrap] = tries.at(step);
+  let list = fitting;
+  while (list.length && wrap(list).length > BLOCK_LIMIT) list = list.slice(0, -1);
   const parts = [
     ...(blocking.length < read.findings.length ? [`${read.findings.length - blocking.length} non-blocking findings left out`] : []),
     ...(step !== 1 ? [`long fields cut to ${FIELD_LIMIT} characters`] : []),

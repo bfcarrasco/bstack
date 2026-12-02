@@ -102,8 +102,10 @@ function dirPattern(dir) {
   return [first, ...parts.slice(1)].join('[\\\\/]+');
 }
 
+// A path never starts inside a word or a URL.
+const PATH_START = '(?<![\\w.:/\\\\-])';
 const PATH_END = '(?![\\w.-])';
-const replacing = (pattern, by) => (pattern ? text => text.replace(new RegExp(`(?<![\\w.-])${pattern}${PATH_END}`, 'gi'), by) : text => text);
+const replacing = (pattern, by) => (pattern ? text => text.replace(new RegExp(`${PATH_START}${pattern}${PATH_END}`, 'gi'), by) : text => text);
 
 // Reports are posted on GitHub, where machine paths mean nothing and name the user: the session
 // scratch dir, the temp dir, the home dir and agent worktrees are replaced first.

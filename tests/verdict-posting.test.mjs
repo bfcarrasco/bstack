@@ -172,8 +172,9 @@ test('PR 293 F1: a missing text too large for one comment is shortened, and shor
   const body = commentBody('judge', computeResult('judge', parsed).result, SHA, parsed.body);
   assert.ok(body.length <= 65536, `body has ${body.length} characters`);
   const back = readFindings(body);
-  assert.deepEqual(back.findings.map(f => f.id), ['F1']);
+  assert.deepEqual(back.findings, []);
   assert.match(back.missing, /^x x /);
+  assert.match(body, /1 non-blocking findings left out, long fields cut/);
 });
 
 test('PR 293 F2: GitHub URLs that name a worktree path are posted unchanged', () => {
