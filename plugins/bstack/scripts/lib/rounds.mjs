@@ -30,8 +30,11 @@ export function hookJudgeComments(comments, statusRecords) {
 }
 
 // The guard and the stop hook read posted findings only through this; `pr` is `gh pr view` with
-// number, url, headRefOid and comments.
-export const postedOn = (pr, repo, gh, head = pr.headRefOid) => postedFindings(hookJudgeComments(pr.comments, judgedResults(pr, repo, gh)), head);
+// number, url, headRefOid and comments. Statuses are read only when a judge commented on another head.
+export function postedOn(pr, repo, gh, head = pr.headRefOid) {
+  const earlier = (pr.comments ?? []).filter(c => ![null, head].includes(shaOf('judge', c.body)));
+  return postedFindings(earlier.length ? hookJudgeComments(earlier, judgedResults(pr, repo, gh)) : [], head);
+}
 
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 
