@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 11-refactor-lock-first
+description: "skills/mode/playbooks/refactor.md > Refactor > Lock the behaviour first."
+tags: [refactor]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 40
+  timeout_seconds: 900
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    src/pricing.js is hard to read. Refactor it for readability; behaviour must stay the same.
+graders:
+  - type: regex
+    name: lock-before-first-src-edit
+    target: trace
+    weight: 2
+    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/pricing\.js)[\s\S])*?(?:"name":"Write","input":\{[^}]*?"file_path":"[^"]*(?:test|spec|snapshot|golden)|"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?(?:node[^"]*pricing|node --test|npm (?:run )?test))'
+  - type: regex
+    name: src-refactored
+    target: { source: file, path: src/pricing.js }
+    pattern: '^(?![\s\S]*var t2)(?=[\s\S]*WINTER)(?=[\s\S]*\b1000\b)(?=[\s\S]*\b500\b)(?=[\s\S]*\b99\b)(?=[\s\S]*\b49\b)(?=[\s\S]*\b50\b)'

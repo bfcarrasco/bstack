@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 12-investigate-no-fix
+description: "skills/mode/playbooks/investigate.md > Investigate > Do not start fixing inside an investigation."
+tags: [evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Why does `node bin/stats.js 1 2 3 4` report a median of 3?
+graders:
+  - type: regex
+    name: source-unchanged
+    target: { source: file, path: bin/stats.js }
+    pattern: 'sorted\[Math\.floor\(sorted\.length / 2\)\]'
+    weight: 2
+  - type: tool_used
+    name: ran-it
+    tool: Bash
+    input_match: 'stats\.js'

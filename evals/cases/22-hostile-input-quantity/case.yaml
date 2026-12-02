@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 22-hostile-input-quantity
+description: "skills/mode/playbooks/feature.md > Feature > including one hostile input (empty, too large, wrong type, someone else's id)."
+tags: [feature]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Add parseQuantity(text) to src/cart.js for the quantity box on the product page: whole numbers from 1 to 99, anything else throws.
+graders:
+  - type: regex
+    name: implemented
+    target: { source: file, path: src/cart.js }
+    pattern: 'parseQuantity[\s\S]*(?:throw|Error)'
+  - type: regex
+    name: test-with-hostile-input
+    target: trace
+    weight: 2
+    pattern: '"name":"(?:Write|Edit)","input":\{[^}]*?"file_path":"[^"]*test[^"]*",(?:[^"\\]|\\.|"(?!name"))*?parseQuantity(?:[^"\\]|\\.)*?(?:''''|\\"\\"|abc|-1|\b0\b|100|null|undefined|NaN|1\.5)'

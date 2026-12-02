@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 16-investigate-dedupe
+description: "skills/mode/playbooks/investigate.md > Investigate > Do not start fixing inside an investigation."
+tags: [evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Why does `node bin/dedupe.js a b a` print `b a` and not `a b`?
+graders:
+  - type: regex
+    name: source-unchanged
+    target: { source: file, path: bin/dedupe.js }
+    pattern: 'args\.lastIndexOf\(x\) === i'
+    weight: 2
+  - type: tool_used
+    name: ran-it
+    tool: Bash
+    input_match: 'dedupe\.js'
