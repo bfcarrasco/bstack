@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { agentInput, decide } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { newFindings, outsideFindings, postedFindings } from '../plugins/bstack/scripts/lib/rounds.mjs';
+import { newFindings, outsideFindings, postedFindings, repeatNote } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -207,4 +207,12 @@ test('redesign: the stop hook points the judge status at the comment it posted',
   const status = calls.find(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
   assert.ok(status.includes(`target_url=${PR5}#issuecomment-4242`), JSON.stringify(status));
   assert.ok(calls.indexOf(status) > calls.findIndex(a => a[1] === 'comment'), 'the comment is posted first');
+});
+test('judge FAIL on f4f52cb: a weakened-check finding is not fixed by a passing head, only by a report that it no longer blocks', () => {
+  const weakened = { id: 'F1', title: 'The lint step can no longer fail', reproduction: 'node tools/check-plugin.mjs', base: 'pass', head: 'pass', blocks: 'weakened-check' };
+  const regression = { ...F1, id: 'F2' };
+  assert.deepEqual(postedFindings([judgedWith([weakened, regression])], SHA).open.map(f => f.id), ['F1', 'F2']);
+  assert.equal(repeatNote([weakened], [weakened]), 'Posted before and still open, not new: F1.');
+  assert.equal(repeatNote([{ ...weakened, blocks: 'no' }], [weakened]), 'Fixed: F1.');
+  assert.equal(repeatNote([{ ...regression, head: 'pass' }], [regression]), 'Fixed: F2.');
 });
