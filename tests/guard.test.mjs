@@ -1151,10 +1151,11 @@ test('#250: inside an agent worktree the lane hook drops the shared target dir, 
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
   const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => os.tmpdir() });
   for (const cwd of [worktree, path.join(worktree, 'crates')]) {
-    for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd }), shared);
+    for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd, permission_mode: 'bypassPermissions' }), shared);
+    assert.match(decide(shell('cargo build', { cwd, permission_mode: 'default' }), shared) ?? '', TO_THE_LOCK, '#259: no rewrite in default mode, so the lock still applies');
   }
   for (const cwd of [repo, path.join(repo, '.claude', 'worktrees', 'removed')]) {
-    assert.match(decide(shell('cargo build', { cwd }), shared) ?? '', TO_THE_LOCK, cwd);
+    assert.match(decide(shell('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shared) ?? '', TO_THE_LOCK, cwd);
   }
 });
 
