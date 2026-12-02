@@ -194,11 +194,21 @@ test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an inte
     [{ exposure: () => new Error('HTTP 502'), issues: { 12: ticket(1) } }, 'Build #12.'],
     [{ ...internal, issues: { 12: { body: 'No tier.', url: 'https://github.com/o/r/issues/12' } } }, 'Build #12.'],
     [internal, 'Build #13.'],
-    [internal, 'Build #12, see also #14.'],
+    [internal, 'Build #13, see also #12.'],
+    [internal, 'Build https://github.com/o/r/pull/12.'],
   ];
   for (const [opts, prompt] of session) {
     assert.equal(startWorker(opts, prompt), null, `${prompt} keeps the session model`);
   }
+});
+
+test('#238: a worker reads the first ticket reference, a #n or an issue URL, so a PR or a colour after it does not drop sonnet', () => {
+  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
+  for (const prompt of ['Build #12, see also PR #14.', 'Build #12; the button is #333.', 'Build https://github.com/o/r/issues/12.', 'Build o/r#12 after #14 merges.']) {
+    assert.equal(startWorker(internal, prompt)?.model, 'sonnet', prompt);
+  }
+  assert.equal(startWorker(internal, 'Build the thing.'), null, 'no reference keeps the session model');
+  assert.equal(startWorker(internal, 'Build #12.', 'haiku'), null, 'a model the caller names is kept');
 });
 
 test('other agents start unchanged and read nothing', () => {
