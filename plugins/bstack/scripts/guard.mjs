@@ -195,7 +195,7 @@ function cargoLockRule(c, host, input, lineSoFar) {
   const start = session && !hasLane(input, cacheRoot(host.env, host.platform)) ? { value: session, exported: true, fromLine: false } : UNSET;
   const given = targetDirGiven(c, lineSoFar.slice(0, -1), start);
   if (!given.value) return null;
-  const prefix = given.fromLine ? LINE_VALUE_PREFIX[c.dialect](given.value) : '';
+  const prefix = given.fromLine ? LINE_VALUE_PREFIX[c.dialect]?.(given.value) ?? '' : '';
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: ${prefix}node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
