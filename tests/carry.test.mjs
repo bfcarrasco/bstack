@@ -150,7 +150,7 @@ test('#197: the tier on the judged head is computed with the exposure of the rep
 test('a non-merge commit after the judged head means a new verdict', () => {
   const commits = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(EXTRA, JUDGED), commit(MERGE, EXTRA, MAIN_TIP)];
   const github = fakeGitHub({ commits, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] });
-  assert.match(merge(github) ?? '', /no reviewer verdict for head 5555555\. The verdict on 2222222 does not carry to 5555555: the commits after it are not only merges of main\./);
+  assert.match(merge(github) ?? '', /no verdict for head 5555555\. The verdict on 2222222 does not carry to 5555555: the commits after it are not only merges of main\./);
   assert.equal(github.posted.length, 0);
 });
 
@@ -374,7 +374,7 @@ test('a verdict saved for a head that a PR commit followed is removed without po
     const saved = savedOn(JUDGED);
     const github = fakeGitHub({ head, commits, diffs: { [JUDGED]: JUDGED_CODE, [head]: MERGED_CODE }, comments: [] });
     const removed = withSaved(github, saved);
-    assert.match(merge(github) ?? '', /no reviewer verdict/);
+    assert.match(merge(github) ?? '', /no verdict/);
     assert.equal(github.posted.length, 0);
     assert.deepEqual(removed, ['f0']);
   }
@@ -398,7 +398,7 @@ test('a verdict saved after a merge-in is dropped once the head moves again', ()
   deliver(reviewedAt(), { gh: before.deps.gh, read: () => [], save: e => saved.push(e) });
   const github = fakeGitHub({ head: EXTRA, commits: [...MERGED_ONCE, commit(EXTRA, MERGE)], diffs: { [EXTRA]: MERGED_CODE }, comments: [] });
   github.deps.pending = { list: () => saved.map((entry, i) => ({ file: `f${i}`, entry })), remove: () => {} };
-  assert.match(merge(github), /no reviewer verdict/);
+  assert.match(merge(github), /no verdict/);
   assert.equal(github.posted.length, 0);
 });
 
@@ -449,4 +449,47 @@ test('#215: a carried status never outranks a newer result on the commit it was 
   assert.equal(tier2.written.length, 2);
   const retry2 = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(0), tier2.posted[0], laterBlocking], onCommits: { [MERGE]: tier2.written } });
   assert.match(merge(retry2) ?? '', /Interrogate found 1 blocking finding\(s\) on 2222222/);
+});
+
+// PR 267 round 3: a blocking result stays open on every head that carries the same PR diff.
+const judgedAt = (result, at = JUDGED, when = '2026-11-25T12:30:00Z') => ({ body: commentBody('judge', { tier: 2, ...result }, at, 'report'), createdAt: when });
+const okFor = head => ({ body: `bstack-user-ok sha=${head}\n`, createdAt: '2026-11-25T13:00:00Z' });
+const startOn = (type, github) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github.deps);
+
+test('PR 267 B1: an owner OK on a judge UNPROVEN after a merge of main does not clear a blocking result on the commit before it', () => {
+  const comments = [verdict('PASS'), interrogate(2), judgedAt({ result: 'UNPROVEN', missing: 'a phone' }, MERGE), okFor(MERGE)];
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments });
+  assert.match(merge(github) ?? '', /interrogate result confirmed=2 blocking=2 on 2222222.*blocking/s);
+  assert.deepEqual(github.posted, []);
+  const control = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(2), verdict({ result: 'UNPROVEN', missing: 'a phone' }, MERGE), okFor(MERGE)] });
+  assert.match(merge(control) ?? '', /blocking/);
+});
+
+test('PR 267 N2: a merge of main does not carry a later judge PASS past a blocking result on the same commit', () => {
+  const tier1 = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('FAIL'), judgedAt({ result: 'PASS' })] });
+  assert.match(merge(tier1) ?? '', /reviewer verdict FAIL on 2222222.*blocking/s);
+  assert.deepEqual(tier1.posted, []);
+  const rounds = fakeGitHub({ basePolicy: LISTED, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('PASS'), interrogate(2), judgedAt({ result: 'PASS' })] });
+  assert.match(merge(rounds) ?? '', /interrogate result confirmed=2 blocking=2 on 2222222.*blocking/s);
+  assert.deepEqual(rounds.posted, []);
+});
+
+test('PR 267 B1: no judge starts on a merge of main that carries a blocking result, and a fix commit reopens the start', () => {
+  const comments = [verdict('PASS'), interrogate(2)];
+  for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
+    const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments });
+    assert.match(startOn(type, github) ?? '', /interrogate result confirmed=2 blocking=2 for 2222222, a blocking result/, type);
+  }
+  const fixed = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(MERGE, JUDGED)];
+  assert.equal(startOn('bstack:judge', fakeGitHub({ commits: fixed, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_CODE }, comments })), null);
+});
+
+test('PR 267 N3: a judge verdict saved during an outage counts on the merge that posts it', () => {
+  for (const kind of ['verdict', 'judge']) {
+    const body = commentBody(kind, { result: 'PASS' }, JUDGED, 'report', '2026-11-25T10:00:00Z');
+    const github = fakeGitHub({ head: JUDGED, diffs: { [JUDGED]: JUDGED_CODE }, comments: [] });
+    github.deps.pending = { list: () => [{ file: 'f', entry: { kind, body, sha: JUDGED, head: JUDGED, at: '2026-11-25T10:00:00Z' } }], remove: () => {} };
+    assert.equal(merge(github), null, kind);
+    assert.deepEqual(github.statuses.map(s => s.kind), [kind]);
+  }
 });

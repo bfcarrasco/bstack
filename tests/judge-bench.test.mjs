@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIPPED_CASES, claudeArgs, judgePrompt, options, readCases, score, table, validCase, weightedTokens } from '../plugins/bstack/scripts/judge-bench.mjs';
+import { DEFAULT_VARIANTS, SHIPPED_CASES, claudeArgs, judgePrompt, options, readCases, score, table, validCase, weightedTokens } from '../plugins/bstack/scripts/judge-bench.mjs';
 import { prRefs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -130,7 +130,7 @@ test('weighted tokens sum every model in the JSON result, or fall back to its us
 
 test('the judge prompt names base, head and range but no PR, so the stop hook has nothing to post to', () => {
   for (const c of shipped) {
-    for (const kind of ['verdict', 'interrogate']) {
+    for (const kind of ['verdict', 'interrogate', 'judge']) {
       const prompt = judgePrompt(kind, c);
       assert.ok(prompt.includes(`git diff ${c.base}..${c.head}`));
       assert.deepEqual(prRefs(prompt), []);
@@ -141,6 +141,16 @@ test('the judge prompt names base, head and range but no PR, so the stop hook ha
 
 test('the reviewer prompt offers every result the hook accepts, UNPROVEN included', () => {
   assert.match(judgePrompt('verdict', byId('pr200-clean')), /bstack-verdict: <PASS\|PASS\+NOTES\|FAIL\|UNPROVEN> pr=bench sha=/);
+});
+
+test('#252: the bench has a bstack:judge variant, prompted for its own line and scored as the hook posts it', () => {
+  assert.ok(DEFAULT_VARIANTS.some(v => v.agent === 'bstack:judge'), JSON.stringify(DEFAULT_VARIANTS));
+  assert.equal(options(['--variant', 'bstack:judge/opus/medium']).variants[0].agent, 'bstack:judge');
+  const c = byId('pr198-check-run-reads');
+  assert.match(judgePrompt('judge', c), new RegExp(`bstack-judge: <PASS\\|PASS\\+NOTES\\|FAIL\\|UNPROVEN> pr=bench sha=${c.head}`));
+  const asJudge = fixture('declared-pass-computed-fail.txt').replace(/bstack-verdict:/, 'bstack-judge:');
+  assert.deepEqual(score('judge', c, asJudge), { result: 'FAIL', blocking: true, found: true, parsed: true });
+  assert.deepEqual(score('judge', byId('pr198-clean'), fixture('unproven.txt').replace(/bstack-verdict:/, 'bstack-judge:')).result, 'UNPROVEN');
 });
 
 test('a case carries its request and the judge is told to judge against it', () => {
@@ -271,7 +281,7 @@ test('a dry run on a machine-local case checks the head out, scores it and shows
   const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'local-1', '--out', outDir], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
   assert.match(fs.readFileSync(path.join(outDir, 'bstack-reviewer_sonnet_medium', 'local-1.json'), 'utf8'), /Dry run/);
-  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-adversary_opus_high', 'bstack-reviewer_sonnet_medium', 'results.json', 'table.txt']);
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-adversary_opus_high', 'bstack-judge_opus_medium', 'bstack-reviewer_sonnet_medium', 'results.json', 'table.txt']);
   assert.match(out.stdout, /bstack:reviewer sonnet medium: known defects found 0\/0, false FAILs on clean heads 0\/1/);
   assert.match(out.stdout, /local-1\s+PASS\s+ok/);
   assert.match(out.stdout, /local-1\s+blocking=0\s+ok/);

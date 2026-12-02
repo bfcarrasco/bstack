@@ -8,7 +8,7 @@ import { INTERROGATE_ROUNDS, blocks, commentBody, computeResult, kindOf, parseRe
 import { prRounds, reviewerRuns, summarize as roundSummary } from './interrogate-rounds.mjs';
 import { UNKNOWN_VERSION, agentTypeOf, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
-const JUDGE = { verdict: 'reviewer', interrogate: 'adversary' };
+const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
 const encode = p => p.replace(/[^a-zA-Z0-9]/g, '-');
 
 export function repoLabel(folder, home = os.homedir()) {
@@ -60,7 +60,7 @@ export function failCause(body) {
   return GUARD_STOPPED.test(body) && blocking.every(i => PROOF_ITEM.test(i.text)) ? 'proof' : 'finding';
 }
 
-const outcomeOf = (kind, result) => kind === 'verdict' ? result
+const outcomeOf = (kind, result) => kind !== 'interrogate' ? result
   : result.blocking > 0 ? 'blocking' : result.confirmed > 0 ? 'non-blocking' : 'none';
 
 function proseCounts(kind, parsed) {
@@ -75,7 +75,7 @@ export function judgeRun({ repo, kind, startedAt, text }) {
   if (!parsed) return null;
   const { findings } = readFindings(parsed.body);
   const posted = findings ? computeResult(kind, parsed).result : null;
-  const result = posted ? (kind === 'verdict' ? posted.result : posted) : parsed.result;
+  const result = posted ? (kind !== 'interrogate' ? posted.result : posted) : parsed.result;
   const counts = findings ? { findings: findings.length, blocking: findings.filter(blocks).length } : proseCounts(kind, parsed);
   return {
     repo,
@@ -147,7 +147,7 @@ const median = xs => {
 
 const followed = (run, runs) => runs.some(r => prKey(r) === prKey(run) && r.startedAt > run.startedAt && r.sha !== run.sha);
 
-const asComment = r => ({ body: commentBody(r.judge === 'reviewer' ? 'verdict' : 'interrogate', r.result, r.sha, '', new Date(r.startedAt).toISOString()) });
+const asComment = r => ({ body: commentBody(Object.keys(JUDGE).find(kind => JUDGE[kind] === r.judge), r.result, r.sha, '', new Date(r.startedAt).toISOString()) });
 
 export function perPr(runs) {
   const prs = [...new Set(runs.map(prKey))].map(key => {
@@ -209,7 +209,7 @@ const round1 = n => Number(n.toFixed(1));
 export function judgesReport(j) {
   const lines = ['', `Judges: ${j.runs} runs`];
   for (const [judge, tallied] of Object.entries(j.byJudge)) lines.push(`  ${judge.padEnd(9)} ${counts(tallied)}`);
-  for (const r of j.byRepo) lines.push(`  ${r.repo}: reviewer ${counts(r.reviewer)}; adversary ${counts(r.adversary)}`);
+  for (const r of j.byRepo) lines.push(`  ${r.repo}: ${Object.values(JUDGE).map(judge => `${judge} ${counts(r[judge])}`).join('; ')}`);
   lines.push(`  FAIL causes: ${j.fails.proof ?? 0} could not run the proof, ${j.fails.finding ?? 0} finding`);
   const f = j.findings;
   lines.push(`  Findings: ${f.total} in ${j.runs} runs, ${f.runsWithFindings} runs with findings, ${f.followedByNewHead} (${pct(f.followedShare)}) followed by a judge run on a new head`);

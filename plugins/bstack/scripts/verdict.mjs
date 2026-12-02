@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// SubagentStop hook for bstack:reviewer and bstack:adversary. It reads the agent's final report,
-// checks that the SHA it judged is still the PR head or that only merges of the base branch followed
-// it, and posts the result as a commit status on that SHA and the report as a PR comment with the
-// verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
+// SubagentStop hook for bstack:judge, bstack:reviewer and bstack:adversary. It reads the agent's
+// final report, checks that the SHA it judged is still the PR head or that only merges of the base
+// branch followed it, and posts the result as a commit status on that SHA and the report as a PR
+// comment with the verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,11 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { pendingStore, repoOfUrl } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
+import { prRisk } from './lib/merge-gate.mjs';
 
 
 const LAST_LINE = {
   verdict: 'bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
   interrogate: 'bstack-interrogate: confirmed=<number> blocking=<number> pr=<number> sha=<40-char head sha>',
+  judge: 'bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha=<40-char head sha>',
 };
 
 const OUTCOMES = OUTCOME_VALUES.join('|');
@@ -156,9 +158,21 @@ export function handle(input, gh, read = readTranscript) {
     if (!chain.includes(report.sha)) return fail(pr.url, `${moved}.`, recheck);
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
-  const body = commentBody(kind, judged.result, report.sha, text);
+  const result = kind === 'judge' ? { ...judged.result, ...tierOf(pr, repo, input.cwd, gh) } : judged.result;
+  const body = commentBody(kind, result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
-  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result: judged.result, report: text } };
+  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };
+}
+
+// The risk tier of the judged PR, recorded with a judge result: only a judge of a tier 2 change is
+// also its interrogate result. Nothing when it cannot be computed.
+function tierOf(pr, repo, cwd, gh) {
+  try {
+    const { risk, refused } = prRisk(pr, repo, cwd, { gh });
+    return refused ? {} : { tier: risk.tier };
+  } catch {
+    return {};
+  }
 }
 
 export const commentArgs = (post, file) => ['pr', 'comment', post.pr, ...repoArgs(post.repo), '--body-file', file];

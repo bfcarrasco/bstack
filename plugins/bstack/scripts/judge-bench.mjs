@@ -21,6 +21,7 @@ export const LOCAL_CASES = path.join(os.homedir(), '.config', 'bstack', 'bench-c
 export const DEFAULT_VARIANTS = [
   { agent: 'bstack:reviewer', model: 'sonnet', effort: 'medium' },
   { agent: 'bstack:adversary', model: 'opus', effort: 'high' },
+  { agent: 'bstack:judge', model: 'opus', effort: 'medium' },
 ];
 const DEFAULT_TIMEOUT_SECONDS = 3600;
 const MAX_TIMEOUT_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
@@ -96,8 +97,8 @@ export function blockingFindings(body) {
   return kept.join('\n');
 }
 
-const isBlocking = (kind, result) => (kind === 'verdict' ? result === 'FAIL' : result.blocking > 0);
-const shown = (kind, result) => (kind === 'verdict' ? result : `blocking=${result.blocking}`);
+const isBlocking = (kind, result) => (kind === 'interrogate' ? result.blocking > 0 : result === 'FAIL');
+const shown = (kind, result) => (kind === 'interrogate' ? `blocking=${result.blocking}` : result);
 
 const HAS_FINDINGS_BLOCK = new RegExp(`^\`\`\`${FINDINGS_TAG}`, 'm');
 const findingText = f => [f.title, f.reproduction, f.criterion].filter(Boolean).join('\n');
@@ -109,7 +110,7 @@ function judged(kind, report) {
   const computed = computeResult(kind, report);
   if (computed.ask) return null;
   const blocking = readFindings(report.body).findings.filter(f => computed.blocking.includes(f.id));
-  return { result: kind === 'verdict' ? computed.result.result : computed.result, blockingText: blocking.map(findingText).join('\n\n') };
+  return { result: kind === 'interrogate' ? computed.result : computed.result.result, blockingText: blocking.map(findingText).join('\n\n') };
 }
 
 // One run's score: whether the judge blocked, and for a known-bad head whether every known pattern
@@ -134,10 +135,14 @@ export function weightedTokens(json) {
   return parts.reduce((n, u) => n + Object.keys(WEIGHTS).reduce((s, k) => s + WEIGHTS[k] * (Number(u[k]) || 0), 0), 0);
 }
 
+const RESULT_LINE = {
+  verdict: ['bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN>', 'bstack-verdict: PASS'],
+  interrogate: ['bstack-interrogate: confirmed=<number> blocking=<number>', 'bstack-interrogate: confirmed=0 blocking=0'],
+  judge: ['bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN>', 'bstack-judge: PASS'],
+};
+
 export function judgePrompt(kind, c) {
-  const line = kind === 'verdict'
-    ? `bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=${BENCH_PR} sha=${c.head}`
-    : `bstack-interrogate: confirmed=<number> blocking=<number> pr=${BENCH_PR} sha=${c.head}`;
+  const line = `${RESULT_LINE[kind][0]} pr=${BENCH_PR} sha=${c.head}`;
   return [
     `Judge the change from base commit ${c.base} to head commit ${c.head}.`,
     `The working tree is checked out at the head; the diff is \`git diff ${c.base}..${c.head}\`.`,
@@ -155,9 +160,7 @@ export const claudeArgs = (v, prompt, pluginDir) => [
 ];
 
 function cannedReport(kind, c) {
-  const line = kind === 'verdict'
-    ? `bstack-verdict: PASS pr=${BENCH_PR} sha=${c.head}`
-    : `bstack-interrogate: confirmed=0 blocking=0 pr=${BENCH_PR} sha=${c.head}`;
+  const line = `${RESULT_LINE[kind][1]} pr=${BENCH_PR} sha=${c.head}`;
   return { result: `Dry run: no model was called.\n\n${line}\n`, usage: {} };
 }
 
@@ -391,7 +394,7 @@ export function options(argv) {
     else if (a === '--out') opts.out = path.resolve(value());
     else if (a === '--variant') {
       const [agent, model, effort] = value().split('/');
-      if (!kindOf(agent ?? '') || !model || !effort) throw new Error(`${a}: expected <agent>/<model>/<effort> with a reviewer or adversary agent`);
+      if (!kindOf(agent ?? '') || !model || !effort) throw new Error(`${a}: expected <agent>/<model>/<effort> with a judge, reviewer or adversary agent`);
       if (opts.variants.some(v => slug(v) === slug({ agent, model, effort }))) throw new Error(`${a} ${agent}/${model}/${effort} is given twice; each variant's reports are saved under its name`);
       opts.variants.push({ agent, model, effort });
     } else throw new Error(USAGE);
