@@ -82,7 +82,10 @@ A repo can make GitHub itself refuse a merge without the checks and the judge, w
 
 - a judged head: the hook's status;
 - a carried result: the gate writes `bstack/judge` on the current head beside `bstack/verdict`, with `carried-from=<sha>`;
-- a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`. The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts; neither carried nor docs-only statuses count as a judge result when the gate reads them back.
+- a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`;
+- a head merged on the owner's OK line (judge UNPROVEN, or after three blocking rounds): the gate writes `owner-ok judge=<the judge's result>`, linked to the judge's comment, once per head. GitHub keeps only the newest status per context, so the gate and the rounds reader read this one back as the judge result it replaced, never as a PASS.
+
+The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts. Carried and docs-only statuses do not count as a judge result when the gate reads them back.
 
 [`.github/ruleset-main.json`](.github/ruleset-main.json) requires this repo's CI jobs and `bstack/judge` on the default branch. Create it once, from the repo root:
 
@@ -90,7 +93,7 @@ A repo can make GitHub itself refuse a merge without the checks and the judge, w
 gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
 ```
 
-Another repo copies the file and lists its own CI job names. A head judged UNPROVEN or merged on the owner's OK line after three rounds has a failing `bstack/judge`, so such a repo refuses that merge too.
+Another repo copies the file and lists its own CI job names. The ruleset has no bypass actors: agents use the owner's account, so an admin bypass would let every agent past it.
 
 ### Checks
 

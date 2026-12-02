@@ -41,6 +41,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
     if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
+    if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}`) return '{}';
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
   return { gh, calls, git: () => { throw new Error('no git'); }, readFile: () => null, pending: { list: () => [], remove: () => {} } };
@@ -148,9 +149,12 @@ const capped = ['1', '2', '3'].map((c, i) => judgedWith([F1], { sha: c.repeat(40
 const ownerOk = { body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-23T10:00:00Z' };
 
 test('round 3 F1: at the cap, a fix head the guard keeps the judge off merges on the owner OK alone', () => {
-  const merge = comments => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github({ comments }));
+  const deps = comments => github({ comments });
+  const merge = (comments, d = deps(comments)) => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, d);
   assert.match(merge(capped) ?? '', /3 rounds found blocking findings.*bstack-user-ok sha=a{40}/s);
-  assert.equal(merge([...capped, ownerOk]), null);
+  const okd = deps([...capped, ownerOk]);
+  assert.equal(merge(null, okd), null);
+  assert.deepEqual(okd.calls.filter(a => a[1] === `repos/o/r/statuses/${SHA}`).map(a => a.find(x => x.startsWith('description='))), ['description=owner-ok pr=5']);
 });
 
 test('round 3 F2: a later judge comment on a judged head does not replace the first one GitHub created', () => {

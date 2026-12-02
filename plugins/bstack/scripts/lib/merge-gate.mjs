@@ -4,7 +4,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, ownerOkStatusArgs, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { repoOfUrl } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -113,7 +113,8 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
-  const atCap = () => (userOkFor(pr.comments, sha) ? postCarried(pr, risk, verdict.result ? [verdict] : [], cwd, deps) : `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`);
+  const allow = results => postCarried(pr, risk, results, cwd, deps) ?? postOwnerOk(pr, verdict, cwd, deps);
+  const atCap = () => (userOkFor(pr.comments, sha) ? allow(verdict.result ? [verdict] : []) : `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`);
   if (capped && !verdict.result) return atCap();
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
@@ -121,16 +122,16 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (capped) return atCap();
   if (risk.tier === 2) {
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
-      return stillOpen(false, "The owner's OK covers the UNPROVEN judge verdict only. ") || postCarried(pr, risk, [verdict], cwd, deps);
+      return stillOpen(false, "The owner's OK covers the UNPROVEN judge verdict only. ") || allow([verdict]);
     }
-    if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
+    if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? allow([verdict]);
     const inter = judged('interrogate');
     if (!inter.result) return `Tier 2${why}: run bstack:judge on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
     if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, push, and run bstack:judge on the new head.`;
     if (plan.policyChange && !userOkFor(pr.comments, sha)) return `This PR changes ${RISK_PATHS} or ${EXPOSURE}. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
-    return postCarried(pr, risk, [verdict, inter], cwd, deps);
+    return allow([verdict, inter]);
   }
-  return postCarried(pr, risk, [verdict], cwd, deps);
+  return allow([verdict]);
 }
 
 // The PR's risk tier and gate plan, from its diff and the base branch's policy files: { refused } when
@@ -312,6 +313,18 @@ function carriedComment(pr, risk, carried) {
 function postDocsOnly(pr, cwd, deps) {
   try { deps.gh(cwd, docsOnlyStatusArgs(pr.url, pr.headRefOid)); }
   catch (e) { return `bstack could not post the docs-only ${STATUS_CONTEXTS.judge} status on ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}), and a repo that requires it refuses the merge without it. Retry the merge; the gate fails closed.`; }
+  return null;
+}
+
+// A merge the owner's OK line lets through without a judge PASS. Keeps the judge's comment as the
+// target, so the rounds reader still finds its findings; written once per head.
+function postOwnerOk(pr, verdict, cwd, deps) {
+  const head = pr.headRefOid;
+  if (/^PASS/.test(verdict.result?.result ?? '') || !userOkFor(pr.comments, head) || pr.results.some(r => r.ownerOk === head)) return null;
+  const judged = verdict.result && (latestFor('judge', pr.results, verdict.from) ?? verdict.result);
+  const comment = judged && pr.results.find(r => r.comment && shaOf('judge', r.body) === verdict.from)?.comment;
+  try { deps.gh(cwd, ownerOkStatusArgs(pr.url, head, judged, judged && verdict.from !== head ? verdict.from : null, comment && `${pr.url}#issuecomment-${comment}`)); }
+  catch (e) { return `bstack could not post the owner-OK ${STATUS_CONTEXTS.judge} status on ${head.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}), and a repo that requires it refuses the merge without it. Retry the merge; the gate fails closed.`; }
   return null;
 }
 
