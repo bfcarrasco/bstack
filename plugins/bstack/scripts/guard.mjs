@@ -302,7 +302,7 @@ function cargoLockRule(c, host, input, lineSoFar) {
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
-const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:reviewer or bstack:adversary agent instead.';
+const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:judge agent instead.';
 const USER_OK_MARKER = /bstack-user-ok/i;
 const POSTS_TEXT = /^(pr (comment|review)|issue (comment|create|edit|close|reopen))$/;
 const USER_OK_BY_HAND = 'Only the user writes the bstack-user-ok line on GitHub: it reopens a merge the guard stopped. Report to the user and ask them to comment it.';

@@ -1,7 +1,7 @@
 {
   "name": "bstack",
   "displayName": "bstack",
-  "description": "A gated engineering method for Claude Code: playbooks with evidence gates, an independent reviewer verdict bound to the head SHA, adversarial review for risky changes, repo audits, and hooks that enforce what prose cannot.",
+  "description": "A gated engineering method for Claude Code: playbooks with evidence gates, an independent judge verdict bound to the head SHA that also tries to break risky changes, repo audits, and hooks that enforce what prose cannot.",
   "author": { "name": "bfcarrasco", "url": "https://github.com/bfcarrasco" },
   "homepage": "https://github.com/bfcarrasco/bstack",
   "repository": "https://github.com/bfcarrasco/bstack",

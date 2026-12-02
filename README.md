@@ -33,12 +33,9 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 | `bstack:vibecoding` | Prototype an idea fast when you ask for it: no plan, tests, PR or review before it runs. Then discard it, or harden it into a ticket that ships through the full gate. |
 | `bstack:verify` | Run the app safely on test data and prove behaviour on the real surface. |
 | `bstack:frontend` | UI rules for web apps: container-query-first layout, tokens with Automatic.css 4 names, component boundaries, basic accessibility. Ships a starter token sheet. |
-| `bstack:interrogate` | Adversarial review for risky changes; findings count only when reproduced. |
 | `bstack:comments` | Comment cleanup judged by a critic agent, not the author. See [Comments](#comments). |
 | `bstack:correct` | Turn repeated mistakes into checks (weekly or after a revert). |
-| `bstack:judge` agent | One judge per code PR in its own worktree: breaks the change with reproductions and proves or breaks every acceptance criterion. Its verdict counts as the reviewer verdict and, on tier 2, the interrogate result. The guard starts it on Opus for tier 2 and risk paths, on Sonnet otherwise (the table in `scripts/lib/models.mjs`, the decision on #226), and starts a `bstack:worker` on Sonnet for an expected tier 0-1 ticket in an internal repo, unless the call names a model. A judge status records the tier it judged (`PASS tier=2`); only a tier 2 judge also counts as the interrogate result. |
-| `bstack:reviewer` agent | Fresh Sonnet agent in its own worktree. Runs the change, reads the diff, returns PASS, PASS+NOTES or FAIL for the head SHA. |
-| `bstack:adversary` agent | Opus agent (Fable for large architecture changes) that tries to break tier 2 changes and reproduces what it finds. |
+| `bstack:judge` agent | One judge per code PR in its own worktree: breaks the change with reproductions and proves or breaks every acceptance criterion. The guard starts it on Opus for tier 2 and risk paths, on Sonnet otherwise (the table in `scripts/lib/models.mjs`, the decision on #226), and starts a `bstack:worker` on Sonnet for an expected tier 0-1 ticket in an internal repo, unless the call names a model. A judge status records the tier it judged (`PASS tier=2`), so the gate knows it broke a tier 2 change. It replaced the reviewer and adversary agents (#254); their old statuses and comments still count. |
 | `bstack:comment-critic` agent | Classifies each comment and suppression with proof; has only Read, Grep and Glob. |
 | `bstack:worker` agent | Its own context for one scoped change, and for the fix rounds on it. |
 | `scripts/checks.mjs` | Runs the repo's check commands on the builder's machine and posts the result on the PR head. See [Checks](#checks). |
@@ -46,13 +43,13 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 ## From idea to merge
 
 ```
-idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> checks + reviewer verdict -> merge -> deploy (your OK)
+idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> checks + judge verdict -> merge -> deploy (your OK)
 ```
 
 - **One PR, clear**: no plan, straight to a playbook.
 - **Several PRs, clear goal**: a grilling session, then a spec issue (`plan:spec`) with one sub-issue per PR, ordered with GitHub's native blocking.
 - **Foggy**: a map issue (`plan:map`) with decision tickets (`plan:research`, `plan:prototype`, `plan:grill`, `plan:task`), one decision per session, until the way is clear and a spec can be written.
-- **Build**: "take the next ticket" picks the first open, unblocked, unclaimed ticket (`scripts/tracker.mjs next`), builds it as one PR with `Closes #<n>`, and the reviewer judges it against the ticket's acceptance criteria.
+- **Build**: "take the next ticket" picks the first open, unblocked, unclaimed ticket (`scripts/tracker.mjs next`), builds it as one PR with `Closes #<n>`, and the judge judges it against the ticket's acceptance criteria.
 - Issues are kept by the agent, never by hand. Specs are temporary: once merged, the code and tests are the truth.
 - `scripts/tracker.mjs labels` creates the labels a repo lacks and changes nothing else. It needs `gh` 2.94 or newer.
 
@@ -64,13 +61,13 @@ The guard runs before every `Bash` and `PowerShell` command (Windows routes shel
 - No `--no-verify`. No plain force-push (only `--force-with-lease`). No rebase of a branch that is already pushed.
 - `gh pr merge` only as `--squash`, never `--auto` or `--admin`, and only when the risk tier, computed by `risk-tier.mjs` from the PR diff, is 0 (docs only: no check on the head is needed), or when:
   - the checks are green on the head SHA (no checks, or only skipped checks, is not green), and
-  - a reviewer verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the interrogate result described under [risk tiers](#risk-tiers).
+  - a judge verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the result described under [risk tiers](#risk-tiers).
 - No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools.
 - No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
-- Verdicts are posted by a `SubagentStop` hook when the judge, reviewer or adversary agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The user-OK line counts only as a whole comment of its own, never quoted among other text; the guard refuses a `gh` comment, review, issue or API write whose command line (heredocs and piped commands included) or readable body file holds it. The gate does not check who wrote that comment (#109).
-- No second judge on a judged head: starting `bstack:judge`, `bstack:reviewer` or `bstack:adversary` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has that agent's result status. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
+- Verdicts are posted by a `SubagentStop` hook when the judge agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The user-OK line counts only as a whole comment of its own, never quoted among other text; the guard refuses a `gh` comment, review, issue or API write whose command line (heredocs and piped commands included) or readable body file holds it. The gate does not check who wrote that comment (#109).
+- No second judge on a judged head: starting `bstack:judge` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has a judge result status, or a blocking result of any judge. A new judge needs a new head. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
 
-A new commit changes the head SHA, so an old verdict no longer counts, with one exception. A verdict and an interrogate result judged on an older head carry to the current head when:
+A new commit changes the head SHA, so an old verdict no longer counts, with one exception. A verdict judged on an older head carries to the current head when:
 
 - every commit after the judged head is a merge of the base branch,
 - the PR's own diff is the same on both heads (code files line for line, ignoring only index lines and hunk headers; docs files such as `CHANGELOG.md`, unless `.github/risk-paths.txt` lists them, by their added and removed lines),
@@ -92,10 +89,10 @@ What gates a PR runs on the builder's machine, once per head, instead of in a wo
 ### Risk tiers
 
 - **0**: docs only. Nothing: it merges without a check on its head. Docs are a strict list: a path ending in `.md`, `.rst` or `.adoc`, or a file named exactly `LICENSE`, `NOTICE`, `CHANGELOG` or `README`, with no extension or one of those three or `.txt`. Not docs: anything under `skills/`, `agents/`, `rules/`, `commands/`, `.claude/` or `.cursor/`, and agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and their variants such as `CLAUDE.local.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`). A renamed or copied file is docs only when both its paths are. An entry the diff does not show as plain text is tier 1: a binary file, a file mode other than 100644 (executable, symlink, submodule), an entry without a changed line, or a diff header the parser cannot read. A PR diff that names no file blocks the merge.
-- **1**: code, config, CI, agent instructions, and weakened checks: a skipped or removed test, a deleted test file or one renamed out of the suite, fewer assertions, a new lint or type suppression, a CI step removed, changed or allowed to fail, a removed line in `.github/bstack-checks.txt`. Green checks and a reviewer verdict. `risk-tier.mjs` prints each weakened check as a reason that starts with `weakened check:`, and the reviewer fails it unless the PR body says why. These reasons are never cut from the list; the other reasons stop at twelve.
-- **2**: the adversary runs. SQL that writes or deletes data or changes schema, code that removes files, calls that delete (`.delete(` on an HTTP client or session, the `DELETE` method), outbound calls with side effects, mail and webhooks, concurrency, auth and importer code, `n8n/` code. Adds interrogate, and the user's OK when a revert cannot undo it. A runnable test file is never auth or importer code by its name.
+- **1**: code, config, CI, agent instructions, and weakened checks: a skipped or removed test, a deleted test file or one renamed out of the suite, fewer assertions, a new lint or type suppression, a CI step removed, changed or allowed to fail, a removed line in `.github/bstack-checks.txt`. Green checks and a judge verdict. `risk-tier.mjs` prints each weakened check as a reason that starts with `weakened check:`, and the judge fails it unless the PR body says why. These reasons are never cut from the list; the other reasons stop at twelve.
+- **2**: the judge also breaks the change. SQL that writes or deletes data or changes schema, code that removes files, calls that delete (`.delete(` on an HTTP client or session, the `DELETE` method), outbound calls with side effects, mail and webhooks, concurrency, auth and importer code, `n8n/` code. Adds the user's OK when a revert cannot undo it. A runnable test file is never auth or importer code by its name.
 
-Tier 2 takes one interrogate run per PR. The guard walks the head's first parents through the PR's commits and takes the interrogate result on the latest commit that has one (the newest, when that commit has several); a later result on an older commit never overrides it. With blocking findings, a commit that is not a merge-in of the base branch must follow it, and the head's verdict must be newer: the fix goes through the bug-fix playbook and the reviewer re-runs each reproduction on the new head. Two kinds of PR keep rounds until clean instead, which means a result without blocking findings for the head itself, and the user's OK line after three blocking rounds: a PR that changes a path listed in `.github/risk-paths.txt`, and a PR that changes a policy file (`risk-paths.txt` or `bstack-exposure.txt`), which always needs the user's OK line for the head.
+Tier 2 takes one judge run per PR. The guard walks the head's first parents through the PR's commits and takes the tier 2 result on the latest commit that has one (the newest, when that commit has several); a later result on an older commit never overrides it. With blocking findings, a commit that is not a merge-in of the base branch must follow it, and the head's verdict must be newer: the fix goes through the bug-fix playbook and a fresh judge re-runs each reproduction on the new head. Two kinds of PR keep rounds until clean instead, which means a result without blocking findings for the head itself, and the user's OK line after three blocking rounds: a PR that changes a path listed in `.github/risk-paths.txt`, and a PR that changes a policy file (`risk-paths.txt` or `bstack-exposure.txt`), which always needs the user's OK line for the head.
 
 In prose files (`.md`, `.rst`, `.txt`, `.adoc`, not `CMakeLists.txt`), a skipped test or `|| true` counts only where Claude Code may execute it: inside a ```` ```! ```` block, on a line that contains `` !` `` anywhere (also with `$ARGUMENTS` or another argument placeholder between them) and on to the next backtick after it, in a file's leading YAML frontmatter (where skill and agent `hooks:` live), or anywhere in a file under `commands/`. The guard reads such a file at the PR head to see that; when it cannot, the line counts as a weakened check.
 
@@ -103,7 +100,7 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 
 ### Exposure
 
-`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. It does not change how often the adversary runs. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`), code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
+`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`), code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
 
 ## What the guard holds
 
@@ -140,7 +137,7 @@ The agent maps the repo, runs the existing and the stricter checks, proves each 
 
 - The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by obfuscating the user-OK line). On a free GitHub plan, required status checks cannot be enforced server-side, so this is the enforcement layer.
 - `risk-tier.mjs` is a heuristic. It errs towards higher tiers. You may treat a change as riskier, never as safer.
-- Weekly quota: the reviewer runs Sonnet and the adversary Opus (Fable only for large architecture changes), only where the tier calls for them.
+- Weekly quota: the judge runs Opus for tier 2 and risk paths and Sonnet otherwise, only where the tier calls for it.
 
 ## Development
 

@@ -1,5 +1,6 @@
 // The merge gate: gh pr merge passes only with green CI and a verdict for the head SHA, or one
-// carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs interrogate.
+// carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs an
+// interrogate result, which a judge of a tier 2 head records (an adversary did before #254).
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
@@ -114,7 +115,7 @@ export function mergeGate(args, cwd, deps, c, line) {
   const verdict = judged('verdict');
   const atCap = () => (userOkFor(pr.comments, sha) ? postCarried(pr, risk, verdict.result ? [verdict] : [], cwd, deps) : `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`);
   if (capped && !verdict.result) return atCap();
-  if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
+  if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (capped) return atCap();
@@ -124,8 +125,8 @@ export function mergeGate(args, cwd, deps, c, line) {
     }
     if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
     const inter = judged('interrogate');
-    if (!inter.result) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
-    if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, then review again.`;
+    if (!inter.result) return `Tier 2${why}: run bstack:judge on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
+    if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, push, and run bstack:judge on the new head.`;
     if (plan.policyChange && !userOkFor(pr.comments, sha)) return `This PR changes ${RISK_PATHS} or ${EXPOSURE}. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     return postCarried(pr, risk, [verdict, inter], cwd, deps);
   }
@@ -194,14 +195,14 @@ function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const fixed = c => inPr.has(judgedOn(c)) && !chain.includes(judgedOn(c)) && verdictAt > timeOf(c);
   const open = results.filter(c => blockingOf(c) && !(cleanOnHeadAt > timeOf(c)) && !fixed(c)).sort((a, b) => timeOf(b) - timeOf(a))[0];
   if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:judge on the new head.`;
-  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
+  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
   return null;
 }
 
 const BLOCKS = { verdict: r => r?.result === 'FAIL', interrogate: r => r?.blocking > 0 };
 
-// The newest result of each judge (reviewer, adversary, judge) on exactly this head that blocks, as
-// labels, with masked true when a newer result of another judge on the head does not block: a judge
+// The newest result of each judge (the judge, and before #254 the reviewer and adversary) on exactly
+// this head that blocks, as labels, with masked true when a newer result of another judge on the head does not block: a judge
 // never clears another judge's blocking result on the same head.
 export function blockingOnHead(results, sha) {
   return Object.keys(BLOCKS).flatMap(kind => {

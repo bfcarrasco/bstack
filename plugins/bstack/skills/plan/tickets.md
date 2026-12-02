@@ -35,7 +35,7 @@ Before writing tickets, check the proving boundary with the user.
 
 Sub-issues of the spec, each one PR leaving main working:
 - **A vertical slice**: a thin path through every layer it needs (data, logic, route, page, test), demoable on its own. Not "all the models", then "all the routes".
-- **About 300 changed lines** outside tests, a guideline: PRs up to 300 lines took 1.5 reviewer runs on average, larger ones 3.9. A migration is its own ticket.
+- **About 300 changed lines** outside tests, a guideline: PRs up to 300 lines took 1.5 judge runs on average, larger ones 3.9. A migration is its own ticket.
 - **Prefactor first**: when a change is hard to make, the first ticket makes it easy, without changing behaviour.
 - **A wide mechanical change** (a rename across many callers) is expand, migrate in batches, contract: add the new form beside the old, move callers over one ticket per batch, then delete the old form in a ticket blocked by every batch.
 
@@ -53,7 +53,7 @@ Proof surface: (commands the proof needs, if any)
 - What a builder might be tempted to add
 ```
 
-Name the types, areas and contracts it touches, not paths. Write the acceptance criteria as the test of done: the reviewer judges against them.
+Name the types, areas and contracts it touches, not paths. Write the acceptance criteria as the test of done: the judge judges against them.
 
 ## Publish
 

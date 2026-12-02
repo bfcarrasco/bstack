@@ -86,12 +86,12 @@ test('tier 2 accepts an interrogate result for an earlier commit of the same PR'
 });
 
 test('tier 2 refuses an interrogate result for a commit outside the PR', () => {
-  assert.match(mergeIn({ comments: [interrogate(FOREIGN, 1), verdict(HEAD, 2)] }) ?? '', /interrogate/);
+  assert.match(mergeIn({ comments: [interrogate(FOREIGN, 1), verdict(HEAD, 2)] }) ?? '', /Tier 2.*run bstack:judge on head/);
 });
 
 test('tier 2 still needs a verdict for the head and an interrogate result', () => {
   assert.match(mergeIn({ comments: [interrogate(HEAD, 1)] }) ?? '', /no verdict/);
-  assert.match(mergeIn({ comments: [verdict(HEAD, 1)] }) ?? '', /interrogate/);
+  assert.match(mergeIn({ comments: [verdict(HEAD, 1)] }) ?? '', /Tier 2.*run bstack:judge on head/);
 });
 
 test('tier 2 with blocking findings needs them on an earlier commit and a newer verdict', () => {
@@ -247,11 +247,11 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
   const once = gatePlan(DATA_DIFF, 2);
   assert.equal(once.flow, 'once');
   assert.deepEqual(once.steps.slice(0, 2), ['checks green', 'judge verdict for the head']);
-  assert.match(once.steps[2], /^one judge or interrogate result on a commit of this PR/);
+  assert.match(once.steps[2], /^one tier 2 judge result on a commit of this PR/);
   assert.deepEqual(gatePlan(DATA_DIFF, 2, { extraPaths: ['docs/**'] }), once);
   const listed = gatePlan(DATA_DIFF, 2, { extraPaths: ['app/**'] });
   assert.equal(listed.flow, 'rounds');
-  assert.match(listed.steps[2], /^judge or interrogate result for the head without blocking findings/);
+  assert.match(listed.steps[2], /^tier 2 judge result for the head without blocking findings/);
   assert.equal(listed.steps.length, 3);
   for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
     const policy = gatePlan(diff, 2);

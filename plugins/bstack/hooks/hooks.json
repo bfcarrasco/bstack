@@ -50,7 +50,7 @@
     ],
     "SubagentStop": [
       {
-        "matcher": "^bstack:(judge|reviewer|adversary)$",
+        "matcher": "^bstack:judge$",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs"], "timeout": 210 }
         ]

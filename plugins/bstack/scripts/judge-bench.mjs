@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Scores judge variants (agent, model, effort) on recorded heads: known-bad heads a judge should
+// Scores bstack:judge variants (model, effort) on recorded heads: known-bad heads a judge should
 // fail, clean heads it should pass. Each run gets a detached worktree at the head, a headless
 // `claude -p --agent`, and the report scored as the stop hook would post it.
 // The judge's prompt names the base and head commits, the diff range and the case's request, never
@@ -13,14 +13,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FINDINGS_TAG, computeResult, kindOf, parseReport, prRefs, readFindings } from './lib/verdicts.mjs';
+
+const KIND = 'judge';
 import { WEIGHTS } from './usage-report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SHIPPED_CASES = path.join(here, 'judge-bench-cases.json');
 export const LOCAL_CASES = path.join(os.homedir(), '.config', 'bstack', 'bench-cases.json');
 export const DEFAULT_VARIANTS = [
-  { agent: 'bstack:reviewer', model: 'sonnet', effort: 'medium' },
-  { agent: 'bstack:adversary', model: 'opus', effort: 'high' },
+  { agent: 'bstack:judge', model: 'sonnet', effort: 'medium' },
   { agent: 'bstack:judge', model: 'opus', effort: 'medium' },
 ];
 const DEFAULT_TIMEOUT_SECONDS = 3600;
@@ -97,34 +98,32 @@ export function blockingFindings(body) {
   return kept.join('\n');
 }
 
-const isBlocking = (kind, result) => (kind === 'interrogate' ? result.blocking > 0 : result === 'FAIL');
-const shown = (kind, result) => (kind === 'interrogate' ? `blocking=${result.blocking}` : result);
 
 const HAS_FINDINGS_BLOCK = new RegExp(`^\`\`\`${FINDINGS_TAG}`, 'm');
 const findingText = f => [f.title, f.reproduction, f.criterion].filter(Boolean).join('\n');
 
 // A report with a findings block counts as the hook posts it, with the text of its blocking findings;
 // an older report by its declared result and its headings. Null when the hook would send it back.
-function judged(kind, report) {
+function judged(report) {
   if (!HAS_FINDINGS_BLOCK.test(report.body)) return { result: report.result, blockingText: blockingFindings(report.body) };
-  const computed = computeResult(kind, report);
+  const computed = computeResult(KIND, report);
   if (computed.ask) return null;
   const blocking = readFindings(report.body).findings.filter(f => computed.blocking.includes(f.id));
-  return { result: kind === 'interrogate' ? computed.result : computed.result.result, blockingText: blocking.map(findingText).join('\n\n') };
+  return { result: computed.result.result, blockingText: blocking.map(findingText).join('\n\n') };
 }
 
 // One run's score: whether the judge blocked, and for a known-bad head whether every known pattern
 // appears in its blocking findings.
-export function score(kind, c, text) {
+export function score(c, text) {
   const unscored = result => ({ result, blocking: false, found: false, parsed: false });
-  const report = parseReport(kind, text);
+  const report = parseReport(KIND, text);
   if (!report) return unscored('UNPARSED');
   if (report.sha !== c.head) return unscored('WRONG SHA');
-  const run = judged(kind, report);
+  const run = judged(report);
   if (!run) return unscored('RESTATE');
-  const blocking = isBlocking(kind, run.result);
+  const blocking = run.result === 'FAIL';
   const found = Boolean(c.known) && blocking && run.blockingText !== '' && c.known.map(pattern).every(re => re.test(run.blockingText));
-  return { result: shown(kind, run.result), blocking, found, parsed: true };
+  return { result: run.result, blocking, found, parsed: true };
 }
 
 export function weightedTokens(json) {
@@ -135,14 +134,10 @@ export function weightedTokens(json) {
   return parts.reduce((n, u) => n + Object.keys(WEIGHTS).reduce((s, k) => s + WEIGHTS[k] * (Number(u[k]) || 0), 0), 0);
 }
 
-const RESULT_LINE = {
-  verdict: ['bstack-verdict: <PASS|PASS+NOTES|FAIL|UNPROVEN>', 'bstack-verdict: PASS'],
-  interrogate: ['bstack-interrogate: confirmed=<number> blocking=<number>', 'bstack-interrogate: confirmed=0 blocking=0'],
-  judge: ['bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN>', 'bstack-judge: PASS'],
-};
+const RESULT_LINE = ['bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN>', 'bstack-judge: PASS'];
 
-export function judgePrompt(kind, c) {
-  const line = `${RESULT_LINE[kind][0]} pr=${BENCH_PR} sha=${c.head}`;
+export function judgePrompt(c) {
+  const line = `${RESULT_LINE[0]} pr=${BENCH_PR} sha=${c.head}`;
   return [
     `Judge the change from base commit ${c.base} to head commit ${c.head}.`,
     `The working tree is checked out at the head; the diff is \`git diff ${c.base}..${c.head}\`.`,
@@ -159,8 +154,8 @@ export const claudeArgs = (v, prompt, pluginDir) => [
   ...(pluginDir ? ['--plugin-dir', pluginDir] : []),
 ];
 
-function cannedReport(kind, c) {
-  const line = `${RESULT_LINE[kind][1]} pr=${BENCH_PR} sha=${c.head}`;
+function cannedReport(c) {
+  const line = `${RESULT_LINE[1]} pr=${BENCH_PR} sha=${c.head}`;
   return { result: `Dry run: no model was called.\n\n${line}\n`, usage: {} };
 }
 
@@ -300,7 +295,6 @@ function watch(run) {
 
 // The git steps run synchronously, so parallel runs never add or remove worktrees at the same time.
 export async function runCase(c, v, opts) {
-  const kind = kindOf(v.agent);
   const saved = path.join(opts.out, slug(v), c.id);
   fs.mkdirSync(path.dirname(saved), { recursive: true });
   const scratch = fs.mkdtempSync(path.join(opts.out, `tmp-${c.id}-`));
@@ -313,10 +307,10 @@ export async function runCase(c, v, opts) {
     ensureCommits(repo, c);
     git(repo, ['worktree', 'add', '--quiet', '--detach', run.work, c.head]);
     run.repo = repo;
-    let json = cannedReport(kind, c);
+    let json = cannedReport(c);
     if (opts.dryRun) fs.writeFileSync(`${saved}.json`, JSON.stringify(json));
-    else json = await runClaude(run.work, tmp, v, judgePrompt(kind, c), opts, saved, run);
-    return { ...score(kind, c, json.result), tokens: weightedTokens(json) };
+    else json = await runClaude(run.work, tmp, v, judgePrompt(c), opts, saved, run);
+    return { ...score(c, json.result), tokens: weightedTokens(json) };
   } finally {
     stopRun(run);
   }
@@ -394,7 +388,7 @@ export function options(argv) {
     else if (a === '--out') opts.out = path.resolve(value());
     else if (a === '--variant') {
       const [agent, model, effort] = value().split('/');
-      if (!kindOf(agent ?? '') || !model || !effort) throw new Error(`${a}: expected <agent>/<model>/<effort> with a judge, reviewer or adversary agent`);
+      if (!kindOf(agent ?? '') || !model || !effort) throw new Error(`${a}: expected <agent>/<model>/<effort> with the bstack:judge agent`);
       if (opts.variants.some(v => slug(v) === slug({ agent, model, effort }))) throw new Error(`${a} ${agent}/${model}/${effort} is given twice; each variant's reports are saved under its name`);
       opts.variants.push({ agent, model, effort });
     } else throw new Error(USAGE);

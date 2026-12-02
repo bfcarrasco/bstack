@@ -37,7 +37,7 @@ Computed, not chosen. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/risk-tier.mjs"` a
 
 - **0** docs only: nothing.
 - **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.
-- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus `bstack:interrogate` (the judge breaking it), plus the user's OK when a revert cannot undo it. An [internal](../interrogate/SKILL.md#exposure) repo reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
+- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus the user's OK when a revert cannot undo it. A repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal` reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 

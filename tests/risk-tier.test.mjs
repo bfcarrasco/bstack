@@ -64,7 +64,7 @@ test('markdown that names a suppression token is not a suppression', () => {
 });
 
 test('markdown that names a test skip or an allowed failure is not a weakened check', () => {
-  assert.equal(tier(file('plugins/bstack/agents/reviewer.md', { add: ['Flag a new `it.skip(` or `|| true`.'] })), 1);
+  assert.equal(tier(file('plugins/bstack/agents/judge.md', { add: ['Flag a new `it.skip(` or `|| true`.'] })), 1);
   assert.equal(tier(file('docs/ci.md', { add: ['Never add `continue-on-error: true` or `@pytest.mark.skip`.'] })), 0);
 });
 

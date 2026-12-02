@@ -6,7 +6,7 @@
     {
       "name": "bstack",
       "source": "./plugins/bstack",
-      "description": "A gated engineering method for Claude Code: playbooks with evidence gates, SHA-bound reviewer verdicts, adversarial review, repo audits and enforcing hooks."
+      "description": "A gated engineering method for Claude Code: playbooks with evidence gates, SHA-bound judge verdicts that try to break the change, repo audits and enforcing hooks."
     }
   ]
 }

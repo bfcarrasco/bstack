@@ -287,13 +287,13 @@ test('a docs-named file listed in .github/risk-paths.txt compares strictly and c
 });
 
 const NONE = '\n```json bstack-findings\n[]\n```\n';
-const reviewedAt = (at = JUDGED) => ({ agent_type: 'bstack:reviewer', cwd: '/repo', last_assistant_message: `Works.${NONE}bstack-verdict: PASS pr=5 sha=${at}` });
+const reviewedAt = (at = JUDGED) => ({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: `Works.${NONE}bstack-judge: PASS pr=5 sha=${at}` });
 
 test('the verdict hook posts a report whose head moved only by a merge of main, on the judged SHA', () => {
   const out = handle(reviewedAt(), fakeGitHub({ diffs: {}, comments: [] }).deps.gh);
   assert.equal(out.block, undefined, out.block);
   assert.equal(out.post.sha, JUDGED);
-  assert.match(out.post.body, new RegExp(`^bstack-verdict: PASS sha=${JUDGED}$`, 'm'));
+  assert.match(out.post.body, new RegExp(`^bstack-judge: PASS sha=${JUDGED}$`, 'm'));
   assert.ok(out.post.body.includes(`Judged on ${JUDGED}. The PR head has since moved to ${MERGE} by a merge-in of main.`), out.post.body);
   assert.match(out.post.body, /^Works\.$/m);
 });
@@ -328,7 +328,7 @@ test('the guard carries a verdict the hook posted after a merge-in to the new he
   const out = handle(reviewedAt(), fakeGitHub({ diffs: {}, comments: [] }).deps.gh);
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [{ body: out.post.body, createdAt: '2026-11-25T10:00:00Z' }] });
   assert.equal(merge(github), null);
-  assert.ok(github.posted[0].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
+  assert.ok(github.posted[0].body.includes(`- judge verdict PASS, judged on ${JUDGED}`), github.posted[0].body);
 });
 
 test('a verdict saved during an outage after a merge-in is posted and carried at the next merge', () => {
@@ -340,7 +340,7 @@ test('a verdict saved during an outage after a merge-in is posted and carried at
   github.deps.pending = { list: () => saved.map((entry, i) => ({ file: `f${i}`, entry })), remove: file => removed.push(file) };
   assert.equal(merge(github), null);
   assert.equal(github.posted[0].body, saved[0].body);
-  assert.ok(github.posted[1].body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[1]?.body);
+  assert.ok(github.posted[1].body.includes(`- judge verdict PASS, judged on ${JUDGED}`), github.posted[1]?.body);
   assert.deepEqual(removed, ['f0']);
 });
 
@@ -363,7 +363,7 @@ test('a verdict saved for a head that then moved only by a merge of main is post
   const removed = withSaved(github, saved);
   assert.equal(merge(github), null);
   assert.equal(github.posted[0].body, saved[0].body);
-  assert.ok(github.posted[1]?.body.includes(`- reviewer verdict PASS, judged on ${JUDGED}`), github.posted[1]?.body);
+  assert.ok(github.posted[1]?.body.includes(`- judge verdict PASS, judged on ${JUDGED}`), github.posted[1]?.body);
   assert.deepEqual(removed, ['f0']);
 });
 
@@ -383,11 +383,11 @@ test('a verdict saved for a head that a PR commit followed is removed without po
 test('a saved verdict for an older head fails the gate closed and stays saved when it cannot be posted', () => {
   const unposted = fakeGitHub({ postFails: true, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [] });
   const keptUnposted = withSaved(unposted, savedOn(JUDGED));
-  assert.match(merge(unposted) ?? '', /could not post the verdict it saved .*HTTP 502.*the gate fails closed/);
+  assert.match(merge(unposted) ?? '', /could not post the judge it saved .*HTTP 502.*the gate fails closed/);
   assert.deepEqual(keptUnposted, []);
   const unreadable = fakeGitHub({ failApi: true, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [] });
   const keptUnreadable = withSaved(unreadable, savedOn(JUDGED));
-  assert.match(merge(unreadable) ?? '', /could not read the commits of .* to post the verdict it saved for 2222222 \(HTTP 504: gateway timeout\)\. Retry the merge; the gate fails closed\./);
+  assert.match(merge(unreadable) ?? '', /could not read the commits of .* to post the judge it saved for 2222222 \(HTTP 504: gateway timeout\)\. Retry the merge; the gate fails closed\./);
   assert.equal(unreadable.posted.length, 0);
   assert.deepEqual(keptUnreadable, []);
 });
@@ -476,10 +476,8 @@ test('PR 267 N2: a merge of main does not carry a later judge PASS past a blocki
 
 test('PR 267 B1: no judge starts on a merge of main that carries a blocking result, and a fix commit reopens the start', () => {
   const comments = [verdict('PASS'), interrogate(2)];
-  for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
-    const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments });
-    assert.match(startOn(type, github) ?? '', /interrogate result confirmed=2 blocking=2 for 2222222, a blocking result/, type);
-  }
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments });
+  assert.match(startOn('bstack:judge', github) ?? '', /interrogate result confirmed=2 blocking=2 for 2222222, a blocking result/);
   const fixed = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(MERGE, JUDGED)];
   assert.equal(startOn('bstack:judge', fakeGitHub({ commits: fixed, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_CODE }, comments })), null);
 });
