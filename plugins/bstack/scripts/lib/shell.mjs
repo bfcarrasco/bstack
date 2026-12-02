@@ -82,7 +82,7 @@ function isArgument(textBefore, dialect) {
 const DOUBLE_QUOTE_ESCAPE = { posix: '\\', powershell: '`' };
 const escapesInDoubleQuotes = (ch, dialect) => ch === DOUBLE_QUOTE_ESCAPE[dialect];
 const escapesUnquoted = (ch, dialect) => ch === '\\' && dialect === 'posix';
-const startsPosixComment = (ch, dialect, wordSoFar) => ch === '#' && dialect === 'posix' && (wordSoFar === '' || /\s$/.test(wordSoFar));
+const startsPosixComment = (ch, dialect, atWordStart) => ch === '#' && dialect === 'posix' && atWordStart;
 function knownDialect(dialect) {
   if (!Object.hasOwn(ESCAPE, dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
 }
@@ -145,11 +145,13 @@ function segmentsOf(line, dialect) {
   let cur = '';
   let pipedFrom;
   let quote = null;
+  let wordStart = true;
   const groups = [];
   const closes = new Map();
   const emit = () => {
     const text = cur.trim();
     cur = '';
+    wordStart = true;
     if (!text) return undefined;
     const segment = { text, pipedFrom };
     pipedFrom = undefined;
@@ -172,9 +174,11 @@ function segmentsOf(line, dialect) {
       continue;
     }
     const here = hereString(line, i);
+    const atWordStart = wordStart;
+    wordStart = false;
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
-    if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; continue; }
-    if (startsPosixComment(ch, dialect, cur)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
+    if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
+    if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
     if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect)) ? closingParen(line, i, dialect, closes)
@@ -210,10 +214,11 @@ function segmentsOf(line, dialect) {
       const prev = line[i - 1];
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
-      if (cur.trim() === '') { cur += ' '; continue; } // PowerShell call operator
+      if (cur.trim() === '') { cur += ' '; wordStart = true; continue; } // PowerShell call operator
       emit(); continue;
     }
     cur += ch;
+    wordStart = /\s/.test(ch);
   }
   emit();
   return segments;
