@@ -17,7 +17,7 @@ const fixed = f => !blocks(f) || (PASSING_HEAD_FIXES[f.blocks] && f.head === 'pa
 export function postedFindings(reports, head) {
   const rounds = (reports ?? []).map(r => ({ ...r, sha: r.sha ?? shaOf('judge', r.body) })).filter(r => r.sha && r.sha !== head).sort(byCreation);
   const read = rounds.map(r => (shaOf('judge', r.body) === r.sha ? readFindings(r.body) : { error: 'not a judge report for its head' }));
-  const findings = read.flatMap(r => r.findings ?? []);
+  const findings = read.flatMap((r, i) => (r.findings ?? []).map(f => ({ ...f, reportedOn: rounds[i].sha })));
   const next = Math.max(1, ...findings.map(f => idNumber(f) + 1));
   return { last: rounds.at(-1)?.sha ?? null, open: findings.reduce(replaceById, []).filter(f => !fixed(f)), next, unreadable: read.some(r => r.error) };
 }
@@ -39,16 +39,17 @@ export function postedOn(pr, repo, gh, head = pr.headRefOid) {
 }
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 
-const pathsIn = text => text.split(/[\s'"=:,;()]+/).map(word => word.replace(/^\.\//, ''));
+const pathsIn = text => text.replaceAll('\\', '/').split(/[\s'"`=:,;()]+/).map(word => word.replace(/^\.\//, ''));
 const names = (f, file) => (f.files ?? []).includes(file) || pathsIn(f.reproduction).includes(file);
 
 export const outsideFindings = (open, changed) => changed.filter(file => !open.some(f => names(f, file)));
 
 // The task a later judge gets; `changed` is null when the files changed since the last judged head
-// could not be read.
+// could not be read. Every open finding is re-run, but only those the last report gave can narrow the
+// range: a report that leaves one out judged the head without it.
 export function roundBrief({ last, open, next, unreadable }, head, changed) {
   if (!last) return '';
-  const outside = changed && !unreadable ? outsideFindings(open, changed) : null;
+  const outside = changed && !unreadable ? outsideFindings(open.filter(f => f.reportedOn === last), changed) : null;
   const list = JSON.stringify(open.map(({ id, title, reproduction, files }) => ({ id, title, reproduction, ...(files ? { files } : {}) })));
   const scope = !outside ? `The findings of a judged head or the files changed since ${last} could not be read: judge the whole PR fresh.`
     : outside.length ? `The fix changes files no open finding names (${outside.slice(0, 5).join(', ')}): judge the whole PR fresh.`
