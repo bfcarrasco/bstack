@@ -45,7 +45,7 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 
 Spend weekly quota where risk is.
 - Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
-- Worker and judge: the guard sets their `model` from a table in code when they start.
+- Worker and judge: the guard sets `model` from a table in code unless a worker call names one.
 - Mechanical work (polling CI, bulk renames): a Haiku subagent.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
 

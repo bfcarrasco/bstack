@@ -17,7 +17,7 @@ export const KINDS = {
   judge: {
     tag: '<!-- bstack-judge v1 -->',
     report: /^\s*`?bstack-judge:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
-    line: /^bstack-judge: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: blocking=(?<blocking>\d+))?(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
+    line: /^bstack-judge: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: tier=(?<tier>[0-2]))?(?: blocking=(?<blocking>\d+))?(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
   },
 };
 
@@ -140,10 +140,11 @@ const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
 function resultText(kind, result, room = Infinity) {
   if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
-  const { result: said, missing, blocking } = verdictOf(result);
-  if (blocking) return `${said} blocking=${blocking}`;
-  const head = `${said} missing=`;
-  return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : said;
+  const { result: said, missing, blocking, tier } = verdictOf(result);
+  const judged = `${said}${tier === undefined ? '' : ` tier=${tier}`}`;
+  if (blocking) return `${judged} blocking=${blocking}`;
+  const head = `${judged} missing=`;
+  return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : judged;
 }
 
 // GitHub refuses a status description over 140 characters; the missing text gives way.
@@ -184,13 +185,14 @@ export function statusArgs(prUrl, sha, kind, latest, carriedFrom) {
     '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${resultText(kind, latest, STATUS_DESCRIPTION - suffix.length)}${suffix}`, '-f', `target_url=${prUrl}`];
 }
 
-// A judge result is also the verdict and, unless UNPROVEN, the interrogate result of its head.
+// A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
+// change and is not UNPROVEN.
 function servedByJudge(sha, judged, createdAt) {
-  const { result, missing, blocking } = latestFor('judge', [{ body: judged }], sha);
+  const { result, missing, blocking, tier } = latestFor('judge', [{ body: judged }], sha);
   const verdict = { body: resultBody('verdict', resultText('verdict', { result, missing }), sha, '', createdAt), createdAt, by: 'judge' };
   const count = blocking ?? 0;
   const interrogate = { body: resultBody('interrogate', resultText('interrogate', { confirmed: count, blocking: count }), sha, '', createdAt), createdAt, by: 'judge' };
-  return result === 'UNPROVEN' ? [verdict] : [verdict, interrogate];
+  return result !== 'UNPROVEN' && tier === 2 ? [verdict, interrogate] : [verdict];
 }
 
 // Statuses as { sha, context, description, targetUrl, createdAt }, turned into records shaped like the
@@ -234,6 +236,6 @@ export function latestFor(kind, comments, sha) {
   if (!hits.length) return null;
   const { m, by } = hits.at(-1);
   const result = kind === 'interrogate' ? findings(m)
-    : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}) };
+    : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}), ...(m.groups.tier ? { tier: Number(m.groups.tier) } : {}) };
   return by ? { ...result, by } : result;
 }

@@ -78,18 +78,14 @@ function openBlockingOrNull(pr, repo, cwd, deps) {
 }
 
 // The tool input a judge or a worker starts with, its model taken from MODEL_TABLE, or null to keep
-// the call as it is.
+// the call as it is. A model the caller names for a worker wins: it is a cost choice, not a gate.
 export function agentInput(input, deps) {
   const given = input.tool_input;
   if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
   const role = roleOf(given.subagent_type);
-  if (!role) return null;
+  if (!role || (role === 'worker' && given.model)) return null;
   const row = agentRow(role, String(given.prompt ?? ''), input.cwd || process.cwd(), deps);
-  if (!row) return null;
-  if (row.model) return { ...given, model: row.model };
-  if (!('model' in given)) return null;
-  const { model: _asked, ...rest } = given;
-  return rest;
+  return row?.model ? { ...given, model: row.model } : null;
 }
 
 // The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.

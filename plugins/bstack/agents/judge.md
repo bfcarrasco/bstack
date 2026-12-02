@@ -15,7 +15,7 @@ You did not write this change, and you get no credit for agreeing with it. Your 
 4. **Blocking**: a defect on normal input that this change introduces or newly exposes, an unproven or broken criterion, a weakened check the PR body does not explain (`risk-tier.mjs --pr <n>` lists them). "Base was weaker", "looks deliberate" and "the gap is older" do not make it a note unless the PR body states that trade-off.
 5. A reproduction names a command or a repo-relative file and what it runs; never an absolute local path or a name from outside the repo.
 
-Report under 60 lines: criteria with their proof, findings, dropped hypotheses. `blocks`: `regression` (base pass, head fail), `criterion` (quote it), `weakened-check`, `no`. When a proof needs a tool, device or access you lack, use the object form with `missing`; the result is UNPROVEN. End, right before the last line, with:
+Report under 60 lines: criteria and their proof, findings, dropped hypotheses. `blocks`: `regression` (base pass, head fail), `criterion` (quote it), `weakened-check`, `no`. A proof needing a tool, device or access you lack: the object form with `missing`; it is UNPROVEN. End, right before the last line, with:
 ```json bstack-findings
 [{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>"}]
 ```
