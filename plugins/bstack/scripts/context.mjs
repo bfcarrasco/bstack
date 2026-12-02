@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startPrune } from './lib/prune-lanes.mjs';
 
 const root = process.env.CLAUDE_PLUGIN_ROOT || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const mode = process.argv[2] === 'subagent' ? 'subagent' : 'session';
@@ -11,6 +12,9 @@ const read = name => fs.readFileSync(path.join(root, 'rules', name), 'utf8').tri
 
 let text = read('core.md').replaceAll('{{PLUGIN_ROOT}}', root.replace(/\\/g, '/'));
 if (mode === 'session') text += `\n\n${read('style.md')}`;
+if (mode === 'session') {
+  try { startPrune(); } catch { /* pruning old lanes waits for the next session */ }
+}
 
 process.stdout.write(JSON.stringify({
   hookSpecificOutput: {
