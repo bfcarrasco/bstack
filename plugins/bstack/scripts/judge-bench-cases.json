@@ -6,9 +6,10 @@
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "e632dc2f4d09af428150c6e0228e1a2835c4609e",
     "known": [
-      "check-run",
-      "/\\bGET\\b/i",
-      "/-[fF]\\b|\\bfields?\\b|\\bfilters?\\b|\\bparam/i"
+      "/check[- ]runs?|check[- ]suites?|\\bstatuses\\b/i",
+      "/(?:-X|--method)[ =]?[gG][eE][tT]\\b|\\bGET\\b/",
+      "/-[fF]\\b|\\bfields?\\b|\\bfilters?\\b|\\bparams?\\b|\\bquer(?:y|ies)\\b/i",
+      "/refus|\\bblock|\\bdenied|\\breject/i"
     ],
     "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
   },

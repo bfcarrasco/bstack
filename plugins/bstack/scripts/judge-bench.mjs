@@ -228,11 +228,15 @@ function runClaude(dir, tmp, v, prompt, { pluginDir, timeout }, saved, run) {
       fs.writeFileSync(`${saved}.json`, out);
       fs.writeFileSync(`${saved}.stderr`, Buffer.concat(stderr));
       if (timedOut) return reject(new Error(`timed out after ${timeout} s`));
+      let json;
       try {
-        resolve(JSON.parse(out));
+        json = JSON.parse(out);
       } catch {
-        reject(new Error(`claude exited ${status} without a JSON result`));
+        return reject(new Error(`claude exited ${status} without a JSON result`));
       }
+      if (status === 0 && !json.is_error) return resolve(json);
+      const said = String(json.result ?? json.subtype ?? 'no message').split('\n')[0];
+      reject(new Error(`claude exited ${status}: ${said}`));
     });
   });
 }
@@ -426,6 +430,7 @@ async function main(argv) {
   try {
     opts = options(argv);
     cases = loadCases(opts);
+    if (fs.existsSync(opts.out) && !fs.statSync(opts.out).isDirectory()) throw new Error(`--out ${opts.out} is not a directory`);
     const top = checkoutHolding(opts.out);
     const dotfilesHome = top && !argv.includes('--out') && path.relative(fs.realpathSync.native(top), fs.realpathSync.native(os.homedir())) === '';
     if (top && !dotfilesHome) throw new Error(`--out ${opts.out} is inside the checkout ${top}; give a directory outside it`);
