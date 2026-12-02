@@ -10,7 +10,7 @@ description: Adversarial review for tier 2 changes (data writes, schema, migrati
 1. **Spawn `bstack:adversary`** once per PR, with only: `PR <n> in owner/repo`, the head SHA, the user's request verbatim (the PR's Request section) and the reasons from `risk-tier.mjs`. Not your reasoning or plan.
 2. **Blocking findings** (only these block the merge) go through the bug-fix playbook, each reproduction as the failing test. Fix all, push once; `bstack:reviewer` re-runs each reproduction on the new head.
 3. **Non-blocking findings** become `needs-triage` issues, ranked by real-use frequency; rare edge cases may share one.
-4. **Rounds** until clean only for `risk-paths.txt` paths and policy-file changes (which also need the user's OK line): max 3 blocking, clean ones do not count. Then report fixed, open, recommendation; only the user's OK line for the head reopens the merge. Same component blocked in all 3: propose a redesign.
+4. **Rounds** until clean only for `risk-paths.txt` paths and policy-file changes; the merge gate counts them and says when to stop and report. Same component blocked in all 3: propose a redesign.
 
 ## Exposure
 

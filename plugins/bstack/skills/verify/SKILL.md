@@ -22,11 +22,7 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 
 ## Prove
 
-1. State the expected result before running.
-2. Exercise the user path the change touches, with realistic input and one hostile input (empty, huge, wrong type, another user's id).
-3. Check side effects where they land: rows in SQLite (`sqlite3 <db> "select ..."`), written files, calls captured by the mock.
-4. Compare with the expectation. Record the command and the decisive output lines. Long output goes in a PR comment, not the body.
-5. Stop the app and remove temporary data.
+**Done when** the record shows the expected result, stated before the run; the command and its decisive output lines for the user path the change touches, with realistic input and one hostile input (empty, huge, wrong type, another user's id); and the side effects where they land: rows in SQLite (`sqlite3 <db> "select ..."`), written files, calls captured by the mock. Long output goes in a PR comment, not the body. Then stop the app and remove temporary data.
 
 ## UI changes
 
