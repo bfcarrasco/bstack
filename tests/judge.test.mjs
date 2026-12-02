@@ -194,11 +194,47 @@ test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an inte
     [{ exposure: () => new Error('HTTP 502'), issues: { 12: ticket(1) } }, 'Build #12.'],
     [{ ...internal, issues: { 12: { body: 'No tier.', url: 'https://github.com/o/r/issues/12' } } }, 'Build #12.'],
     [internal, 'Build #13.'],
-    [internal, 'Build #12, see also #14.'],
+    [internal, 'Build #13, see also #12.'],
+    [internal, 'Build https://github.com/o/r/pull/12.'],
   ];
   for (const [opts, prompt] of session) {
     assert.equal(startWorker(opts, prompt), null, `${prompt} keeps the session model`);
   }
+});
+
+test('#238: a worker builds on sonnet only when every ticket it references, by #n or issue URL, is tier 0-1', () => {
+  const internal = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(1), 14: ticket(0) } };
+  const prompts = ['Build #12, see also #14.', 'After #14 merges, build #12.', 'Build https://github.com/o/r/issues/12.',
+    'Build https://github.com/o/r/issues/12#issuecomment-99.', 'Build https://github.com/o/r/issues/12/ now.', 'Build o/r#12 after #14 merges.'];
+  for (const prompt of prompts) assert.equal(startWorker(internal, prompt)?.model, 'sonnet', prompt);
+  const high = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(2), 14: ticket(0) } };
+  for (const prompt of ['After #14 merges, build #12.', 'Step #1: build #12.', 'Build https://github.com/o/r/issues/14 and #12.']) {
+    assert.equal(startWorker(high, prompt), null, `${prompt} keeps the session model: #12 is tier 2`);
+  }
+  for (const prompt of ['Build #12, see also PR #15.', 'Build #12; the button is #333.']) {
+    assert.equal(startWorker(internal, prompt), null, `${prompt} keeps the session model: a reference that is not a readable ticket`);
+  }
+  assert.equal(startWorker(internal, 'Build the thing.'), null, 'no reference keeps the session model');
+  assert.equal(startWorker(internal, 'Build #12.', 'haiku'), null, 'a model the caller names is kept');
+});
+
+test('#238: a worker prompt with many references makes a bounded number of gh calls', () => {
+  const issues = Object.fromEntries(Array.from({ length: 60 }, (_, k) => [100 + k, ticket(0)]));
+  const many = (extra, prompt) => {
+    const { d, calls } = github({ exposure: 'internal\n', issues: { 12: ticket(1), ...issues, ...extra } });
+    const out = agentInput({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt }, cwd: '/repo' }, d);
+    return { model: out?.model ?? null, calls: calls.length };
+  };
+  const pasted = `Build #12. Context: ${Array.from({ length: 60 }, (_, k) => `#${100 + k}`).join(' ')}`;
+  const long = many({}, pasted);
+  assert.equal(long.model, null, 'more references than the cap keep the session model');
+  assert.ok(long.calls <= 10, `${long.calls} gh calls for 61 references`);
+  const mixed = many({ 13: ticket(2) }, 'Build #13, then #12, #14 and #15.');
+  assert.equal(mixed.model, null);
+  assert.equal(mixed.calls, 2, 'a tier-2 first reference stops the lookups after its own two reads');
+  const same = many({}, 'Build #12, #100 and #101.');
+  assert.equal(same.model, 'sonnet');
+  assert.equal(same.calls, 4, 'one issue read per reference and one exposure read for the repo');
 });
 
 test('other agents start unchanged and read nothing', () => {

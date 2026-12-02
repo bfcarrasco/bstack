@@ -128,7 +128,24 @@ function changedSince(last, head, repo, cwd, deps) {
 }
 
 // The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
-export const agentRow = (role, prompt, cwd, deps) => rowFor(role, (role === 'judge' ? judgeFacts : workerFacts)(prompt, cwd, deps));
+export const agentRow = (role, prompt, cwd, deps) => (role === 'judge' ? rowFor(role, judgeFacts(prompt, cwd, deps)) : workerRow(prompt, cwd, deps));
+
+const MAX_TICKET_REFS = 5;
+
+function workerRow(prompt, cwd, deps) {
+  const sessionRow = rowFor('worker', {});
+  const refs = [...new Map([...prompt.matchAll(TICKET_REF)].map(m => [`${m[1] ?? m[3] ?? ''}#${m[2] ?? m[4]}`, m])).values()];
+  if (!refs.length || refs.length > MAX_TICKET_REFS) return sessionRow;
+  const exposures = new Map();
+  const exposureOfRepo = repo => exposures.get(repo) ?? exposures.set(repo, repoExposure(repo, cwd, deps)).get(repo);
+  let first = null;
+  for (const ref of refs) {
+    const row = rowFor('worker', workerFacts(ref, cwd, deps, exposureOfRepo));
+    if (row === sessionRow || (first && row !== first)) return sessionRow;
+    first ??= row;
+  }
+  return first;
+}
 
 function judgeFacts(prompt, cwd, deps) {
   const named = singlePr(prompt);
@@ -143,7 +160,7 @@ function judgeFacts(prompt, cwd, deps) {
   }
 }
 
-const TICKET_REF = /(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
+const TICKET_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b|(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
 const EXPECTED_TIER = /^Expected tier:\s*([0-2])\b/m;
 
 function repoExposure(repo, cwd, deps) {
@@ -154,15 +171,13 @@ function repoExposure(repo, cwd, deps) {
   }
 }
 
-function workerFacts(prompt, cwd, deps) {
-  const refs = [...prompt.matchAll(TICKET_REF)];
-  if (new Set(refs.map(m => m[2])).size !== 1) return {};
-  const repo = refs.map(m => m[1]).find(Boolean);
+function workerFacts(ref, cwd, deps, exposureOfRepo) {
+  const repo = ref[1] ?? ref[3];
   try {
-    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', refs[0][2], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
+    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', ref[2] ?? ref[4], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
     const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
     const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
-    return { expectedTier, exposure: home ? repoExposure(home, cwd, deps) : 'external' };
+    return { expectedTier, exposure: home ? exposureOfRepo(home) : 'external' };
   } catch {
     return {};
   }

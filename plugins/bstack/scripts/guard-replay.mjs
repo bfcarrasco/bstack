@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readCalls, reasonKey } from './friction-report.mjs';
-import { options } from './transcripts.mjs';
+import { byCodePoint, options } from './transcripts.mjs';
 
 const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub', errored: 'errored' };
 const NO_AGENT_TYPE = new Set(['main', 'subagent']);
@@ -64,9 +64,9 @@ export function replay(guard, calls) {
       passing: count('passing'),
       needsGitHub: count('needsGitHub'),
       errored: count('errored'),
-      reasons: [...reasons].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n || a.reason.localeCompare(b.reason)),
+      reasons: [...reasons].map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n || byCodePoint(a.reason, b.reason)),
     };
-  }).sort((a, b) => b.stopped - a.stopped || a.role.localeCompare(b.role));
+  }).sort((a, b) => b.stopped - a.stopped || byCodePoint(a.role, b.role));
   return { roles, results };
 }
 

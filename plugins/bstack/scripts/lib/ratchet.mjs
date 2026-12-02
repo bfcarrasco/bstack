@@ -6,7 +6,7 @@ const COMMENTS_SCRIPT = path.join(path.dirname(path.dirname(fileURLToPath(import
 const ZERO = /^0+$/;
 const REGULAR = /^100(644|755)$/;
 
-export function commentRatchet(base, head, git, baseBaseline = null) {
+export function commentRatchet(base, head, git, baseBaseline = null, headLabel = 'PR head') {
   let text = baseBaseline;
   try { git(['cat-file', '-e', `${head}:${BASELINE}`]); text = git(['show', `${head}:${BASELINE}`]); } catch {}
   if (text === null) return null;
@@ -31,7 +31,7 @@ export function commentRatchet(base, head, git, baseBaseline = null) {
   const before = countBlobs(known.map(r => ({ object: r.srcSha, path: r.from ?? r.path })), git);
   known.forEach((r, k) => { r.head = before[k]; });
   const refused = over.filter(r => r.now > (r.head ?? 0));
-  return refused.length ? refusal(refused) : null;
+  return refused.length ? refusal(refused, headLabel) : null;
 }
 
 function readBaseline(text) {
@@ -76,8 +76,8 @@ function countBlobs(blobs, git) {
   return counts;
 }
 
-function refusal(files) {
-  const lines = files.map(f => `  ${f.path}: baseline ${f.base}, PR head ${f.now}${f.head > f.base ? ` (${f.head} before the PR)` : ''}`);
+function refusal(files, headLabel) {
+  const lines = files.map(f => `  ${f.path}: baseline ${f.base}, ${headLabel} ${f.now}${f.head > f.base ? ` (${f.head} before the PR)` : ''}`);
   return [
     `This PR adds comment lines over ${BASELINE}:`,
     ...lines,

@@ -81,6 +81,19 @@ test('#218: the checks run fails a PR that adds comment lines over the baseline,
   assert.match(run.log, /comments\.mjs" baseline/);
 });
 
+test('#238: a local head ahead of the pushed PR head is counted and labelled as the local head', () => {
+  const repo = pr({ 'app.py': ONE }, { 'app.py': 1 });
+  repo.write('app.py', TWO);
+  const pushed = repo.commit('feat: total');
+  repo.write('app.py', THREE);
+  repo.commit('feat: more');
+  const run = checksRun(repo, pushed);
+  assert.equal(run.code, 1);
+  assert.match(run.log, /app\.py: baseline 1, local head 3\n/);
+  assert.doesNotMatch(run.log, /PR head 3/);
+  assert.match(run.log, /not posted: head .* differs from the PR head/);
+});
+
 test('#218: the checks run passes a PR that stays inside the baseline, and a repo without a baseline file is unaffected', () => {
   const inside = pr({ 'app.py': TWO, 'b.py': ONE }, { 'app.py': 2, 'b.py': 1 });
   inside.write('app.py', ONE);

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { byCodePoint } from './transcripts.mjs';
 
 export const LABELS = [
   ['plan:map', '5319e7', 'Map of decisions for work too big or foggy for one session'],
@@ -67,7 +68,7 @@ export function frontier(gh, { parent, repo, has = onPath } = {}) {
   }
   // The queue: build tickets only. Specs and maps (plan:* labels, or issues with sub-issues) are parents, not work.
   const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', '--limit', '200', '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
-  listed.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)) || a.number - b.number);
+  listed.sort((a, b) => byCodePoint(String(a.createdAt), String(b.createdAt)) || a.number - b.number);
   const skipped = listed.filter(isPlan).map(brief);
   return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i)), has), skipped };
 }
