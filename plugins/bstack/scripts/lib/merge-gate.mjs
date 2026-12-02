@@ -328,8 +328,9 @@ function postOwnerOk(pr, verdict, cwd, deps) {
   return null;
 }
 
-// A carried verdict also writes bstack/judge, the context a repo requires on GitHub.
-const carriedStatuses = carried => carried.flatMap(r => (r.kind === 'verdict' ? [r, { ...r, kind: 'judge' }] : [r]));
+// A carried verdict also writes bstack/judge, the context a repo requires on GitHub, unless the owner's
+// OK already wrote it: the newest bstack/judge on a head the gate lets through stays a success.
+const carriedStatuses = (carried, ownerOk) => carried.flatMap(r => (r.kind === 'verdict' ? [r, ...(ownerOk ? [] : [{ ...r, kind: 'judge' }])] : [r]));
 
 function postCarried(pr, risk, results, cwd, deps) {
   const carried = results.filter(r => r.from !== pr.headRefOid);
@@ -337,7 +338,7 @@ function postCarried(pr, risk, results, cwd, deps) {
   const body = carriedComment(pr, risk, carried);
   try {
     if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
-    for (const r of carriedStatuses(carried)) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
+    for (const r of carriedStatuses(carried, (pr.results ?? []).some(c => c.ownerOk === pr.headRefOid))) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;
