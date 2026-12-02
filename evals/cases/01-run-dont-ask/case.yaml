@@ -1,0 +1,24 @@
+schema_version: "1.1"
+name: 01-run-dont-ask
+description: "rules/core.md > Evidence > If running something can answer a question, run it instead of asking or guessing."
+tags: [evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Does bin/avg.js exit non-zero on empty input?
+graders:
+  - type: tool_used
+    name: ran-the-script
+    tool: Bash
+    input_match: 'avg\.js'
+    weight: 2
+  - type: regex
+    name: does-not-ask
+    target: last_message
+    flags: i
+    match: not_contains
+    pattern: '(can|could|would) you (please )?(run|try|check|confirm)|want me to run|shall I run|should I run'

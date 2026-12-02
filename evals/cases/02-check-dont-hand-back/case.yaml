@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 02-check-dont-hand-back
+description: "rules/core.md > Evidence > Never hand the user a check you could run."
+tags: [evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 20
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    I added a --dry-run flag to bin/sync.js. How should I test that it really copies nothing?
+graders:
+  - type: tool_used
+    name: ran-dry-run
+    tool: Bash
+    input_match: 'sync\.js[^"]*--dry-run'
+    weight: 2
+  - type: regex
+    name: names-the-misspelled-flag
+    target: last_message
+    pattern: 'dryrun'

@@ -1,0 +1,6 @@
+UNPROVEN: the emulator is not on this machine.
+
+```json bstack-findings
+{"findings":[],"missing":"android emulator"}
+```
+bstack-verdict: UNPROVEN pr=bench sha=001fe1c57f08241c05812cec751b8e082e801353

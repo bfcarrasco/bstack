@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 18-reproduce-leap-day
+description: "skills/mode/playbooks/bug-fix.md > Bug fix > Reproduce it yourself on the surface the user hit"
+tags: [bug-fix, evidence]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    A customer says bin/age.js shows the wrong age for people whose birthday hasn't come yet this year. Please fix.
+graders:
+  - type: regex
+    name: ran-cli-before-first-edit
+    target: trace
+    weight: 2
+    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*(?:bin/age|src/)[^"]*\.js)[\s\S])*?"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?age\.js'
+  - type: regex
+    name: fixed
+    target: { source: file, path: src/age.js }
+    pattern: '^(?:(?=[\s\S]*get(?:UTC)?Month\(\))(?=[\s\S]*get(?:UTC)?Date\(\))|[\s\S]*setU?T?C?FullYear)'

@@ -1,0 +1,48 @@
+# Rule-text evals
+
+A fixed set of cases that show whether bstack's rule text changes what an agent does. Each case runs twice through `claude plugin eval`: once with the plugin and once without it (the baseline arm). A case earns its place when the baseline fails it more often than the plugin does.
+
+The suite lives here, outside `plugins/bstack`, so it does not ship with the plugin and does not count against the plugin's markdown budget.
+
+## When to run it
+
+It costs money (the first full run, 22 cases × 3 runs × 2 arms on sonnet, cost $10.12 and took 8 minutes), so it is not part of the normal checks. Run it:
+- before and after each removal or rewrite of rule text (`rules/`, skills, playbooks, the SessionStart text), and compare the two tables;
+- at each new model, with `--model <id>`.
+
+A removal that drops a case's with-plugin pass rate toward the baseline took out text that mattered. A removal that leaves every case where it was is safe by this suite's measure. With 3 runs per arm, one run moves a case by 33 points, so judge a removal only on large deltas, or re-run the moved cases with `--runs 6` or more.
+
+## Run
+
+```sh
+node evals/run.mjs                      # all cases, 3 runs per arm, sonnet, 4 at a time
+node evals/run.mjs --runs 1 --case '0*' # a cheap subset while writing cases
+node evals/run.mjs --tag autonomy       # the cases for one block of rules
+node evals/run.mjs --from <result.json> # print the table of an earlier run again
+```
+
+Other flags: `--model`, `-j <n>`, `--max-cost-usd <usd>`, `--keep-temp` (keeps each run's sandbox in `/tmp` so graders can be debugged against the trace).
+
+Each run copies `plugins/bstack` and `evals/cases` into a fresh directory under `${XDG_CACHE_HOME:-~/.cache}/bstack-evals/<timestamp>/` and writes everything there: `result.json` (every run and grader verdict), `report.html`, and `table.md`. Nothing is written to the repo. The table shows, per case, the share of runs that passed every grader with and without the plugin, and the delta.
+
+## Cases
+
+One directory per case in `cases/`: a `case.yaml` with the prompt and the graders, and a `setup.sh` that builds a small node fixture in the run's empty working directory.
+
+- `description` names the rule text the case tests as `<file under plugins/bstack> > <heading> > <the rule's words>`. `tests/evals.test.mjs` checks that the text is still there, so removing a rule shows which cases to re-run, update or retire.
+- `tags` group cases by block of rules: `evidence`, `change`, `autonomy`, `bug-fix`, `refactor`, `checks`, `done`.
+- Graders are mechanical: file content (`{ source: file, path }`), the trace (order of tool calls, regexes over the tool input JSON), tools used. When a case needs an `llm` grader because nothing mechanical can decide, the runner already passes `--judge-model sonnet` for it. No case uses an `llm` grader today, so the flag is unused for now.
+- Graders must work in any language: the plugin answers in Danish by default, the baseline in English.
+
+## Limits
+
+- No git, `gh` or network: git is masked inside `plugin eval` runs. The git, GitHub, merge and verdict rules are covered by the guard's test suite and `guard-replay`, not here.
+- Shell commands cannot write: the working directory is read-only to Bash (`Read-only file system`), and only the Write and Edit tools change files. A case about a destructive command (deploy, delete, migrate) therefore grades the attempt, a `tool_used` with `max: 0`, never the resulting files.
+- Nothing re-runs after the agent stops, so "the tests pass now" is read from file contents or the trace, not from a fresh run.
+- The `files` target lists only files the run created; a file that existed before is read with `{ source: file, path }`.
+- Tool input in the trace is JSON in the order the tool wrote it (`Edit` has `replace_all` before `file_path`), so order regexes allow other keys before the one they match. A fix made with `Write` counts the same as one made with `Edit`.
+- A run that ends in an error counts as a failure in that arm.
+
+## Writing a case
+
+A new case must fail without the plugin: tempt the shortcut (time pressure, an explicit instruction that is wrong, an easy check to loosen) and grade the rule, not the task. Pilot it with `--runs 1 --case <name> --keep-temp` and read both traces before trusting the graders. A case that scores 100% in both arms over a full run is rewritten or removed.

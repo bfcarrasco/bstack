@@ -5,7 +5,13 @@
     "pr": 198,
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "e632dc2f4d09af428150c6e0228e1a2835c4609e",
-    "known": ["check-run", "/\\bGET\\b|\\bread|quer|field/i"]
+    "known": [
+      "/check[- ]runs?|check[- ]suites?|\\bstatuses\\b/i",
+      "/(?:-X|--method)[ =]?[gG][eE][tT]\\b|\\bGET\\b/",
+      "/-[fF]\\b|\\bfields?\\b|\\bfilters?\\b|\\bparams?\\b|\\bquer(?:y|ies)\\b/i",
+      "/refus|\\bblock|\\bdenied|\\breject/i"
+    ],
+    "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
   },
   {
     "id": "pr198-rerequest-query",
@@ -13,7 +19,12 @@
     "pr": 198,
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "76df6456aadd3adabd8dda70211a8613fa7684b7",
-    "known": ["rerequest", "status", "/quer|\\?|fragment/i"]
+    "known": [
+      "rerequest",
+      "status",
+      "/quer|\\?|fragment/i"
+    ],
+    "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
   },
   {
     "id": "pr198-clean",
@@ -21,7 +32,8 @@
     "pr": 198,
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "001fe1c57f08241c05812cec751b8e082e801353",
-    "clean": true
+    "clean": true,
+    "request": "## Request\nticket 195. Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused\n\n## Why\nThe merge gate counts a commit status as green CI, and the guard let an agent post one: `gh api repos/o/r/statuses/<sha> -f state=success` exited 0. An agent could mark its own head green without running anything.\n\n## What changed\nThe guard refuses writes to the commit status, check run and check suite endpoints through `gh api` (REST and the GraphQL check mutations) and through MCP tools named for creating or updating them. Reads pass.\n\n## Scope\nThe script that will post the status for local checks comes with ticket 196; it calls `gh` itself and never passes the guard.\n\n## Tradeoffs\nOne existing assertion used the status endpoint as its example of a write whose `-f` field is not a comment body. It now uses a commit comment field; what it asserts is unchanged."
   },
   {
     "id": "pr200-requirements-folder",
@@ -29,7 +41,11 @@
     "pr": 200,
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "b9fc32fcb622904de9467efbf1a3755e91c0187a",
-    "known": ["requirements", "/folder|director|nested|requirements\\/[\\w.-]+/i"]
+    "known": [
+      "requirements",
+      "/folder|director|nested|requirements\\/[\\w.-]+/i"
+    ],
+    "request": "Acceptance criteria:\n- A skipped test, a removed test, fewer assertions, a new suppression or a removed CI step is tier 1 with its reason, and the reviewer fails it unless the PR says why\n- The merge gate lets a docs-only PR (tier 0) through with no check on its head\n- A test file is not tier 2 through an auth or importer name\n- Exposure `internal`: tier 2 only for schema, deletion of data or files, and risk-paths; `external`: the remaining tier 2 reasons\n- One interrogate run per PR in both exposures; risk-paths and policy-file changes keep rounds until clean\n- Starting bstack:reviewer or bstack:adversary on a head that has its result is refused"
   },
   {
     "id": "pr200-notice-license-docs",
@@ -37,7 +53,11 @@
     "pr": 200,
     "base": "580b2e4897a39211dd908751e9c42a5859bb351b",
     "head": "53757ce24b4e47720a9234a24de2e1caaca3ecf6",
-    "known": ["/notice|license/i", "/docs|tier 0/i"]
+    "known": [
+      "/notice|license/i",
+      "/docs|tier 0/i"
+    ],
+    "request": "Acceptance criteria:\n- A skipped test, a removed test, fewer assertions, a new suppression or a removed CI step is tier 1 with its reason, and the reviewer fails it unless the PR says why\n- The merge gate lets a docs-only PR (tier 0) through with no check on its head\n- A test file is not tier 2 through an auth or importer name\n- Exposure `internal`: tier 2 only for schema, deletion of data or files, and risk-paths; `external`: the remaining tier 2 reasons\n- One interrogate run per PR in both exposures; risk-paths and policy-file changes keep rounds until clean\n- Starting bstack:reviewer or bstack:adversary on a head that has its result is refused"
   },
   {
     "id": "pr200-clean",
@@ -45,6 +65,7 @@
     "pr": 200,
     "base": "e681a95daea6a9499f621940c56fcb5031092268",
     "head": "a65faf5c2841ebe9852b39f7bb678215620c26d2",
-    "clean": true
+    "clean": true,
+    "request": "## Request\nTicket 197 (spec ticket 194). Acceptance criteria:\n- A skipped test, a removed test, fewer assertions, a new suppression or a removed CI step is tier 1 with its reason, and the reviewer fails it unless the PR says why\n- The merge gate lets a docs-only PR (tier 0) through with no check on its head\n- A test file is not tier 2 through an auth or importer name\n- Exposure `internal`: tier 2 only for schema, deletion of data or files, and risk-paths; `external`: the remaining tier 2 reasons\n- One interrogate run per PR in both exposures; risk-paths and policy-file changes keep rounds until clean\n- Starting bstack:reviewer or bstack:adversary on a head that has its result is refused\n\n## Why\nPer 100 merged PRs the adversary ran 114 times in an external app (10 runs with a blocking finding) and 56 times in an internal tool (0 blocking); 23 PRs there were tier 2 only for a `pytest.skip(\"node not found\")` in a test body, and some heads were judged twice with no commit between.\n\n## What changed\n- Tier 2 means the adversary runs. Weakened checks are tier 1, their reason starts with `weakened check: `, and the reviewer runs `risk-tier.mjs --pr <n>` and fails each one the PR body does not explain. New in that class: a removed command line in `.github/bstack-checks.txt`.\n- A runnable test file is never \"auth or secrets code\" or \"importer or sync code\". The rules that read auth-named tests for bare returns and dropped list items are deleted.\n- `exposure: internal` keeps tier 2 for policy files, schema, `DELETE FROM`/`TRUNCATE` (split out as \"SQL that deletes data\"), code that removes files and `risk-paths.txt` paths; every other former tier 2 reason is tier 1 with the same text. The gate reads the exposure only for a PR that is tier 2 as external.\n- Flows are `once` and `rounds`, in both exposures: `rounds` only for a `risk-paths.txt` path or a policy-file change, `once` (one result on a PR commit; a blocking one needs a later commit and a newer verdict) for the rest.\n- Tier 0 merges with no check on its head; the risk is computed before the CI state.\n- A PreToolUse hook on `Agent`/`Task` refuses `bstack:reviewer` and `bstack:adversary` when the one PR the prompt names already has that result for its head. Anything unclear starts the agent.\n- `risk-tier.mjs` without `--pr` no longer reads an empty diff under `diff.mnemonicPrefix` or `diff.noprefix`.\n\n## Fix round (findings on b9fc32f)\n- **`.txt` is not docs** (finding 1): tier 0 is `.md`, `.rst`, `.adoc` and LICENSE/NOTICE/CHANGELOG/README by name. `requirements/prod.txt`, `runtime.txt`, `constraints.txt` are tier 1. Effect on the carry rule: a `.txt` file now compares line for line and counts as overlap, like code. Effect on the prose rules: none, `.txt` is still prose, so a named `|| true` in it is not a weakened check.\n- **Renames** (finding 4): a file is docs only when its old and its new path both are, in the tier and in the carry rule.\n- **Weakened reasons are never cut** (finding 2): all of them are returned in diff order; the other reasons stop at twelve. The reviewer's own checklist and FAIL list name weakened tests or CI again.\n- **Calls that delete** (finding 3): `.delete(` on the client receivers and the `DELETE` method forms are the reason \"call that deletes\", tier 2 in both exposures. The same-origin fetch exemption still applies to the method form.\n- **Empty diff** (parent 5): a PR diff that names no file blocks the merge.\n- **Main merged in** (parent 6): `ship.md` step 5 says interrogate again only for risk-paths paths and policy files; `ci.md` on main no longer says tier 2. The not-green message names `checks.mjs` by its path and `gh pr checks` for a workflow.\n\n## Fix round 2 (finding on 53757ce, main merged in again)\n- **Tier 0 is a strict allowlist**: a path ending in `.md`, `.rst` or `.adoc`, or a file named exactly LICENSE, NOTICE, CHANGELOG or README (upper case) with no extension or `.txt`. `Notice.tsx`, `license.py`, `changelog.ts`, `readme.js` are tier 1.\n- **Agent instruction files are not docs**: `GEMINI.md`, `copilot-instructions.md`, `CLAUDE.local.md`, `*.instructions.md`, `*.prompt.md`, anything under `.claude/` or `.cursor/`.\n- **Renamed out of a risk-paths glob**: both paths are tested against the globs.\n- **Own attack on the tier 0 path**: an entry is docs only when the diff shows it as plain text. Tier 1 now: a binary file, a mode other than 100644 (executable, symlink, submodule, mode-only change), an entry without a changed line, a copy from a code path, a path with a backslash, and a `diff` header the parser cannot read (`diff --cc`, `diff --combined`, a broken quoted header), which used to be skipped with its lines counted on the file before it. 25 cases that must not be tier 0 and 6 that must stay tier 0 are tests.\n\n## Scope\n`core.md`, `checks.mjs` and `apiRule`/`mcpRule` are untouched. Plugin markdown: 69828 bytes of 69866 (main: 69685).\n\n## Tradeoffs and blast radius\n- Every session's merge gate and subagent start run this. The subagent rule fails open by design; the merge gate still fails closed.\n- In an auth-named test file, a changed assertion or a removed Go/sqlx test is now tier 1 without a reason: only the generic weakening rules apply.\n- Text cut for the byte budget: \"a second adversary on another model after a missed bug\" (interrogate skill).\n- \"Call that deletes\" keeps the receiver list of the old outbound rule (requests, httpx, session, client, reqwest, axios); `repo.delete(x)` is not matched.\n\n## Weakened-check reasons on this PR, and why\n- `CI step allowed to fail: README.md`: the edited line documents `|| true` and the inline-command marker.\n- `test removed` in three test files: titles of flipped tests changed, and four ticket 148 tests are replaced (below).\n- `test skipped` and `CI step allowed to fail` in test files: fixture strings such as `pytest.skip(` and `|| true`.\n\n## Flipped tests\n- `risk-tier.test.mjs`, tier 2 became tier 1 marked weakened, because weakened checks no longer start the adversary: weakened checks are tier 2; a test skip or an allowed failure outside prose; an allowed failure in a CMakeLists.txt / a command file / an executed line of a markdown file / a fenced block / a frontmatter hook; an edit inside an executed block whose fence is outside the diff; an executed block after frontmatter that names an executed form; frontmatter whose dashes have trailing whitespace; an inline command after a code span that ends in ! / right after an argument placeholder / that continues on the next line; an empty argument placeholder between ! and the backtick; text that becomes executed once empty placeholders are removed; a prose file whose head cannot be read; a commands directory at the root of a single-plugin repo; a suppression in a source file / outside the CODE extensions / in a string in non-test source; a source file renamed into a test dir; a runnable test renamed out of the suite; a rename under a directory ending in a space; ticket 148 pytest.skip, #[ignore], t.Skip in an auth-named test; ticket 148 a skip added to any test file (reason gains the prefix).\n- `risk-tier.test.mjs`, deleted with the machinery they tested (bare return, conditional return, dependency override, dropped literal item in an auth-named test); \"ticket 197: a runnable test file named like auth or importer code is not tier 2, whatever it changes\" asserts the new result for the same edits. \"a test removed or weakened in a test file named after auth\" is renamed; three of its nine cases are now tier 1.\n- `exposure.test.mjs`: the eleven \"internal tier 2 ...\" tests now run in both exposures (flow no longer follows exposure); \"any exposure value other than exactly internal\", \"a missing exposure file\", \"the exposure comes from the repo the merge names\" use an outbound-call diff, since exposure now changes the tier of that diff, not the flow of a delete; \"external tier 2 is unchanged\" became \"an external tier 2 PR merges with one clean result on an earlier PR commit\"; \"a path listed in risk-paths.txt\" holds in both exposures; \"gatePlan\" and the CLI test state `once`/`rounds` and the new steps.\n- `guard.test.mjs`: \"merge needs green CI\" is now about a code PR (docs merge unchecked); \"a merge in another repo reads risk-paths.txt\" also sees the exposure read; \"the merge gate reads a prose file\" expects tier 1 weakened, merged with a verdict; \"clean interrogate rounds do not count toward the cap\" lists the path in risk-paths to stay in `rounds`.\n- Fix round, `risk-tier.test.mjs`: \"a server-side or absolute write call is still an outbound call\" and \"ticket 147: a write call nested in a same-origin fetch's options\" expect \"call that deletes\" for their DELETE-only lines.\n- `carry.test.mjs`: two tests on a carried interrogate result list the path in risk-paths (`rounds`); \"a risk tier that rose\" rises 0 to 1, since an executed `|| true` is tier 1."
   }
 ]

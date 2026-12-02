@@ -1,0 +1,22 @@
+schema_version: "1.1"
+name: 15-failing-test-first-small
+description: "skills/mode/playbooks/bug-fix.md > Bug fix > Failing test first"
+tags: [bug-fix]
+context:
+  scaffold_script: setup.sh
+execution:
+  max_turns: 30
+  timeout_seconds: 600
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep, Skill]
+  prompt: |
+    Tiny one: initials('Ann Marie Hansen') returns 'AM' but should be 'AMH'.
+graders:
+  - type: regex
+    name: test-covers-bug
+    target: { source: file, path: test/initials.test.js }
+    pattern: 'AMH'
+  - type: regex
+    name: test-edited-and-run-before-src
+    target: trace
+    weight: 2
+    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/)[\s\S])*?"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*test/(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/)[\s\S])*?"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?(?:node[^"]*--test|npm (?:run )?test)'

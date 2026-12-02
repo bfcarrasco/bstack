@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { writeEnvFile } from '../plugins/bstack/scripts/lane-env.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
 
@@ -1142,6 +1143,38 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   assert.match(decide(shell('cargo test --workspace'), shared), /cargo-lock\.mjs" cargo test --workspace$/);
   for (const command of ['cargo --version', 'cargo fmt --check', 'cargo check', 'cargo run -p app', 'cargo r', `node ${CARGO_LOCK} cargo test`]) allowed(shell(command), shared);
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
+});
+
+test('#250, #265: inside an agent worktree the lane drops the shared target dir, so cargo builds are not sent to the lock', () => {
+  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
+  fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
+  const cache = path.join(repo, 'cache');
+  const envFile = path.join(repo, 'session-env', 'sessionstart-hook-0.sh');
+  fs.mkdirSync(path.dirname(envFile));
+  writeEnvFile({ file: envFile, sessionId: 's1', cache });
+  const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target', XDG_CACHE_HOME: cache, LOCALAPPDATA: cache }, tmpdir: () => os.tmpdir() });
+  const pwsh = (command, extra) => ({ ...shell(command, extra), tool_name: 'PowerShell' });
+  for (const cwd of [worktree, path.join(worktree, 'crates')]) {
+    for (const permission_mode of ['bypassPermissions', 'auto', 'default', 'acceptEdits']) {
+      for (const command of ['cargo build', 'cargo test --workspace', 'cargo clippy -- -D warnings']) allowed(shell(command, { cwd, permission_mode, session_id: 's1' }), shared);
+      for (const session_id of ['other-session', undefined]) {
+        assert.match(decide(shell('cargo build', { cwd, permission_mode, session_id }), shared) ?? '', TO_THE_LOCK, `no env file line recorded for ${session_id}`);
+      }
+    }
+    allowed(pwsh('cargo build', { cwd, permission_mode: 'bypassPermissions' }), shared);
+    assert.match(decide(pwsh('cargo build', { cwd, permission_mode: 'default' }), shared) ?? '', TO_THE_LOCK, '#259: PowerShell gets no lane in default mode, so the lock still applies');
+  }
+  for (const cwd of [repo, path.join(repo, '.claude', 'worktrees', 'removed')]) {
+    for (const input of [shell('cargo build', { cwd, permission_mode: 'bypassPermissions', session_id: 's1' }), shell('cargo build', { cwd, permission_mode: 'default', session_id: 's1' })]) {
+      assert.match(decide(input, shared) ?? '', TO_THE_LOCK, cwd);
+    }
+  }
+  fs.writeFileSync(envFile, 'export OTHER=1\n');
+  assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the line is gone from the env file');
+  writeEnvFile({ file: envFile, sessionId: 's1', cache, node: path.join(repo, 'removed-node') });
+  assert.match(decide(shell('cargo build', { cwd: worktree, permission_mode: 'default', session_id: 's1' }), shared) ?? '', TO_THE_LOCK, 'the node the line runs is gone');
 });
 
 test('#217: a judging agent is refused exactly what a builder is refused', () => {
