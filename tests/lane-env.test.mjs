@@ -23,8 +23,9 @@ function fakeLane(name, { git = true } = {}) {
 }
 const laneDir = (cache, root) =>
   path.join(cache, 'bstack', 'lanes', `${path.basename(root)}-${crypto.createHash('sha256').update(root).digest('hex').slice(0, 8)}`);
-const bash = (command, cwd, cache) => laneCommand({ tool_name: 'Bash', tool_input: { command }, cwd }, cache);
-const pwsh = (command, cwd, cache) => laneCommand({ tool_name: 'PowerShell', tool_input: { command }, cwd }, cache);
+const MODE = 'bypassPermissions';
+const bash = (command, cwd, cache, permission_mode = MODE) => laneCommand({ tool_name: 'Bash', tool_input: { command }, cwd, permission_mode }, cache);
+const pwsh = (command, cwd, cache, permission_mode = MODE) => laneCommand({ tool_name: 'PowerShell', tool_input: { command }, cwd, permission_mode }, cache);
 async function waitFor(done, ms = 15000) {
   for (const until = Date.now() + ms; !done(); await new Promise(r => setTimeout(r, 50))) {
     if (Date.now() > until) assert.fail('timed out');
@@ -41,7 +42,7 @@ function runHook(input, cache, raw) {
   return out.stdout;
 }
 const hookCommand = (command, cwd, cache) =>
-  JSON.parse(runHook({ tool_name: 'Bash', tool_input: { command }, cwd }, cache)).hookSpecificOutput.updatedInput.command;
+  JSON.parse(runHook({ tool_name: 'Bash', tool_input: { command }, cwd, permission_mode: MODE }, cache)).hookSpecificOutput.updatedInput.command;
 
 const bashPrefix = tmp => `unset CARGO_TARGET_DIR; __bstack_tmp=${q(tmp)}; `
   + 'if mkdir -p "$__bstack_tmp" 2>/dev/null && : 2>/dev/null >"$__bstack_tmp/.probe-$$"; '
@@ -123,8 +124,23 @@ test('a call outside a worktree, from another tool, or from a removed worktree i
     assert.equal(pwsh('cargo test', cwd, cache), null, cwd);
   }
   const root = fakeLane('other-tool');
-  assert.equal(laneCommand({ tool_name: 'Write', tool_input: { command: 'x' }, cwd: root }, cache), null);
-  assert.equal(laneCommand({ tool_name: 'Bash', tool_input: {}, cwd: root }, cache), null);
+  assert.equal(laneCommand({ tool_name: 'Write', tool_input: { command: 'x' }, cwd: root, permission_mode: MODE }, cache), null);
+  assert.equal(laneCommand({ tool_name: 'Bash', tool_input: {}, cwd: root, permission_mode: MODE }, cache), null);
+});
+
+test('#259: only bypass and auto mode get the rewrite; a mode that checks the rewritten command against permissions is left alone', () => {
+  const root = fakeLane('modes');
+  const cache = fresh('cache');
+  for (const mode of ['bypassPermissions', 'auto']) {
+    assert.notEqual(bash('ls', root, cache, mode), null, String(mode));
+    assert.notEqual(pwsh('ls', root, cache, mode), null, String(mode));
+  }
+  for (const mode of ['default', 'acceptEdits', 'plan', 'dontAsk', undefined]) {
+    const input = tool_name => ({ tool_name, tool_input: { command: 'ls' }, cwd: root, permission_mode: mode });
+    assert.equal(laneCommand(input('Bash'), cache), null, String(mode));
+    assert.equal(laneCommand(input('PowerShell'), cache), null, String(mode));
+    assert.equal(runHook(input('Bash'), cache), '', String(mode));
+  }
 });
 
 test('finding 3: a worktree nested in another worktree is its own lane', () => {
@@ -182,7 +198,7 @@ test('a prune that cannot be started does not make the session start fail', () =
 test('the hook output only replaces the command and never decides permission; outside a lane it prints nothing', () => {
   const root = fakeLane('decision');
   const cache = fresh('cache');
-  const input = { tool_name: 'Bash', tool_input: { command: 'cargo test', description: 'Run tests' }, cwd: root };
+  const input = { tool_name: 'Bash', tool_input: { command: 'cargo test', description: 'Run tests' }, cwd: root, permission_mode: MODE };
   const out = JSON.parse(runHook(input, cache));
   assert.deepEqual(Object.keys(out), ['hookSpecificOutput']);
   assert.deepEqual(Object.keys(out.hookSpecificOutput), ['hookEventName', 'updatedInput']);
@@ -203,7 +219,7 @@ test('findings 4 and 6: the hook creates nothing in the worktree, and nothing fo
   assert.ok(fs.statSync(path.join(laneDir(cache, root), 'tmp')).isDirectory());
 
   const gone = path.join(path.dirname(root), 'removed');
-  assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'true' }, cwd: gone }, cache), '');
+  assert.equal(runHook({ tool_name: 'Bash', tool_input: { command: 'true' }, cwd: gone, permission_mode: MODE }, cache), '');
   assert.equal(fs.existsSync(gone), false);
 });
 
