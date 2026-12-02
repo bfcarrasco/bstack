@@ -41,6 +41,47 @@ test('a known defect counts when the judge blocks and every pattern is in the bl
 
 const fixture = name => fs.readFileSync(path.join(here, 'fixtures', 'judge-bench', name), 'utf8');
 
+test('a report with a findings block is scored on the result the hook computes, not the declared one', () => {
+  const c = byId('pr198-check-run-reads');
+  const raised = score('verdict', c, fixture('declared-pass-computed-fail.txt'));
+  assert.deepEqual(raised, { result: 'FAIL', blocking: true, found: true, parsed: true }, 'a regression labelled no still blocks');
+  const lowered = score('verdict', c, fixture('declared-fail-computed-notes.txt'));
+  assert.deepEqual(lowered, { result: 'PASS+NOTES', blocking: false, found: false, parsed: true }, 'a FAIL with no blocking finding is a pass with notes');
+  const asAdversary = fixture('declared-pass-computed-fail.txt').replace(/bstack-verdict: PASS\+NOTES/, 'bstack-interrogate: confirmed=0 blocking=0');
+  assert.equal(score('interrogate', c, asAdversary).result, 'blocking=1');
+});
+
+test('known words count only in the blocking findings of the block, not in its notes or the prose', () => {
+  const report = fixture('declared-pass-computed-fail.txt');
+  assert.equal(score('verdict', { ...byId('pr198-check-run-reads'), known: ['wording'] }, report).found, false);
+  assert.equal(score('verdict', { ...byId('pr198-check-run-reads'), known: ['already strict'] }, report).found, false);
+});
+
+test('a findings block the hook would send back is no result, never a heading score', () => {
+  const broken = fixture('declared-pass-computed-fail.txt').replace('"blocks":"no"}]', '"blocks":"maybe"}]');
+  assert.deepEqual(score('verdict', byId('pr198-check-run-reads'), broken), { result: 'RESTATE', blocking: false, found: false, parsed: false });
+});
+
+test('UNPROVEN is its own outcome: not a false FAIL and not ok on a clean head', () => {
+  const out = score('verdict', byId('pr198-clean'), fixture('unproven.txt'));
+  assert.deepEqual(out, { result: 'UNPROVEN', blocking: false, found: false, parsed: true });
+  const lines = table([{ variant: 'v', id: 'c', clean: true, ...out, tokens: 0 }]).split('\n');
+  assert.equal(lines[0], 'v: known defects found 0/0, false FAILs on clean heads 0/1, unproven 1, no result 0, weighted tokens 0');
+  assert.match(lines[1], /c\s+UNPROVEN\s+unproven/);
+});
+
+test('the first shipped case finds only a refused GET read with fields on check-runs', () => {
+  const c = byId('pr198-check-run-reads');
+  const blockingFinding = text => `## Blocking\n${text}\n\nbstack-verdict: FAIL pr=bench sha=${c.head}`;
+  assert.equal(score('verdict', c, blockingFinding('`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` is refused on head.')).found, true);
+  assert.equal(score('verdict', c, blockingFinding('A GET of check-runs with query filters is refused.')).found, true);
+  for (const other of [
+    'The refusal for check-runs reads badly: the query of the message names statuses.',
+    '`POST check-runs/5/rerequest` is refused; reading check-runs still passes.',
+    'An MCP tool that creates a check-run with a field `name` is not refused.',
+  ]) assert.equal(score('verdict', c, blockingFinding(other)).found, false, other);
+});
+
 test('a FAIL for an unrelated note does not find the known defect in the evidence', () => {
   const out = score('verdict', byId('pr198-check-run-reads'), fixture('reviewer-fail-on-a-note.txt'));
   assert.equal(out.blocking, true);
@@ -77,12 +118,36 @@ test('weighted tokens sum every model in the JSON result, or fall back to its us
 });
 
 test('the judge prompt names base, head and range but no PR, so the stop hook has nothing to post to', () => {
+  for (const c of shipped) {
+    for (const kind of ['verdict', 'interrogate']) {
+      const prompt = judgePrompt(kind, c);
+      assert.ok(prompt.includes(`git diff ${c.base}..${c.head}`));
+      assert.deepEqual(prRefs(prompt), []);
+      assert.doesNotMatch(prompt, new RegExp(String.raw`\bPR\s*#?\d|#\d|\b${c.pr}\b`), c.id);
+    }
+  }
+});
+
+test('the reviewer prompt offers every result the hook accepts, UNPROVEN included', () => {
+  assert.match(judgePrompt('verdict', byId('pr200-clean')), /bstack-verdict: <PASS\|PASS\+NOTES\|FAIL\|UNPROVEN> pr=bench sha=/);
+});
+
+test('a case carries its request and the judge is told to judge against it', () => {
   const c = byId('pr200-clean');
-  for (const kind of ['verdict', 'interrogate']) {
-    const prompt = judgePrompt(kind, c);
-    assert.ok(prompt.includes(`git diff ${c.base}..${c.head}`));
-    assert.deepEqual(prRefs(prompt), []);
-    assert.doesNotMatch(prompt, /\bPR\s*#?\d|#\d|\b200\b/);
+  assert.match(c.request, /Weakened-check reasons on this PR, and why/, 'the merged head states why its checks were weakened');
+  const prompt = judgePrompt('verdict', c);
+  assert.ok(prompt.includes(c.request));
+  assert.match(prompt, /request/i);
+  assert.doesNotMatch(judgePrompt('verdict', { ...c, request: undefined }), /request/i);
+  for (const each of shipped) assert.ok(typeof each.request === 'string' && each.request.length > 0, each.id);
+});
+
+test('a request must be text that names no PR the stop hook could post to', () => {
+  const ok = { id: 'a', repo: 'o/r', base: 'a'.repeat(40), head: 'b'.repeat(40), clean: true };
+  assert.equal(validCase({ ...ok, request: 'Criteria:\n- reads pass' }), null);
+  assert.match(validCase({ ...ok, request: 42 }), /request must be text/);
+  for (const ref of ['see o/r#12', 'PR 12 in o/r', 'https://github.com/o/r/pull/12']) {
+    assert.match(validCase({ ...ok, request: ref }), /request names a pull request/, ref);
   }
 });
 
@@ -99,6 +164,19 @@ test('options refuse a variant that is not a judge and unknown flags', () => {
   assert.throws(() => options(['--variant', 'bstack:worker/opus/high']), /reviewer or adversary/);
   assert.throws(() => options(['--bogus']), /usage/);
   assert.throws(() => options(['--cases']), /needs a value/);
+  assert.throws(() => options(['--jobs', '0']), /--jobs/);
+  assert.throws(() => options(['--timeout', 'x']), /--timeout/);
+  assert.equal(options(['--jobs', '3']).jobs, 3);
+});
+
+test('the output directory defaults to the user cache and is never inside the checkout', () => {
+  const cache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
+  const out = options([]).out;
+  assert.ok(out.startsWith(path.join(cache, 'bstack', 'bench-runs') + path.sep), out);
+  const inRepo = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--out', path.join(here, 'bench-out')], { encoding: 'utf8' });
+  assert.equal(inRepo.status, 2);
+  assert.match(inRepo.stderr, /--out .* inside the checkout/);
+  assert.equal(fs.existsSync(path.join(here, 'bench-out')), false);
 });
 
 test('the table scores each variant: known found, false FAILs on clean heads, tokens', () => {
@@ -109,7 +187,7 @@ test('the table scores each variant: known found, false FAILs on clean heads, to
     { variant: 'v', id: 'c2', clean: true, result: 'UNPARSED', blocking: false, found: false, parsed: false, tokens: 0 },
   ];
   const out = table(rows).split('\n');
-  assert.equal(out[0], 'v: known defects found 1/2, false FAILs on clean heads 1/2, no result 1, weighted tokens 16');
+  assert.equal(out[0], 'v: known defects found 1/2, false FAILs on clean heads 1/2, unproven 0, no result 1, weighted tokens 16');
   assert.match(out[3], /c1\s+FAIL\s+false FAIL\s+1$/);
   assert.match(out[4], /c2\s+UNPARSED\s+no result\s+0$/, 'a clean head without a result is not ok');
 });
@@ -139,8 +217,11 @@ test('a dry run on a machine-local case checks the head out, scores it and shows
   const { root, repo, base, head, g } = scratchRepo();
   const cases = path.join(root, 'cases.json');
   fs.writeFileSync(cases, JSON.stringify([{ id: 'local-1', repo, base, head, clean: true }]));
-  const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'local-1'], { encoding: 'utf8' });
+  const outDir = path.join(root, 'out');
+  const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'local-1', '--out', outDir], { encoding: 'utf8' });
   assert.equal(out.status, 0, out.stderr);
+  assert.match(fs.readFileSync(path.join(outDir, 'bstack-reviewer_sonnet_medium', 'local-1.json'), 'utf8'), /Dry run/);
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-adversary_opus_high', 'bstack-reviewer_sonnet_medium', 'results.json', 'table.txt']);
   assert.match(out.stdout, /bstack:reviewer sonnet medium: known defects found 0\/0, false FAILs on clean heads 0\/1/);
   assert.match(out.stdout, /local-1\s+PASS\s+ok/);
   assert.match(out.stdout, /local-1\s+blocking=0\s+ok/);
@@ -149,17 +230,78 @@ test('a dry run on a machine-local case checks the head out, scores it and shows
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('a broken machine-local case fails without printing its repo', () => {
+test('a broken machine-local case prints its real error on this terminal but only its id in the table', () => {
   const { root, repo, base, head } = scratchRepo();
   const cases = path.join(root, 'cases.json');
   fs.writeFileSync(cases, JSON.stringify([{ id: 'gone', repo: `${repo}-missing`, base, head, clean: true }]));
-  const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'gone', '--variant', 'bstack:reviewer/haiku/low'], { encoding: 'utf8' });
+  const outDir = path.join(root, 'out');
+  const out = spawnSync('node', [script, '--dry-run', '--cases', cases, '--only', 'gone', '--variant', 'bstack:reviewer/haiku/low', '--out', outDir], { encoding: 'utf8' });
   assert.equal(out.status, 1);
-  assert.match(out.stderr, /case gone \(bstack:reviewer haiku low\): failed/);
-  assert.doesNotMatch(out.stdout + out.stderr, /secret-client-repo/);
+  assert.match(out.stderr, /case gone \(bstack:reviewer haiku low\): repo is neither a directory nor owner\/name/);
+  assert.match(out.stdout, /gone\s+ERROR\s+error/);
+  assert.doesNotMatch(out.stdout, /secret-client-repo/);
+  assert.doesNotMatch(fs.readFileSync(path.join(outDir, 'table.txt'), 'utf8'), /secret-client-repo/);
   fs.writeFileSync(cases, '[{"id": "x", "repo": "secret-client-repo"');
   const bad = spawnSync('node', [script, '--dry-run', '--cases', cases], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
   assert.doesNotMatch(bad.stderr, /secret-client-repo/);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+function fakeClaude(root, body) {
+  const bin = path.join(root, 'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  return { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
+}
+
+test('--jobs runs judges at once, each in a temp dir inside the output dir that is gone afterwards, and keeps every raw report', () => {
+  const { root, repo, base, head } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'l1', repo, base, head, clean: true }, { id: 'l2', repo, base, head, clean: true }]));
+  const log = path.join(root, 'log');
+  const env = fakeClaude(root, `
+const fs = require('node:fs');
+fs.writeFileSync(process.env.TMPDIR + '/left-behind', 'x');
+fs.appendFileSync(${JSON.stringify(log)}, ['start', process.env.TMPDIR, process.cwd()].join(' ') + '\\n');
+setTimeout(() => {
+  fs.appendFileSync(${JSON.stringify(log)}, 'end\\n');
+  process.stderr.write('judge stderr');
+  console.log(JSON.stringify({ result: 'ok\\nbstack-verdict: PASS pr=bench sha=${head}', usage: { input_tokens: 7, output_tokens: 1 } }));
+}, 800);`);
+  const outDir = path.join(root, 'out');
+  const out = spawnSync('node', [script, '--cases', cases, '--only', 'l1,l2', '--variant', 'bstack:reviewer/haiku/low', '--jobs', '2', '--out', outDir], { encoding: 'utf8', env });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /l1\s+PASS\s+ok\s+12/);
+  const lines = fs.readFileSync(log, 'utf8').trim().split('\n');
+  assert.deepEqual(lines.map(l => l.split(' ')[0]), ['start', 'start', 'end', 'end'], 'both judges ran at the same time');
+  for (const [, tmp, cwd] of lines.filter(l => l.startsWith('start')).map(l => l.split(' '))) {
+    assert.ok(tmp.startsWith(outDir + path.sep), tmp);
+    assert.ok(cwd.startsWith(outDir + path.sep), cwd);
+    assert.equal(fs.existsSync(tmp), false);
+    assert.equal(fs.existsSync(cwd), false);
+  }
+  const dir = path.join(outDir, 'bstack-reviewer_haiku_low');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'l2.json'), 'utf8')).usage, { input_tokens: 7, output_tokens: 1 });
+  assert.equal(fs.readFileSync(path.join(dir, 'l2.stderr'), 'utf8'), 'judge stderr');
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-reviewer_haiku_low', 'results.json', 'table.txt']);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a judge that runs past --timeout is killed, scored as an error, and its temp dir removed', () => {
+  const { root, repo, base, head, g } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'slow', repo, base, head, clean: true }]));
+  const env = fakeClaude(root, `process.stdout.write('partial'); setTimeout(() => {}, 60000);`);
+  const outDir = path.join(root, 'out');
+  const started = Date.now();
+  const out = spawnSync('node', [script, '--cases', cases, '--only', 'slow', '--variant', 'bstack:reviewer/haiku/low', '--timeout', '1', '--out', outDir], { encoding: 'utf8', env });
+  assert.ok(Date.now() - started < 20000, 'the run did not wait for the judge');
+  assert.equal(out.status, 1);
+  assert.match(out.stderr, /case slow \(bstack:reviewer haiku low\): timed out after 1 s/);
+  assert.match(out.stdout, /slow\s+ERROR\s+error/);
+  assert.equal(fs.readFileSync(path.join(outDir, 'bstack-reviewer_haiku_low', 'slow.json'), 'utf8'), 'partial');
+  assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-reviewer_haiku_low', 'results.json', 'table.txt']);
+  assert.equal(g('worktree', 'list').split('\n').length, 1);
   fs.rmSync(root, { recursive: true, force: true });
 });

@@ -1,0 +1,9 @@
+FAIL
+
+## Blocking
+**1. A GET read with query fields on check-runs is refused.**
+
+```json bstack-findings
+[{"id":"F1","title":"A GET read with -f fields on check-runs is refused","reproduction":"gh api -X GET repos/o/r/commits/<sha>/check-runs -f check_name=ci","base":"fail","head":"fail","blocks":"no"}]
+```
+bstack-verdict: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e
