@@ -133,6 +133,22 @@ function closingBacktick(line, open) {
   return -1;
 }
 
+function closingBrace(line, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === '\\') i++;
+    } else if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '{') depth++;
+    else if (ch === '}' && --depth === 0) return i;
+  }
+  return -1;
+}
+
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
 
 export function splitSegments(line, dialect = 'posix') {
@@ -268,7 +284,9 @@ export function words(segment, dialect) {
     if (expandsAt(segment, i, dialect, false)) expands = true;
     if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
-    if (backtick > 0) { cur += segment.slice(i, backtick + 1); unquoted += segment.slice(i, backtick + 1); started = true; i = backtick; continue; }
+    const brace = ch === '$' && segment[i + 1] === '{' && dialect === 'posix' ? closingBrace(segment, i + 1) : -1;
+    const verbatimEnd = Math.max(backtick, brace);
+    if (verbatimEnd > 0) { cur += segment.slice(i, verbatimEnd + 1); unquoted += segment.slice(i, verbatimEnd + 1); started = true; i = verbatimEnd; continue; }
     if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
     if (ch === '(') { expression = true; depth++; }
     if (ch === ')' && depth > 0) depth--;

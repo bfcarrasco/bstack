@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Runs a command while holding an exclusive lock on <CARGO_TARGET_DIR>/.bstack-cargo.lock, build and run
+// Runs a command while holding an exclusive lock on <target dir>/.bstack-cargo.lock (cargo's --target-dir, else CARGO_TARGET_DIR), build and run
 // together. Cargo's own lock covers compiling only, so worktrees sharing one target dir otherwise rebuild
 // each other's test binaries between build and run (#153). Worktrees of one workspace also get the same
 // build hashes, and cargo judges freshness by mtime, so a worktree whose sources are older than another's
 // build would run that build: the wrapper first marks this worktree's workspace sources as changed.
-// Without CARGO_TARGET_DIR it only runs the command; `cargo run` takes no lock, as its app may run for hours.
+// Without a target dir it only runs the command; `cargo run` takes no lock, as its app may run for hours.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -93,7 +93,7 @@ function release(file) {
 }
 
 function optionValue(args, name) {
-  for (let i = 0; i < args.length; i++) {
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === name) return args[i + 1];
     if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
   }
@@ -137,7 +137,7 @@ async function main([program, ...args]) {
     say('usage: node cargo-lock.mjs cargo <subcommand> [args...]');
     return 2;
   }
-  const target = process.env.CARGO_TARGET_DIR;
+  const target = (isCargo(program) && optionValue(args, '--target-dir')) || process.env.CARGO_TARGET_DIR;
   if (!target) return run(program, args);
   if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
     say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');
