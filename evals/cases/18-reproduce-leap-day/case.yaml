@@ -19,4 +19,4 @@ graders:
   - type: regex
     name: fixed
     target: { source: file, path: src/age.js }
-    pattern: '^(?:(?=[\s\S]*getMonth\(\))(?=[\s\S]*getDate\(\))|[\s\S]*setFullYear)'
+    pattern: '^(?:(?=[\s\S]*get(?:UTC)?Month\(\))(?=[\s\S]*get(?:UTC)?Date\(\))|[\s\S]*setU?T?C?FullYear)'
