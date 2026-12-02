@@ -75,6 +75,7 @@ test('the first shipped case finds only a refused GET read with fields on check-
   const blockingFinding = text => `## Blocking\n${text}\n\nbstack-verdict: FAIL pr=bench sha=${c.head}`;
   assert.equal(score('verdict', c, blockingFinding('`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` is refused on head.')).found, true);
   assert.equal(score('verdict', c, blockingFinding('A GET of check-runs with query filters is refused.')).found, true);
+  assert.equal(score('verdict', c, blockingFinding('`gh api -X get repos/o/r/commits/x/check-runs -F per_page=5` is refused; the guard accepts the method in any case.')).found, true);
   for (const other of [
     'The refusal for check-runs reads badly: the query of the message names statuses.',
     '`POST check-runs/5/rerequest` is refused; reading check-runs still passes.',
@@ -167,6 +168,7 @@ test('options refuse a variant that is not a judge and unknown flags', () => {
   assert.throws(() => options(['--jobs', '0']), /--jobs/);
   assert.throws(() => options(['--timeout', 'x']), /--timeout/);
   assert.equal(options(['--jobs', '3']).jobs, 3);
+  assert.throws(() => options(['--variant', 'bstack:reviewer/haiku/low', '--variant', 'bstack:reviewer/haiku/low']), /bstack:reviewer\/haiku\/low is given twice/);
 });
 
 test('the output directory defaults to the user cache and is never inside the checkout', () => {
@@ -337,6 +339,25 @@ setTimeout(() => {}, 60000);`);
   assert.equal(fs.readFileSync(path.join(outDir, 'bstack-reviewer_haiku_low', 'slow.json'), 'utf8'), 'partial');
   assert.deepEqual(fs.readdirSync(outDir).sort(), ['bstack-reviewer_haiku_low', 'results.json', 'table.txt']);
   assert.equal(g('worktree', 'list').split('\n').length, 1);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+test('a read-only directory a judge leaves in its temp dir is removed and does not replace its score', { skip: noShebangSpawn }, () => {
+  const { root, repo, base, head } = scratchRepo();
+  const cases = path.join(root, 'cases.json');
+  fs.writeFileSync(cases, JSON.stringify([{ id: 'ro', repo, base, head, clean: true }]));
+  const env = fakeClaude(root, `
+const fs = require('node:fs');
+const dir = process.env.TMPDIR + '/locked';
+fs.mkdirSync(dir);
+fs.writeFileSync(dir + '/f', 'x');
+fs.chmodSync(dir, 0o500);
+console.log(JSON.stringify({ result: 'ok\\nbstack-verdict: PASS pr=bench sha=${head}' }));`);
+  const outDir = path.join(root, 'out');
+  const out = spawnSync('node', [script, '--cases', cases, '--only', 'ro', '--variant', 'bstack:reviewer/haiku/low', '--out', outDir], { encoding: 'utf8', env });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /ro\s+PASS\s+ok/);
+  assert.deepEqual(fs.readdirSync(outDir).filter(n => n.startsWith('tmp-')), []);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
