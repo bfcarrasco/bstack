@@ -218,6 +218,25 @@ test('#238: a worker builds on sonnet only when every ticket it references, by #
   assert.equal(startWorker(internal, 'Build #12.', 'haiku'), null, 'a model the caller names is kept');
 });
 
+test('#238: a worker prompt with many references makes a bounded number of gh calls', () => {
+  const issues = Object.fromEntries(Array.from({ length: 60 }, (_, k) => [100 + k, ticket(0)]));
+  const many = (extra, prompt) => {
+    const { d, calls } = github({ exposure: 'internal\n', issues: { 12: ticket(1), ...issues, ...extra } });
+    const out = agentInput({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt }, cwd: '/repo' }, d);
+    return { model: out?.model ?? null, calls: calls.length };
+  };
+  const pasted = `Build #12. Context: ${Array.from({ length: 60 }, (_, k) => `#${100 + k}`).join(' ')}`;
+  const long = many({}, pasted);
+  assert.equal(long.model, null, 'more references than the cap keep the session model');
+  assert.ok(long.calls <= 10, `${long.calls} gh calls for 61 references`);
+  const mixed = many({ 13: ticket(2) }, 'Build #13, then #12, #14 and #15.');
+  assert.equal(mixed.model, null);
+  assert.equal(mixed.calls, 1, 'a tier-2 first reference stops the lookups');
+  const same = many({}, 'Build #12, #100 and #101.');
+  assert.equal(same.model, 'sonnet');
+  assert.equal(same.calls, 4, 'one issue read per reference and one exposure read for the repo');
+});
+
 test('other agents start unchanged and read nothing', () => {
   const { d, calls } = github({});
   for (const type of ['Explore', 'bstack:reviewer', 'bstack:adversary', 'general-purpose', undefined]) {
