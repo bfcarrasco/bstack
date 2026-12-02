@@ -17,7 +17,7 @@ import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { LABELS, ciState, judgedResults, mergeGate, prRisk } from './lib/merge-gate.mjs';
+import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, prRisk } from './lib/merge-gate.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 import { cacheRoot, hasLane } from './lane-env.mjs';
@@ -55,8 +55,12 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   try {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
     const { headRefOid } = view;
-    const result = headRefOid ? latestFor(kind, judgedResults(view, repo, args => deps.gh(cwd, args)), headRefOid) : null;
-    return result && result.result !== 'UNPROVEN' ? `PR ${pr} in ${repo} already has the ${LABELS[kind](result)} for head ${headRefOid.slice(0, 7)}, so ${type} is not started on it again. A new judge needs a new head: push the fix first, or merge.` : null;
+    if (!headRefOid) return null;
+    const results = judgedResults(view, repo, args => deps.gh(cwd, args));
+    const own = latestFor(kind, results, headRefOid);
+    const blocked = blockingOnHead(results, headRefOid)[0]?.label;
+    const label = blocked ? `${blocked} for head ${headRefOid.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
+    return label ? `PR ${pr} in ${repo} already has the ${label}, so ${type} is not started on it. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
   }
@@ -476,7 +480,12 @@ export function retryOnTimeout(run, timeouts = [30000, 60000]) {
 }
 
 const envWithoutGhRepo = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'GH_REPO'));
-const gh = retryOnTimeout((cwd, args, timeout) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 }));
+const runGh = (cwd, args, timeout) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
+const gh = retryOnTimeout(runGh);
+
+// Before an agent starts, each GitHub read gets one short try: a stall gives the safe default (start
+// it, on the larger judge model) within the hook's 120 s instead of blocking the start.
+export const agentDeps = run => ({ ...realDeps, gh: (cwd, args) => run(cwd, args, 10000) });
 
 export const realDeps = {
   git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
@@ -495,12 +504,13 @@ async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw || '{}');
-  const reason = decide(input, realDeps);
+  const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentDeps(runGh) : realDeps;
+  const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
     process.exit(2);
   }
-  const updatedInput = agentInput(input, realDeps);
+  const updatedInput = agentInput(input, deps);
   if (updatedInput) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }));
 }
 

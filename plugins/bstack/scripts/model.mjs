@@ -14,7 +14,7 @@ export function modelOf(args, deps, cwd) {
   if (!valid || !(role === 'worker' || (role === 'judge' && repo))) throw new Error(USAGE);
   const prompt = role === 'judge' ? `PR ${number} in ${repo}` : `${repo ?? ''}#${number}`;
   const row = agentRow(role, prompt, cwd, deps);
-  return row ? row.model ?? 'session' : 'none';
+  return row && row.needed !== false ? row.model ?? 'session' : 'none';
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

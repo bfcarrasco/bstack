@@ -94,11 +94,16 @@ export function mergeGate(args, cwd, deps, c, line) {
   catch (e) { return unreadable(BASELINE, e); }
   const checked = pr.statusCheckRollup.some(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS');
   if (baseline.trim() && !checked) return `${pr.baseRefName} carries ${BASELINE}, so the comment ratchet must pass on ${short}, and it has no ${CHECKS_CONTEXT} success. Run node "${CHECKS_SCRIPT}" on the pushed head; it posts ${CHECKS_CONTEXT}.`;
-  if (!rowFor('judge', { tier: risk.tier, riskPath: plan.flow === 'rounds' })) return null;
+  const judgeRow = rowFor('judge', { tier: risk.tier, riskPath: plan.flow === 'rounds' });
+  if (!judgeRow || judgeRow.needed === false) return null;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   try { pr.results ??= judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }
   catch (e) { return unreadStatuses(pr, e); }
+  const masked = blockingOnHead(pr.results, sha).find(b => b.masked);
+  if (masked && !(risk.tier === 2 && blockingRounds(pr.results) >= INTERROGATE_ROUNDS)) {
+    return `The ${masked.label} on head ${short} is blocking, and a later result of another judge on the same head does not clear it. Fix it, push a new head, and run bstack:judge on it.`;
+  }
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict (a bstack:reviewer verdict also counts).`;
@@ -110,7 +115,11 @@ export function mergeGate(args, cwd, deps, c, line) {
       if (userOkFor(pr.comments, sha)) return postCarried(pr, risk, [verdict], cwd, deps);
       return `${rounds} interrogate rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     }
-    if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') return postCarried(pr, risk, [verdict], cwd, deps);
+    if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
+      const open = blockingOnHead(pr.results, sha)[0];
+      if (open) return `The owner's OK covers the UNPROVEN judge verdict, not the ${open.label} on head ${short}, which is blocking. Fix it, push a new head, and run bstack:judge on it.`;
+      return postCarried(pr, risk, [verdict], cwd, deps);
+    }
     if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? postCarried(pr, risk, [verdict], cwd, deps);
     const inter = judged('interrogate');
     if (!inter.result) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
@@ -185,6 +194,21 @@ function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:judge on the new head.`;
   if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge or bstack:interrogate on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
   return null;
+}
+
+const BLOCKS = { verdict: r => r?.result === 'FAIL', interrogate: r => r?.blocking > 0 };
+
+// The newest result of each judge (reviewer, adversary, judge) on exactly this head that blocks, as
+// labels, with masked true when a newer result of another judge on the head does not block: a judge
+// never clears another judge's blocking result on the same head.
+export function blockingOnHead(results, sha) {
+  return Object.keys(BLOCKS).flatMap(kind => {
+    const mine = (results ?? []).filter(c => shaOf(kind, c.body) === sha);
+    const masked = !BLOCKS[kind](latestFor(kind, mine, sha));
+    return [...new Set(mine.map(c => c.by ?? kind))]
+      .map(source => latestFor(kind, mine.filter(c => (c.by ?? kind) === source), sha))
+      .filter(BLOCKS[kind]).map(r => ({ label: LABELS[kind](r), masked }));
+  });
 }
 
 // --- results judged on an older head, carried across merge-ins of the base branch -------------------

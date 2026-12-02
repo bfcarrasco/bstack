@@ -139,7 +139,7 @@ test('a judge is not started twice on a judged head, and a judge result also sto
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
   assert.match(start('bstack:reviewer', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL/);
-  assert.match(start('bstack:adversary', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /interrogate result confirmed=1 blocking=1/);
+  assert.match(start('bstack:adversary', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
   assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
   assert.equal(start('bstack:adversary', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
   assert.equal(start('bstack:judge', [verdict('PASS'), interrogate(0)]), null);
@@ -200,7 +200,8 @@ test('other agents start unchanged and read nothing', () => {
 
 test('the model choice is one table: judge rows by tier and risk path, worker rows by expected tier and exposure', () => {
   assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'worker']);
-  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet']);
+  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet', 'sonnet']);
+  assert.equal(MODEL_TABLE.judge.at(-1).needed, false);
   assert.equal(MODEL_TABLE.worker.at(-1).model, null);
 });
 
@@ -230,7 +231,7 @@ test('PR 267 F1: no judge, reviewer or adversary is started on a head that alrea
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   for (const type of ['bstack:judge', 'bstack:reviewer', 'bstack:adversary']) {
     for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
-      assert.match(start(type, blocked) ?? '', /blocking.*for head aaaaaaa.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
+      assert.match(start(type, blocked) ?? '', /for head aaaaaaa, a blocking result.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
     }
   }
   assert.equal(start('bstack:judge', [verdict('FAIL', OLD), interrogate(2, OLD)]), null);
