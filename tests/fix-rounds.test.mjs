@@ -129,6 +129,21 @@ test('round 2 F4: a file counts as named only by a whole path in the reproductio
   assert.deepEqual(outsideFindings([docs], ['README.md', 'docs/README.md', 'scripts/lint.mjs']), ['README.md']);
   assert.deepEqual(outsideFindings([{ ...docs, reproduction: 'node --test ./tests/a.test.mjs' }], ['tests/a.test.mjs']), []);
 });
+test('#275: a posted finding a later report leaves out still reaches the next judge, but no longer narrows its range', () => {
+  const passed = judgedWith([], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z', result: 'PASS' });
+  const brief = startJudge({ comments: [judgedWith([F1]), passed], changed: ['app/cart.py'] }).prompt;
+  assert.ok(brief.includes('"id":"F1"'), brief);
+  assert.match(brief, /judge the whole PR fresh/);
+  const reported = judgedWith([F1], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z' });
+  assert.match(startJudge({ comments: [judgedWith([F1]), reported], changed: ['app/cart.py'] }).prompt, /Judge only the diff/, 'a re-reported finding still narrows');
+});
+
+test('#275: a reproduction that quotes a path in backticks or with backslashes names the file', () => {
+  const quoted = { ...F2, reproduction: 'run `node --test tests/cart.test.mjs`' };
+  assert.deepEqual(outsideFindings([quoted], ['tests/cart.test.mjs']), []);
+  const windows = { ...F2, reproduction: 'node --test .\\tests\\cart.test.mjs' };
+  assert.deepEqual(outsideFindings([windows], ['tests/cart.test.mjs']), []);
+});
 // The comment the stop hook posts for a judge report on the head, with GitHub holding these comments.
 function hookComment(comments, findings) {
   let body = '';
