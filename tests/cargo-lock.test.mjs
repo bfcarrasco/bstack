@@ -196,6 +196,21 @@ test('a wrapped cargo run of an app that keeps running does not hold up other wr
   }
 });
 
+test('#238: cargo --target-dir is the dir cargo builds into, so the lock is taken there and not on CARGO_TARGET_DIR', async () => {
+  const cargo = fakeCargo();
+  const fromEnv = tempDir('env-target');
+  const given = tempDir('given-target');
+  const locked = `const fs = require('fs'); console.log(${JSON.stringify([given, fromEnv])}.map(d => fs.existsSync(d + '/${LOCK_NAME}') ? 'locked' : '-').join(' '))`;
+  for (const [args, targetDir, expected] of [
+    [['build', '--target-dir', given], fromEnv, 'locked -'],
+    [['build', `--target-dir=${given}`], undefined, 'locked -'],
+    [['test', '--', '--target-dir', given], fromEnv, '- locked'],
+  ]) {
+    const run = await wrapped([cargo, '-e', locked, ...args], { cwd: given, targetDir });
+    assert.deepEqual([run.code, run.stdout.trim()], [0, expected], `${args.join(' ')} with CARGO_TARGET_DIR=${targetDir}\n${run.stderr}`);
+  }
+});
+
 test('under the lock the command\'s exit code passes through and the lock is released', async () => {
   const target = tempDir('target');
   const run = await wrapped([process.execPath, '-e', 'process.exit(4)'], { cwd: target, targetDir: target });

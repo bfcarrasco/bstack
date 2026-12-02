@@ -1205,6 +1205,7 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
     `cd ${repo} && CARGO_TARGET_DIR=/shared cargo build`, 'CARGO_TARGET_DIR=$PWD/target cargo build', '(export CARGO_TARGET_DIR=/s); cargo build',
     'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'X=1 CARGO_TARGET_DIR=/a\\ b cargo build',
     'CARGO_TARGET_DIR=/x cargo \\\nbuild', 'CARGO_TARGET_DIR=/x \\\ncargo build',
+    'CARGO_TARGET_DIR=${X:-a b} cargo build', 'CARGO_TARGET_DIR=${X:-"a }"} cargo build', 'export CARGO_TARGET_DIR=${X:-a b}; cargo test',
   ]) {
     for (const host of [shared, unset]) locked(inLane(command), host);
   }
@@ -1263,6 +1264,7 @@ test('#238: your own command with the lock put right before cargo gives cargo th
     [`export CARGO_TARGET_DIR='${target}'; : $(CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
     [`CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace], [`X=1 CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace],
     [`export CARGO_TARGET_DIR=${root}/a\\ b; cargo test --workspace`, escapedSpace],
+    [`CARGO_TARGET_DIR=\${UNSET_X:-${root}/a b} cargo test --workspace`, escapedSpace],
   ]) {
     const reason = decide(shell(command, { cwd: root }), unset) ?? '';
     const lock = /put node "([^"]+\/cargo-lock\.mjs)" right before cargo/.exec(reason)?.[1];
