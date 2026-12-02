@@ -128,12 +128,14 @@ function isStale(lane) {
   return Boolean(worktree) && isGone(worktree);
 }
 
+const GONE_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
 function isGone(p) {
   try {
     fs.statSync(p);
     return false;
   } catch (error) {
-    return error.code === 'ENOENT';
+    return GONE_CODES.has(error.code);
   }
 }
 

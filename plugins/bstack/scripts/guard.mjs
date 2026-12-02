@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
 import { kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -150,22 +150,38 @@ function hiddenRule(c) {
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
-const ASSIGNS_TARGET_DIR = /\bCARGO_TARGET_DIR\s*=/i;
-const setsTargetDir = c => Object.keys(c.env ?? {}).some(k => k.toUpperCase() === 'CARGO_TARGET_DIR') || ASSIGNS_TARGET_DIR.test(c.text);
+const TARGET_DIR = 'CARGO_TARGET_DIR';
+const ASSIGNING_BUILTINS = new Set(['export', 'declare', 'typeset', 'local', 'readonly']);
+const POWERSHELL_TARGET_DIR = /^\$env:CARGO_TARGET_DIR(?:=(.*))?$/is;
+const POWERSHELL_UNSET = new Set(['', '$null']);
+
+function targetDirValues(c) {
+  const values = Object.hasOwn(c.env ?? {}, TARGET_DIR) ? [c.env[TARGET_DIR]] : [];
+  if (ASSIGNING_BUILTINS.has(c.cmd)) values.push(...c.args.map(a => ASSIGNMENT.exec(a)).filter(m => m?.[1] === TARGET_DIR).map(m => m[2]));
+  const powershell = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
+  if (powershell) values.push(powershell[1] ?? (c.args[0] === '=' ? c.args[1] : ''));
+  return values;
+}
+const setsTargetDir = c => targetDirValues(c).some(v => !POWERSHELL_UNSET.has(v ?? ''));
 const within = (root, p) => p === root || p.startsWith(`${root}/`) || p.startsWith(`${root}\\`);
 const literalPath = p => !UNRESOLVED.test(p) && !TILDE.test(p);
 
-// The lane only drops the inherited target dir; a build that sets it again, or runs or builds outside the worktree, still shares one.
-function staysInLane(c, host, input, lineSoFar) {
+function buildsInWorktree(c, host, input) {
   const root = laneRoot(input.cwd);
-  if (!root || !c.cwdKnown || !within(root, c.cwd) || lineSoFar.some(setsTargetDir)) return false;
+  if (!root || !c.cwdKnown || !within(root, c.cwd)) return false;
   return cargoFlagValues(c.args, ['--manifest-path', '-C']).every(p => literalPath(p) && within(root, host.paths.resolvePath(c.cwd, p, c.dialect)));
 }
 
+const LEAVES_THE_LANE = 'This cargo build runs or builds a crate outside the agent worktree. The lane unsets CARGO_TARGET_DIR, so it builds into the other checkout\'s target, and the target lock cannot protect that. Build from inside the worktree: cd into it, and point --manifest-path or -C at its own crates.';
+
 function cargoLockRule(c, host, input, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  if (!inEnvironment('CARGO_TARGET_DIR', host) && !lineSoFar.some(setsTargetDir)) return null;
-  if (staysInLane(c, host, input, lineSoFar) && hasLane(input, cacheRoot(host.env, host.platform))) return null;
+  const setInLine = lineSoFar.some(setsTargetDir);
+  if (!inEnvironment(TARGET_DIR, host) && !setInLine) return null;
+  if (hasLane(input, cacheRoot(host.env, host.platform))) {
+    if (!buildsInWorktree(c, host, input)) return LEAVES_THE_LANE;
+    if (!setInLine) return null;
+  }
   return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: node "${CARGO_LOCK}" cargo ${c.args.join(' ')}`;
 }
 
