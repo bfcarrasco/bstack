@@ -47,7 +47,7 @@ function mergeArgs(args) {
 const isGhRepo = (name, host) => (host.platform === 'win32' ? name.toUpperCase() : name) === 'GH_REPO';
 
 function prefixGhRepos(c, host) {
-  const all = words(c.text).map(w => w.text);
+  const all = words(c.text, c.dialect).map(w => w.text);
   const prefix = all.slice(0, all.length - c.args.length - 1);
   const sets = prefix.map(w => ASSIGNMENT.exec(w));
   if (!sets.every((set, i) => set || prefix[i] === 'env')) return [];

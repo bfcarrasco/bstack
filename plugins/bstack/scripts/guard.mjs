@@ -199,7 +199,7 @@ const USER_OK_BY_HAND = 'Only the user writes the bstack-user-ok line on GitHub:
 
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
-  return [...pathArgs(c), ...redirectTargets(c.text).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
+  return [...pathArgs(c), ...redirectTargets(c.text, c.dialect).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
 }
 
 // The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot

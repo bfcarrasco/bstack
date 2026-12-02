@@ -19,7 +19,7 @@ test('a backslash escapes a quote only in POSIX shells; PowerShell escapes with 
 test('a | after > always splits, even when the > is escaped', () => {
   assert.deepEqual(splitSegments('echo x >| a.txt | tee b'), ['echo x >', 'a.txt', 'tee b']);
   assert.deepEqual(splitSegments('echo \\>|git push'), ['echo \\>', 'git push']);
-  assert.deepEqual(redirectTargets('echo x >| a.txt'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
+  assert.deepEqual(redirectTargets('echo x >| a.txt', 'posix'), [{ text: 'a.txt', unquoted: 'a.txt', expression: false, expands: false }]);
 });
 
 test('an unquoted backslash in a POSIX shell escapes the next character, so an escaped space stays in the word', () => {
@@ -32,8 +32,8 @@ test('the splitter reads an unquoted POSIX backslash as an escape: no quote open
   assert.deepEqual(splitSegments("echo \\'; git push"), ["echo \\'", 'git push']);
   assert.deepEqual(splitSegments('cargo \\\nbuild'), ['cargo \\\nbuild']);
   assert.deepEqual(splitSegments('echo \\; git push'), ['echo \\; git push']);
-  assert.deepEqual(redirectTargets("echo \\' > a.txt").map(w => w.text), ['a.txt']);
-  assert.deepEqual(redirectTargets('echo \\> a.txt'), []);
+  assert.deepEqual(redirectTargets("echo \\' > a.txt", 'posix').map(w => w.text), ['a.txt']);
+  assert.deepEqual(redirectTargets('echo \\> a.txt', 'posix'), []);
   assert.deepEqual(redirectTargets('echo {} > C:\\a\\b.json', 'powershell').map(w => w.text), ['C:\\a\\b.json']);
 });
 
