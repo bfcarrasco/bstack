@@ -133,6 +133,8 @@ function closingBacktick(line, open) {
   return -1;
 }
 
+const opensParameter = (line, brace) => line[brace - 1] === '$' && line[brace - 2] !== '\\';
+
 function closingBrace(line, open) {
   let depth = 0;
   let quote = null;
@@ -143,7 +145,7 @@ function closingBrace(line, open) {
       else if (quote === '"' && ch === '\\') i++;
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '{' && line[i - 1] === '$') depth++;
+    else if (ch === '{' && opensParameter(line, i)) depth++;
     else if (ch === '}' && --depth === 0) return i;
   }
   return -1;
@@ -205,10 +207,10 @@ function segmentsOf(line, dialect) {
       i = close;
       continue;
     }
-    if (ch === '{' && groups.at(-1)?.parameter && line[i - 1] !== '$') { cur += ch; continue; }
+    if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i)) { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
-      groups.push({ closer: CLOSER[ch], splits, parameter: ch === '{' && line[i - 1] === '$' });
+      groups.push({ closer: CLOSER[ch], splits, parameter: ch === '{' && opensParameter(line, i) });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();

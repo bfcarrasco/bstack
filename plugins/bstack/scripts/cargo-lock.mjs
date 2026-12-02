@@ -96,6 +96,7 @@ function optionValue(args, name) {
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === name) return args[i + 1];
     if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
+    if (/^-\w$/.test(name) && args[i].startsWith(name)) return args[i].slice(name.length);
   }
   return undefined;
 }
