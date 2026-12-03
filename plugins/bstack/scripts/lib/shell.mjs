@@ -152,12 +152,14 @@ function closingBrace(line, open) {
 }
 
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
+// Bash reads a closed ${...} as one word, so these do not end a command there; an unclosed one is a syntax error.
+const LITERAL_IN_PARAMETER = new Set([';', '|', '&', '(', '\n', '\r', '#']);
 
 export function splitSegments(line, dialect = 'posix') {
   return segmentsOf(line, dialect).map(s => s.text);
 }
 
-// Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes; a substitution's commands come first.
+// Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
 function segmentsOf(line, dialect) {
   const segments = [];
   let cur = '';
@@ -191,6 +193,11 @@ function segmentsOf(line, dialect) {
       else if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && i + 1 < line.length) cur += line[++i];
       continue;
     }
+    if (groups.some(g => g.literal) && LITERAL_IN_PARAMETER.has(ch) && !(ch === '(' && line[i - 1] === '$')) {
+      cur += ch;
+      wordStart = false;
+      continue;
+    }
     const here = hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
@@ -210,7 +217,8 @@ function segmentsOf(line, dialect) {
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i)) { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
-      groups.push({ closer: CLOSER[ch], splits, parameter: ch === '{' && opensParameter(line, i) });
+      const parameter = ch === '{' && opensParameter(line, i);
+      groups.push({ closer: CLOSER[ch], splits, parameter, literal: parameter && closingBrace(line, i) > 0 });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
