@@ -329,8 +329,8 @@ async function readInput() {
   return JSON.parse(raw || '{}');
 }
 
-// A crash lets the hand-back through, since onFailure block would refuse it on every retry; the
-// SubagentStop hook still reads the report.
+// A crash lets the hand-back through, as a failed or timed-out hook does (onFailure continue); the
+// SubagentStop hook still reads the report and says when nothing was posted.
 async function handbackMain() {
   try {
     const decision = handbackCheck(await readInput());

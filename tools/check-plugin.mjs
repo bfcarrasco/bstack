@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Structural checks for the plugin that `claude plugin validate` does not cover: skill and agent
 // frontmatter, links and plugin-root references that resolve, size budgets that force subtraction,
-// shell hooks that also cover PowerShell, and no private name from the private list in this public repo.
+// shell hooks that also cover PowerShell, PreToolUse guards that block when they fail, and no private name from the private list in this public repo.
 //   node tools/check-plugin.mjs [--names file]
 // The private list loads as in check-public-text.mjs; without one the name check is skipped.
 import fs from 'node:fs';
@@ -23,6 +23,9 @@ const BUDGET = {
   'plugins/bstack/rules/core.md': 3072,
   'plugins/bstack/rules/style.md': 2048,
 };
+// PreToolUse hooks that only ask a judge to restate its report: blocking on their failure would
+// refuse every hand-back, so they let a failing call through.
+const NOT_GUARDS = new Set(['${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs handback']);
 const PLAYBOOK_BUDGET = 3584;
 const SKILL_BUDGET = 6144;
 const TOTAL_TEXT_BUDGET = 64169;
@@ -102,7 +105,7 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
           const m = /^\$\{CLAUDE_PLUGIN_ROOT\}\/(.+)$/.exec(a);
           if (m && !fs.existsSync(path.join(plugin, m[1]))) fail(`hooks.json: ${event} references missing ${m[1]}`);
         }
-        if (event === 'PreToolUse' && h.onFailure !== 'block') fail(`hooks.json: PreToolUse guard must set "onFailure": "block" so a crash does not let actions through`);
+        if (event === 'PreToolUse' && !NOT_GUARDS.has((h.args ?? []).join(' ')) && h.onFailure !== 'block') fail(`hooks.json: PreToolUse guard must set "onFailure": "block" so a crash does not let actions through`);
       }
     }
   }
