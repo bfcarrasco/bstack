@@ -178,6 +178,20 @@ test('real cargo: sources are marked changed only when another worktree built la
   assert.ok(lib(mine) > afterFirst);
 });
 
+test('real cargo: a cargo run, which builds without the lock, leaves no last builder, so the next locked run marks its sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const mine = crateWorktree('ok');
+  const lib = () => fs.statSync(path.join(mine, 'src', 'lib.rs')).mtimeMs;
+  const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target });
+  await cargo('test', '--offline', '--quiet');
+  await cargo('run', '--offline', '--quiet');
+  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), false);
+  const afterRun = lib();
+  await new Promise(r => setTimeout(r, 20));
+  await cargo('test', '--offline', '--quiet');
+  assert.ok(lib() > afterRun);
+});
+
 // A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
 // Windows runs no script without a shell, so there it is node itself, else a stub that execs node.
 function fakeCargo() {

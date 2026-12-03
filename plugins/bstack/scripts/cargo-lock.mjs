@@ -123,15 +123,16 @@ function touch(entry, now) {
   else if (stat) fs.utimesSync(entry, now, now);
 }
 
-function markSourcesChanged(program, args, target) {
+function markSourcesChanged(program, args, target, { locked }) {
   const { root, members } = workspaceOf(program, args);
   const lastBuilder = path.join(target, LAST_BUILDER_NAME);
-  if (root && readOrNull(lastBuilder) === root) return;
+  if (locked && root && readOrNull(lastBuilder) === root) return;
   const now = new Date();
   for (const member of members) {
     for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now);
   }
-  if (root) fs.writeFileSync(lastBuilder, root);
+  if (locked && root) fs.writeFileSync(lastBuilder, root);
+  else fs.rmSync(lastBuilder, { force: true });
 }
 
 function run(program, args, onSpawn = () => {}) {
@@ -156,12 +157,12 @@ async function main([program, ...args]) {
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
     say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');
-    markSourcesChanged(program, args, path.dirname(lock));
+    markSourcesChanged(program, args, path.dirname(lock), { locked: false });
     return run(program, args);
   }
   await acquire(lock);
   try {
-    if (isCargo(program)) markSourcesChanged(program, args, path.dirname(lock));
+    if (isCargo(program)) markSourcesChanged(program, args, path.dirname(lock), { locked: true });
     return await run(program, args, childPid => recordChild(lock, childPid));
   } finally {
     release(lock);
