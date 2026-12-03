@@ -1,0 +1,25 @@
+name: w297 diagnostic
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Defender state
+        run: Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AMServiceEnabled, OnAccessProtectionEnabled; (Get-MpPreference).ExclusionPath
+      - name: Probe with Defender on
+        run: node w297-diag/probe.mjs defender-on
+      - name: Cleanup test x6 with Defender on
+        run: for ($i = 1; $i -le 6; $i++) { node --test tests/cargo-lock-cleanup.test.mjs | Select-String '^(ok|not ok)|EBUSY' }
+      - name: Turn Defender real-time off
+        run: Set-MpPreference -DisableRealtimeMonitoring $true; Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled
+      - name: Probe with Defender off
+        run: node w297-diag/probe.mjs defender-off
+      - name: Cleanup test x6 with Defender off
+        run: for ($i = 1; $i -le 6; $i++) { node --test tests/cargo-lock-cleanup.test.mjs | Select-String '^(ok|not ok)|EBUSY' }
