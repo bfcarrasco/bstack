@@ -241,6 +241,18 @@ test('#288: a moved head whose commits cannot be read sends the judge back, then
   assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. .*could not read its commits.* Run a fresh bstack:judge agent for it\\.$`, 's'));
 });
 
+// execFileSync('gh') does not run a gh.cmd on Windows, so the fake gh below is POSIX only.
+test('#288: the hand-back hook asks GitHub for the PR head', { skip: process.platform === 'win32' && 'fake gh is a shell script' }, () => {
+  const s = session([prompt]);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-fake-gh-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1" in api) printf '%s\\n' '${SHA} ${'e'.repeat(40)}' '${PUSHED} ${SHA}';; *) printf '%s' '${prAt(PUSHED)}';; esac\n`, { mode: 0o755 });
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
+  const input = JSON.stringify({ ...preToolUse(s.main, report([NOTE])), cwd: bin });
+  const run = spawnSync(process.execPath, [script, 'handback'], { input, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(run.stderr, '');
+  assert.match(JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason, /head changed while the judge ran/);
+});
+
 test('#288: a head moved only by a merge-in of the base, an unchanged head, or a GitHub that does not answer lets the hand-back through', () => {
   const s = session([prompt]);
   const mergedIn = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA} ${'1'.repeat(40)}` : prAt(PUSHED));
