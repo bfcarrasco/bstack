@@ -631,6 +631,32 @@ test('#303: an agent cannot change branch protection through REST or GraphQL, an
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
+test('#303: a GraphQL mutation sent to /graphql or the full GraphQL URL is refused, a query there is not', () => {
+  const mutation = `-f query='mutation{deleteRepositoryRuleset(input:{repositoryRulesetId:"RRS_1"}){clientMutationId}}'`;
+  for (const endpoint of ['/graphql', 'https://api.github.com/graphql', '/api/graphql', 'https://ghe.example/api/graphql', '%67raphql']) {
+    assert.match(decide(shell(`gh api ${endpoint} ${mutation}`), deps()) ?? '', /only the owner changes rulesets/i, endpoint);
+  }
+  assert.match(decide(shell("gh api /graphql -f query='mutation{mergePullRequest(input:{}){clientMutationId}}'"), deps()) ?? '', /gh pr merge/);
+  assert.equal(decide(shell(`gh api /graphql -f query='query{repository(owner:"o",name:"r"){rulesets(first:5){nodes{name}}}}'`), deps()), null);
+  assert.equal(decide(shell(`gh api https://api.github.com/graphql -f query='query{viewer{login}}'`), deps()), null);
+});
+
+test('#303: a GraphQL query the guard cannot read (from a file or stdin) is refused, an inline one is not', () => {
+  for (const command of [
+    'gh api graphql -F query=@m.graphql',
+    'gh api graphql -Fquery=@m.graphql',
+    'gh api graphql --field query=@-',
+    'gh api graphql --field=query=@m.graphql',
+    'gh api /graphql --input m.json',
+    'gh api graphql --input=-',
+  ]) assert.match(decide(shell(command), deps()) ?? '', /inline/i, command);
+  for (const command of [
+    `gh api graphql -F query='query{viewer{login}}' -F owner=@o.txt`,
+    `gh api graphql -f query=@literal`,
+    'gh api repos/o/r/issues --input body.json',
+  ]) assert.equal(decide(shell(command), deps()), null, command);
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));
