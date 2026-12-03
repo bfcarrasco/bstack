@@ -180,7 +180,8 @@ export function handbackCheck(input, gh) {
   const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
   const texts = [message, ...reportTexts({}, entries ?? [])];
   const read = readReport(kind, input.agent_type, texts);
-  const lost = !read.sendBack && gh ? judgedPr(read.report, repoFor(read.report.pr, [...texts, promptText(entries ?? [])]), input.cwd, gh).lost : null;
+  const checked = !read.sendBack && gh ? judgedPr(read.report, repoFor(read.report.pr, [...texts, promptText(entries ?? [])]), input.cwd, gh) : {};
+  const lost = checked.unread ? null : checked.lost;
   const { posted, problems } = read.sendBack || lost ? {} : disagreements(read.report, read.judged);
   if (!read.sendBack && !lost && !problems.length) return null;
   const sendBack = read.sendBack ?? lost?.slice(1) ?? [problems.join(' '), 'The hook posts the result the findings block gives.'];
@@ -210,8 +211,8 @@ export function handle(input, gh, read = readTranscript) {
   const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
   const { pr, lost, unread } = judgedPr(report, repo, input.cwd, gh);
-  if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
   if (lost) return fail(...lost);
+  if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
   let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(input.cwd, args)));
   if (pr.headRefOid !== report.sha) {
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
@@ -222,8 +223,8 @@ export function handle(input, gh, read = readTranscript) {
   return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };
 }
 
-// The judged PR as GitHub has it, { unread: true } when GitHub did not answer, or
-// { lost: [where, problem, ask] } when no verdict can be posted for the judged SHA.
+// The judged PR as GitHub has it, { lost: [where, problem, ask] } when no verdict can be posted for
+// the judged SHA, and unread when GitHub did not answer, which the stop hook's retries may yet settle.
 function judgedPr(report, repo, cwd, gh) {
   let pr;
   try {
@@ -240,7 +241,7 @@ function judgedPr(report, repo, cwd, gh) {
   try {
     chain = prMergeInChain(args => gh(cwd, ['api', ...args]), repo ?? repoOfUrl(pr.url), pr.number, pr.headRefOid);
   } catch (e) {
-    return { lost: [pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck] };
+    return { unread: transient(e), lost: [pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck] };
   }
   return chain.includes(report.sha) ? { pr } : { lost: [pr.url, `${moved}.`, recheck] };
 }
