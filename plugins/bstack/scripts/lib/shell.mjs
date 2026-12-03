@@ -136,7 +136,18 @@ function closingBacktick(line, open) {
   return -1;
 }
 
-const opensParameter = (line, brace) => line[brace - 1] === '$' && line[brace - 2] !== '\\';
+function runBefore(line, end, ch) {
+  let n = 0;
+  while (line[end - 1 - n] === ch) n++;
+  return n;
+}
+
+// Bash pairs $$ as the PID and lets an odd run of \ escape the first $; PowerShell's $$ is a variable too and ` escapes.
+function opensParameter(line, brace, dialect = 'posix') {
+  const dollars = runBefore(line, brace, '$');
+  if (dialect === 'powershell') return dollars === 1 && line[brace - 2] !== '`';
+  return (dollars - runBefore(line, brace - dollars, '\\') % 2) % 2 === 1;
+}
 
 function closingBrace(line, open) {
   let depth = 0;
@@ -227,12 +238,12 @@ function segmentsOf(line, dialect) {
       i = close;
       continue;
     }
-    const variableName = ch === '{' && dialect === 'powershell' && opensParameter(line, i) ? closingPowerShellBrace(line, i) : -1;
+    const variableName = ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
-    if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i)) { cur += ch; continue; }
+    if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect)) { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
-      const parameter = ch === '{' && opensParameter(line, i);
+      const parameter = ch === '{' && opensParameter(line, i, dialect);
       groups.push({ closer: CLOSER[ch], splits, parameter, literal: parameter && closingBrace(line, i) > 0 });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
@@ -312,7 +323,7 @@ export function words(segment, dialect) {
     if (expandsAt(segment, i, dialect, false)) expands = true;
     if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
-    const brace = ch === '$' && segment[i + 1] === '{' && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1) : -1;
+    const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1) : -1;
     const verbatimEnd = Math.max(backtick, brace);
     if (verbatimEnd > 0) { cur += segment.slice(i, verbatimEnd + 1); unquoted += segment.slice(i, verbatimEnd + 1); started = true; i = verbatimEnd; continue; }
     if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
