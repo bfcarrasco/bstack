@@ -376,7 +376,9 @@ function postSaved(pr, cwd, deps) {
       if (!posted) deps.postComment(cwd, pr.url, body);
       if (refused) deps.postComment(cwd, pr.url, commentOnlyNote(entry, refused));
     } catch (e) {
-      return unposted(e);
+      if (transient(e)) return unposted(e);
+      deps.pending.remove(file);
+      return commentRefused(pr, entry, e, refused);
     }
     pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
     deps.pending.remove(file);
@@ -386,6 +388,11 @@ function postSaved(pr, cwd, deps) {
 
 // A status GitHub refuses (a token without commit status permission) would refuse every later merge.
 const commentOnlyNote = (entry, e) => `bstack could not post the ${STATUS_CONTEXTS[entry.kind]} status on ${entry.sha} (${firstLine(e)}), so this merge used the ${entry.kind} result saved for it from its comment only. Later merges read results from statuses: give the token permission to write commit statuses.\n`;
+
+// A comment GitHub refuses for good would refuse every later merge, so its entry goes with this refusal.
+const commentRefused = (pr, entry, e, statusRefused) => `GitHub refused the ${entry.kind} comment saved for ${entry.sha.slice(0, 7)} (${firstLine(e)}), so bstack removed the saved entry. ${statusRefused
+  ? `GitHub refused its ${STATUS_CONTEXTS[entry.kind]} status too (${firstLine(statusRefused)}), so the result is lost: run a fresh bstack:judge agent for ${pr.url}.`
+  : `Its ${STATUS_CONTEXTS[entry.kind]} status is posted, so the result holds without its report on the PR: retry the merge.`}`;
 
 function replaced(entry, results) {
   const savedAt = Date.parse(entry.at ?? '') || 0;

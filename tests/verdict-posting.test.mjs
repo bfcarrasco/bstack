@@ -262,7 +262,7 @@ test('#296: a saved comment GitHub refuses for good refuses one merge, says how 
   const merged = gate(saved, { commentFails: LOCKED });
   assert.match(merged.reason ?? '', /GitHub refused the judge comment saved for c{7} \(GraphQL: Unable to create comment because issue is locked/);
   assert.match(merged.reason, /removed/);
-  assert.match(merged.reason, /Retry the merge/);
+  assert.match(merged.reason, /status is posted.*retry the merge/);
   assert.deepEqual(merged.removed, ['f0']);
   assert.equal(merged.written.length, 1);
 
