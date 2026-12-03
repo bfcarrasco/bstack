@@ -4,7 +4,7 @@
 // branches, merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses and user-OK lines, cargo builds into a shared target dir
-// without the target lock, a second judge on a judged head, and a judge after three blocking rounds.
+// without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
 // model from MODEL_TABLE.
 import { execFileSync } from 'node:child_process';
@@ -46,7 +46,7 @@ export function decide(input, deps) {
       const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, input.tool_input) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
       if (reason) return reason;
     }
   }
@@ -335,6 +335,15 @@ function cargoLockRule(c, deps, lineSoFar) {
   if (!given) return null;
   const lock = `node "${CARGO_LOCK}"`;
   return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
+}
+
+const MAX_FOREGROUND_MS = 240000;
+const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
+const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
+
+function foregroundWaitRule(c, { timeout, run_in_background: background } = {}) {
+  if (background || !(Number(timeout) > MAX_FOREGROUND_MS) || !waitsOnBuilds(c)) return null;
+  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and an agent's context is cached for five minutes, so a longer wait reloads all of it. Run it with run_in_background and poll with sleeps of at most 240 s, or give it a timeout of at most ${MAX_FOREGROUND_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
