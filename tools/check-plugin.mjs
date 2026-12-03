@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_NAMES_FILE, namesSource, parsePatterns } from './check-public-text.mjs';
+import { isMain } from '../plugins/bstack/scripts/lib/is-main.mjs';
 
 const SKIPPED_DIRS = new Set(['.git', 'node_modules', '.claude']);
 const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
@@ -126,6 +127,6 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
   return 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   process.exitCode = run({ args: process.argv.slice(2) });
 }

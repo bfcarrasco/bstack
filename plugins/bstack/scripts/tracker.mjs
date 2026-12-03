@@ -8,8 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { byCodePoint } from './transcripts.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 export const LABELS = [
   ['plan:map', '5319e7', 'Map of decisions for work too big or foggy for one session'],
@@ -120,7 +120,7 @@ function main() {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   try { main(); } catch (e) {
     process.stderr.write(`tracker: ${String(e.stderr || e.message || e).trim().split('\n')[0]}\n`);
     process.exit(1);
