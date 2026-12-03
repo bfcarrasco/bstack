@@ -223,6 +223,13 @@ test('#238: bash runs <( and >( inside a closed ${...}, as it runs $( there', ()
   }
 });
 
+test('#238: a # comment inside $(...) hides its ), so the next line is still a command of the substitution', () => {
+  for (const line of ['echo ${X:-$(echo a #)\ngit push --force origin main)}', 'echo $(echo a #)\ngit push --force origin main)', 'echo ${X:-$(echo a;#)\ngit push --force origin main)}']) {
+    assert.deepEqual(gitCalls(line), ['push --force origin main'], line);
+  }
+  assert.deepEqual(gitCalls('echo $(echo a#b) && git push --force'), ['push --force'], 'a # inside a word is no comment');
+});
+
 test('#238: a PowerShell ${...} does not nest and ends at the first } a backtick does not escape', () => {
   assert.deepEqual(splitSegments('echo ${a${b}; git push --force origin main; echo }', 'powershell'), ['echo ${a${b}', 'git push --force origin main', 'echo }']);
   assert.deepEqual(splitSegments('echo ${a`}; b}; git status', 'powershell'), ['echo ${a`}; b}', 'git status']);
