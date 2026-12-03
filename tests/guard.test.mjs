@@ -562,6 +562,36 @@ test('#195: reading check runs with query fields, rerunning a workflow and statu
   assert.match(decide({ tool_name: 'mcp__github__check_runs_update', tool_input: {} }, deps()) ?? '', GATE_READS_IT);
 });
 
+test('#294: an agent cannot create, change or delete the repo rulesets, and can still read them', () => {
+  const OWNER_ONLY = /only the owner changes rulesets/i;
+  for (const command of [
+    'gh api -X DELETE repos/o/r/rulesets/28574617',
+    'gh api -XDELETE repos/o/r/rulesets/28574617',
+    'gh api -X POST repos/o/r/rulesets',
+    'gh api -X PUT repos/o/r/rulesets/28574617',
+    'gh api -X patch /repos/o/r/rulesets/28574617',
+    'gh api --method DELETE repos/o/r/rulesets/28574617',
+    'gh api --method=PUT repos/o/r/rulesets/28574617',
+    'gh api repos/o/r/rulesets -f name=off -f enforcement=disabled',
+    'gh api repos/o/r/rulesets/28574617 -F enforcement=disabled',
+    'gh api repos/o/r/rulesets --field name=off',
+    'gh api repos/o/r/rulesets --raw-field=name=off',
+    'gh api -X PUT repos/o/r/rulesets/28574617 --input w294-ruleset.json',
+    'gh api repos/o/r/rulesets --input w294-ruleset.json',
+    'gh api repos/o/r/RULESETS/28574617 -X DELETE',
+    'gh api repos/o/r/%72ulesets/28574617 -X DELETE',
+    'gh api -X GET -X DELETE repos/o/r/rulesets/28574617',
+  ]) assert.match(decide(shell(command), deps()) ?? '', OWNER_ONLY, command);
+  assert.match(decide(ps('gh api -X DELETE repos/o/r/rulesets/28574617'), onHost(GIT_BASH_HOST)) ?? '', OWNER_ONLY);
+  for (const command of [
+    'gh api repos/o/r/rulesets',
+    'gh api repos/o/r/rulesets/28574617',
+    'gh api -X GET repos/o/r/rulesets -F includes_parents=true',
+    'gh api --method GET repos/o/r/rulesets/28574617',
+    'gh api repos/o/r/rules/branches/main',
+  ]) assert.equal(decide(shell(command), deps()), null, command);
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));

@@ -27,7 +27,8 @@ process.exitCode = ran === mine ? 0 : 1;
 `;
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-'));
-after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
+// The Windows runner's agent holds the fake cargo.exe open for seconds after it ran (#297).
+after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 const tempDir = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 
 function envWith(targetDir) {
