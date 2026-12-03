@@ -29,11 +29,10 @@ test('the cargo-lock tests leave nothing behind in the temp dir (#236)', () => {
 
 // On the GitHub Windows runner its agent (provjobd.exe) opens the executable of processes that ran, without delete
 // sharing and for seconds under load, so the fake cargo.exe cannot be removed meanwhile (#297). This holder opens it
-// the same way once it exists and keeps it 6 s, past the end of the one test run here and into the cleanup after it.
-const HOLD_FAKE_CARGO = `
+// the same way as soon as it appears and keeps it 6 s, past the end of the one test run here and into its cleanup.
+const HOLD_FILE_FROM_STDIN = `
 'ready'
-while (-not ($exe = Get-ChildItem -Path $env:HOLD_UNDER -Recurse -Filter cargo.exe -ErrorAction SilentlyContinue | Select-Object -First 1)) { Start-Sleep -Milliseconds 20 }
-$f = [IO.File]::Open($exe.FullName, 'Open', 'Read', 'Read')
+$f = [IO.File]::Open([Console]::In.ReadLine(), 'Open', 'Read', 'Read')
 'held'
 Start-Sleep -Seconds 6
 $f.Close()
@@ -41,17 +40,25 @@ $f.Close()
 
 test('the cargo-lock tests leave nothing behind while another process holds the fake cargo open (#297)', { skip: process.platform !== 'win32' && 'the hold is a Windows share mode' }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-cleanup-'));
-  const holder = spawn('powershell', ['-NoProfile', '-Command', HOLD_FAKE_CARGO], { env: { ...process.env, HOLD_UNDER: tmp } });
+  const holder = spawn('powershell', ['-NoProfile', '-Command', HOLD_FILE_FROM_STDIN]);
   let held = '';
   holder.stdout.on('data', d => { held += d; });
+  holder.stderr.on('data', d => { held += d; });
+  const watcher = fs.watch(tmp, { recursive: true }, (_, name) => {
+    if (!holder.stdin.writableEnded && path.basename(String(name)) === 'cargo.exe') holder.stdin.end(`${path.join(tmp, name)}\n`);
+  });
   try {
     await new Promise(resolve => holder.stdout.once('data', resolve));
-    const run = spawnSync(...cargoLockTestsIn(tmp, '--test-name-pattern=#238'));
-    await new Promise(resolve => setTimeout(resolve, 500));
+    const inner = spawn(...cargoLockTestsIn(tmp, '--test-name-pattern=#238'));
+    let out = '';
+    inner.stdout.on('data', d => { out += d; });
+    inner.stderr.on('data', d => { out += d; });
+    const status = await new Promise(resolve => inner.on('close', resolve));
     assert.match(held, /held/);
-    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(status, 0, out);
     assert.deepEqual(fs.readdirSync(tmp), []);
   } finally {
+    watcher.close();
     holder.kill();
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
