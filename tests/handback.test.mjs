@@ -199,3 +199,53 @@ test('#282: a crash in the hand-back check lets the hand-back through instead of
   assert.equal(run.stdout, '');
   assert.match(run.stderr, /hand-back check failed, hand-back let through/);
 });
+
+// #288: the PR checks that lose a verdict at SubagentStop run at the hand-back too, so the judge
+// re-checks while it still runs, and after HANDBACK_RETRIES the caller reads why in the hand-back.
+const PUSHED = 'd'.repeat(40);
+const prAt = head => JSON.stringify({ number: 7, url: PR7, headRefOid: head, baseRefName: 'main', comments: [] });
+const ghFailing = message => Object.assign(new Error(`Command failed: gh\n${message}`), { stderr: message });
+const pushedOver = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA}` : prAt(PUSHED));
+const unreadable = () => { throw ghFailing('GraphQL: Could not resolve to a PullRequest with the number of 7.'); };
+const commitsUnreadable = (_cwd, args) => { if (args[0] === 'api') throw ghFailing('HTTP 403: Resource not accessible'); return prAt(PUSHED); };
+
+function refusedTwiceThenAllowed(gh, text) {
+  const s = session([prompt]);
+  const reasons = [];
+  for (let i = 0; i < verdict.HANDBACK_RETRIES; i++) {
+    const out = verdict.handbackCheck(preToolUse(s.main, text), gh);
+    assert.equal(out?.hookSpecificOutput.permissionDecision, 'deny', `refusal ${i + 1}`);
+    reasons.push(out.hookSpecificOutput.permissionDecisionReason);
+    s.write([prompt, ...reasons.flatMap(r => [handback(text), refused(r)])]);
+  }
+  const last = verdict.handbackCheck(preToolUse(s.main, text), gh);
+  assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
+  return { reason: reasons[0], message: last.hookSpecificOutput.updatedInput.message };
+}
+
+test('#288: a head pushed during the judgement sends the judge back to the new head, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(pushedOver, report([NOTE]));
+  assert.match(reason, new RegExp(`head changed while the judge ran: it is now ${PUSHED}, not the judged ${SHA}\\. Check out the new head`));
+  assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. PR 7 head changed while the judge ran: it is now ${PUSHED}.* Run a fresh bstack:judge agent for it\\.$`, 's'));
+});
+
+test('#288: a PR that cannot be read sends the judge back to check the number, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(unreadable, report([NOTE]));
+  assert.match(reason, /bstack could not read PR 7 in o\/r \(Command failed: gh\)\. Check the PR number/);
+  assert.match(message, /\n\nbstack: nothing was posted for PR 7 in o\/r\. bstack could not read PR 7 in o\/r .* Run a fresh bstack:judge agent for it\.$/s);
+});
+
+test('#288: a moved head whose commits cannot be read sends the judge back, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(commitsUnreadable, report([NOTE]));
+  assert.match(reason, /head changed while the judge ran.*, and bstack could not read its commits/);
+  assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. .*could not read its commits.* Run a fresh bstack:judge agent for it\\.$`, 's'));
+});
+
+test('#288: a head moved only by a merge-in of the base, an unchanged head, or a GitHub that does not answer lets the hand-back through', () => {
+  const s = session([prompt]);
+  const mergedIn = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA} ${'1'.repeat(40)}` : prAt(PUSHED));
+  const timedOut = () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); };
+  for (const gh of [mergedIn, () => prAt(SHA), timedOut]) {
+    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null);
+  }
+});
