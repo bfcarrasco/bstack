@@ -503,19 +503,26 @@ const API_SHORT_VALUES = new Set(['X', 'H', 'f', 'F', 'q', 't', 'p']);
 
 function apiWords(args) {
   const methods = [];
+  const typedFields = [];
   let endpoint = '';
+  let input = false;
+  const take = (flag, value) => {
+    if (flag === '--method' || flag === 'X') methods.push(value);
+    if (flag === '--field' || flag === 'F') typedFields.push(value);
+    if (flag === '--input') input = true;
+  };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a.startsWith('--method=')) { methods.push(a.slice(9)); continue; }
-    if (API_LONG_VALUES.has(a)) { if (a === '--method') methods.push(args[i + 1] ?? ''); i++; continue; }
+    const long = a.match(/^(--[a-z-]+)=(.*)$/s);
+    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2]); continue; }
+    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? ''); continue; }
     if (a.startsWith('--')) continue;
     if (!a.startsWith('-')) { endpoint ||= a; continue; }
     const at = [...a].findIndex((ch, j) => j > 0 && API_SHORT_VALUES.has(ch));
     if (at < 0) continue;
-    const value = at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? '');
-    if (a[at] === 'X') methods.push(value);
+    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''));
   }
-  return { methods, endpoint };
+  return { methods, endpoint, typedFields, input };
 }
 
 const STATUS_OR_CHECK = /(^|\/)(statuses\/|check-runs\b|check-suites\b)/i;
@@ -535,13 +542,18 @@ const GRAPHQL_REFUSALS = [
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
 ];
+const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?\/*(api\/)?graphql\/*([?#]|$)/i;
+const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file or stdin (-F query=@file, --input) could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
 const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER]];
 
 function apiRule(args) {
-  const { endpoint, methods } = apiWords(args);
+  const { endpoint, methods, typedFields, input } = apiWords(args);
   const writes = hasWriteFields(args);
   const text = args.join(' ');
-  if (endpoint === 'graphql') return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
+  if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
+    if (input || typedFields.some(field => /^query=@/.test(field))) return GRAPHQL_UNREAD;
+    return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
+  }
   if (!writes) return null;
   const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));
   if (gate && !onlyGet(methods)) return gate[1];
