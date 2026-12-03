@@ -1301,6 +1301,19 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
 });
 
+test('a call that waits on cargo builds runs in the background or with a timeout inside the cache lifetime', () => {
+  const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
+  const call = (command, tool_input, tool_name = 'Bash') => ({ ...shell(command), tool_name, tool_input: { command, ...tool_input } });
+  const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
+  for (const command of waiting) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.* run_in_background .* at most 240000 ms\.$/, `${tool}: ${command}`);
+    }
+    for (const tool_input of [{}, { timeout: 240000 }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
+  }
+  for (const command of ['npm test', 'cargo fmt --all', 'node scripts/build.mjs', 'git status']) allowed(call(command, { timeout: 600000 }), shared);
+});
+
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode and shell', () => {
   const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
