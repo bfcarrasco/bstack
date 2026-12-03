@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rmReporting } from '../w297-diag/report.mjs';
 
 const WRAPPER = fileURLToPath(new URL('../plugins/bstack/scripts/cargo-lock.mjs', import.meta.url));
 const LOCK_NAME = '.bstack-cargo.lock';
@@ -27,7 +28,7 @@ process.exitCode = ran === mine ? 0 : 1;
 `;
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-'));
-after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
+after(() => rmReporting(tempRoot, 'inner after'));
 const tempDir = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 
 function envWith(targetDir) {

@@ -4,18 +4,21 @@ permissions:
   contents: read
 jobs:
   diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Machine
-        run: node --version; [System.Environment]::OSVersion.VersionString; Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, OnAccessProtectionEnabled
-      - name: Unlink while the fake cargo runs
-        run: node w297-diag/probe.mjs running
-      - name: Unlink after the server test's taskkill
-        run: node w297-diag/probe.mjs killed
-      - name: Cleanup test x12
-        run: for ($i = 1; $i -le 12; $i++) { node --test --test-reporter=tap tests/cargo-lock-cleanup.test.mjs | Select-String '^(ok|not ok)|EBUSY' }
+      - name: Full suite x4, as CI runs it
+        run: |
+          for ($i = 1; $i -le 4; $i++) {
+            $r = node --test --test-reporter=tap "tests/*.test.mjs"
+            "run $i exit $LASTEXITCODE"
+            $r | Select-String 'not ok|EBUSY|W297'
+          }
