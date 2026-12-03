@@ -137,6 +137,21 @@ test('#282: the hand-back check is wired as a PreToolUse hook on SubagentHandbac
   assert.match(entry.hooks[0].args.join(' '), /scripts\/verdict\.mjs handback$/);
 });
 
+// Claude Code: onFailure "block" refuses the tool call each time the hook fails or times out;
+// "continue" (the default) reports the failure and lets the call go ahead.
+const failingHookLetsThrough = hook => hook.onFailure !== 'block';
+
+test('#287: a hand-back hook that fails or times out lets the report reach the caller, and the stop hook says nothing was posted', () => {
+  const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks;
+  const hook = hooks.PreToolUse.find(h => new RegExp(h.matcher).test('SubagentHandback')).hooks[0];
+  assert.ok(failingHookLetsThrough(hook), `onFailure ${hook.onFailure} refuses every hand-back while the hook fails`);
+
+  const bad = report([{ ...NOTE, id: 'N1' }]);
+  const s = session([prompt, handback(bad), delivered]);
+  const out = stop(s.agent, github().gh);
+  assert.match(out.systemMessage, /^bstack: nothing was posted for PR 7 in o\/r\. finding 1: id must be F followed by a number\..* Run a fresh bstack:judge agent for it\.$/s);
+});
+
 test('#282: a crash in the hand-back check lets the hand-back through instead of refusing it on every retry', () => {
   const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
   const run = spawnSync(process.execPath, [script, 'handback'], { input: 'not json', encoding: 'utf8' });
