@@ -39,7 +39,7 @@ const judged = report => ({ agent_type: 'bstack:judge', cwd: '/repo', last_assis
 const run = (report, github, saved = []) => deliver(judged(report), { gh: github.gh, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }], save: e => saved.push(e), now: () => '2026-11-22T09:00:00.000Z' });
 
 // The merge gate with saved entries: CI green, a code diff, statuses as given.
-function gate(entries, { statusFails = null, comments = [], statuses = [] } = {}) {
+function gate(entries, { statusFails = null, commentFails = null, comments = [], statuses = [] } = {}) {
   const posted = [];
   const written = [];
   const removed = [];
@@ -47,7 +47,10 @@ function gate(entries, { statusFails = null, comments = [], statuses = [] } = {}
     git: () => { throw new Error('no git'); },
     readFile: () => null,
     pending: { list: () => entries.map((entry, i) => ({ file: `f${i}`, entry })), remove: f => removed.push(f) },
-    postComment: (_cwd, url, body) => posted.push(body),
+    postComment: (_cwd, url, body) => {
+      if (commentFails) throw commentFails;
+      posted.push(body);
+    },
     postStatus: (_cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, at) => {
       if (statusFails) throw statusFails;
       written.push(statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', at));
@@ -229,4 +232,58 @@ test('the posted report names no absolute machine path: home, scratch dir and wo
   const back = readFindings(body);
   assert.equal(back.findings[0].reproduction, `node <scratchpad>${sep}repro.mjs <worktree>${sep}src${sep}cart.mjs`);
   assert.equal(back.findings[0].title, `log in ~${sep}notes${sep}run.log`);
+});
+
+test('#296: every judge comment body fits GitHub, whatever follows the findings block or however large it is', () => {
+  const report = `Could not run it.${block({ findings: [finding(1)], missing: 'x '.repeat(40000) })}${judgeLine('UNPROVEN')}`;
+  const parsed = parseReport('judge', report);
+  const { result } = computeResult('judge', parsed);
+  const reports = {
+    'the whole report with its result line': report,
+    'notes after the findings block': `${parsed.body}\n\nNotes after the block.`,
+    'an unreadable findings block': `\`\`\`json bstack-findings\n{"missing": "${'x '.repeat(40000)}\n\`\`\``,
+    'long prose and a long missing text': `${'Long notes. '.repeat(20000)}${parsed.body}`,
+  };
+  for (const [name, text] of Object.entries(reports)) {
+    const body = commentBody('judge', result, SHA, text, '2026-11-22T09:00:00.000Z');
+    assert.ok(body.length <= 65536, `${name}: body has ${body.length} characters`);
+    assert.equal(latestFor('judge', [{ body }], SHA)?.result, 'UNPROVEN', name);
+  }
+});
+
+const LOCKED = new Error('Command failed: gh pr comment\nGraphQL: Unable to create comment because issue is locked. (addComment)');
+
+test('#296: a saved comment GitHub refuses for good refuses one merge, says how to clear it, and is not saved for the next', () => {
+  const saved = [];
+  const out = run(`Works.${NONE}${judgeLine()}`, hookGitHub({ commentFails: LOCKED }), saved);
+  assert.match(out.systemMessage, /refused the comment/);
+  assert.equal(saved.length, 1);
+
+  const merged = gate(saved, { commentFails: LOCKED });
+  assert.match(merged.reason ?? '', /GitHub refused the judge comment saved for c{7} \(GraphQL: Unable to create comment because issue is locked/);
+  assert.match(merged.reason, /removed/);
+  assert.match(merged.reason, /status is posted.*retry the merge/);
+  assert.deepEqual(merged.removed, ['f0']);
+  assert.equal(merged.written.length, 1);
+
+  const left = saved.filter((_, i) => !merged.removed.includes(`f${i}`));
+  const next = gate(left, { commentFails: LOCKED, statuses: [asStatus(merged.written[0], '2026-11-23T12:00:00Z')] });
+  assert.equal(next.reason, null);
+});
+
+test('#296: a saved result GitHub refuses as both status and comment is dropped, and the refusal asks for a fresh judge', () => {
+  const saved = [];
+  run(`Works.${NONE}${judgeLine()}`, hookGitHub({ commentFails: LOCKED }), saved);
+  const merged = gate(saved, { commentFails: LOCKED, statusFails: new Error(FORBIDDEN) });
+  assert.match(merged.reason ?? '', /GitHub refused the judge comment saved for c{7}/);
+  assert.match(merged.reason, /fresh bstack:judge/);
+  assert.deepEqual(merged.removed, ['f0']);
+});
+
+test('#296: a saved comment that still fails transiently keeps the gate closed and the entry', () => {
+  const saved = [];
+  run(`Works.${NONE}${judgeLine()}`, hookGitHub({ commentFails: new Error('gh: Server Error (HTTP 502)') }), saved);
+  const merged = gate(saved, { commentFails: new Error('gh: Server Error (HTTP 502)') });
+  assert.match(merged.reason ?? '', /could not post/);
+  assert.deepEqual(merged.removed, []);
 });
