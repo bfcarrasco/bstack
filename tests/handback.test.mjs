@@ -81,6 +81,46 @@ test('#282 PR 277: a note with id N1 is sent back with the problem and the schem
   assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
 });
 
+test('#295 PR 290: a blocks no finding with base pass and head fail is sent back naming it and the rule, not posted as a silent FAIL', () => {
+  const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
+  const s = session([prompt, handback(bad)]);
+  const first = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(first?.hookSpecificOutput.permissionDecision, 'deny');
+  const reason = first.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /F1 says blocks no, but base pass and head fail is a regression, which always blocks/);
+  assert.match(reason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
+
+  const good = `Works.\n\n${block([{ ...NOTE, base: 'pass', head: 'fail', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  s.write([prompt, handback(bad), refused(reason), handback(good)]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the agreeing report goes through');
+});
+
+test('#295: a result line the findings block contradicts is sent back, both ways', () => {
+  const s = session([prompt]);
+  const criterion = { ...NOTE, blocks: 'criterion', criterion: '"Test: it restates"' };
+  const passed = verdict.handbackCheck(preToolUse(s.main, report([criterion])));
+  assert.match(passed.hookSpecificOutput.permissionDecisionReason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
+  const failed = verdict.handbackCheck(preToolUse(s.main, `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`));
+  assert.match(failed.hookSpecificOutput.permissionDecisionReason, /The result line says FAIL, but the findings block makes it PASS\+NOTES/);
+});
+
+test('#295: after two refusals a disagreeing report goes through, saying what the hook posts, and the hook posts its own result', () => {
+  const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
+  const s = session([prompt]);
+  const reasons = [];
+  for (let i = 0; i < 2; i++) {
+    reasons.push(verdict.handbackCheck(preToolUse(s.main, bad)).hookSpecificOutput.permissionDecisionReason);
+    s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)])]);
+  }
+  const last = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
+  assert.match(last.hookSpecificOutput.updatedInput.message, /bstack: the hook posts FAIL blocking=1 for PR 7 in o\/r, not the result line above\. F1 says blocks no/);
+  s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)]), handback(bad), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=FAIL blocking=1 pr=7');
+});
+
 test('#282: a hand-back with no result line is sent back with the line to end on', () => {
   const s = session([prompt]);
   const out = verdict.handbackCheck(preToolUse(s.main, 'Looks fine.'));
