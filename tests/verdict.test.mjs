@@ -30,7 +30,7 @@ const REGRESSION = findingsBlock([{ id: 'F1', title: 'Empty cart crashes checkou
 
 test('#254: only the bstack judge is handled; the removed reviewer and adversary post nothing', () => {
   assert.equal(kindOf('bstack:judge'), 'judge');
-  for (const type of ['bstack:reviewer', 'bstack:adversary', 'Explore']) assert.equal(kindOf(type), null, type);
+  for (const type of ['bstack:reviewer', 'bstack:adversary', 'Explore', 'acme:judge', 'bstack:x:judge']) assert.equal(kindOf(type), null, type);
   assert.deepEqual(handle({ agent_type: 'Explore', last_assistant_message: 'x' }, gh(SHA)), {});
   assert.deepEqual(handle({ agent_type: 'bstack:reviewer', last_assistant_message: `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh(SHA)), {});
   assert.deepEqual(handle({ agent_type: 'bstack:adversary', last_assistant_message: `${NONE}bstack-interrogate: confirmed=0 blocking=0 pr=7 sha=${SHA}` }, gh(SHA)), {});

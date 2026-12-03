@@ -216,6 +216,47 @@ test('#238: cargo --target-dir is the dir cargo builds into, so the lock is take
   }
 });
 
+// The order and the bases checked against `cargo metadata`'s target_directory with cargo 1.100.
+test('#238: cargo-lock locks the target dir cargo reads from --config, CARGO_BUILD_TARGET_DIR and the nearest .cargo/config.toml, in cargo\'s order', async () => {
+  const cargo = fakeCargo();
+  const root = tempDir('config-target');
+  const crate = path.join(root, 'ws', 'crate');
+  const cargoHome = path.join(root, 'cargo-home');
+  for (const dir of [path.join(root, 'ws', '.cargo'), path.join(crate, 'sub'), cargoHome]) fs.mkdirSync(dir, { recursive: true });
+  const writeConfig = (dir, text) => (text === null ? fs.rmSync(path.join(dir, 'config.toml'), { force: true }) : fs.writeFileSync(path.join(dir, 'config.toml'), text));
+  const at = {
+    file: path.join(root, 'ws', 'from-file'), home: path.join(root, 'from-home'), cli: path.join(crate, 'from-cli'),
+    buildEnv: path.join(crate, 'from-build-env'), env: path.join(crate, 'from-env'), sub: path.join(crate, 'sub', 'from-cli'),
+  };
+  const report = `const fs = require('fs'); const at = ${JSON.stringify(at)}; console.log(Object.keys(at).filter(k => fs.existsSync(at[k] + '/${LOCK_NAME}')).join(' ') || '-')`;
+  const run = (args, env = {}) => new Promise(resolve => {
+    const child = spawn(process.execPath, [WRAPPER, cargo, '-e', report, ...args], { cwd: crate, env: { ...envWith(undefined), CARGO_BUILD_TARGET_DIR: '', CARGO_HOME: cargoHome, ...env } });
+    let out = '';
+    child.stdout.on('data', d => { out += d; });
+    child.on('close', () => resolve(out.trim()));
+  });
+  const fileSays = "[profile.dev]\ndebug = 1\n\n[build]\njobs = 2\ntarget-dir = 'from-file'\n";
+  for (const [file, home, args, env, expected] of [
+    [fileSays, null, ['build'], {}, 'file'],
+    ['build.target-dir = "from-file"\n', null, ['test'], {}, 'file'],
+    ['build = { jobs = 2, target-dir = "from-file" }\n', null, ['build'], {}, 'file'],
+    [null, '[build]\ntarget-dir = "from-home"\n', ['build'], {}, 'home'],
+    [fileSays, '[build]\ntarget-dir = "from-home"\n', ['build'], {}, 'file'],
+    [fileSays, null, ['build'], { CARGO_BUILD_TARGET_DIR: 'from-build-env' }, 'buildEnv'],
+    [fileSays, null, ['build', '--config', "build.target-dir='from-cli'"], { CARGO_BUILD_TARGET_DIR: 'from-build-env' }, 'cli'],
+    [fileSays, null, ['test', "--config=build.target-dir = 'x'", '--config', 'build.target-dir="from-cli"'], {}, 'cli'],
+    [fileSays, null, ['build', '--config', "build.target-dir='from-cli'"], { CARGO_TARGET_DIR: at.env }, 'env'],
+    [fileSays, null, ['build', '-C', 'sub', '--config', "build.target-dir='from-cli'"], {}, 'sub'],
+    [fileSays, null, ['build', '--', '--config', "build.target-dir='from-cli'"], {}, 'file'],
+    ['[target.x]\ntarget-dir = "from-file"\n# [build] target-dir = "from-file"\n', null, ['build'], {}, '-'],
+    [fileSays, null, ['run'], {}, '-'],
+  ]) {
+    writeConfig(path.join(root, 'ws', '.cargo'), file);
+    writeConfig(cargoHome, home);
+    assert.equal(await run(args, env), expected, `${args.join(' ')} ${JSON.stringify(env)}\n${file}\n${home}`);
+  }
+});
+
 test('under the lock the command\'s exit code passes through and the lock is released', async () => {
   const target = tempDir('target');
   const run = await wrapped([process.execPath, '-e', 'process.exit(4)'], { cwd: target, targetDir: target });

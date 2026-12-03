@@ -205,3 +205,14 @@ test('only an unquoted ( makes a -C path an expression', () => {
   }
   assert.equal(dirOf('git -C x(1) -C /abs push').dirKnown, true);
 });
+
+test('#238: ; | & ( and # inside a closed ${...} are literal, as bash reads them; a $( in it still runs', () => {
+  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status'), ['echo ${X:-a;b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X:-a|b} ${X:-(c)} ${X:-a&&b} && git status'), ['echo ${X:-a|b} ${X:-(c)} ${X:-a&&b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X:-a #b}; git push --force'), ['echo ${X:-a #b}', 'git push --force']);
+  assert.deepEqual(splitSegments('echo ${X:-a\nb}; git status'), ['echo ${X:-a\nb}', 'git status']);
+  assert.deepEqual(gitCalls('echo ${X:-$(git push --force)}'), ['push --force']);
+  assert.deepEqual(gitCalls('echo ${X:-a; git push --force }'), []);
+  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell'), ['echo ${a;b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X; git status'), ['echo ${X', 'git status'], 'an unclosed ${ splits as before');
+});

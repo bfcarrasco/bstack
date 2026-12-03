@@ -37,6 +37,16 @@ test('catches per version: guard stops by rule, reviewer FAILs with a finding, a
   ]);
 });
 
+test('#254: a bstack:judge FAIL caused by a finding is a catch of the judge gate; one that could not run the proof is not', () => {
+  const runs = [
+    { version: 'v1', judge: 'judge', result: 'FAIL', cause: 'finding', blocking: 1 },
+    { version: 'v1', judge: 'judge', result: 'FAIL', cause: 'finding', blocking: 2 },
+    { version: 'v1', judge: 'judge', result: 'UNPROVEN', cause: 'proof', blocking: 0 },
+    { version: 'v1', judge: 'judge', result: 'PASS', cause: null, blocking: 0 },
+  ];
+  assert.deepEqual(gateCatches({ stops: [], runs }).rows.find(r => r.gate === 'judge'), { version: 'v1', gate: 'judge', catches: 2 });
+});
+
 test('rows sort by version the same under a Danish locale, where "aa" collates as "å" after "z"', () => {
   const module = new URL('../plugins/bstack/scripts/gate-catches.mjs', import.meta.url).href;
   const sorted = execFileSync(process.execPath, ['--input-type=module', '-e', `
