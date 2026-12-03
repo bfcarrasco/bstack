@@ -4,6 +4,10 @@ permissions:
   contents: read
 jobs:
   diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -11,17 +15,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: What is provjobd
+      - name: Non-node openers of node.exe, idle 40 s
+        run: powershell -NoProfile -File w297-diag/watch-other.ps1 (Get-Command node).Source 40
+      - name: Non-node openers of node.exe and of a copy in temp, during the full suite
         run: |
-          Get-CimInstance Win32_Process | Where-Object Name -like 'provjobd*' | Format-List ProcessId, ParentProcessId, ExecutablePath, CommandLine
-          Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*provjobd*' } | Format-List Name, DisplayName, PathName, StartName
-          Get-Process | Where-Object Name -like 'provjobd*' | ForEach-Object { $_.MainModule.FileVersionInfo | Format-List CompanyName, FileDescription, ProductName, OriginalFilename }
-      - name: Who opens a copied cargo.exe after it runs (idle machine)
-        run: node w297-diag/watchprobe.mjs copy
-      - name: Who opens a linked cargo.exe after it runs (idle machine)
-        run: node w297-diag/watchprobe.mjs link
-      - name: Same, copied, while the full suite runs
-        run: |
-          $suite = Start-Job { Set-Location $using:PWD; node --test "tests/*.test.mjs" *> $null }
-          node w297-diag/watchprobe.mjs copy
-          Wait-Job $suite | Out-Null
+          $copy = Join-Path $env:TEMP 'w297-copy.exe'
+          Copy-Item (Get-Command node).Source $copy
+          $a = Start-Job { powershell -NoProfile -File "$using:PWD\w297-diag\watch-other.ps1" (Get-Command node).Source 150 }
+          $b = Start-Job { powershell -NoProfile -File "$using:PWD\w297-diag\watch-other.ps1" $using:copy 150 }
+          node --test --test-reporter=tap "tests/*.test.mjs" | Select-String '^not ok|W297'
+          "node.exe:"; Receive-Job (Wait-Job $a)
+          "copy:"; Receive-Job (Wait-Job $b)
