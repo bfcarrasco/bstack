@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../plugins/bstack/scripts/lib/is-main.mjs';
 
 const SCRIPTS = fileURLToPath(new URL('../plugins/bstack/scripts', import.meta.url));
 const SHA = 'c'.repeat(40);
@@ -75,4 +76,11 @@ test('#311: verdict.mjs started through a linked scripts folder posts the judge 
   const calls = fs.readFileSync(log, 'utf8');
   assert.match(calls, /^pr view 7/m);
   assert.match(calls, /^api repos\/o\/r\/statuses\//m);
+});
+
+test('#311: isMain is false without a started script or when the started path does not exist', () => {
+  const guard = new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url);
+  assert.equal(isMain(guard.href, undefined), false);
+  assert.equal(isMain(guard.href, path.join(dir, 'missing.mjs')), false);
+  assert.equal(isMain(guard.href, fileURLToPath(guard)), true);
 });

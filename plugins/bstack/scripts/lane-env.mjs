@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from './lib/is-main.mjs';
 
 const SEP = path.sep === '\\' ? '[\\\\/]' : '/';
 const NOT_SEP = path.sep === '\\' ? '[^\\\\/]' : '[^/]';
@@ -134,6 +135,6 @@ const MODES = {
   },
 };
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   try { MODES[process.argv[2]]?.(); } catch { process.exitCode = 0; }
 }

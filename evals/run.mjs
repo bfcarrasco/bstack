@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isMain } from '../plugins/bstack/scripts/lib/is-main.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CASES = path.join(repo, 'evals', 'cases');
@@ -108,7 +109,7 @@ function runSuite(opts) {
   return resultFile;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const opts = parseArgs(process.argv.slice(2));
   const resultFile = opts.from ?? runSuite(opts);
   const table = formatTable(summarize(JSON.parse(fs.readFileSync(resultFile, 'utf8'))));

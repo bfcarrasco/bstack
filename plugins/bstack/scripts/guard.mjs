@@ -22,6 +22,7 @@ import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
@@ -610,6 +611,6 @@ async function main() {
   if (updatedInput) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().catch(e => { process.stderr.write(`bstack guard failed: ${e.stack ?? e}\n`); process.exit(2); });
 }

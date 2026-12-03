@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readCalls, reasonKey } from './friction-report.mjs';
 import { byCodePoint, options } from './transcripts.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 const OUTCOMES = { refused: 'still refused', passing: 'now passing', needsGitHub: 'needs GitHub', errored: 'errored' };
 const NO_AGENT_TYPE = new Set(['main', 'subagent']);
@@ -110,6 +111,6 @@ async function main() {
   console.log(report(result, opts));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().catch(e => { console.error(`guard-replay failed: ${e.message ?? e}`); process.exit(1); });
 }
