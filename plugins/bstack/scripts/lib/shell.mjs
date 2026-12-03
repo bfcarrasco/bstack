@@ -102,6 +102,8 @@ function closingParen(line, open, dialect = 'posix', closes = new Map()) {
   return closes.get(open);
 }
 
+const WORD_BREAK = /[\s;|&()<>]/;
+
 function scanToClosingParen(line, open, dialect, closes) {
   let depth = 0;
   let quote = null;
@@ -117,6 +119,7 @@ function scanToClosingParen(line, open, dialect, closes) {
     const here = hereString(line, i);
     if (here) { i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect)) i++;
+    else if (startsPosixComment(ch, dialect, WORD_BREAK.test(line[i - 1]))) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol; }
     else if (ch === '"' || ch === "'") quote = ch;
     else if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) i++;
     else if (ch === '(') depth++;
