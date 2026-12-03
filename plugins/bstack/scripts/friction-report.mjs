@@ -8,13 +8,12 @@
 // machines' comments back (friction-share.mjs).
 // Usage: node friction-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--json] [--github dir]... [--repo dir]...
 //   [--post <issue> | --merge <issue>] [-R owner/repo] [configDir...]
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { catchesReport, gateCatches, mergeCatches, mergedPrs } from './gate-catches.mjs';
 import { escapedDefects, escapedReport, nightlyFailures } from './escaped-defects.mjs';
 import { mergePosts, postSummary, readPosts, shareArgs } from './friction-share.mjs';
 import { judges, judgesReport, mergeMinutes, readJudges } from './judges.mjs';
 import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, options, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 export const SHELL_TOOLS = new Set(['Bash', 'PowerShell']);
 
@@ -194,6 +193,6 @@ async function main() {
   console.log(report(result));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().catch(e => { console.error(`friction-report failed: ${e.message ?? e}`); process.exit(1); });
 }

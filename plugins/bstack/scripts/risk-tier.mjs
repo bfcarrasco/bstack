@@ -8,9 +8,9 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
@@ -345,4 +345,4 @@ function main() {
   console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps }, null, 2));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isMain(import.meta.url)) main();

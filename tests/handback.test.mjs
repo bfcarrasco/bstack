@@ -81,6 +81,46 @@ test('#282 PR 277: a note with id N1 is sent back with the problem and the schem
   assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
 });
 
+test('#295 PR 290: a blocks no finding with base pass and head fail is sent back naming it and the rule, not posted as a silent FAIL', () => {
+  const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
+  const s = session([prompt, handback(bad)]);
+  const first = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(first?.hookSpecificOutput.permissionDecision, 'deny');
+  const reason = first.hookSpecificOutput.permissionDecisionReason;
+  assert.match(reason, /F1 says blocks no, but base pass and head fail is a regression, which always blocks/);
+  assert.match(reason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
+
+  const good = `Works.\n\n${block([{ ...NOTE, base: 'pass', head: 'fail', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  s.write([prompt, handback(bad), refused(reason), handback(good)]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the agreeing report goes through');
+});
+
+test('#295: a result line the findings block contradicts is sent back, both ways', () => {
+  const s = session([prompt]);
+  const criterion = { ...NOTE, blocks: 'criterion', criterion: '"Test: it restates"' };
+  const passed = verdict.handbackCheck(preToolUse(s.main, report([criterion])));
+  assert.match(passed.hookSpecificOutput.permissionDecisionReason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
+  const failed = verdict.handbackCheck(preToolUse(s.main, `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`));
+  assert.match(failed.hookSpecificOutput.permissionDecisionReason, /The result line says FAIL, but the findings block makes it PASS\+NOTES/);
+});
+
+test('#295: after two refusals a disagreeing report goes through, saying what the hook posts, and the hook posts its own result', () => {
+  const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
+  const s = session([prompt]);
+  const reasons = [];
+  for (let i = 0; i < 2; i++) {
+    reasons.push(verdict.handbackCheck(preToolUse(s.main, bad)).hookSpecificOutput.permissionDecisionReason);
+    s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)])]);
+  }
+  const last = verdict.handbackCheck(preToolUse(s.main, bad));
+  assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
+  assert.match(last.hookSpecificOutput.updatedInput.message, /bstack: the hook posts FAIL blocking=1 for PR 7 in o\/r, not the result line above\. F1 says blocks no/);
+  s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)]), handback(bad), delivered]);
+  const { gh, posted } = github();
+  assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(statusOf(posted), 'description=FAIL blocking=1 pr=7');
+});
+
 test('#282: a hand-back with no result line is sent back with the line to end on', () => {
   const s = session([prompt]);
   const out = verdict.handbackCheck(preToolUse(s.main, 'Looks fine.'));
@@ -158,4 +198,75 @@ test('#282: a crash in the hand-back check lets the hand-back through instead of
   assert.equal(run.status, 0);
   assert.equal(run.stdout, '');
   assert.match(run.stderr, /hand-back check failed, hand-back let through/);
+});
+
+// #288: the PR checks that lose a verdict at SubagentStop run at the hand-back too, so the judge
+// re-checks while it still runs, and after HANDBACK_RETRIES the caller reads why in the hand-back.
+const PUSHED = 'd'.repeat(40);
+const prAt = head => JSON.stringify({ number: 7, url: PR7, headRefOid: head, baseRefName: 'main', comments: [] });
+const ghFailing = message => Object.assign(new Error(`Command failed: gh\n${message}`), { stderr: message });
+const pushedOver = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA}` : prAt(PUSHED));
+const unreadable = () => { throw ghFailing('GraphQL: Could not resolve to a PullRequest with the number of 7.'); };
+const commitsUnreadable = (_cwd, args) => { if (args[0] === 'api') throw ghFailing('HTTP 403: Resource not accessible'); return prAt(PUSHED); };
+
+function refusedTwiceThenAllowed(gh, text) {
+  const s = session([prompt]);
+  const reasons = [];
+  for (let i = 0; i < verdict.HANDBACK_RETRIES; i++) {
+    const out = verdict.handbackCheck(preToolUse(s.main, text), gh);
+    assert.equal(out?.hookSpecificOutput.permissionDecision, 'deny', `refusal ${i + 1}`);
+    reasons.push(out.hookSpecificOutput.permissionDecisionReason);
+    s.write([prompt, ...reasons.flatMap(r => [handback(text), refused(r)])]);
+  }
+  const last = verdict.handbackCheck(preToolUse(s.main, text), gh);
+  assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
+  return { reason: reasons[0], message: last.hookSpecificOutput.updatedInput.message };
+}
+
+test('#288: a head pushed during the judgement sends the judge back to the new head, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(pushedOver, report([NOTE]));
+  assert.match(reason, new RegExp(`head changed while the judge ran: it is now ${PUSHED}, not the judged ${SHA}\\. Check out the new head`));
+  assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. PR 7 head changed while the judge ran: it is now ${PUSHED}.* Run a fresh bstack:judge agent for it\\.$`, 's'));
+});
+
+test('#288: a PR that cannot be read sends the judge back to check the number, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(unreadable, report([NOTE]));
+  assert.match(reason, /bstack could not read PR 7 in o\/r \(Command failed: gh\)\. Check the PR number/);
+  assert.match(message, /\n\nbstack: nothing was posted for PR 7 in o\/r\. bstack could not read PR 7 in o\/r .* Run a fresh bstack:judge agent for it\.$/s);
+});
+
+test('#288: a moved head whose commits cannot be read sends the judge back, then tells the caller nothing was posted', () => {
+  const { reason, message } = refusedTwiceThenAllowed(commitsUnreadable, report([NOTE]));
+  assert.match(reason, /head changed while the judge ran.*, and bstack could not read its commits/);
+  assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. .*could not read its commits.* Run a fresh bstack:judge agent for it\\.$`, 's'));
+});
+
+// execFileSync('gh') does not run a gh.cmd on Windows, so the fake gh below is POSIX only.
+test('#288: the hand-back hook asks GitHub for the PR head', { skip: process.platform === 'win32' && 'fake gh is a shell script' }, () => {
+  const s = session([prompt]);
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-fake-gh-'));
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1" in api) printf '%s\\n' '${SHA} ${'e'.repeat(40)}' '${PUSHED} ${SHA}';; *) printf '%s' '${prAt(PUSHED)}';; esac\n`, { mode: 0o755 });
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
+  const input = JSON.stringify({ ...preToolUse(s.main, report([NOTE])), cwd: bin });
+  const run = spawnSync(process.execPath, [script, 'handback'], { input, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(run.stderr, '');
+  assert.match(JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason, /head changed while the judge ran/);
+});
+
+test('#288: a head moved only by a merge-in of the base, an unchanged head, or a GitHub that does not answer lets the hand-back through', () => {
+  const s = session([prompt]);
+  const mergedIn = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA} ${'1'.repeat(40)}` : prAt(PUSHED));
+  const timedOut = () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); };
+  for (const gh of [mergedIn, () => prAt(SHA), timedOut]) {
+    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null);
+  }
+});
+
+test('#288: a moved head whose commits GitHub does not answer for lets the hand-back through, as SubagentStop retries it', () => {
+  const s = session([prompt]);
+  const failures = [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), ghFailing('HTTP 502: Bad Gateway')];
+  for (const failure of failures) {
+    const gh = (_cwd, args) => { if (args[0] === 'api') throw failure; return prAt(PUSHED); };
+    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null, failure.message);
+  }
 });

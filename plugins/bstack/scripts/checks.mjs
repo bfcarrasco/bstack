@@ -5,12 +5,12 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
 import { readBasePolicy } from './lib/base-policy.mjs';
 import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { BASELINE } from './comments.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
@@ -158,4 +158,4 @@ function main() {
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();
+if (isMain(import.meta.url)) main();

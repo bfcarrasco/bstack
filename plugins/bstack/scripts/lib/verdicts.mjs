@@ -129,6 +129,16 @@ export function computeResult(kind, report) {
   return read.missing ? posted({ result: 'UNPROVEN', missing: missingText(read.missing) }) : { ask: 'missing' };
 }
 
+// Where a judge's own report disagrees with the result computeResult posts: a `no` label on a
+// regression, or a result line other than the posted one. Returns { posted, problems }.
+export function disagreements(report, judged) {
+  const posted = resultText('judge', judged.result);
+  const labels = judged.raised.map(id => `${id} says blocks no, but base pass and head fail is a regression, which always blocks: set blocks to regression, or correct base or head.`);
+  const line = judged.result.result === report.result ? []
+    : [`The result line says ${report.result}, but the findings block makes it ${posted}: make the line and the block agree.`];
+  return { posted, problems: [...labels, ...line] };
+}
+
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
 const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, max).trim();
@@ -158,10 +168,11 @@ const shortened = f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, 
 
 // A findings block too large for a comment keeps what the next fix round reads: the findings that
 // block, then their fields and the missing text cut short, then as many of them as fit. Returns
-// { block, note }.
+// { block, note }, or null for a block too large to keep that cannot be read, which is cut as prose.
 function fitBlock(tail) {
-  const read = tail.length > BLOCK_LIMIT ? readFindings(tail) : { error: 'fits' };
-  if (read.error) return { block: tail, note: '' };
+  if (tail.length <= BLOCK_LIMIT) return { block: tail, note: '' };
+  const read = readFindings(tail);
+  if (read.error) return null;
   const wrapWith = missing => list => fence(missing ? { findings: list, missing } : list);
   const whole = wrapWith(read.missing);
   const cut = wrapWith(read.missing && oneLine(read.missing, FIELD_LIMIT));
@@ -184,8 +195,10 @@ function fitBlock(tail) {
 function fitReport(report) {
   const text = String(report ?? '');
   if (text.length <= REPORT_LIMIT) return text;
-  const at = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
-  const { block, note } = fitBlock(text.slice(at));
+  const fenced = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
+  const fitted = fitBlock(text.slice(fenced));
+  const at = fitted ? fenced : text.length;
+  const { block, note } = fitted ?? { block: '', note: '' };
   const tail = note ? `\n\n${note}\n\n${block}` : block;
   const prose = text.slice(0, at);
   const room = Math.max(0, REPORT_LIMIT - tail.length - 40);

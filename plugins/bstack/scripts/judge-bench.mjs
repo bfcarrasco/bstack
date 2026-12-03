@@ -16,6 +16,7 @@ import { FINDINGS_TAG, computeResult, kindOf, parseReport, prRefs, readFindings 
 
 const KIND = 'judge';
 import { WEIGHTS } from './usage-report.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const SHIPPED_CASES = path.join(here, 'judge-bench-cases.json');
@@ -455,4 +456,4 @@ async function main(argv) {
   return rows.some(r => r.error) ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exitCode = await main(process.argv.slice(2));
+if (isMain(import.meta.url)) process.exitCode = await main(process.argv.slice(2));

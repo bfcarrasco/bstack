@@ -3,9 +3,8 @@
 // Claude Code transcripts (`projects/**/*.jsonl`, subagents included) under each config dir. Read-only.
 // Usage: node usage-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [configDir...]
 // Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude.
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import { isMain } from './lib/is-main.mjs';
 
 export { options };
 
@@ -121,6 +120,6 @@ async function main() {
   console.log(report(await readRequests(opts)));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   main().catch(e => { console.error(`usage-report failed: ${e.message ?? e}`); process.exit(1); });
 }

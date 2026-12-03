@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isMain } from './lib/is-main.mjs';
 
 const PLUGIN = 'bstack@bstack';
 const MARKETPLACE = 'bstack';
@@ -66,7 +66,7 @@ export function mainSha(run = execFileSync, timeout = 15_000) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isMain(import.meta.url)) {
   const defaultDir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
   const dirs = process.argv.slice(2).length ? process.argv.slice(2) : [defaultDir];
   const main = mainSha();
