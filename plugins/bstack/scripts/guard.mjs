@@ -38,13 +38,22 @@ export function decide(input, deps) {
   const line = String(input.tool_input?.command ?? '');
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
-  const commands = located(commandsIn(line, 0, dialect), cwd, host);
-  for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
-    if (reason) return reason;
+  const checked = new Set();
+  for (const literalParameters of READINGS) {
+    const commands = located(commandsIn(line, 0, dialect, '', { n: 0 }, false, literalParameters), cwd, host);
+    for (const [i, c] of commands.entries()) {
+      const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
+      if (checked.has(key)) continue;
+      checked.add(key);
+      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      if (reason) return reason;
+    }
   }
   return null;
 }
+
+// The ${...}-as-one-word reading can only add refusals: the plain split is always checked too, and a command both read alike runs its rules once.
+const READINGS = [false, true];
 
 const singlePr = prompt => {
   const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));

@@ -281,3 +281,8 @@ test('#238: in PowerShell only a lone, unescaped $ before { opens a braced varia
   }
   assert.ok(!commandsIn('echo ${a; touch M; echo }', 0, 'powershell').some(c => c.cmd === 'touch'));
 });
+
+test('#238: with literal parameters off, the split is the plain one the guard also checks', () => {
+  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', false), ['echo ${X:-a', 'b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', false), ['echo ${a', 'b}', 'git status']);
+});
