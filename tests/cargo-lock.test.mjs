@@ -162,6 +162,36 @@ test('real cargo: a test that fails only on one worktree fails there, also when 
   assert.match(second.stdout + second.stderr, /left: "broken"/);
 });
 
+test('real cargo: sources are marked changed only when another worktree built last, and never for cargo fmt', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const [mine, other] = [crateWorktree('ok'), crateWorktree('ok')];
+  const lib = dir => fs.statSync(path.join(dir, 'src', 'lib.rs')).mtimeMs;
+  const cargo = (cwd, ...args) => wrapped(['cargo', ...args], { cwd, targetDir: target });
+  await cargo(mine, 'test', '--offline', '--quiet');
+  const afterFirst = lib(mine);
+  await cargo(mine, 'test', '--offline', '--quiet');
+  await cargo(mine, 'fmt', '--version');
+  assert.equal(lib(mine), afterFirst);
+  await cargo(other, 'test', '--offline', '--quiet');
+  await new Promise(r => setTimeout(r, 20));
+  await cargo(mine, 'test', '--offline', '--quiet');
+  assert.ok(lib(mine) > afterFirst);
+});
+
+test('real cargo: a cargo run, which builds without the lock, leaves no last builder, so the next locked run marks its sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const mine = crateWorktree('ok');
+  const lib = () => fs.statSync(path.join(mine, 'src', 'lib.rs')).mtimeMs;
+  const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target });
+  await cargo('test', '--offline', '--quiet');
+  await cargo('run', '--offline', '--quiet');
+  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), false);
+  const afterRun = lib();
+  await new Promise(r => setTimeout(r, 20));
+  await cargo('test', '--offline', '--quiet');
+  assert.ok(lib() > afterRun);
+});
+
 // A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
 // Windows runs no script without a shell, so there it is node itself, else a stub that execs node.
 function fakeCargo() {

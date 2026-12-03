@@ -228,3 +228,9 @@ test('the CLI runs every command in a real repo and reports why nothing was post
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a cargo command runs under the target lock, any other command as written', async () => {
+  const { underTargetLock } = await import('../plugins/bstack/scripts/checks.mjs');
+  assert.match(underTargetLock('cargo test --workspace'), /cargo-lock\.mjs" cargo test --workspace$/);
+  assert.equal(underTargetLock('npm test'), 'npm test');
+});

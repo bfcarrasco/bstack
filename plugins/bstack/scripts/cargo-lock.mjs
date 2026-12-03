@@ -3,17 +3,18 @@
 // together. Cargo's own lock covers compiling only, so worktrees sharing one target dir otherwise rebuild
 // each other's test binaries between build and run (#153). Worktrees of one workspace also get the same
 // build hashes, and cargo judges freshness by mtime, so a worktree whose sources are older than another's
-// build would run that build: the wrapper first marks this worktree's workspace sources as changed.
-// Without a target dir it only runs the command; `cargo run` takes no lock, as its app may run for hours.
+// build would run that build: the wrapper marks this worktree's workspace sources as changed when another worktree built last.
+// Without a target dir, or for a cargo command that builds nothing, it only runs the command; `cargo run` takes no lock, as its app may run for hours.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { cargoSubcommand, configArgTargetDir, configFileTargetDir, holdsNoLock, isCargo, optionValues } from './lib/cargo.mjs';
+import { buildsNothing, cargoSubcommand, configArgTargetDir, configFileTargetDir, holdsNoLock, isCargo, optionValues } from './lib/cargo.mjs';
 
 const LOCK_NAME = '.bstack-cargo.lock';
+const LAST_BUILDER_NAME = '.bstack-cargo.last';
 const POLL_MS = 250;
 const WORKSPACE_SOURCES = ['src', 'tests', 'benches', 'examples', 'build.rs', 'Cargo.toml'];
 const say = msg => process.stderr.write(`bstack cargo-lock: ${msg}\n`);
@@ -107,12 +108,13 @@ function cargoTargetDir(args, env) {
   return file ? path.resolve(file.base, file.dir) : undefined;
 }
 
-function workspaceMembers(program, args) {
+function workspaceOf(program, args) {
   const manifest = optionValue(args, '--manifest-path');
   const cwd = path.resolve(optionValue(args, '-C') ?? '.');
   const metadata = spawnSync(program, ['metadata', '--no-deps', '--format-version', '1', ...(manifest ? ['--manifest-path', manifest] : [])], { cwd, encoding: 'utf8' });
-  if (metadata.status !== 0) return [];
-  return JSON.parse(metadata.stdout).packages.map(p => path.dirname(p.manifest_path));
+  if (metadata.status !== 0) return { root: null, members: [] };
+  const { workspace_root: root, packages } = JSON.parse(metadata.stdout);
+  return { root: root ?? null, members: packages.map(p => path.dirname(p.manifest_path)) };
 }
 
 function touch(entry, now) {
@@ -121,11 +123,16 @@ function touch(entry, now) {
   else if (stat) fs.utimesSync(entry, now, now);
 }
 
-function markSourcesChanged(program, args) {
+function markSourcesChanged(program, args, target, { locked }) {
+  const { root, members } = workspaceOf(program, args);
+  const lastBuilder = path.join(target, LAST_BUILDER_NAME);
+  if (locked && root && readOrNull(lastBuilder) === root) return;
   const now = new Date();
-  for (const member of workspaceMembers(program, args)) {
+  for (const member of members) {
     for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now);
   }
+  if (locked && root) fs.writeFileSync(lastBuilder, root);
+  else fs.rmSync(lastBuilder, { force: true });
 }
 
 function run(program, args, onSpawn = () => {}) {
@@ -145,17 +152,17 @@ async function main([program, ...args]) {
     return 2;
   }
   const target = isCargo(program) ? cargoTargetDir(args, process.env) : process.env.CARGO_TARGET_DIR;
-  if (!target) return run(program, args);
-  if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
-    say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');
-    markSourcesChanged(program, args);
-    return run(program, args);
-  }
+  if (!target || (isCargo(program) && buildsNothing(cargoSubcommand(args)))) return run(program, args);
   const lock = path.join(path.resolve(target), LOCK_NAME);
   fs.mkdirSync(path.dirname(lock), { recursive: true });
+  if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
+    say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');
+    markSourcesChanged(program, args, path.dirname(lock), { locked: false });
+    return run(program, args);
+  }
   await acquire(lock);
   try {
-    if (isCargo(program)) markSourcesChanged(program, args);
+    if (isCargo(program)) markSourcesChanged(program, args, path.dirname(lock), { locked: true });
     return await run(program, args, childPid => recordChild(lock, childPid));
   } finally {
     release(lock);
