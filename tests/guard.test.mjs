@@ -657,6 +657,42 @@ test('#303: a GraphQL query the guard cannot read (from a file or stdin) is refu
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
+test('#303: a GraphQL query the shell fills in (variable, command substitution) is refused, a quoted $variable is not', () => {
+  const MUTATION = `Q='mutation{deleteRepositoryRuleset(input:{repositoryRulesetId:"x"}){clientMutationId}}'; `;
+  for (const command of [
+    `${MUTATION}gh api graphql -f query="$Q"`,
+    `${MUTATION}gh api graphql -f query=$Q`,
+    `${MUTATION}gh api graphql -fquery="\${Q}"`,
+    `${MUTATION}gh api graphql --raw-field query="$Q"`,
+    `${MUTATION}gh api graphql --raw-field=query="$Q"`,
+    `${MUTATION}gh api graphql -F query="$Q"`,
+    `${MUTATION}gh api graphql --field query="$Q"`,
+    'gh api graphql -f query="$(cat m.graphql)"',
+    'gh api graphql -f query=$(cat m.graphql)',
+    'gh api graphql -f query="`cat m.graphql`"',
+  ]) assert.match(decide(shell(command), deps()) ?? '', /inline/i, command);
+  for (const command of [
+    `gh api graphql -f query='query($owner:String!){repository(owner:$owner,name:"r"){name}}' -f owner=o`,
+    'gh api graphql -f query=\'query{viewer{login}}\' -f owner="$OWNER"',
+  ]) assert.equal(decide(shell(command), deps()), null, command);
+});
+
+test('#303: ./graphql and ../graphql are the GraphQL endpoint too', () => {
+  for (const endpoint of ['./graphql', '../graphql', './/graphql']) {
+    const command = `gh api ${endpoint} -f query='mutation{deleteRepositoryRuleset(input:{repositoryRulesetId:"x"}){clientMutationId}}'`;
+    assert.match(decide(shell(command), deps()) ?? '', /only the owner changes rulesets/i, command);
+  }
+});
+
+test('#303: a branch whose name holds a protection segment can still be renamed, its protection still cannot change', () => {
+  assert.equal(decide(shell('gh api -X POST repos/o/r/branches/feature/protection/rename -f new_name=x'), deps()), null);
+  for (const command of [
+    'gh api -X DELETE repos/o/r/branches/feature/protection/protection',
+    'gh api -X DELETE "repos/o/r/branches/main/protection?x=/rename"',
+    'gh api -X DELETE repos/o/r/branches/x/rename/protection',
+  ]) assert.match(decide(shell(command), deps()) ?? '', /only the owner changes branch protection/i, command);
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));
