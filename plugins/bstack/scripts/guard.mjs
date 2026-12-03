@@ -523,7 +523,9 @@ const percentDecoded = text => { try { return decodeURIComponent(text); } catch 
 const GITHUB_STATUS_WRITE = tool => /github/i.test(tool) && /status|check/i.test(tool) && /create|update|set|post|write|add/i.test(tool);
 const onlyGet = methods => methods.length > 0 && methods.every(m => /^GET$/i.test(m));
 const WRITES_STATUS_OR_CHECK = /(create|update|set|post|write)_?(commit_?status|check_?(run|suite))|(statuses|commit_?status|check_?(run|suite)s?)_(create|update|set|post|write)/i;
-const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
+const RULESETS = /(^|\/)rulesets(\/|$|[?#])/i;
+const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
+const GREEN_BY_HAND ='A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
 
 function apiRule(args) {
   const { endpoint, methods } = apiWords(args);
@@ -535,6 +537,7 @@ function apiRule(args) {
   if (endpoint === 'graphql' && /(create|update)Check(Run|Suite)/.test(text)) return GREEN_BY_HAND;
   if (!writes) return null;
   if (STATUS_OR_CHECK.test(percentDecoded(endpoint)) && !onlyGet(methods)) return GREEN_BY_HAND;
+  if (RULESETS.test(percentDecoded(endpoint)) && !onlyGet(methods)) return RULESETS_BY_OWNER;
   if (/\/pulls\/\d+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
