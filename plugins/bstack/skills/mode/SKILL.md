@@ -53,6 +53,7 @@ Spend weekly quota where risk is.
 
 - A scoped change goes to a `bstack:worker`.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
+- A new ticket gets a fresh worker. At most three builders at once where builds share a target dir (`CARGO_TARGET_DIR`): more only queue on its lock.
 - Big read-only searches go to Explore. Parallel work in one repo uses one worktree per agent.
 
 ## Gates

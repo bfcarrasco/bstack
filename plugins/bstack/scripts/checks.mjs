@@ -5,6 +5,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
 import { readBasePolicy } from './lib/base-policy.mjs';
 import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
@@ -24,6 +25,10 @@ const firstLine = err => String(err?.stderr || err?.message || err).trim().split
 const short = sha => String(sha).slice(0, 7);
 
 export const commandsOf = text => text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+
+const CARGO_LOCK = fileURLToPath(new URL('./cargo-lock.mjs', import.meta.url)).replace(/\\/g, '/');
+
+export const underTargetLock = command => /^cargo\s/.test(command) ? `"${process.execPath}" "${CARGO_LOCK}" ${command}` : command;
 
 function parseArgs(argv) {
   const opts = { pr: null, repo: null };
@@ -151,7 +156,7 @@ function main() {
   process.exitCode = checks(process.argv.slice(2), {
     git: (args, opts) => capture('git', args, opts),
     gh: args => capture('gh', args),
-    run: (command, { cwd, env }) => spawnSync(command, { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
+    run: (command, { cwd, env }) => spawnSync(underTargetLock(command), { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
     readFile: file => fs.readFileSync(file, 'utf8'),
     env: process.env,
     log: line => console.log(line),

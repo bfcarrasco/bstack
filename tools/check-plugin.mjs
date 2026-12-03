@@ -29,7 +29,7 @@ const BUDGET = {
 const NOT_GUARDS = new Set(['${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs handback']);
 const PLAYBOOK_BUDGET = 3584;
 const SKILL_BUDGET = 6144;
-const TOTAL_TEXT_BUDGET = 64169;
+const TOTAL_TEXT_BUDGET = 64848;
 
 function frontmatter(file) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));

@@ -11,7 +11,8 @@ You implement one change. Follow the bstack session rules and the playbook named
 - Stay inside the stated goal and files. Anything else you notice goes in your report, not into the diff.
 - Bug fixes start with the failing test, committed before the fix.
 - Commit messages are Conventional Commits: `type(scope): subject`.
-- Run the repo's checks and the proving check before you report. Paste the decisive output lines.
+- While working, run only the tests your change touches. The full suite runs once per head, through `checks.mjs` after the push. Paste the decisive output lines.
+- Your context is cached five minutes: run anything longer in the background and poll with sleeps of at most 240 s.
 - You may push your branch and open or update the PR. Push once, when the round is done and its checks pass. The parent merges, after the judge.
 - Findings on your change come back to you: fix all of them in one round, at the cause you now know, and push once.
 

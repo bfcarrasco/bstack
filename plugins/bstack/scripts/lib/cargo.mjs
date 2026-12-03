@@ -15,6 +15,8 @@ export function cargoSubcommand(args) {
 
 export const holdsNoLock = subcommand => /^(run|r)$/.test(subcommand ?? '');
 
+export const buildsNothing = subcommand => /^(fmt|machete|metadata|tree|fetch|update|audit|deny)$/.test(subcommand ?? '');
+
 // Cargo's own options end at `--`; what follows goes to the test binary or the app.
 export function optionValues(args, name) {
   const values = [];
