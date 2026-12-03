@@ -90,7 +90,7 @@ test('#238: a local head ahead of the pushed PR head is counted and labelled as 
   const run = checksRun(repo, pushed);
   assert.equal(run.code, 1);
   assert.match(run.log, /app\.py: baseline 1, local head 3\n/);
-  assert.doesNotMatch(run.log, /PR head 3/);
+  assert.doesNotMatch(run.log, /: baseline \d+, PR head 3\n/);
   assert.match(run.log, /not posted: head .* differs from the PR head/);
 });
 
