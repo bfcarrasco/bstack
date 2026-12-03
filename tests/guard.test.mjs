@@ -1306,6 +1306,12 @@ test('#238: a closed ${...} hides no <( process substitution in bash and no nest
   assert.match(decide(shell('echo $${a; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
 });
 
+test('#238: the guard checks every command the plain split finds, so a ${ the literal reading misreads hides nothing', () => {
+  for (const command of ['cat <<E\n${a\nE\ngit push --force origin main\necho }', "cat <<'E'\n${a\nE\ngit push --force origin main\necho }", 'echo ${X:-$(echo a #)\ngit push --force origin main)}', 'echo $${a; git push --force origin main; echo }']) {
+    assert.match(decide(shell(command), deps()) ?? '', /Plain force-push/, command);
+  }
+});
+
 test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
   for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }', 'X=${Y:-\\${} git push --force }']) {
     assert.match(decide(shell(command), deps({ branch: 'feat/x' })) ?? '', /Plain force-push/, command);

@@ -266,7 +266,7 @@ test('#238: what comes before ${ decides whether bash reads a parameter; the spl
   for (const [line, runs] of BEFORE_A_BRACE) {
     if (bash) {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brace-'));
-      spawnSync('bash', ['-c', line], { cwd: dir });
+      spawnSync('bash', [], { cwd: dir, input: line });
       const ran = fs.existsSync(path.join(dir, 'M'));
       fs.rmSync(dir, { recursive: true, force: true });
       assert.equal(ran, runs, `bash: ${line}`);
