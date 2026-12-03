@@ -54,6 +54,29 @@ test('without a list the other checks still run and one line says the name check
   assert.equal(out.split('\n').filter(l => /name check skipped/.test(l)).length, 1);
 });
 
+function withHook(edit) {
+  const { root } = fixture();
+  const file = path.join(root, 'plugins', 'bstack', 'hooks', 'hooks.json');
+  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+  edit(config.hooks.PreToolUse);
+  fs.writeFileSync(file, JSON.stringify(config));
+  return root;
+}
+const handbackHook = groups => groups.find(g => g.matcher === '^SubagentHandback$').hooks[0];
+
+test('#287: the hand-back hook may let a failing call through, since it guards nothing', () => {
+  const root = withHook(groups => { handbackHook(groups).onFailure = 'continue'; });
+  const { code, out } = check(root);
+  assert.equal(code, 0, out);
+});
+
+test('#287: a guard hook that lets a failing call through still fails the check', () => {
+  const root = withHook(groups => { delete groups.find(g => g.matcher === 'mcp__.*').hooks[0].onFailure; });
+  const { code, out } = check(root);
+  assert.equal(code, 1);
+  assert.match(out, /PreToolUse guard must set "onFailure": "block"/);
+});
+
 test('files under .claude/ (agent worktrees) are not scanned', () => {
   const { root, namesFile } = fixture({ '.claude/worktrees/agent-x/notes.txt': 'acme-secret-co' });
   const { code, out } = check(root, { args: ['--names', namesFile] });
