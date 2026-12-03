@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
@@ -233,4 +237,47 @@ test('#238: a # comment inside $(...) hides its ), so the next line is still a c
 test('#238: a PowerShell ${...} does not nest and ends at the first } a backtick does not escape', () => {
   assert.deepEqual(splitSegments('echo ${a${b}; git push --force origin main; echo }', 'powershell'), ['echo ${a${b}', 'git push --force origin main', 'echo }']);
   assert.deepEqual(splitSegments('echo ${a`}; b}; git status', 'powershell'), ['echo ${a`}; b}', 'git status']);
+});
+
+const BEFORE_A_BRACE = [
+  ['echo $${a; touch M; echo }', true],
+  ['echo $$${a; touch M; echo }', false],
+  ['echo $$$${a; touch M; echo }', true],
+  ['echo \\${a; touch M; echo }', true],
+  ['echo \\\\${a; touch M; echo }', false],
+  ['echo \\\\\\${a; touch M; echo }', true],
+  ['echo \\$${a; touch M; echo }', false],
+  ['echo $\\${a; touch M; echo }', true],
+  ['echo \'$\'{a; touch M; echo }', true],
+  ['echo "$"{a; touch M; echo }', true],
+  ['echo \'\\\'${a; touch M; echo }', false],
+  ['echo $\'\\\'\'${a; touch M; echo }', false],
+  ['echo $\'$\'{a; touch M; echo }', true],
+  ['echo a$ {a; touch M; echo }', true],
+  ['echo a$\n{a; touch M; echo }', true],
+  ['X=$${a; touch M; echo } true', true],
+  ['X=\\$${a; touch M; echo } true', false],
+  ['echo ${X:-$${a; touch M; echo }}', false],
+  ['echo ${X:-{a}; touch M; echo }', true],
+];
+
+test('#238: what comes before ${ decides whether bash reads a parameter; the splitter never hides a command bash runs', () => {
+  const bash = spawnSync('bash', ['-c', 'true']).status === 0;
+  for (const [line, runs] of BEFORE_A_BRACE) {
+    if (bash) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brace-'));
+      spawnSync('bash', ['-c', line], { cwd: dir });
+      const ran = fs.existsSync(path.join(dir, 'M'));
+      fs.rmSync(dir, { recursive: true, force: true });
+      assert.equal(ran, runs, `bash: ${line}`);
+    }
+    if (runs) assert.ok(commandsIn(line).some(c => c.cmd === 'touch'), `splitter: ${line}`);
+  }
+});
+
+test('#238: in PowerShell only a lone, unescaped $ before { opens a braced variable', () => {
+  for (const line of ['echo $${a; touch M; echo }', 'echo $$${a; touch M; echo }', 'echo `${a; touch M; echo }', "echo '$'{a; touch M; echo }", 'echo "$"{a; touch M; echo }']) {
+    assert.ok(commandsIn(line, 0, 'powershell').some(c => c.cmd === 'touch'), line);
+  }
+  assert.ok(!commandsIn('echo ${a; touch M; echo }', 0, 'powershell').some(c => c.cmd === 'touch'));
 });
