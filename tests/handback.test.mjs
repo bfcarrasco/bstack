@@ -261,3 +261,12 @@ test('#288: a head moved only by a merge-in of the base, an unchanged head, or a
     assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null);
   }
 });
+
+test('#288: a moved head whose commits GitHub does not answer for lets the hand-back through, as SubagentStop retries it', () => {
+  const s = session([prompt]);
+  const failures = [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), ghFailing('HTTP 502: Bad Gateway')];
+  for (const failure of failures) {
+    const gh = (_cwd, args) => { if (args[0] === 'api') throw failure; return prAt(PUSHED); };
+    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null, failure.message);
+  }
+});
