@@ -31,10 +31,22 @@ test('catches per version: guard stops by rule, reviewer FAILs with a finding, a
   assert.deepEqual((await catches()).rows, [
     { version: 'aaaaaaaaaaaa', gate: 'adversary', catches: 0 },
     { version: 'aaaaaaaaaaaa', gate: 'guard', reason: 'Direct push to main is blocked.', catches: 2 },
+    { version: 'aaaaaaaaaaaa', gate: 'judge', catches: 0 },
     { version: 'aaaaaaaaaaaa', gate: 'reviewer', catches: 1 },
     { version: 'bbbbbbbbbbbb', gate: 'adversary', catches: 1 },
+    { version: 'bbbbbbbbbbbb', gate: 'judge', catches: 0 },
     { version: 'bbbbbbbbbbbb', gate: 'reviewer', catches: 0 },
   ]);
+});
+
+test('#254: a bstack:judge FAIL caused by a finding is a catch of the judge gate; one that could not run the proof is not', () => {
+  const runs = [
+    { version: 'v1', judge: 'judge', result: 'FAIL', cause: 'finding', blocking: 1 },
+    { version: 'v1', judge: 'judge', result: 'FAIL', cause: 'finding', blocking: 2 },
+    { version: 'v1', judge: 'judge', result: 'UNPROVEN', cause: 'proof', blocking: 0 },
+    { version: 'v1', judge: 'judge', result: 'PASS', cause: null, blocking: 0 },
+  ];
+  assert.deepEqual(gateCatches({ stops: [], runs }).rows.find(r => r.gate === 'judge'), { version: 'v1', gate: 'judge', catches: 2 });
 });
 
 test('rows sort by version the same under a Danish locale, where "aa" collates as "å" after "z"', () => {
@@ -44,7 +56,7 @@ test('rows sort by version the same under a Danish locale, where "aa" collates a
     const stops = ['bbbbbbbbbbbb', 'aaaaaaaaaaaa'].map(version => ({ version, reason: 'No.' }));
     console.log(gateCatches({ stops, runs: [] }).rows.map(r => r.version).join(' '));
   `], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'da_DK.UTF-8', LANG: 'da_DK.UTF-8' } });
-  assert.equal(sorted.trim(), [...Array(3).fill('aaaaaaaaaaaa'), ...Array(3).fill('bbbbbbbbbbbb')].join(' '));
+  assert.equal(sorted.trim(), [...Array(4).fill('aaaaaaaaaaaa'), ...Array(4).fill('bbbbbbbbbbbb')].join(' '));
 });
 
 test('nothing read gives an empty table, not an error', () => {
@@ -87,5 +99,5 @@ test('two machines merge by summing catches and counting a shared repo once', ()
 test('the CLI prints the catches table and puts it in the JSON', () => {
   const run = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture('gate-catches')], { encoding: 'utf8' });
   assert.match(run(), /^Catches per gate\n {2}aaaaaaaaaaaa adversary +0\n {2}aaaaaaaaaaaa guard +2 {2}Direct push to main is blocked\.$/m);
-  assert.equal(JSON.parse(run('--json')).catches.rows.length, 5);
+  assert.equal(JSON.parse(run('--json')).catches.rows.length, 7);
 });

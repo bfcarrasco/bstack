@@ -21,7 +21,7 @@ export const KINDS = {
   },
 };
 
-export const kindOf = agentType => (/(^|:)judge$/.test(agentType) ? 'judge' : null);
+export const kindOf = agentType => (/^(bstack:)?judge$/.test(agentType) ? 'judge' : null);
 
 const REPO = String.raw`[\w.-]+\/[\w.-]*\w`;
 const PR_REFS = [

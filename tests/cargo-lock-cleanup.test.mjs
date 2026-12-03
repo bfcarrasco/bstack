@@ -49,7 +49,7 @@ test('the cargo-lock tests leave nothing behind while another process holds the 
   });
   try {
     await new Promise(resolve => holder.stdout.once('data', resolve));
-    const inner = spawn(...cargoLockTestsIn(tmp, '--test-name-pattern=#238'));
+    const inner = spawn(...cargoLockTestsIn(tmp, '--test-name-pattern=^#238: cargo --target-dir'));
     let out = '';
     inner.stdout.on('data', d => { out += d; });
     inner.stderr.on('data', d => { out += d; });

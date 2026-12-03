@@ -1,5 +1,5 @@
 // Catches per gate and plugin version, the numbers bstack:correct weighs before it proposes removing a
-// gate: guard stops by rule, reviewer FAILs caused by a finding, adversary runs with blocking findings.
+// gate: guard stops by rule, judge and reviewer FAILs caused by a finding, adversary runs with blocking findings.
 // With repo dirs, the PRs merged on main in the period (squash subjects ending in `(#n)`).
 import os from 'node:os';
 import { repoLog } from './escaped-defects.mjs';
@@ -7,6 +7,7 @@ import { dirLabel } from './judges.mjs';
 import { byCodePoint, dayRange } from './transcripts.mjs';
 
 const JUDGE_CATCH = {
+  judge: r => r.judge === 'judge' && r.cause === 'finding',
   reviewer: r => r.judge === 'reviewer' && r.cause === 'finding',
   adversary: r => r.judge === 'adversary' && r.blocking > 0,
 };

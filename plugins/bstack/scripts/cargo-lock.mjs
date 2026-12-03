@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs a command while holding an exclusive lock on <target dir>/.bstack-cargo.lock (cargo's --target-dir, else CARGO_TARGET_DIR), build and run
+// Runs a command while holding an exclusive lock on <target dir>/.bstack-cargo.lock (the dir cargo builds into), build and run
 // together. Cargo's own lock covers compiling only, so worktrees sharing one target dir otherwise rebuild
 // each other's test binaries between build and run (#153). Worktrees of one workspace also get the same
 // build hashes, and cargo judges freshness by mtime, so a worktree whose sources are older than another's
@@ -8,9 +8,10 @@
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { cargoSubcommand, holdsNoLock, isCargo } from './lib/cargo.mjs';
+import { cargoSubcommand, configArgTargetDir, configFileTargetDir, holdsNoLock, isCargo, optionValues } from './lib/cargo.mjs';
 
 const LOCK_NAME = '.bstack-cargo.lock';
 const POLL_MS = 250;
@@ -92,13 +93,18 @@ function release(file) {
   if (ownersOf(file)?.[0] === process.pid) fs.rmSync(file, { force: true });
 }
 
-function optionValue(args, name) {
-  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
-    if (args[i] === name) return args[i + 1];
-    if (args[i].startsWith(`${name}=`)) return args[i].slice(name.length + 1);
-    if (/^-\w$/.test(name) && args[i].startsWith(name)) return args[i].slice(name.length);
-  }
-  return undefined;
+const optionValue = (args, name) => optionValues(args, name)[0];
+
+const readOrNull = file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+
+// Cargo's order: --target-dir, CARGO_TARGET_DIR, --config, CARGO_BUILD_TARGET_DIR, then config files.
+function cargoTargetDir(args, env) {
+  const cwd = path.resolve(optionValue(args, '-C') ?? '.');
+  const fromCwd = optionValue(args, '--target-dir') || env.CARGO_TARGET_DIR || configArgTargetDir(args) || env.CARGO_BUILD_TARGET_DIR;
+  if (fromCwd) return path.resolve(cwd, fromCwd);
+  const cargoHome = env.CARGO_HOME ? path.resolve(env.CARGO_HOME) : path.join(os.homedir(), '.cargo');
+  const file = configFileTargetDir(cwd, { resolve: path.resolve, readFile: readOrNull, cargoHome });
+  return file ? path.resolve(file.base, file.dir) : undefined;
 }
 
 function workspaceMembers(program, args) {
@@ -138,8 +144,7 @@ async function main([program, ...args]) {
     say('usage: node cargo-lock.mjs cargo <subcommand> [args...]');
     return 2;
   }
-  const given = isCargo(program) ? optionValue(args, '--target-dir') : undefined;
-  const target = given ? path.resolve(optionValue(args, '-C') ?? '.', given) : process.env.CARGO_TARGET_DIR;
+  const target = isCargo(program) ? cargoTargetDir(args, process.env) : process.env.CARGO_TARGET_DIR;
   if (!target) return run(program, args);
   if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
     say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');

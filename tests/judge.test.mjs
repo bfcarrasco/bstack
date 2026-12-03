@@ -320,6 +320,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
       assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null, `${name} with the owner OK`);
     }
   }
+  assert.match(merge({ diff: CODE_DIFF, comments: histories['judge only'] }) ?? '', /3 rounds found blocking findings: stop and report to the user/, '#253 on tier 1 too');
   const reviewerFail = [advBlock('1', 0), advBlock('2', 1), interrogate(1), verdict('FAIL', SHA, '2026-11-22T11:00:00Z')];
   assert.match(merge({ diff: DATA_DIFF, comments: reviewerFail }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'a reviewer FAIL is unchanged');
   assert.match(merge({ diff: DATA_DIFF, comments: [judgeFail('1', 0), judged({ result: 'FAIL', blocking: 1 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'below the cap a judge FAIL asks for a fix');

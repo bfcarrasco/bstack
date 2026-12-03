@@ -1,6 +1,8 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { failCause, findingItems, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
@@ -173,4 +175,22 @@ test('#252: a bstack:judge run is counted under judge with the result the hook p
   assert.deepEqual(['judge', 'FAIL', 1, 1], ['judge', 'outcome', 'findings', 'blocking'].map(k => run(`${block([regression])}${line('PASS')}`)[k]));
   assert.deepEqual([run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).outcome, run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).cause], ['UNPROVEN', 'proof']);
   assert.equal(run(`${block([])}${line('PASS')}`).outcome, 'PASS');
+});
+
+test('#238: only bstack agents count: acme:judge, acme:reviewer and acme:worker transcripts are not read', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judges-kind-'));
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const subagents = path.join(dir, 'projects', '-home-u-work-x', 's1', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const say = (at, text) => JSON.stringify({ type: 'assistant', timestamp: at, message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const agents = { 'bstack:judge': 'judge', 'acme:judge': 'judge', judge: 'judge', 'acme:reviewer': 'verdict', 'acme:worker': null, 'bstack:worker': null };
+  for (const [i, [type, kind]] of Object.entries(agents).entries()) {
+    const at = `2026-11-22T1${i}:00:00Z`;
+    const text = kind === 'judge' ? `**FAIL**\n\nbstack-judge: FAIL pr=${i} sha=${'a'.repeat(40)}` : kind ? `**FAIL**\n\nbstack-verdict: FAIL pr=${i} sha=${'a'.repeat(40)}` : `Done, PR ${i} is open.`;
+    fs.writeFileSync(path.join(subagents, `agent-${i}.jsonl`), `${say(at, text)}\n`);
+    fs.writeFileSync(path.join(subagents, `agent-${i}.meta.json`), JSON.stringify({ agentType: type }));
+  }
+  const { runs, handoffs } = await readJudges({ configDirs: [dir], since: '2026-11-21', until: '2026-11-25', home: '/home/u' });
+  assert.deepEqual(runs.map(r => `${r.judge} #${r.pr}`), ['judge #0', 'judge #2']);
+  assert.deepEqual(handoffs.map(h => h.pr), ['5']);
 });

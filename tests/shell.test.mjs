@@ -1,5 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
@@ -204,4 +208,81 @@ test('only an unquoted ( makes a -C path an expression', () => {
     assert.equal(dirOf(line).dirKnown, false, line);
   }
   assert.equal(dirOf('git -C x(1) -C /abs push').dirKnown, true);
+});
+
+test('#238: ; | & ( and # inside a closed ${...} are literal, as bash reads them; a $( in it still runs', () => {
+  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status'), ['echo ${X:-a;b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X:-a|b} ${X:-(c)} ${X:-a&&b} && git status'), ['echo ${X:-a|b} ${X:-(c)} ${X:-a&&b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X:-a #b}; git push --force'), ['echo ${X:-a #b}', 'git push --force']);
+  assert.deepEqual(splitSegments('echo ${X:-a\nb}; git status'), ['echo ${X:-a\nb}', 'git status']);
+  assert.deepEqual(gitCalls('echo ${X:-$(git push --force)}'), ['push --force']);
+  assert.deepEqual(gitCalls('echo ${X:-a; git push --force }'), []);
+  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell'), ['echo ${a;b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X; git status'), ['echo ${X', 'git status'], 'an unclosed ${ splits as before');
+});
+
+test('#238: bash runs <( and >( inside a closed ${...}, as it runs $( there', () => {
+  for (const line of ['echo ${X:-<(git push --force)}', 'echo ${X:->(git push --force)}', 'echo ${X:-a<(git push --force)}']) {
+    assert.deepEqual(gitCalls(line), ['push --force'], line);
+  }
+});
+
+test('#238: a # comment inside $(...) hides its ), so the next line is still a command of the substitution', () => {
+  for (const line of ['echo ${X:-$(echo a #)\ngit push --force origin main)}', 'echo $(echo a #)\ngit push --force origin main)', 'echo ${X:-$(echo a;#)\ngit push --force origin main)}']) {
+    assert.deepEqual(gitCalls(line), ['push --force origin main'], line);
+  }
+  assert.deepEqual(gitCalls('echo $(echo a#b) && git push --force'), ['push --force'], 'a # inside a word is no comment');
+});
+
+test('#238: a PowerShell ${...} does not nest and ends at the first } a backtick does not escape', () => {
+  assert.deepEqual(splitSegments('echo ${a${b}; git push --force origin main; echo }', 'powershell'), ['echo ${a${b}', 'git push --force origin main', 'echo }']);
+  assert.deepEqual(splitSegments('echo ${a`}; b}; git status', 'powershell'), ['echo ${a`}; b}', 'git status']);
+});
+
+const BEFORE_A_BRACE = [
+  ['echo $${a; touch M; echo }', true],
+  ['echo $$${a; touch M; echo }', false],
+  ['echo $$$${a; touch M; echo }', true],
+  ['echo \\${a; touch M; echo }', true],
+  ['echo \\\\${a; touch M; echo }', false],
+  ['echo \\\\\\${a; touch M; echo }', true],
+  ['echo \\$${a; touch M; echo }', false],
+  ['echo $\\${a; touch M; echo }', true],
+  ['echo \'$\'{a; touch M; echo }', true],
+  ['echo "$"{a; touch M; echo }', true],
+  ['echo \'\\\'${a; touch M; echo }', false],
+  ['echo $\'\\\'\'${a; touch M; echo }', false],
+  ['echo $\'$\'{a; touch M; echo }', true],
+  ['echo a$ {a; touch M; echo }', true],
+  ['echo a$\n{a; touch M; echo }', true],
+  ['X=$${a; touch M; echo } true', true],
+  ['X=\\$${a; touch M; echo } true', false],
+  ['echo ${X:-$${a; touch M; echo }}', false],
+  ['echo ${X:-{a}; touch M; echo }', true],
+];
+
+test('#238: what comes before ${ decides whether bash reads a parameter; the splitter never hides a command bash runs', () => {
+  const bash = spawnSync('bash', ['-c', 'true']).status === 0;
+  for (const [line, runs] of BEFORE_A_BRACE) {
+    if (bash) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brace-'));
+      spawnSync('bash', [], { cwd: dir, input: line });
+      const ran = fs.existsSync(path.join(dir, 'M'));
+      fs.rmSync(dir, { recursive: true, force: true });
+      assert.equal(ran, runs, `bash: ${line}`);
+    }
+    if (runs) assert.ok(commandsIn(line).some(c => c.cmd === 'touch'), `splitter: ${line}`);
+  }
+});
+
+test('#238: in PowerShell only a lone, unescaped $ before { opens a braced variable', () => {
+  for (const line of ['echo $${a; touch M; echo }', 'echo $$${a; touch M; echo }', 'echo `${a; touch M; echo }', "echo '$'{a; touch M; echo }", 'echo "$"{a; touch M; echo }']) {
+    assert.ok(commandsIn(line, 0, 'powershell').some(c => c.cmd === 'touch'), line);
+  }
+  assert.ok(!commandsIn('echo ${a; touch M; echo }', 0, 'powershell').some(c => c.cmd === 'touch'));
+});
+
+test('#238: with literal parameters off, the split is the plain one the guard also checks', () => {
+  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', false), ['echo ${X:-a', 'b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', false), ['echo ${a', 'b}', 'git status']);
 });

@@ -17,7 +17,7 @@ import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, statusAr
 import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
-import { cargoSubcommand } from './lib/cargo.mjs';
+import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
 import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
@@ -39,13 +39,22 @@ export function decide(input, deps) {
   const line = String(input.tool_input?.command ?? '');
   const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
-  const commands = located(commandsIn(line, 0, dialect), cwd, host);
-  for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, host, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
-    if (reason) return reason;
+  const checked = new Set();
+  for (const literalParameters of READINGS) {
+    const commands = located(commandsIn(line, 0, dialect, '', { n: 0 }, false, literalParameters), cwd, host);
+    for (const [i, c] of commands.entries()) {
+      const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
+      if (checked.has(key)) continue;
+      checked.add(key);
+      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      if (reason) return reason;
+    }
   }
   return null;
 }
+
+// The ${...}-as-one-word reading can only add refusals: the plain split is always checked too, and a command both read alike runs its rules once.
+const READINGS = [false, true];
 
 const singlePr = prompt => {
   const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
@@ -276,7 +285,7 @@ const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|ta
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
 const TARGET_DIR = 'CARGO_TARGET_DIR';
-const POWERSHELL_TARGET_DIR = /^\$env:CARGO_TARGET_DIR(?:=(.*))?$/is;
+const POWERSHELL_TARGET_DIR = /^\$(?:env:CARGO_TARGET_DIR|\{env:CARGO_TARGET_DIR\})(?:=(.*))?$/is;
 const POWERSHELL_EMPTY = new Set(['', '$null']);
 const EXPORT_FLAG = /^-\w*x/;
 
@@ -306,12 +315,26 @@ function lineGivesTargetDir(c, lineBefore) {
 
 const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
 
+// A config file is looked up only from a working dir the guard knows; the lock reads the same files.
+function configGivesTargetDir(c, deps) {
+  if (!c.cwdKnown) return false;
+  const { paths } = deps.host;
+  const dir = optionValues(c.args, '-C')[0];
+  if (UNRESOLVED.test(dir ?? '')) return false;
+  const resolve = (base, p) => paths.resolvePath(base, p, c.dialect);
+  const cargoHome = resolve(c.cwd, sessionValue('CARGO_HOME', deps.host) || path.join(os.homedir(), '.cargo'));
+  return Boolean(configFileTargetDir(dir === undefined ? c.cwd : resolve(c.cwd, dir), { resolve, readFile: deps.readFile, cargoHome }));
+}
+
+const commandGivesTargetDir = c => optionValues(c.args, '--target-dir').length > 0 || Boolean(configArgTargetDir(c.args));
+
 // The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
-function cargoLockRule(c, host, lineSoFar) {
+function cargoLockRule(c, deps, lineSoFar) {
   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  if (!sessionValue(TARGET_DIR, host) && !lineGivesTargetDir(c, lineSoFar.slice(0, -1))) return null;
+  const given = sessionValue(TARGET_DIR, deps.host) || lineGivesTargetDir(c, lineSoFar.slice(0, -1)) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
+  if (!given) return null;
   const lock = `node "${CARGO_LOCK}"`;
-  return `CARGO_TARGET_DIR is set, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so its CARGO_TARGET_DIR reaches the lock too: ${lock} cargo ${c.args.join(' ')}`;
+  return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

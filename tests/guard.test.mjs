@@ -1371,6 +1371,48 @@ test('#238: without a session target dir, cargo goes to the lock only when the c
   locked(inLanePwsh('$env:CARGO_TARGET_DIR = $null; cargo build'), shared, "#260: in a worktree too, nothing in the line takes away the session's dir");
 });
 
+test('#238: a target dir from cargo --target-dir, --config build.target-dir or a .cargo/config.toml up from the working dir sends cargo to the lock too', () => {
+  const configs = {
+    '/repo/.cargo/config.toml': '[build]\ntarget-dir = "/home/u/.cargo-target"\n',
+    '/other/.cargo/config.toml': '[target.x86_64-unknown-linux-gnu]\nlinker = "cc"\n',
+    '/home/u/.cargo/config.toml': '[build]\njobs = 8\n',
+  };
+  const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }, { ...deps(), readFile: f => configs[f] ?? null });
+  const at = (command, cwd) => shell(command, { cwd });
+  for (const [command, cwd] of [
+    ['cargo build --target-dir /shared', '/other'], ['cargo test --target-dir=/shared', '/other'],
+    [`cargo --config 'build.target-dir="/shared"' test`, '/other'], [`cargo build "--config=build.target-dir='/shared'"`, '/other'],
+    ['cargo build', '/repo'], ['cargo test --workspace', '/repo/crates/app'], ['cd /repo && cargo build', '/other'], ['cargo -C /repo build', '/other'],
+  ]) assert.match(decide(at(command, cwd), unset) ?? '', TO_THE_LOCK, `${cwd}: ${command}`);
+  for (const [command, cwd] of [
+    ['cargo build', '/other'], ['cargo --config build.jobs=2 test', '/other'], ['cargo --config build.target-dir="/s" test', '/other'], ['cargo test -- --target-dir /shared', '/other'],
+    ['cargo check --target-dir /shared', '/other'], ['cargo run', '/repo'], ['cd /other && cargo build', '/repo'], ['cd "$X" && cargo build', '/other'],
+  ]) assert.equal(decide(at(command, cwd), unset), null, `${cwd}: ${command}`);
+});
+
+test('#238: PowerShell ${env:CARGO_TARGET_DIR} is the same variable as $env:CARGO_TARGET_DIR', () => {
+  const unset = onHost({ platform: 'win32', env: {}, tmpdir: () => 'C:\\Temp' });
+  for (const command of ['${env:CARGO_TARGET_DIR} = "C:/s"; cargo build', '${Env:cargo_target_dir}="C:/s"; cargo test']) {
+    assert.match(decide({ ...ps(command), cwd: 'C:/other' }, unset) ?? '', TO_THE_LOCK, command);
+  }
+  for (const command of ['${env:CARGO_TARGET_DIR} = $null; cargo build', '${env:CARGO_TARGET_DIR_X} = "C:/s"; cargo build', '${env:CARGO_TARGET_DIR; git push --force} = 1']) {
+    assert.equal(decide({ ...ps(command), cwd: 'C:/other' }, unset), null, command);
+  }
+});
+
+test('#238: a closed ${...} hides no <( process substitution in bash and no nested ${ in PowerShell', () => {
+  assert.match(decide(shell('echo ${X:-<(git push --force origin main)}'), deps()) ?? '', /force-push/i);
+  assert.match(decide(ps('echo ${a${b}; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
+  assert.match(decide(shell('echo ${X:-$(echo a #)\ngit push --force origin main)}'), deps()) ?? '', /force-push/i);
+  assert.match(decide(shell('echo $${a; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
+});
+
+test('#238: the guard checks every command the plain split finds, so a ${ the literal reading misreads hides nothing', () => {
+  for (const command of ['cat <<E\n${a\nE\ngit push --force origin main\necho }', "cat <<'E'\n${a\nE\ngit push --force origin main\necho }", 'echo ${X:-$(echo a #)\ngit push --force origin main)}', 'echo $${a; git push --force origin main; echo }']) {
+    assert.match(decide(shell(command), deps()) ?? '', /Plain force-push/, command);
+  }
+});
+
 test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
   for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }', 'X=${Y:-\\${} git push --force }']) {
     assert.match(decide(shell(command), deps({ branch: 'feat/x' })) ?? '', /Plain force-push/, command);
