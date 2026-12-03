@@ -154,6 +154,16 @@ function closingBrace(line, open) {
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
 // Bash reads a closed ${...} as one word, so these do not end a command there; an unclosed one is a syntax error.
 const LITERAL_IN_PARAMETER = new Set([';', '|', '&', '(', '\n', '\r', '#']);
+const SUBSTITUTION_BEFORE_PAREN = new Set(['$', '<', '>']);
+
+// PowerShell's ${...} is a variable name: nothing nests or runs in it, and it ends at the first } a backtick does not escape.
+function closingPowerShellBrace(line, open) {
+  for (let i = open + 1; i < line.length; i++) {
+    if (line[i] === '`') i++;
+    else if (line[i] === '}') return i;
+  }
+  return -1;
+}
 
 export function splitSegments(line, dialect = 'posix') {
   return segmentsOf(line, dialect).map(s => s.text);
@@ -193,7 +203,7 @@ function segmentsOf(line, dialect) {
       else if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && i + 1 < line.length) cur += line[++i];
       continue;
     }
-    if (groups.some(g => g.literal) && LITERAL_IN_PARAMETER.has(ch) && !(ch === '(' && line[i - 1] === '$')) {
+    if (groups.some(g => g.literal) && LITERAL_IN_PARAMETER.has(ch) && !(ch === '(' && SUBSTITUTION_BEFORE_PAREN.has(line[i - 1]))) {
       cur += ch;
       wordStart = false;
       continue;
@@ -214,6 +224,8 @@ function segmentsOf(line, dialect) {
       i = close;
       continue;
     }
+    const variableName = ch === '{' && dialect === 'powershell' && opensParameter(line, i) ? closingPowerShellBrace(line, i) : -1;
+    if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i)) { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
