@@ -216,3 +216,14 @@ test('#238: ; | & ( and # inside a closed ${...} are literal, as bash reads them
   assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell'), ['echo ${a;b}', 'git status']);
   assert.deepEqual(splitSegments('echo ${X; git status'), ['echo ${X', 'git status'], 'an unclosed ${ splits as before');
 });
+
+test('#238: bash runs <( and >( inside a closed ${...}, as it runs $( there', () => {
+  for (const line of ['echo ${X:-<(git push --force)}', 'echo ${X:->(git push --force)}', 'echo ${X:-a<(git push --force)}']) {
+    assert.deepEqual(gitCalls(line), ['push --force'], line);
+  }
+});
+
+test('#238: a PowerShell ${...} does not nest and ends at the first } a backtick does not escape', () => {
+  assert.deepEqual(splitSegments('echo ${a${b}; git push --force origin main; echo }', 'powershell'), ['echo ${a${b}', 'git push --force origin main', 'echo }']);
+  assert.deepEqual(splitSegments('echo ${a`}; b}; git status', 'powershell'), ['echo ${a`}; b}', 'git status']);
+});
