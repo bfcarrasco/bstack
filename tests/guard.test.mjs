@@ -1280,11 +1280,11 @@ test('#238: a target dir from cargo --target-dir, --config build.target-dir or a
   const at = (command, cwd) => shell(command, { cwd });
   for (const [command, cwd] of [
     ['cargo build --target-dir /shared', '/other'], ['cargo test --target-dir=/shared', '/other'],
-    ['cargo --config build.target-dir="/shared" test', '/other'], ["cargo build --config=build.target-dir='/shared'", '/other'],
+    [`cargo --config 'build.target-dir="/shared"' test`, '/other'], [`cargo build "--config=build.target-dir='/shared'"`, '/other'],
     ['cargo build', '/repo'], ['cargo test --workspace', '/repo/crates/app'], ['cd /repo && cargo build', '/other'], ['cargo -C /repo build', '/other'],
   ]) assert.match(decide(at(command, cwd), unset) ?? '', TO_THE_LOCK, `${cwd}: ${command}`);
   for (const [command, cwd] of [
-    ['cargo build', '/other'], ['cargo --config build.jobs=2 test', '/other'], ['cargo test -- --target-dir /shared', '/other'],
+    ['cargo build', '/other'], ['cargo --config build.jobs=2 test', '/other'], ['cargo --config build.target-dir="/s" test', '/other'], ['cargo test -- --target-dir /shared', '/other'],
     ['cargo check --target-dir /shared', '/other'], ['cargo run', '/repo'], ['cd /other && cargo build', '/repo'], ['cd "$X" && cargo build', '/other'],
   ]) assert.equal(decide(at(command, cwd), unset), null, `${cwd}: ${command}`);
 });

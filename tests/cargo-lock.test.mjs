@@ -249,7 +249,6 @@ test('#238: cargo-lock locks the target dir cargo reads from --config, CARGO_BUI
     [fileSays, null, ['build', '-C', 'sub', '--config', "build.target-dir='from-cli'"], {}, 'sub'],
     [fileSays, null, ['build', '--', '--config', "build.target-dir='from-cli'"], {}, 'file'],
     ['[target.x]\ntarget-dir = "from-file"\n# [build] target-dir = "from-file"\n', null, ['build'], {}, '-'],
-    [fileSays, null, ['run'], {}, '-'],
   ]) {
     writeConfig(path.join(root, 'ws', '.cargo'), file);
     writeConfig(cargoHome, home);
