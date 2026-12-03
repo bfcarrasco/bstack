@@ -487,9 +487,9 @@ function ghRule(c, cwd, deps, line) {
   if (group === 'copilot') return GH_COPILOT;
   if (group === undefined ? flag !== null && !GH_TOP_FLAGS.has(flag) : !GH_COMMANDS.has(group)) return GH_HIDDEN_SUBCOMMAND;
   if (action === undefined && flag !== null && !GH_SINGLE_WORD.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
-  const without = n => c.args.filter((_, i) => !at.slice(0, n).includes(i));
+  const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
-  if (group === 'api') return apiRule(without(1));
+  if (group === 'api') return apiRule(without(1), without(1, (_, i) => Boolean(c.expands?.has(i) || c.expressions?.has(i))));
   return null;
 }
 
@@ -501,43 +501,63 @@ function hasWriteFields(args) {
 const API_LONG_VALUES = new Set(['--method', '--header', '--raw-field', '--field', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
 const API_SHORT_VALUES = new Set(['X', 'H', 'f', 'F', 'q', 't', 'p']);
 
-function apiWords(args) {
+function apiWords(args, filled = []) {
   const methods = [];
+  const queries = [];
   let endpoint = '';
+  let input = false;
+  const take = (flag, value, at) => {
+    if (flag === '--method' || flag === 'X') methods.push(value);
+    const typed = flag === '--field' || flag === 'F';
+    if ((typed || flag === '--raw-field' || flag === 'f') && value.startsWith('query=')) queries.push({ typed, value, filled: Boolean(filled[at]) });
+    if (flag === '--input') input = true;
+  };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a.startsWith('--method=')) { methods.push(a.slice(9)); continue; }
-    if (API_LONG_VALUES.has(a)) { if (a === '--method') methods.push(args[i + 1] ?? ''); i++; continue; }
+    const long = a.match(/^(--[a-z-]+)=(.*)$/s);
+    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2], i); continue; }
+    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? '', i); continue; }
     if (a.startsWith('--')) continue;
     if (!a.startsWith('-')) { endpoint ||= a; continue; }
     const at = [...a].findIndex((ch, j) => j > 0 && API_SHORT_VALUES.has(ch));
     if (at < 0) continue;
-    const value = at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? '');
-    if (a[at] === 'X') methods.push(value);
+    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''), i);
   }
-  return { methods, endpoint };
+  return { methods, endpoint, queries, input };
 }
 
 const STATUS_OR_CHECK = /(^|\/)(statuses\/|check-runs\b|check-suites\b)/i;
-const percentDecoded = text => { try { return decodeURIComponent(text); } catch { return text; } };
+const asciiEscapesDecoded = run => run.replace(/%([0-7][0-9a-f])/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+const percentDecoded = text => text.replace(/(%[0-9a-f]{2})+/gi, run => { try { return decodeURIComponent(run); } catch { return asciiEscapesDecoded(run); } });
 const GITHUB_STATUS_WRITE = tool => /github/i.test(tool) && /status|check/i.test(tool) && /create|update|set|post|write|add/i.test(tool);
 const onlyGet = methods => methods.length > 0 && methods.every(m => /^GET$/i.test(m));
 const WRITES_STATUS_OR_CHECK = /(create|update|set|post|write)_?(commit_?status|check_?(run|suite))|(statuses|commit_?status|check_?(run|suite)s?)_(create|update|set|post|write)/i;
 const RULESETS = /(^|\/)rulesets(\/|$|[?#])/i;
 const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
-const GREEN_BY_HAND ='A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
+const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
+const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
+const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
+const GRAPHQL_REFUSALS = [
+  [/mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
+  [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
+  [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
+  [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
+];
+const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?(\.{0,2}\/)*(api\/)?graphql\/*([?#]|$)/i;
+const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
+const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER]];
 
-function apiRule(args) {
-  const { endpoint, methods } = apiWords(args);
+function apiRule(args, filled = []) {
+  const { endpoint, methods, queries, input } = apiWords(args, filled);
   const writes = hasWriteFields(args);
   const text = args.join(' ');
-  if (endpoint === 'graphql' && /mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/.test(text)) {
-    return 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
+  if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
+    if (input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')))) return GRAPHQL_UNREAD;
+    return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
   }
-  if (endpoint === 'graphql' && /(create|update)Check(Run|Suite)/.test(text)) return GREEN_BY_HAND;
   if (!writes) return null;
-  if (STATUS_OR_CHECK.test(percentDecoded(endpoint)) && !onlyGet(methods)) return GREEN_BY_HAND;
-  if (RULESETS.test(percentDecoded(endpoint)) && !onlyGet(methods)) return RULESETS_BY_OWNER;
+  const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));
+  if (gate && !onlyGet(methods)) return gate[1];
   if (/\/pulls\/\d+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
