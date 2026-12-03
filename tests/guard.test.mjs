@@ -592,6 +592,45 @@ test('#294: an agent cannot create, change or delete the repo rulesets, and can 
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
+test('#303: GraphQL ruleset mutations are refused like the REST writes, a ruleset query is not', () => {
+  for (const name of ['createRepositoryRuleset', 'updateRepositoryRuleset', 'deleteRepositoryRuleset']) {
+    const command = `gh api graphql -f query='mutation{${name}(input:{repositoryRulesetId:"RRS_1"}){clientMutationId}}'`;
+    assert.match(decide(shell(command), deps()) ?? '', /only the owner changes rulesets/i, command);
+  }
+  assert.equal(decide(shell(`gh api graphql -f query='query{repository(owner:"o",name:"r"){rulesets(first:5){nodes{name}}}}'`), deps()), null);
+});
+
+test('#303: a malformed percent-escape does not hide a rulesets or status endpoint', () => {
+  assert.match(decide(shell('gh api -X DELETE "repos/o/r/%72ulesets/1?a=%FF"'), deps()) ?? '', /only the owner changes rulesets/i);
+  assert.match(decide(shell('gh api -X DELETE "repos/o/r/%72ulesets/1?a=%E0%A4%A"'), deps()) ?? '', /only the owner changes rulesets/i);
+  assert.match(decide(shell('gh api -X POST "repos/o/r/%73tatuses/abc?a=%FF" -f state=success'), deps()) ?? '', /green CI/i);
+  assert.equal(decide(shell('gh api "repos/o/r/%72ulesets/1?a=%FF"'), deps()), null);
+});
+
+test('#303: an agent cannot change branch protection through REST or GraphQL, and can still read it', () => {
+  const OWNER_ONLY = /only the owner changes branch protection/i;
+  for (const command of [
+    'gh api -X PUT repos/o/r/branches/main/protection --input w303-protection.json',
+    'gh api -X DELETE repos/o/r/branches/main/protection',
+    'gh api -X DELETE repos/o/r/branches/feature/x/protection',
+    'gh api -X DELETE repos/o/r/branches/main/protection/required_status_checks',
+    'gh api -X PATCH repos/o/r/branches/main/protection/required_pull_request_reviews -F required_approving_review_count=0',
+    'gh api -X DELETE repos/o/r/branches/main/protection/enforce_admins',
+    'gh api repos/o/r/branches/main/protection/required_status_checks/contexts -X DELETE',
+    'gh api -X DELETE "repos/o/r/branches/main/%70rotection?a=%FF"',
+    'gh api repos/o/r/branches/main/protection/restrictions/users -f "users[]=x"',
+    ...['createBranchProtectionRule', 'updateBranchProtectionRule', 'deleteBranchProtectionRule']
+      .map(name => `gh api graphql -f query='mutation{${name}(input:{branchProtectionRuleId:"BPR_1"}){clientMutationId}}'`),
+  ]) assert.match(decide(shell(command), deps()) ?? '', OWNER_ONLY, command);
+  for (const command of [
+    'gh api repos/o/r/branches/main/protection',
+    'gh api repos/o/r/branches/main/protection/required_status_checks',
+    'gh api -X GET repos/o/r/branches/main/protection',
+    'gh api repos/o/r/branches/main',
+    `gh api graphql -f query='query{repository(owner:"o",name:"r"){branchProtectionRules(first:5){nodes{pattern}}}}'`,
+  ]) assert.equal(decide(shell(command), deps()), null, command);
+});
+
 test('side doors to merge or move main are blocked', () => {
   blocked(shell('gh api -X PUT repos/o/r/pulls/5/merge'));
   blocked(shell('gh api repos/o/r/pulls/5/merge -f merge_method=squash'));
