@@ -4,10 +4,6 @@ permissions:
   contents: read
 jobs:
   diag:
-    strategy:
-      fail-fast: false
-      matrix:
-        lane: [1, 2, 3, 4, 5, 6, 7, 8]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -15,10 +11,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Full suite x4, as CI runs it
+      - name: What is provjobd
         run: |
-          for ($i = 1; $i -le 4; $i++) {
-            $r = node --test --test-reporter=tap "tests/*.test.mjs"
-            "run $i exit $LASTEXITCODE"
-            $r | Select-String 'not ok|EBUSY|W297'
-          }
+          Get-CimInstance Win32_Process | Where-Object Name -like 'provjobd*' | Format-List ProcessId, ParentProcessId, ExecutablePath, CommandLine
+          Get-CimInstance Win32_Service | Where-Object { $_.PathName -like '*provjobd*' } | Format-List Name, DisplayName, PathName, StartName
+          Get-Process | Where-Object Name -like 'provjobd*' | ForEach-Object { $_.MainModule.FileVersionInfo | Format-List CompanyName, FileDescription, ProductName, OriginalFilename }
+      - name: Who opens a copied cargo.exe after it runs (idle machine)
+        run: node w297-diag/watchprobe.mjs copy
+      - name: Who opens a linked cargo.exe after it runs (idle machine)
+        run: node w297-diag/watchprobe.mjs link
+      - name: Same, copied, while the full suite runs
+        run: |
+          $suite = Start-Job { Set-Location $using:PWD; node --test "tests/*.test.mjs" *> $null }
+          node w297-diag/watchprobe.mjs copy
+          Wait-Job $suite | Out-Null
