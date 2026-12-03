@@ -8,7 +8,8 @@ import { INTERROGATE_ROUNDS, blocks, computeResult, parseReport, readFindings } 
 import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
-const kindOf = agentType => Object.keys(JUDGE).find(kind => new RegExp(`(^|:)${JUDGE[kind]}$`).test(agentType)) ?? null;
+const bstackAgent = name => new RegExp(`^(bstack:)?${name}$`);
+const kindOf = agentType => Object.keys(JUDGE).find(kind => bstackAgent(JUDGE[kind]).test(agentType)) ?? null;
 const encode = p => p.replace(/[^a-zA-Z0-9]/g, '-');
 
 export function repoLabel(folder, home = os.homedir()) {
@@ -116,7 +117,7 @@ export async function readJudges({ configDirs, since, until, home = os.homedir()
     for (const file of transcriptFiles([dir], from)) {
       const agentType = agentTypeOf(file) ?? '';
       const kind = kindOf(agentType);
-      const builder = /(^|:)worker$/.test(agentType);
+      const builder = bstackAgent('worker').test(agentType);
       if (!kind && !builder) continue;
       const repo = repoLabel(path.relative(root, file).split(path.sep)[0], home);
       const lines = [];
