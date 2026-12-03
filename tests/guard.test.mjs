@@ -1303,6 +1303,7 @@ test('#238: a closed ${...} hides no <( process substitution in bash and no nest
   assert.match(decide(shell('echo ${X:-<(git push --force origin main)}'), deps()) ?? '', /force-push/i);
   assert.match(decide(ps('echo ${a${b}; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
   assert.match(decide(shell('echo ${X:-$(echo a #)\ngit push --force origin main)}'), deps()) ?? '', /force-push/i);
+  assert.match(decide(shell('echo $${a; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
 });
 
 test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
