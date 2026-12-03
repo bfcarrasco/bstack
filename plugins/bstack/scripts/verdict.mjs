@@ -170,22 +170,25 @@ const handbackDecision = decision => ({ hookSpecificOutput: { hookEventName: 'Pr
 // PreToolUse on SubagentHandback: a block at SubagentStop no longer reaches an agent that handed
 // back, so a judge report that cannot be posted is refused here, while the judge still runs. After
 // HANDBACK_RETRIES refusals, or with no transcript to count them in, the hand-back goes through
-// with a line telling the caller that nothing was posted.
-export function handbackCheck(input) {
+// with a line telling the caller that nothing was posted. With gh, the PR checks that lose a
+// verdict at SubagentStop (an unreadable PR, a head moved by more than a merge-in) run here too.
+export function handbackCheck(input, gh) {
   const kind = kindOf(String(input.agent_type ?? ''));
   if (!kind || input.tool_name !== 'SubagentHandback') return null;
   const message = String(input.tool_input?.message ?? '');
   const file = subagentTranscript(input);
   const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
-  const read = readReport(kind, input.agent_type, [message, ...reportTexts({}, entries ?? [])]);
-  const { posted, problems } = read.sendBack ? {} : disagreements(read.report, read.judged);
-  if (!read.sendBack && !problems.length) return null;
-  const sendBack = read.sendBack ?? [problems.join(' '), 'The hook posts the result the findings block gives.'];
+  const texts = [message, ...reportTexts({}, entries ?? [])];
+  const read = readReport(kind, input.agent_type, texts);
+  const lost = !read.sendBack && gh ? judgedPr(read.report, repoFor(read.report.pr, [...texts, promptText(entries ?? [])]), input.cwd, gh).lost : null;
+  const { posted, problems } = read.sendBack || lost ? {} : disagreements(read.report, read.judged);
+  if (!read.sendBack && !lost && !problems.length) return null;
+  const sendBack = read.sendBack ?? lost?.slice(1) ?? [problems.join(' '), 'The hook posts the result the findings block gives.'];
   if (entries && sentBackBefore(entries) < HANDBACK_RETRIES) {
     return handbackDecision({ permissionDecision: 'deny', permissionDecisionReason: `${SENT_BACK} ${sendBack.join(' ')}\nThen call SubagentHandback again with the whole report.` });
   }
-  const pr = promptedPr(entries ?? []);
-  const note = read.sendBack ? `bstack: nothing was posted for ${pr}. ${sendBack[0]} Run a fresh ${input.agent_type} agent for it.`
+  const pr = lost?.[0] ?? promptedPr(entries ?? []);
+  const note = read.sendBack || lost ? `bstack: nothing was posted for ${pr}. ${sendBack[0]} Run a fresh ${input.agent_type} agent for it.`
     : `bstack: the hook posts ${posted} for ${pr}, not the result line above. ${sendBack[0]}`;
   return handbackDecision({ permissionDecision: 'allow', updatedInput: { ...input.tool_input, message: `${message}\n\n${note}` } });
 }
@@ -206,32 +209,40 @@ export function handle(input, gh, read = readTranscript) {
   if (sendBack) return fail(promptedPr(entries), ...sendBack);
   const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
   const repo = repoFor(report.pr, [...texts, promptText(entries)]);
-  let pr;
-  try {
-    pr = JSON.parse(gh(input.cwd, ['pr', 'view', report.pr, ...repoArgs(repo), '--json', 'number,url,headRefOid,baseRefName,comments']));
-  } catch (e) {
-    if (transient(e)) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
-    const named = repo ? `PR ${report.pr} in ${repo}` : `PR ${report.pr}`;
-    return fail(named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`,
-      'Check the PR number and end with the line again.');
-  }
+  const { pr, lost, unread } = judgedPr(report, repo, input.cwd, gh);
+  if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
+  if (lost) return fail(...lost);
   let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(input.cwd, args)));
   if (pr.headRefOid !== report.sha) {
-    const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
-    const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
-    let chain;
-    try {
-      chain = prMergeInChain(args => gh(input.cwd, ['api', ...args]), repo ?? repoOfUrl(pr.url), pr.number, pr.headRefOid);
-    } catch (e) {
-      return fail(pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck);
-    }
-    if (!chain.includes(report.sha)) return fail(pr.url, `${moved}.`, recheck);
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
   const result = { ...judged.result, ...tierOf(pr, repo, input.cwd, gh) };
   const body = commentBody(kind, result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
   return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };
+}
+
+// The judged PR as GitHub has it, { unread: true } when GitHub did not answer, or
+// { lost: [where, problem, ask] } when no verdict can be posted for the judged SHA.
+function judgedPr(report, repo, cwd, gh) {
+  let pr;
+  try {
+    pr = JSON.parse(gh(cwd, ['pr', 'view', report.pr, ...repoArgs(repo), '--json', 'number,url,headRefOid,baseRefName,comments']));
+  } catch (e) {
+    if (transient(e)) return { unread: true };
+    const named = repo ? `PR ${report.pr} in ${repo}` : `PR ${report.pr}`;
+    return { lost: [named, `bstack could not read ${named} (${String(e.message ?? e).split('\n')[0]}).`, 'Check the PR number and end with the line again.'] };
+  }
+  if (pr.headRefOid === report.sha) return { pr };
+  const moved = `PR ${pr.number} head changed while the judge ran: it is now ${pr.headRefOid}, not the judged ${report.sha}`;
+  const recheck = 'Check out the new head, re-check what changed, and end with the line for the new SHA.';
+  let chain;
+  try {
+    chain = prMergeInChain(args => gh(cwd, ['api', ...args]), repo ?? repoOfUrl(pr.url), pr.number, pr.headRefOid);
+  } catch (e) {
+    return { lost: [pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck] };
+  }
+  return chain.includes(report.sha) ? { pr } : { lost: [pr.url, `${moved}.`, recheck] };
 }
 
 // Findings earlier judges posted and that are still open; none when GitHub cannot say.
@@ -327,6 +338,8 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   return { systemMessage: `bstack: ${why}, so the ${saved.kind} for PR ${saved.pr} in ${saved.repo} (${saved.sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.${failed?.after ?? ''}` };
 }
 
+const ghCli = timeout => (cwd, args) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
+
 async function readInput() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
@@ -337,7 +350,7 @@ async function readInput() {
 // SubagentStop hook still reads the report and says when nothing was posted.
 async function handbackMain() {
   try {
-    const decision = handbackCheck(await readInput());
+    const decision = handbackCheck(await readInput(), ghCli(8000));
     if (decision) process.stdout.write(JSON.stringify(decision));
   } catch (e) {
     process.stderr.write(`bstack hand-back check failed, hand-back let through: ${e.message ?? e}\n`);
@@ -347,7 +360,7 @@ async function handbackMain() {
 async function main() {
   if (process.argv[2] === 'handback') return handbackMain();
   const input = await readInput();
-  const gh = retrying((cwd, args) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 25000, maxBuffer: 64 << 20 }));
+  const gh = retrying(ghCli(25000));
   const out = deliver(input, { gh });
   if (out) process.stdout.write(JSON.stringify(out));
 }
