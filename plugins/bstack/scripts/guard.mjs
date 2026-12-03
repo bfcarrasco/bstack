@@ -487,9 +487,9 @@ function ghRule(c, cwd, deps, line) {
   if (group === 'copilot') return GH_COPILOT;
   if (group === undefined ? flag !== null && !GH_TOP_FLAGS.has(flag) : !GH_COMMANDS.has(group)) return GH_HIDDEN_SUBCOMMAND;
   if (action === undefined && flag !== null && !GH_SINGLE_WORD.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
-  const without = n => c.args.filter((_, i) => !at.slice(0, n).includes(i));
+  const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
-  if (group === 'api') return apiRule(without(1));
+  if (group === 'api') return apiRule(without(1), without(1, (_, i) => Boolean(c.expands?.has(i) || c.expressions?.has(i))));
   return null;
 }
 
@@ -501,28 +501,29 @@ function hasWriteFields(args) {
 const API_LONG_VALUES = new Set(['--method', '--header', '--raw-field', '--field', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
 const API_SHORT_VALUES = new Set(['X', 'H', 'f', 'F', 'q', 't', 'p']);
 
-function apiWords(args) {
+function apiWords(args, filled = []) {
   const methods = [];
-  const typedFields = [];
+  const queries = [];
   let endpoint = '';
   let input = false;
-  const take = (flag, value) => {
+  const take = (flag, value, at) => {
     if (flag === '--method' || flag === 'X') methods.push(value);
-    if (flag === '--field' || flag === 'F') typedFields.push(value);
+    const typed = flag === '--field' || flag === 'F';
+    if ((typed || flag === '--raw-field' || flag === 'f') && value.startsWith('query=')) queries.push({ typed, value, filled: Boolean(filled[at]) });
     if (flag === '--input') input = true;
   };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const long = a.match(/^(--[a-z-]+)=(.*)$/s);
-    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2]); continue; }
-    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? ''); continue; }
+    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2], i); continue; }
+    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? '', i); continue; }
     if (a.startsWith('--')) continue;
     if (!a.startsWith('-')) { endpoint ||= a; continue; }
     const at = [...a].findIndex((ch, j) => j > 0 && API_SHORT_VALUES.has(ch));
     if (at < 0) continue;
-    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''));
+    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''), i);
   }
-  return { methods, endpoint, typedFields, input };
+  return { methods, endpoint, queries, input };
 }
 
 const STATUS_OR_CHECK = /(^|\/)(statuses\/|check-runs\b|check-suites\b)/i;
@@ -533,7 +534,7 @@ const onlyGet = methods => methods.length > 0 && methods.every(m => /^GET$/i.tes
 const WRITES_STATUS_OR_CHECK = /(create|update|set|post|write)_?(commit_?status|check_?(run|suite))|(statuses|commit_?status|check_?(run|suite)s?)_(create|update|set|post|write)/i;
 const RULESETS = /(^|\/)rulesets(\/|$|[?#])/i;
 const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
-const BRANCH_PROTECTION = /(^|\/)branches\/.+\/protection(\/|$|[?#])/i;
+const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
 const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
 const GRAPHQL_REFUSALS = [
@@ -542,16 +543,16 @@ const GRAPHQL_REFUSALS = [
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
 ];
-const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?\/*(api\/)?graphql\/*([?#]|$)/i;
-const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file or stdin (-F query=@file, --input) could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
+const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?(\.{0,2}\/)*(api\/)?graphql\/*([?#]|$)/i;
+const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
 const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER]];
 
-function apiRule(args) {
-  const { endpoint, methods, typedFields, input } = apiWords(args);
+function apiRule(args, filled = []) {
+  const { endpoint, methods, queries, input } = apiWords(args, filled);
   const writes = hasWriteFields(args);
   const text = args.join(' ');
   if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
-    if (input || typedFields.some(field => /^query=@/.test(field))) return GRAPHQL_UNREAD;
+    if (input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')))) return GRAPHQL_UNREAD;
     return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
   }
   if (!writes) return null;
