@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { firstLine, pendingStore, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
@@ -177,12 +177,16 @@ export function handbackCheck(input) {
   const message = String(input.tool_input?.message ?? '');
   const file = subagentTranscript(input);
   const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
-  const { sendBack } = readReport(kind, input.agent_type, [message, ...reportTexts({}, entries ?? [])]);
-  if (!sendBack) return null;
+  const read = readReport(kind, input.agent_type, [message, ...reportTexts({}, entries ?? [])]);
+  const { posted, problems } = read.sendBack ? {} : disagreements(read.report, read.judged);
+  if (!read.sendBack && !problems.length) return null;
+  const sendBack = read.sendBack ?? [problems.join(' '), 'The hook posts the result the findings block gives.'];
   if (entries && sentBackBefore(entries) < HANDBACK_RETRIES) {
     return handbackDecision({ permissionDecision: 'deny', permissionDecisionReason: `${SENT_BACK} ${sendBack.join(' ')}\nThen call SubagentHandback again with the whole report.` });
   }
-  const note = `bstack: nothing was posted for ${promptedPr(entries ?? [])}. ${sendBack[0]} Run a fresh ${input.agent_type} agent for it.`;
+  const pr = promptedPr(entries ?? []);
+  const note = read.sendBack ? `bstack: nothing was posted for ${pr}. ${sendBack[0]} Run a fresh ${input.agent_type} agent for it.`
+    : `bstack: the hook posts ${posted} for ${pr}, not the result line above. ${sendBack[0]}`;
   return handbackDecision({ permissionDecision: 'allow', updatedInput: { ...input.tool_input, message: `${message}\n\n${note}` } });
 }
 

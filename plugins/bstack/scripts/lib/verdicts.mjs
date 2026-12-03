@@ -129,6 +129,16 @@ export function computeResult(kind, report) {
   return read.missing ? posted({ result: 'UNPROVEN', missing: missingText(read.missing) }) : { ask: 'missing' };
 }
 
+// Where a judge's own report disagrees with the result computeResult posts: a `no` label on a
+// regression, or a result line other than the posted one. Returns { posted, problems }.
+export function disagreements(report, judged) {
+  const posted = resultText('judge', judged.result);
+  const labels = judged.raised.map(id => `${id} says blocks no, but base pass and head fail is a regression, which always blocks: set blocks to regression, or correct base or head.`);
+  const line = judged.result.result === report.result ? []
+    : [`The result line says ${report.result}, but the findings block makes it ${posted}: make the line and the block agree.`];
+  return { posted, problems: [...labels, ...line] };
+}
+
 const JUDGED_AT = /^<!-- bstack-judged-at (\S+) -->$/;
 
 const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, max).trim();
