@@ -36,9 +36,9 @@ function envWith(targetDir) {
   return targetDir ? { ...env, CARGO_TARGET_DIR: targetDir } : env;
 }
 
-function wrapped(args, { cwd, targetDir, onStderr = () => {} }) {
+function wrapped(args, { cwd, targetDir, env = {}, onStderr = () => {} }) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [WRAPPER, ...args], { cwd, env: envWith(targetDir) });
+    const child = spawn(process.execPath, [WRAPPER, ...args], { cwd, env: { ...envWith(targetDir), ...env } });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', d => { stdout += d; });
@@ -140,12 +140,12 @@ test('without CARGO_TARGET_DIR the wrapper only runs the command and passes its 
 
 const hasCargo = spawnSync('cargo', ['--version']).status === 0;
 
-function crateWorktree(lib) {
+function crateWorktree(lib, body = `"${lib}"`) {
   const dir = tempDir('crate');
   fs.mkdirSync(path.join(dir, 'src'));
   fs.mkdirSync(path.join(dir, 'tests'));
   fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "branchy"\nversion = "0.1.0"\nedition = "2021"\n');
-  fs.writeFileSync(path.join(dir, 'src', 'lib.rs'), `pub fn status() -> &'static str { "${lib}" }\n`);
+  fs.writeFileSync(path.join(dir, 'src', 'lib.rs'), `pub fn status() -> &'static str { ${body} }\n`);
   fs.writeFileSync(path.join(dir, 'tests', 'own.rs'), '#[test]\nfn status_is_ok() { assert_eq!(branchy::status(), "ok"); }\n');
   return dir;
 }
@@ -162,36 +162,95 @@ test('real cargo: a test that fails only on one worktree fails there, also when 
   assert.match(second.stdout + second.stderr, /left: "broken"/);
 });
 
-test('real cargo: sources are marked changed only when another worktree built last, and never for cargo fmt', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+const libTime = dir => fs.statSync(path.join(dir, 'src', 'lib.rs')).mtimeMs;
+const compiled = run => /Compiling branchy/.test(run.stderr);
+
+test('real cargo: each worktree keeps its own build in the shared target, so going back to one builds nothing and marks nothing again', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const [passing, failing] = [crateWorktree('ok'), crateWorktree('broken')];
+  const cargoTest = cwd => wrapped(['cargo', 'test', '--offline'], { cwd, targetDir: target });
+  const firstRuns = [await cargoTest(passing), await cargoTest(failing)];
+  const inSlots = [libTime(passing), libTime(failing)];
+  const runs = [...firstRuns, await cargoTest(passing), await cargoTest(failing)];
+  assert.deepEqual(runs.map(r => r.code === 0), [true, false, true, false], runs.map(r => r.stderr).join('\n'));
+  assert.deepEqual(runs.map(compiled), [true, true, false, false]);
+  assert.deepEqual([libTime(passing), libTime(failing)], inSlots);
+  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), false);
+});
+
+test('real cargo: with every slot in use, the worktree unused longest gives its slot up and the one that takes it is rebuilt from its own sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const [passing, failing] = [crateWorktree('ok'), crateWorktree('broken')];
+  const cargoTest = cwd => wrapped(['cargo', 'test', '--offline'], { cwd, targetDir: target, env: { BSTACK_CARGO_SLOTS: '1' } });
+  const first = await cargoTest(passing);
+  const written = libTime(failing);
+  await new Promise(r => setTimeout(r, 20));
+  const second = await cargoTest(failing);
+  const third = await cargoTest(passing);
+  assert.deepEqual([first, second, third].map(r => r.code === 0), [true, false, true], second.stderr + third.stderr);
+  assert.ok(libTime(failing) > written);
+  assert.match(second.stderr, /build slot 0 goes from .* to .*, whose sources are marked as changed/);
+  assert.deepEqual([second, third].map(compiled), [true, true]);
+});
+
+test('real cargo: a command outside the slots marks sources only when another worktree built last, and cargo fmt never does', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
   const [mine, other] = [crateWorktree('ok'), crateWorktree('ok')];
-  const lib = dir => fs.statSync(path.join(dir, 'src', 'lib.rs')).mtimeMs;
   const cargo = (cwd, ...args) => wrapped(['cargo', ...args], { cwd, targetDir: target });
-  await cargo(mine, 'test', '--offline', '--quiet');
-  const afterFirst = lib(mine);
-  await cargo(mine, 'test', '--offline', '--quiet');
+  await cargo(mine, 'rustdoc', '--offline', '--quiet');
+  const afterFirst = libTime(mine);
+  await cargo(mine, 'rustdoc', '--offline', '--quiet');
   await cargo(mine, 'fmt', '--version');
-  assert.equal(lib(mine), afterFirst);
-  await cargo(other, 'test', '--offline', '--quiet');
+  assert.equal(libTime(mine), afterFirst);
+  await cargo(other, 'rustdoc', '--offline', '--quiet');
   await new Promise(r => setTimeout(r, 20));
-  await cargo(mine, 'test', '--offline', '--quiet');
-  assert.ok(lib(mine) > afterFirst);
+  await cargo(mine, 'rustdoc', '--offline', '--quiet');
+  assert.ok(libTime(mine) > afterFirst);
 });
 
-test('real cargo: a cargo run, which builds without the lock, leaves no last builder, so the next locked run marks its sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+test('real cargo: a cargo run builds in its worktree\'s slot without the lock and marks nothing after its first run', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const [mine, other] = [crateWorktree('ok'), crateWorktree('ok')];
+  for (const [dir, says] of [[mine, 'mine'], [other, 'other']]) fs.writeFileSync(path.join(dir, 'src', 'main.rs'), `fn main() { println!("${says}"); }\n`);
+  const cargoRun = cwd => wrapped(['cargo', 'run', '--offline', '--quiet'], { cwd, targetDir: target });
+  const firstRun = await cargoRun(mine);
+  const inSlot = libTime(mine);
+  const runs = [firstRun, await cargoRun(other), await cargoRun(mine)];
+  assert.deepEqual(runs.map(r => r.stdout.trim()), ['mine', 'other', 'mine'], runs.map(r => r.stderr).join('\n'));
+  assert.equal(libTime(mine), inSlot);
+  assert.equal(fs.existsSync(path.join(target, LOCK_NAME)), false);
+});
+
+test('real cargo: with a wrapper of the user\'s own, a cargo run, which builds without the lock, leaves no last builder, so the next locked run marks its sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
   const mine = crateWorktree('ok');
-  const lib = () => fs.statSync(path.join(mine, 'src', 'lib.rs')).mtimeMs;
-  const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target });
+  await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: target });
+  const ownWrapper = path.join(target, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
+  const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target, env: { RUSTC_WORKSPACE_WRAPPER: ownWrapper } });
   await cargo('test', '--offline', '--quiet');
+  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), true);
   await cargo('run', '--offline', '--quiet');
   assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), false);
-  const afterRun = lib();
+  const afterRun = libTime(mine);
   await new Promise(r => setTimeout(r, 20));
   await cargo('test', '--offline', '--quiet');
-  assert.ok(lib() > afterRun);
+  assert.ok(libTime(mine) > afterRun);
 });
 
+const hasClippy = hasCargo && spawnSync('cargo', ['clippy', '--version']).status === 0;
+
+test('real cargo: clippy reports each worktree\'s own code, also right after another worktree\'s clean run, and marks nothing after its first run', { skip: !hasClippy && 'cargo clippy is not installed' }, async () => {
+  const target = tempDir('cargo-target');
+  const flagged = crateWorktree('flagged', 'return "ok";');
+  const clean = crateWorktree('ok');
+  const clippy = cwd => wrapped(['cargo', 'clippy', '--offline', '--', '-D', 'warnings'], { cwd, targetDir: target });
+  const firstRuns = [await clippy(clean), await clippy(flagged)];
+  const inSlots = [libTime(clean), libTime(flagged)];
+  const runs = [...firstRuns, await clippy(clean), await clippy(flagged)];
+  assert.deepEqual(runs.map(r => r.code === 0), [true, false, true, false], runs.map(r => r.stderr).join('\n'));
+  assert.match(runs[1].stderr, /needless.return/);
+  assert.deepEqual([libTime(clean), libTime(flagged)], inSlots);
+});
 // A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
 // Windows runs no script without a shell, so there it is node itself, else a stub that execs node.
 function fakeCargo() {
