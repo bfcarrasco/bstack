@@ -35,7 +35,7 @@ export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
-const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
+export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
 const WEAKENED = 'weakened check: ';
 const PATH_RULES = [
@@ -244,7 +244,7 @@ const STEPS = {
   0: [],
   1: JUDGED,
   once: [...JUDGED, 'one tier 2 judge result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
-  rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the owner OK)'],
+  rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the orchestrator\'s or the owner\'s OK)'],
 };
 
 // flow is null below tier 2: the judge verdict is the whole gate.

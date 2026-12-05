@@ -250,11 +250,11 @@ function stampOf(text, createdAt) {
 
 export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'docs only (tier 0), no judge needed');
 
-// The owner's OK on a head whose judge result is not a PASS. The text keeps that result after
-// `judge=`, so the gate and the rounds reader read the head as they did before.
-const OWNER_OK = /^owner-ok(?: judge=)?/;
-export const ownerOkStatusArgs = (prUrl, sha, latest, carriedFrom, commentUrl) =>
-  statusArgs(prUrl, sha, 'judge', latest, carriedFrom, commentUrl, latest ? 'owner-ok judge=' : 'owner-ok');
+// The owner's or the orchestrator's OK on a head whose judge result is not a PASS. The text keeps that
+// result after `judge=`, so the gate and the rounds reader read the head as they did before.
+const OK_STATUS = /^(?:owner|orchestrator)-ok(?: judge=)?/;
+export const okStatusArgs = (by, prUrl, sha, latest, carriedFrom, commentUrl) =>
+  statusArgs(prUrl, sha, 'judge', latest, carriedFrom, commentUrl, latest ? `${by}-ok judge=` : `${by}-ok`);
 
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
 // change and is not UNPROVEN.
@@ -275,11 +275,11 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const { text, at: createdAt } = stampOf(String(description ?? ''), postedAt);
   const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   if (!ours) return [];
-  const ownerOk = kind === 'judge' ? OWNER_OK.exec(text)?.[0] : null;
-  const result = text.slice(ownerOk?.length ?? 0, -suffix.length);
-  const body = !(ownerOk && /^PASS/.test(result)) && resultBody(kind, result, sha, '', createdAt);
+  const okd = kind === 'judge' ? OK_STATUS.exec(text)?.[0] : null;
+  const result = text.slice(okd?.length ?? 0, -suffix.length);
+  const body = !(okd && /^PASS/.test(result)) && resultBody(kind, result, sha, '', createdAt);
   const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
-  return ownerOk ? [...records, { body: '', ownerOk: sha, createdAt }] : records;
+  return okd ? [...records, { body: '', okOn: sha, createdAt }] : records;
 });
 
 // The records one result stands for: itself, and for a judge also its verdict and interrogate result.
@@ -306,6 +306,17 @@ const USER_OK = /^bstack-user-ok sha=([0-9a-f]{40})$/i;
 export const unprovenText = (missing, sha) => `the proof could not be run here: ${missing}; run the judge on a machine that has it, or give the owner's OK line as the whole PR comment: bstack-user-ok sha=${sha}`;
 
 export const userOkFor = (comments, sha) => (comments ?? []).some(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase() === sha);
+
+// The orchestrator's OK at the round cap (#327): a comment only the cap-ok script writes, opening with
+// its tag and this line, then the conditions it checked. The guard refuses the marker from agents.
+export const ORCHESTRATOR_OK_TAG = '<!-- bstack-orchestrator-ok v1 -->';
+export const ORCHESTRATOR_OK_MARKER = /bstack-orchestrator-ok/i;
+const ORCHESTRATOR_OK = /^bstack-orchestrator-ok sha=([0-9a-f]{40})$/;
+export const orchestratorOkBody = (sha, evidence) => `${ORCHESTRATOR_OK_TAG}\nbstack-orchestrator-ok sha=${sha}\n\n${evidence.join('\n')}\n`;
+export const orchestratorOkFor = (comments, sha) => (comments ?? []).some(c => {
+  const [tag, line] = String(c.body ?? '').split(/\r?\n/);
+  return tag === ORCHESTRATOR_OK_TAG && ORCHESTRATOR_OK.exec(line ?? '')?.[1] === sha;
+});
 
 // The newest result of a kind for exactly this head SHA, from `gh pr view --json comments`.
 export function latestFor(kind, comments, sha) {

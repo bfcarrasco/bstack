@@ -64,9 +64,15 @@ function lastObject(text) {
   throw new Error('no JSON object in the lane message');
 }
 
+// A capped lane hands over what the orchestrator decides on: the PR, its head and its open findings.
+const STATE_NEEDS = {
+  capped: v => [...(v.pr === null ? ['the pr'] : []), ...(v.head === null ? ['the head'] : []), ...(v.open_findings.length ? [] : ['its open findings'])],
+};
+
 export function result(text) {
   const value = lastObject(text);
   const errors = check(value);
+  if (!errors.length) errors.push(...(STATE_NEEDS[value.state]?.(value) ?? []).map(what => `result: state ${value.state} needs ${what}`));
   if (errors.length) throw new Error(errors.join('\n'));
   return JSON.stringify(value);
 }

@@ -4,13 +4,13 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, ownerOkStatusArgs, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
 import { CHECKS_CONTEXT } from './checks-context.mjs';
-import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
+import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
@@ -113,8 +113,14 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
-  const allow = results => postCarried(pr, risk, results, cwd, deps) ?? postOwnerOk(pr, verdict, cwd, deps);
-  const atCap = () => (userOkFor(pr.comments, sha) ? allow(verdict.result ? [verdict] : []) : `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation. The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`);
+  const allow = (results, by = userOkFor(pr.comments, sha) ? 'owner' : null) => postCarried(pr, risk, results, cwd, deps) ?? postOk(pr, verdict, by, cwd, deps);
+  const atCap = () => {
+    const by = userOkFor(pr.comments, sha) ? 'owner' : orchestratorOkFor(pr.comments, sha) ? 'orchestrator' : null;
+    const refused = by === 'orchestrator' ? failedConditions(CAP_RISK_CONDITIONS, assessed) : [];
+    if (by && !refused.length) return allow(verdict.result ? [verdict] : [], by);
+    const notHeld = refused.length ? ` The orchestrator's OK on ${short} does not hold: ${refused.join('; ')}.` : '';
+    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${notHeld} The guard merges ${short} only after the orchestrator's OK, or after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+  };
   if (capped && !verdict.result) return atCap();
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
@@ -156,8 +162,28 @@ export function prRisk(pr, repo, cwd, deps) {
     catch (e) { return { refused: unreadable(EXPOSURE, e) }; }
     if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
   }
-  return { diff, prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan: gatePlan(diff, risk.tier, { extraPaths }) };
+  return { diff, prRepo, readPolicy, unreadable, extraPaths, exposure, risk, readFile, plan: gatePlan(diff, risk.tier, { extraPaths }) };
 }
+
+// The conditions of the orchestrator's OK at the cap that the PR diff decides (#327), each failing
+// with what it found; the gate checks them again on the head the OK names.
+export const CAP_RISK_CONDITIONS = [
+  { name: 'the PR changes no policy file', fails: a => a.plan.policyChange && `it changes ${RISK_PATHS} or ${EXPOSURE}` },
+  {
+    name: 'the tier is below 2, or the repo is internal and the diff changes no schema and deletes no data',
+    fails: a => {
+      if (a.risk.tier < 2) return null;
+      if (a.exposure !== 'internal') return `tier 2 in a repo whose exposure is ${a.exposure} (${a.risk.reasons.slice(0, 3).join('; ')})`;
+      const own = riskTier(a.diff, { readFile: a.readFile, exposure: 'internal' });
+      return own.tier >= 2 && own.reasons.filter(r => INTERNAL_TIER_2.has(r.split(':')[0])).slice(0, 3).join('; ');
+    },
+  },
+];
+
+export const failedConditions = (conditions, facts) => conditions.flatMap(c => {
+  const found = c.fails(facts);
+  return found ? [`${c.name}: ${found}`] : [];
+});
 
 const CONTEXTS = 'status{contexts{context description targetUrl createdAt}}';
 const STATUSES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$head){...on Commit{oid ${CONTEXTS}}} pullRequest(number:$number){commits(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{commit{oid ${CONTEXTS}}}}}}}`;
@@ -316,21 +342,21 @@ function postDocsOnly(pr, cwd, deps) {
   return null;
 }
 
-// A merge the owner's OK line lets through without a judge PASS. Keeps the judge's comment as the
-// target, so the rounds reader still finds its findings; written once per head.
-function postOwnerOk(pr, verdict, cwd, deps) {
+// A merge the owner's or the orchestrator's OK lets through without a judge PASS. Keeps the judge's
+// comment as the target, so the rounds reader still finds its findings; written once per head.
+function postOk(pr, verdict, by, cwd, deps) {
   const head = pr.headRefOid;
-  if (/^PASS/.test(verdict.result?.result ?? '') || !userOkFor(pr.comments, head) || pr.results.some(r => r.ownerOk === head)) return null;
+  if (/^PASS/.test(verdict.result?.result ?? '') || !by || pr.results.some(r => r.okOn === head)) return null;
   const judged = verdict.result && (latestFor('judge', pr.results, verdict.from) ?? verdict.result);
   const comment = judged && pr.results.find(r => r.comment && shaOf('judge', r.body) === verdict.from)?.comment;
-  try { deps.gh(cwd, ownerOkStatusArgs(pr.url, head, judged, judged && verdict.from !== head ? verdict.from : null, comment && `${pr.url}#issuecomment-${comment}`)); }
-  catch (e) { return `bstack could not post the owner-OK ${STATUS_CONTEXTS.judge} status on ${head.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}), and a repo that requires it refuses the merge without it. Retry the merge; the gate fails closed.`; }
+  try { deps.gh(cwd, okStatusArgs(by, pr.url, head, judged, judged && verdict.from !== head ? verdict.from : null, comment && `${pr.url}#issuecomment-${comment}`)); }
+  catch (e) { return `bstack could not post the ${by}-OK ${STATUS_CONTEXTS.judge} status on ${head.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}), and a repo that requires it refuses the merge without it. Retry the merge; the gate fails closed.`; }
   return null;
 }
 
-// A carried verdict also writes bstack/judge, the context a repo requires on GitHub, unless the owner's
-// OK already wrote it: the newest bstack/judge on a head the gate lets through stays a success.
-const carriedStatuses = (carried, ownerOk) => carried.flatMap(r => (r.kind === 'verdict' ? [r, ...(ownerOk ? [] : [{ ...r, kind: 'judge' }])] : [r]));
+// A carried verdict also writes bstack/judge, the context a repo requires on GitHub, unless an OK
+// already wrote it: the newest bstack/judge on a head the gate lets through stays a success.
+const carriedStatuses = (carried, okd) => carried.flatMap(r => (r.kind === 'verdict' ? [r, ...(okd ? [] : [{ ...r, kind: 'judge' }])] : [r]));
 
 function postCarried(pr, risk, results, cwd, deps) {
   const carried = results.filter(r => r.from !== pr.headRefOid);
@@ -338,7 +364,7 @@ function postCarried(pr, risk, results, cwd, deps) {
   const body = carriedComment(pr, risk, carried);
   try {
     if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
-    for (const r of carriedStatuses(carried, (pr.results ?? []).some(c => c.ownerOk === pr.headRefOid))) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
+    for (const r of carriedStatuses(carried, (pr.results ?? []).some(c => c.okOn === pr.headRefOid))) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
   return null;
