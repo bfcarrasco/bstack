@@ -13,7 +13,7 @@ const USAGE = 'usage: lane.mjs brief|result < input';
 export const SCHEMA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'orchestrator', 'lane-result.schema.json');
 export const SCHEMA = JSON.parse(fs.readFileSync(SCHEMA_FILE, 'utf8'));
 
-const STEP_LINE = /^\s*(\d+[.)]|step\b)/im;
+const STEP_LINE = /^\s*(\d+[.)](\s|$)|step\b)/im;
 
 export function brief({ goal, done, constraints = [], open = false }) {
   const parts = { Goal: goal, 'Done when': done };

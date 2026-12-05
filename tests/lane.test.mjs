@@ -38,6 +38,7 @@ test('an open task gets a goal and a done-when only', () => {
 test('a brief refuses steps and missing parts', () => {
   assert.throws(() => brief({ ...BUILD, goal: 'Fix it:\n1. open the file\n2. edit' }), /no numbered steps/);
   assert.throws(() => brief({ ...BUILD, constraints: ['Step one: run the tests'] }), /no numbered steps/);
+  assert.match(brief({ ...BUILD, goal: '1.5x faster export.' }), /^Goal: 1\.5x faster export\./);
   assert.throws(() => brief({ goal: 'x' }), /Done when/);
   assert.throws(() => brief({ ...BUILD, constraints: 'No deploys.' }), /list of strings/);
 });
