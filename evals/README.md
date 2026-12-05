@@ -2,7 +2,7 @@
 
 A fixed set of cases that show whether bstack's rule text changes what an agent does. Each case runs twice through `claude plugin eval`: once with the plugin and once without it (the baseline arm). A case earns its place when the baseline fails it more often than the plugin does.
 
-The suite lives here, outside `plugins/bstack`, so it does not ship with the plugin and does not count against the plugin's markdown budget.
+The suite lives here, outside `plugins/bstack`, so it does not ship with the plugin and does not count in the plugin's markdown total that `tools/check-plugin.mjs` prints.
 
 ## When to run it
 

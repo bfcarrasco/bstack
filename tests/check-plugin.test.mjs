@@ -77,6 +77,34 @@ test('#287: a guard hook that lets a failing call through still fails the check'
   assert.match(out, /PreToolUse guard must set "onFailure": "block"/);
 });
 
+test('#319: markdown of any size passes and the total is still printed', () => {
+  const big = 'word '.repeat(40000);
+  const { root } = fixture({
+    'plugins/bstack/skills/mode/playbooks/long.md': big,
+    'plugins/bstack/rules/core.md': big,
+  });
+  const { code, out } = check(root);
+  assert.equal(code, 0, out);
+  assert.match(out, /^ok: \d+ markdown files, \d+ bytes$/m);
+  assert.ok(Number(/, (\d+) bytes/.exec(out)[1]) > 400000, out);
+});
+
+const skill = description => `---\nname: mode\ndescription: ${description}\n---\n`;
+
+for (const [what, files, message] of [
+  ['a skill without frontmatter', { 'plugins/bstack/skills/mode/SKILL.md': 'no frontmatter' }, /missing or without frontmatter/],
+  ['a description over 400 characters', { 'plugins/bstack/skills/mode/SKILL.md': skill('x'.repeat(401)) }, /description over 400 characters/],
+  ['a broken link', { 'plugins/bstack/rules/extra.md': '[x](nowhere.md)' }, /broken link nowhere\.md/],
+  ['a missing plugin-root file', { 'plugins/bstack/rules/extra.md': '${CLAUDE_PLUGIN_ROOT}/scripts/nowhere.mjs' }, /references missing plugin file scripts\/nowhere\.mjs/],
+]) {
+  test(`#319: ${what} still fails the check`, () => {
+    const { root } = fixture(files);
+    const { code, out } = check(root);
+    assert.equal(code, 1);
+    assert.match(out, message);
+  });
+}
+
 test('files under .claude/ (agent worktrees) are not scanned', () => {
   const { root, namesFile } = fixture({ '.claude/worktrees/agent-x/notes.txt': 'acme-secret-co' });
   const { code, out } = check(root, { args: ['--names', namesFile] });
