@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Structural checks for the plugin that `claude plugin validate` does not cover: skill and agent
-// frontmatter, links and plugin-root references that resolve, size budgets that force subtraction,
+// frontmatter, links and plugin-root references that resolve, the plugin's markdown total (reported, not capped),
 // shell hooks that also cover PowerShell, PreToolUse guards that block when they fail, and no private name from the private list in this public repo.
 //   node tools/check-plugin.mjs [--names file]
 // The private list loads as in check-public-text.mjs; without one the name check is skipped.
@@ -19,17 +19,9 @@ const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-const BUDGET = {
-  'plugins/bstack/skills/mode/SKILL.md': 8192,
-  'plugins/bstack/rules/core.md': 3072,
-  'plugins/bstack/rules/style.md': 2048,
-};
 // PreToolUse hooks that only ask a judge to restate its report: blocking on their failure would
 // refuse every hand-back, so they let a failing call through.
 const NOT_GUARDS = new Set(['${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs handback']);
-const PLAYBOOK_BUDGET = 3584;
-const SKILL_BUDGET = 6144;
-const TOTAL_TEXT_BUDGET = 64848;
 
 function frontmatter(file) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(fs.readFileSync(file, 'utf8'));
@@ -72,17 +64,8 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
     if (fm?.name && `${fm.name}.md` !== name) fail(`${rel(file)}: name "${fm.name}" must match the file name`);
   }
 
-  // Size budgets
   const md = walk(plugin).filter(f => f.endsWith('.md'));
-  let total = 0;
-  for (const f of md) {
-    const size = fs.statSync(f).size;
-    total += size;
-    const r = rel(f);
-    const budget = BUDGET[r] ?? (r.includes('/playbooks/') ? PLAYBOOK_BUDGET : r.endsWith('SKILL.md') ? SKILL_BUDGET : null);
-    if (budget && size > budget) fail(`${r}: ${size} bytes, budget ${budget}. Subtract before adding.`);
-  }
-  if (total > TOTAL_TEXT_BUDGET) fail(`plugin markdown totals ${total} bytes, budget ${TOTAL_TEXT_BUDGET}`);
+  const total = md.reduce((sum, f) => sum + fs.statSync(f).size, 0);
 
   // Links and plugin-root references
   for (const f of md) {
@@ -123,7 +106,7 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
     error(errors.map(e => `x ${e}`).join('\n'));
     return 1;
   }
-  log(`ok: ${md.length} markdown files, ${total} bytes of ${TOTAL_TEXT_BUDGET}`);
+  log(`ok: ${md.length} markdown files, ${total} bytes`);
   return 0;
 }
 

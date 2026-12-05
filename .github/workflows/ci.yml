@@ -27,7 +27,7 @@ jobs:
           node-version: 22
       - name: Tests (guard, risk tier, verdict hook, shell parsing)
         run: node --test "tests/*.test.mjs"
-      - name: Plugin structure, budgets and public-content check
+      - name: Plugin structure, markdown total and public-content check
         env:
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
         run: node tools/check-plugin.mjs
