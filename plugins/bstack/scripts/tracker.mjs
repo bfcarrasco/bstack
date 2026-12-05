@@ -47,11 +47,12 @@ export function ensureLabels(gh, repo) {
 
 const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary,body';
 
+const openBlockers = issue => (issue.blockedBy?.nodes ?? issue.blockedBy ?? []).filter(b => (b.state ?? 'OPEN') === 'OPEN');
+
 function classify(issue) {
   if (issue.state && issue.state !== 'OPEN') return 'closed';
   if ((issue.assignees ?? []).length) return 'claimed';
-  const blockers = issue.blockedBy?.nodes ?? issue.blockedBy ?? [];
-  if (blockers.some(b => (b.state ?? 'OPEN') === 'OPEN')) return 'blocked';
+  if (openBlockers(issue).length) return 'blocked';
   return 'ready';
 }
 
@@ -62,7 +63,11 @@ const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').spli
 const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
 const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => c.trim()).filter(Boolean);
 
-export function frontier(gh, { parent, repo, has = onPath } = {}) {
+export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
+  if (tickets) {
+    const issues = tickets.map(t => JSON.parse(gh(['issue', 'view', String(t), '--json', FIELDS, ...(/^https?:/.test(t) ? [] : repoArgs(repo))])));
+    return { parent: null, progress: null, ...sort(issues, has) };
+  }
   if (parent) {
     const p = JSON.parse(gh(['issue', 'view', String(parent), '--json', 'number,title,url,labels,subIssues,subIssuesSummary', ...repoArgs(repo)]));
     const open = (p.subIssues?.nodes ?? []).filter(s => s.state === 'OPEN');
@@ -84,6 +89,7 @@ function sort(issues, has) {
     const missing = kind === 'ready' ? proofSurface(i.body).filter(c => !has(c)) : [];
     if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
     else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees) });
+    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: openBlockers(i).map(b => b.url ?? b.number) });
     else if (kind !== 'closed') out[kind].push(brief(i));
   }
   return { next: out.ready[0] ?? null, ...out };
