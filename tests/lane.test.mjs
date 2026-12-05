@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SCHEMA, SCHEMA_FILE, brief, check, result } from '../plugins/bstack/scripts/lane.mjs';
+import { SCHEMA, SCHEMA_FILE, brief, check, lanes, result } from '../plugins/bstack/scripts/lane.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'plugins', 'bstack', 'scripts', 'lane.mjs');
@@ -73,8 +73,48 @@ test('the command prints the result or exits 1 with the reason', () => {
   assert.equal(run('nope', '').status, 2);
 });
 
+// #326: a renewed orchestrator finds its lanes in the T3 thread list by parent and title alone.
+const ME = 'thread:orchestrator';
+const thread = (title, status, parentThreadId = ME) => ({ threadId: `t-${title}`, title, status, parentThreadId, link: `[${title}](t3-thread://x)` });
+const PAGE = {
+  currentThreadId: ME,
+  threads: [
+    thread('o/r#7 Build the board', 'running'),
+    thread('o/r#8 Renewal', 'completed'),
+    thread('a.b/c-d#12 Fix the export', 'waiting'),
+    thread('o/r#9 Someone else', 'running', 'thread:other'),
+    thread('Plan the spec', 'running'),
+    { ...thread('o/r#10 no parent', 'running'), parentThreadId: null },
+  ],
+};
+
+test('lanes are the threads this orchestrator started, named <owner/repo>#<n>', () => {
+  const out = lanes(PAGE);
+  assert.deepEqual(out.lanes.map(l => [l.repo, l.ticket, l.status, l.running]), [
+    ['o/r', 7, 'running', true], ['o/r', 8, 'completed', false], ['a.b/c-d', 12, 'waiting', true],
+  ]);
+  assert.deepEqual(out.repos, ['a.b/c-d', 'o/r']);
+  assert.equal(out.board, '-R a.b/c-d -R o/r');
+  assert.equal(out.lanes[0].thread, 't-o/r#7 Build the board');
+});
+
+test('a successor also picks up the lanes of the thread it replaced, over several pages', () => {
+  const next = { currentThreadId: 'thread:successor', threads: [thread('o/r#11 New lane', 'starting', 'thread:successor')] };
+  const out = lanes([{ ...PAGE, currentThreadId: 'thread:successor' }, next], [ME]);
+  assert.deepEqual(out.lanes.map(l => l.ticket), [7, 8, 12, 11]);
+  assert.throws(() => lanes({ threads: [] }), /currentThreadId/);
+});
+
+test('the lanes command reads the thread list from stdin', () => {
+  const ok = spawnSync(process.execPath, [SCRIPT, 'lanes', 'thread:other'], { input: `﻿${JSON.stringify(PAGE)}`, encoding: 'utf8' });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(ok.stdout).lanes.map(l => l.ticket), [7, 8, 12, 9]);
+});
+
 test('the skill points at the schema file and the commands it runs', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
   assert.match(skill, /\]\(lane-result\.schema\.json\)/);
-  for (const cmd of ['scripts/model.mjs" lane', 'scripts/lane.mjs" brief', 'scripts/lane.mjs" result']) assert.ok(skill.includes(cmd), cmd);
+  for (const cmd of ['scripts/model.mjs" lane', 'scripts/lane.mjs" brief', 'scripts/lane.mjs" result', 'scripts/lane.mjs" lanes', 'scripts/tracker.mjs" board']) assert.ok(skill.includes(cmd), cmd);
+  assert.ok(skill.includes('`<owner/repo>#<n> <ticket title>`'), 'lane titles are what a renewal finds lanes by');
+  assert.match(skill, /freshContext: true/);
 });
