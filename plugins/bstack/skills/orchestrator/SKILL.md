@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Run a goal from brief to merged through lanes, child threads in T3 Code, one per ticket, across any repo, and come back to the owner only for strategic questions. Holds ticket and PR numbers and states, never code. Use for "orkestrér", "kør det her", "run this across repos", "orchestrate", or a run without the user in T3 Code.
+description: Run a goal from brief to merged through lanes, child threads in T3 Code, one per ticket, across any repo, and come back to the owner only for strategic questions. Holds ticket and PR numbers and states, never code. Runs a spec's tickets as a queue of lanes. Use for "orkestrér", "kør det her", "kør specen", "run this across repos", "orchestrate", or a run without the user in T3 Code.
 ---
 
 # Orchestrator
@@ -28,10 +28,21 @@ Constraints every build brief carries:
 - Done means the PR that says `Closes #<n>` is squash-merged with green checks and a verdict for its head, read back as merged, the issue is closed, and the branch and worktree are removed.
 - Start from the default branch on origin.
 - No deploys. A question on the stop list of the session rules: do not ask anyone; stop and report it in `questions` with state `needs_owner`.
-- Three rounds with blocking findings: stop with state `capped`.
+- Three rounds with blocking findings: stop with state `capped`, the PR, its head and its open findings; ask no one.
 - Plus whatever the owner or the spec fixed for this ticket.
 
 Then end the turn. T3 wakes the orchestrator when a lane finishes or asks; never poll (`task_status` on a running lane, sleeps, watchers).
+
+## A queue of tickets
+
+For a spec, or a list of tickets, in one repo or several, until the spec is closed or every open ticket waits for the owner.
+1. Areas, once before the start: one open-task lane on `model.mjs lane research`, briefed to name the files or directories each open ticket is likely to touch, its last message only a JSON object from `owner/repo#n` to a list of repo-relative paths. Save it as a file and post it as one comment on the spec, so a renewal finds it.
+2. `node "${CLAUDE_PLUGIN_ROOT}/scripts/queue.mjs" <spec or tickets> [-R owner/repo] --areas <file> [--running <refs>]`: `--running` lists the tickets whose lane threads are alive without a claim (one you just answered). It reads the tickets through `tracker.mjs next`, puts tickets of one repo whose areas overlap in one lane in blocker order, runs one ticket per lane, and prints `start`: the tickets to start now, at most three builders at once (`--builders` raises it only when no repo in the queue builds into a shared target dir).
+3. Start a lane for each ticket in `start`, then end the turn.
+4. On every lane result, after handling it: a lane that stopped with `needs_owner` or `capped` gets the `ready-for-human` label and one comment on its ticket with what the owner is needed for, so the queue skips it. Run `queue.mjs` again and start what it prints, without the owner.
+5. `end` is `done`: read the spec back as closed (`gh issue view`), close it as the ticket playbook says if the last lane did not. `end` is `owner`: the last message lists each ticket in `waiting` with what it waits for, and the owner questions.
+
+When the owner answers, remove the label and send the answer to the lane, or start the ticket again from its pushed branch.
 
 ## When a lane wakes it
 
@@ -42,10 +53,20 @@ Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" r
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
-- `capped`: report it with its open findings; what to do at the cap is the owner's until its own ticket says otherwise.
+- `capped`: see [At the cap](#at-the-cap).
+- A judge verdict UNPROVEN (the lane reports what proof could not run where it is): the gate stays shut. Start a fresh judge where that proof can run, as a lane on a machine that has it (`t3_environment_links`), with the goal "Run bstack:judge on PR <n> in <owner/repo>" and done when its verdict for the head is posted. Only when no machine has it is it the owner's: the OK line the gate names.
 - A lane that failed on the account limit (`Claude API rate limit reached`): start it again on another account from its pushed branch, or report it.
 
 Before ending a turn with owner questions, ask them all at once, each with your recommended answer, and record each on the issue it is about: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`, so a renewal finds it on the board and does not ask it again. When the owner answers, send the answer to the lane that asked, comment it on the issue and remove the label.
+
+## At the cap
+
+A `capped` lane hands over its PR, head and open findings. Choose one:
+- **Another approach**: the findings show the approach is wrong. Close the PR with a comment naming the open findings, and start a fresh lane on the ticket (`model.mjs lane build <n> --failed <lanes so far>`) with a constraint naming the approach that failed.
+- **Merge with follow-up issues**: the open findings are real but smaller than what the change is worth. File one issue per open finding in the PR's repo, its body naming the PR URL and the finding id. Then, from outside the PR's checkout, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/cap-ok.mjs" <pr> -R <owner/repo> --follow-up <id>=<issue> ...`. It posts the orchestrator's OK for the head only when the rounds reached the cap, the checks are green, the PR changes no policy file, a revert undoes it (tier below 2, or an internal repo and no schema change or deletion of data), and every open finding has its issue; otherwise it prints each condition that failed. Then send the lane: merge and clean up.
+- **Close the PR**: the change is not worth having.
+
+Never merge over an open finding about data loss, security or access: that goes to the owner, as does a refused OK that another approach cannot fix. A ticket whose acceptance criterion still fails stays open: before the merge, the lane replaces `Closes #<n>` in the PR body with `Part of #<n>`, and the ticket gets a comment naming the follow-up issues.
 
 ## Renewal
 

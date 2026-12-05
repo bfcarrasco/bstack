@@ -3,7 +3,7 @@
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
 // branches, merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses and user-OK lines, cargo builds into a shared target dir
+// (gh api, MCP), hand-written statuses, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
 // without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
 // model from MODEL_TABLE.
@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -73,7 +73,7 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
     if (!headRefOid) return null;
     const results = judgedResults(view, repo, args => deps.gh(cwd, args));
     const rounds = blockingRounds(results);
-    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report to the owner what is fixed, what is open and your recommendation; the guard merges only after the owner comments this line on the PR: bstack-user-ok sha=${headRefOid}`;
+    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK, or after the owner comments this line on the PR: bstack-user-ok sha=${headRefOid}`;
     const own = latestFor(kind, results, headRefOid);
     const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
     const label = blocked ? `${blocked.label} for ${blocked.on === headRefOid ? 'head ' : ''}${blocked.on.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
@@ -352,9 +352,12 @@ function foregroundWaitRule(c, { timeout, run_in_background: background } = {}) 
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
 const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:judge agent instead.';
-const USER_OK_MARKER = /bstack-user-ok/i;
 const POSTS_TEXT = /^(pr (comment|review)|issue (comment|create|edit|close|reopen))$/;
-const USER_OK_BY_HAND = 'Only the user writes the bstack-user-ok line on GitHub: it reopens a merge the guard stopped. Report to the user and ask them to comment it.';
+const ORCHESTRATOR_OK_BY_HAND = "Only the orchestrator's cap-ok script writes the bstack-orchestrator-ok line, outside the PR's checkout, after it checked the conditions. A lane at the cap stops with state capped and its open findings.";
+const OK_LINES = [
+  [/bstack-user-ok/i, 'Only the user writes the bstack-user-ok line on GitHub: it reopens a merge the guard stopped. Report to the user and ask them to comment it.'],
+  [ORCHESTRATOR_OK_MARKER, ORCHESTRATOR_OK_BY_HAND],
+];
 
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
@@ -373,7 +376,8 @@ function userOkRule(c, deps, line) {
     const target = resolvedDir(word, c.cwdKnown ? c.cwd : UNKNOWN_DIR, dialect, deps.host.paths);
     return target === UNKNOWN_DIR ? null : deps.readFile(target);
   });
-  return [line, c.args.join(' '), ...bodies].some(text => USER_OK_MARKER.test(text ?? '')) ? USER_OK_BY_HAND : null;
+  const texts = [line, c.args.join(' '), ...bodies];
+  return OK_LINES.find(([marker]) => texts.some(text => marker.test(text ?? '')))?.[1] ?? null;
 }
 
 const PENDING_PATH = new RegExp(String.raw`(^|[\\/>=])${PENDING_NAME.source}([\\/]|$)`, 'i');
@@ -608,6 +612,7 @@ export { ciState };
 // --- MCP and file writes ----------------------------------------------------------------------------
 function mcpRule(tool, input) {
   if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
+  if (ORCHESTRATOR_OK_MARKER.test(JSON.stringify(input))) return ORCHESTRATOR_OK_BY_HAND;
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
