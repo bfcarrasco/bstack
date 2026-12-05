@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ensureLabels, frontier, parseArgs, LABELS } from '../plugins/bstack/scripts/tracker.mjs';
+import { board, ensureLabels, frontier, parseArgs, LABELS } from '../plugins/bstack/scripts/tracker.mjs';
 
 // A fake gh that answers from a table of issues and records every call.
 function fakeGh({ labels = [], issues = {}, parent = null } = {}) {
@@ -118,11 +118,95 @@ test('an empty frontier says so instead of guessing', () => {
 });
 
 test('arguments accept #n and a repo flag in either form, and refuse what they do not understand', () => {
-  assert.deepEqual(parseArgs(['next', '#12', '-R', 'o/r']), { cmd: 'next', repo: 'o/r', parent: '12' });
-  assert.deepEqual(parseArgs(['labels', '--repo=o/r']), { cmd: 'labels', repo: 'o/r', parent: null });
+  assert.deepEqual(parseArgs(['next', '#12', '-R', 'o/r']), { cmd: 'next', repos: ['o/r'], parent: '12' });
+  assert.deepEqual(parseArgs(['labels', '--repo=o/r']), { cmd: 'labels', repos: ['o/r'], parent: null });
+  assert.deepEqual(parseArgs(['board', '-R', 'o/a', '--repo=o/b', '-R', 'p/c']), { cmd: 'board', repos: ['o/a', 'o/b', 'p/c'], parent: null });
   assert.throws(() => parseArgs(['next', '-R']), /needs owner\/repo/);
   assert.throws(() => parseArgs(['next', '-R', '--json']), /needs owner\/repo/);
   assert.throws(() => parseArgs(['next', '--all']), /unknown flag/);
   assert.throws(() => parseArgs(['next', '1', '2']), /one parent/);
   assert.throws(() => parseArgs(['labels', '12']), /takes no issue/);
+  assert.throws(() => parseArgs(['board', '12']), /takes no issue/);
+  assert.throws(() => parseArgs(['next', '-R', 'o/a', '-R', 'o/b']), /takes one repo/);
+});
+
+const sha = c => c.repeat(40);
+const judgeStatus = (on, pr, text, createdAt) => ({ sha: on, context: 'bstack/judge', description: `${text} pr=${pr}`, targetUrl: `https://github.com/o/r/pull/${pr}`, createdAt });
+
+// A fake gh for one repo per name: { issues, prs, statuses: { <pr number>: [status] } }, or a string gh fails with.
+function boardGh(repos) {
+  const calls = [];
+  const gh = args => {
+    calls.push(args);
+    const field = key => args.find(a => a.startsWith(`${key}=`))?.slice(key.length + 1);
+    const repo = args.includes('-R') ? args[args.indexOf('-R') + 1] : `${field('owner')}/${field('name')}`;
+    const data = repos[repo];
+    if (typeof data === 'string') throw Object.assign(new Error('gh failed'), { stderr: data });
+    const [group, action] = args;
+    if (group === 'issue' && action === 'list' && args.includes('--label')) return JSON.stringify(data.issues.filter(i => i.labels.some(l => l.name === 'ready-for-agent')));
+    if (group === 'issue' && action === 'list') return JSON.stringify(data.issues);
+    if (group === 'pr' && action === 'list') return JSON.stringify(data.prs);
+    if (group === 'api' && args[1] === 'graphql') {
+      return (data.statuses[field('number')] ?? []).map(s => JSON.stringify(s)).join('\n');
+    }
+    throw new Error(`unexpected gh ${args.join(' ')}`);
+  };
+  return { gh, calls };
+}
+
+const green = [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+const repoR = {
+  issues: [
+    { ...issue(1, { labels: ['plan:spec'], body: 'SECRET body of the spec' }), subIssuesSummary: { total: 5, completed: 2 } },
+    issue(2, { labels: ['plan:research'], assignees: ['someone'] }),
+    issue(3, { labels: ['ready-for-agent'], assignees: ['someone'], body: 'SECRET body of a ticket' }),
+    issue(4, { labels: ['ready-for-human'] }),
+    issue(5, { labels: ['ready-for-agent'] }),
+    { ...issue(6, { labels: ['plan:map'] }), subIssuesSummary: { total: 0, completed: 0 } },
+  ],
+  prs: [
+    { number: 10, title: 'pr 10', url: 'https://github.com/o/r/pull/10', isDraft: false, headRefOid: sha('b'), statusCheckRollup: green,
+      closingIssuesReferences: [{ number: 3, url: 'https://github.com/o/r/issues/3' }] },
+    { number: 11, title: 'pr 11', url: 'https://github.com/o/r/pull/11', isDraft: true, headRefOid: sha('d'), statusCheckRollup: [], closingIssuesReferences: [] },
+  ],
+  statuses: {
+    10: [judgeStatus(sha('a'), 10, 'FAIL tier=1 blocking=2', '2026-12-01T10:00:00Z'), judgeStatus(sha('b'), 10, 'PASS tier=1', '2026-12-01T12:00:00Z')],
+    11: [judgeStatus(sha('c'), 11, 'FAIL tier=1 blocking=1', '2026-12-01T10:00:00Z')],
+  },
+};
+
+test('board shows specs and maps with progress, claimed tickets with their PR, PR gate state, tickets for a person, and next', () => {
+  const { gh } = boardGh({ 'o/r': repoR });
+  const [r] = board(gh, ['o/r']).repos;
+  assert.equal(r.repo, 'o/r');
+  assert.deepEqual(r.plans.map(p => [p.number, p.kind, p.progress]), [[1, 'spec', { completed: 2, total: 5 }], [6, 'map', { completed: 0, total: 0 }]]);
+  assert.deepEqual(r.claimed.map(c => [c.number, c.prs]), [[2, []], [3, [10]]], 'a decision ticket is work, not a parent');
+  assert.deepEqual(r.prs[0], {
+    number: 10, title: 'pr 10', url: 'https://github.com/o/r/pull/10', draft: false, head: sha('b'), checks: 'green',
+    verdict: { result: 'PASS', sha: sha('b'), onHead: true }, blockingRounds: 1, closes: ['https://github.com/o/r/issues/3'],
+  });
+  assert.equal(r.prs[1].draft, true);
+  assert.match(r.prs[1].checks, /no checks ran/);
+  assert.deepEqual(r.prs[1].verdict, { result: 'FAIL', sha: sha('c'), onHead: false }, 'a verdict on an earlier commit says it is not on the head');
+  assert.equal(r.prs[1].blockingRounds, 1);
+  assert.deepEqual(r.readyForHuman.map(i => i.number), [4]);
+  assert.deepEqual(r.next, { number: 5, title: 'ticket 5', url: 'https://github.com/o/r/issues/5' });
+});
+
+test('board prints numbers, titles, states and links only, and writes nothing', () => {
+  const { gh, calls } = boardGh({ 'o/r': repoR });
+  const out = JSON.stringify(board(gh, ['o/r']));
+  assert.ok(!out.includes('SECRET'), 'no issue bodies');
+  assert.ok(!out.includes('someone'), 'no assignee names');
+  const boardReads = calls.filter(c => c[1] === 'list' && !c.includes('--label'));
+  assert.ok(boardReads.every(c => !/body|comments|files/.test(c[c.indexOf('--json') + 1])), 'the board asks for no bodies, comments or diffs');
+  assert.ok(calls.every(c => c[1] === 'list' || c[1] === 'graphql'), 'only reads');
+});
+
+test('board reports a repo it cannot read under its name and still prints the others', () => {
+  const { gh } = boardGh({ 'o/gone': 'GraphQL: Could not resolve to a Repository\nmore', 'o/r': repoR });
+  const out = board(gh, ['o/gone', 'o/r']);
+  assert.deepEqual(out.repos[0], { repo: 'o/gone', error: 'GraphQL: Could not resolve to a Repository' });
+  assert.equal(out.repos[1].repo, 'o/r');
+  assert.equal(out.repos[1].next.number, 5);
 });
