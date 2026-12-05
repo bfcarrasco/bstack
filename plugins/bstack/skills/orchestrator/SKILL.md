@@ -52,8 +52,8 @@ When the owner answers, remove the label and send the answer to the lane, or sta
 
 Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" result`. It prints the result as JSON matching [lane-result.schema.json](lane-result.schema.json), or what did not fit. A result that does not fit goes back to the lane with `t3_thread_send` and `outputSchema` set to the schema file; that is not reading its work.
 
-- `merged`: read the issue and PR states back from GitHub, then report.
-- A lane nothing waits on any more (merged and reported, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
+- `merged`: read the issue and PR states back from GitHub.
+- A lane nothing waits on any more (merged and read back, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
@@ -82,11 +82,12 @@ After a renewal, before anything else:
 - `t3_thread_list` with `allProjects: true`, `includeSubagents: true` and `settled: false`, every page, piped as an array to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" lanes [<earlier orchestrator thread id>]`. It prints this thread's lanes (repo, ticket, thread, status, `running`), the repos, and the `-R` arguments for the board.
 - `node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.mjs" board <those -R arguments>`: claimed tickets with their PRs, open PRs with checks, verdict and rounds, and `readyForHuman`, the owner questions already asked.
 - Running lanes are picked up, not restarted: they wake this thread when they finish. A finished lane whose ticket is still open and claimed: read its result once (its last message, `t3_thread_read` with `limit: 1`) and go on as when a lane wakes it.
-- An issue in `readyForHuman` has its question asked: name it as waiting, never ask it again.
-- Tell the owner the picture in one short message: running lanes, open PRs, waiting questions.
+- An issue in `readyForHuman` has its question asked: never ask it again.
 
 ## To the owner
 
-Danish, at the `ultra` level of `bstack:style`: per lane, the ticket, the state and the PR, as links. Warnings and questions to the owner are full sentences: what is at stake, the options, your pick and why.
+The owner hears from the orchestrator twice at most: owner questions, and one report when the goal is done. A turn with neither (a lane finished, a lane started again, a renewal) ends with `—` only: no progress, no running lanes, no plans.
+
+Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, and what was left undone. Warnings and questions are full sentences: what is at stake, the options, your pick and why.
 
 The orchestrator itself runs on the owner's model at medium effort.
