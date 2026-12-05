@@ -68,6 +68,7 @@ test('the command prints the result or exits 1 with the reason', () => {
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /result\.state/);
   assert.match(run('brief', JSON.stringify(BUILD)).stdout, /^Goal: Build issue #7/);
+  assert.equal(run('brief', `﻿${JSON.stringify(BUILD)}`).status, 0, 'PowerShell pipes start with a byte order mark');
   assert.equal(run('nope', '').status, 2);
 });
 

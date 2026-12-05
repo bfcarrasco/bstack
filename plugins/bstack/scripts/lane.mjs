@@ -83,7 +83,7 @@ if (isMain(import.meta.url)) {
     process.exit(2);
   }
   try {
-    process.stdout.write(mode(fs.readFileSync(0, 'utf8')));
+    process.stdout.write(mode(fs.readFileSync(0, 'utf8').replace(/^﻿/, '')));
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exit(1);
