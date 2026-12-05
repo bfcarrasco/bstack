@@ -25,7 +25,8 @@ Three lines, then start:
 | An issue to build, or "the next ticket" | [ticket](playbooks/ticket.md) |
 | A prototype or POC the user asked for | the `bstack:vibecoding` skill |
 | A branch exists and must land | [ship](playbooks/ship.md) |
-| "Keep going until X", or a run without the user | [autonomous-run](playbooks/autonomous-run.md) |
+| A goal to run without the user in T3 Code (its delegate tools are loaded), or work across repos | the `bstack:orchestrator` skill; a lane it started (a brief with a Result form) is a ticket |
+| "Keep going until X", or a run without the user outside T3 Code | [autonomous-run](playbooks/autonomous-run.md) |
 | Review or clean up a whole repo | the `bstack:audit` skill |
 | Incoming issues to sort | the `bstack:triage` skill |
 

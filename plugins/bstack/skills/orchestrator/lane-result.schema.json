@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "bstack lane result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["ticket", "pr", "state", "head", "open_findings", "questions", "decisions"],
+  "properties": {
+    "ticket": { "type": "integer" },
+    "pr": { "type": ["integer", "null"] },
+    "state": { "enum": ["merged", "capped", "blocked", "needs_owner"] },
+    "head": { "type": ["string", "null"] },
+    "open_findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title"],
+        "properties": { "id": { "type": "string" }, "title": { "type": "string" } }
+      }
+    },
+    "questions": { "type": "array", "items": { "type": "string" } },
+    "decisions": { "type": "array", "items": { "type": "string" } }
+  }
+}
