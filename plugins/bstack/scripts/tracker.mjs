@@ -120,13 +120,14 @@ function repoBoard(gh, repo) {
   const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
   const prsOf = issue => prs.filter(p => (p.closingIssuesReferences ?? []).some(i => i.url === issue.url)).map(p => p.number);
   const work = issues.filter(i => !parentKind(i));
+  const { next } = frontier(gh, { repo });
   return {
     repo,
     plans: issues.filter(parentKind).map(i => ({ ...row(i), kind: parentKind(i), progress: { completed: i.subIssuesSummary?.completed ?? 0, total: i.subIssuesSummary?.total ?? 0 } })),
     claimed: work.filter(i => (i.assignees ?? []).length).map(i => ({ ...row(i), prs: prsOf(i) })),
     prs: prs.map(p => prRow(gh, repo, p)),
     readyForHuman: work.filter(i => hasLabel(i, 'ready-for-human')).map(row),
-    next: (({ next }) => next && row(next))(frontier(gh, { repo })),
+    next: next && row(next),
   };
 }
 
