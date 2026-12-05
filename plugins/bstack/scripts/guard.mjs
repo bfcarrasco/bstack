@@ -182,15 +182,19 @@ function repoExposure(repo, cwd, deps) {
 }
 
 function workerFacts(ref, cwd, deps, exposureOfRepo) {
-  const repo = ref[1] ?? ref[3];
   try {
-    const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', ref[2] ?? ref[4], ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
-    const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
-    const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
-    return { expectedTier, exposure: home ? exposureOfRepo(home) : 'external' };
+    return ticketFacts(ref[2] ?? ref[4], ref[1] ?? ref[3], cwd, deps, exposureOfRepo);
   } catch {
     return {};
   }
+}
+
+// The expected tier and the exposure of a ticket's repo; throws when the ticket cannot be read.
+export function ticketFacts(number, repo, cwd, deps, exposureOfRepo = home => repoExposure(home, cwd, deps)) {
+  const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', number, ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
+  const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
+  const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
+  return { expectedTier, exposure: home ? exposureOfRepo(home) : 'external' };
 }
 
 const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
