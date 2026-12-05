@@ -61,6 +61,7 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 
 - Each ticket becomes a lane: a child thread started with `delegate_task` in a worktree from the default branch, with a brief of Goal, Done when, Constraints and Result form (`scripts/lane.mjs brief`). The lane is a full bstack session: it builds, starts its own judge and merges.
 - A lane answers with JSON that matches `skills/orchestrator/lane-result.schema.json` (`scripts/lane.mjs result` checks it). The orchestrator reads no diff, log or transcript.
+- A spec runs as a queue (`/bstack:orchestrator kør #318 i owner/repo`): a research lane names the areas each ticket touches, and `scripts/queue.mjs` puts tickets that share an area in one lane in blocker order and starts the next ready ticket when a lane merges, at most three builders at once. It ends when the spec is closed, or lists the tickets that wait for you.
 - It answers technical questions itself and records them on the ticket. Questions on the stop list, and about goal, scope or priority, come to you together, each with a recommended answer, while the other lanes go on.
 
 ## What the hooks enforce

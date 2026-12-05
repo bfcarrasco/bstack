@@ -1,6 +1,6 @@
 ---
 name: orchestrator
-description: Run a goal from brief to merged through lanes, child threads in T3 Code, one per ticket, across any repo, and come back to the owner only for strategic questions. Holds ticket and PR numbers and states, never code. Use for "orkestrér", "kør det her", "run this across repos", "orchestrate", or a run without the user in T3 Code.
+description: Run a goal from brief to merged through lanes, child threads in T3 Code, one per ticket, across any repo, and come back to the owner only for strategic questions. Holds ticket and PR numbers and states, never code. Runs a spec's tickets as a queue of lanes. Use for "orkestrér", "kør det her", "kør specen", "run this across repos", "orchestrate", or a run without the user in T3 Code.
 ---
 
 # Orchestrator
@@ -32,6 +32,17 @@ Constraints every build brief carries:
 - Plus whatever the owner or the spec fixed for this ticket.
 
 Then end the turn. T3 wakes the orchestrator when a lane finishes or asks; never poll (`task_status` on a running lane, sleeps, watchers).
+
+## A queue of tickets
+
+For a spec, or a list of tickets, in one repo or several, until the spec is closed or every open ticket waits for the owner.
+1. Areas, once before the start: one open-task lane on `model.mjs lane research`, briefed to name the files or directories each open ticket is likely to touch, its last message only a JSON object from `owner/repo#n` to a list of repo-relative paths. Save it as a file and post it as one comment on the spec, so a renewal finds it.
+2. `node "${CLAUDE_PLUGIN_ROOT}/scripts/queue.mjs" <spec or tickets> [-R owner/repo] --areas <file> [--running <refs>]`: `--running` lists the tickets whose lane threads are alive without a claim (one you just answered). It reads the tickets through `tracker.mjs next`, puts tickets of one repo whose areas overlap in one lane in blocker order, runs one ticket per lane, and prints `start`: the tickets to start now, at most three builders at once (`--builders` raises it only when no repo in the queue builds into a shared target dir).
+3. Start a lane for each ticket in `start`, then end the turn.
+4. On every lane result, after handling it: a lane that stopped with `needs_owner` or `capped` gets the `ready-for-human` label and one comment on its ticket with what the owner is needed for, so the queue skips it. Run `queue.mjs` again and start what it prints, without the owner.
+5. `end` is `done`: read the spec back as closed (`gh issue view`), close it as the ticket playbook says if the last lane did not. `end` is `owner`: the last message lists each ticket in `waiting` with what it waits for, and the owner questions.
+
+When the owner answers, remove the label and send the answer to the lane, or start the ticket again from its pushed branch.
 
 ## When a lane wakes it
 
