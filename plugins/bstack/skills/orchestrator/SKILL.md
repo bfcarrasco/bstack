@@ -17,11 +17,11 @@ As `bstack:plan` sizes it: one ticket; a spec with tickets; or questions to the 
 
 ## Start a lane
 
-One lane per ticket, in the ticket's repo, in its own worktree.
+One lane per ticket, in the ticket's repo, in its own worktree. Never a second one: a ticket that is claimed, or that a lane from `lane.mjs lanes` (see Renewal) still runs, already has its lane.
 1. Model: `node "${CLAUDE_PLUGIN_ROOT}/scripts/model.mjs" lane build <n> -R <owner/repo>` prints `{ model, effort }` (`research` or `mechanical` for those kinds; `--failed <n>` after failed lanes). Map the family to the provider's model id from `orchestrator_capabilities`; `session` means the orchestrator's own model.
 2. Brief: `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" brief` with `{ "goal", "done", "constraints": [...] }` on stdin. It prints Goal, Done when, Constraints and Result form, in English; it refuses numbered steps, because a brief says what, never how. An open task (research, a question) gets `{ "goal", "done", "open": true }`: a goal and a done-when only.
 3. Project: the `t3_project_list` entry whose `repositoryIdentity` names the repo. A repo that moved keeps its old owner there, so compare `gh repo view <remoteUrl> --json nameWithOwner`. No entry: `t3_project_clone` into a folder next to the other projects, then `t3_project_create` on it. Both need a full-access thread; when T3 refuses them (`capability_denied`), registering the repo is an owner question (access), recommended answer: the owner adds the folder as a project in T3.
-4. `delegate_task` with that brief as `task`, `isolation: "worktree"`, `mode: "async"`, a `title` of `#<n> <ticket title>`, and `target`: that `projectId`, a Claude `providerInstanceId` that `canRunChildTask` and is not at its limit, `model`, and `options: { "effort": ... }`. When T3 refuses the `projectId` ("A local task runs in this thread's project"), start the lane without it and add the constraint "Work in your own git worktree of <the repo's clone>, made from origin's default branch; remove it when done."
+4. `delegate_task` with that brief as `task`, `isolation: "worktree"`, `mode: "async"`, a `title` of `<owner/repo>#<n> <ticket title>` (a renewal finds its lanes by it), and `target`: that `projectId`, a Claude `providerInstanceId` that `canRunChildTask` and is not at its limit, `model`, and `options: { "effort": ... }`. When T3 refuses the `projectId` ("A local task runs in this thread's project"), start the lane without it and add the constraint "Work in your own git worktree of <the repo's clone>, made from origin's default branch; remove it when done."
 
 Constraints every build brief carries:
 - Build issue <url> in <owner/repo> through the bstack ticket and ship playbooks; a `bstack:judge` you start judges.
@@ -38,13 +38,27 @@ Then end the turn. T3 wakes the orchestrator when a lane finishes or asks; never
 Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" result`. It prints the result as JSON matching [lane-result.schema.json](lane-result.schema.json), or what did not fit. A result that does not fit goes back to the lane with `t3_thread_send` and `outputSchema` set to the schema file; that is not reading its work.
 
 - `merged`: read the issue and PR states back from GitHub, then report.
+- A lane nothing waits on any more (merged and reported, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
 - `capped`: report it with its open findings; what to do at the cap is the owner's until its own ticket says otherwise.
 - A lane that failed on the account limit (`Claude API rate limit reached`): start it again on another account from its pushed branch, or report it.
 
-Before ending a turn with owner questions, ask them all at once, each with your recommended answer. Send the answers to the lanes that asked, and record each on its ticket.
+Before ending a turn with owner questions, ask them all at once, each with your recommended answer, and record each on the issue it is about: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`, so a renewal finds it on the board and does not ask it again. When the owner answers, send the answer to the lane that asked, comment it on the issue and remove the label.
+
+## Renewal
+
+The context is thrown away on purpose, so the thread never wears out. Renew after every finished goal (its report is sent), and first thing when the context was compacted (it starts with a summary of earlier conversation); never in the middle of a turn that still starts lanes or asks the owner.
+1. `t3_thread_configure` without arguments gives this thread's id. `t3_thread_send` to it with `freshContext: true`, `mode: "queue"` and the message `Renewal: load the bstack:orchestrator skill and rebuild the picture from GitHub and the T3 thread list.` Then end the turn. The message carries no state: no tickets, PRs or answers.
+2. When T3 refuses a fresh session for the thread's own session, start a successor instead: `t3_thread_launch` in the same project with the same message plus `Earlier orchestrator thread: <id>`, give the owner its link, and settle this thread (`t3_thread_organize`). Lanes it started still wake this thread: then send their result on to the successor with `t3_thread_send` and do nothing else.
+
+After a renewal, before anything else:
+- `t3_thread_list` with `allProjects: true`, `includeSubagents: true` and `settled: false`, every page, piped as an array to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" lanes [<earlier orchestrator thread id>]`. It prints this thread's lanes (repo, ticket, thread, status, `running`), the repos, and the `-R` arguments for the board.
+- `node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.mjs" board <those -R arguments>`: claimed tickets with their PRs, open PRs with checks, verdict and rounds, and `readyForHuman`, the owner questions already asked.
+- Running lanes are picked up, not restarted: they wake this thread when they finish. A finished lane whose ticket is still open and claimed: read its result once (its last message, `t3_thread_read` with `limit: 1`) and go on as when a lane wakes it.
+- An issue in `readyForHuman` has its question asked: name it as waiting, never ask it again.
+- Tell the owner the picture in one short message: running lanes, open PRs, waiting questions.
 
 ## To the owner
 

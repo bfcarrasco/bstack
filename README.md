@@ -61,7 +61,8 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 
 - Each ticket becomes a lane: a child thread started with `delegate_task` in a worktree from the default branch, with a brief of Goal, Done when, Constraints and Result form (`scripts/lane.mjs brief`). The lane is a full bstack session: it builds, starts its own judge and merges.
 - A lane answers with JSON that matches `skills/orchestrator/lane-result.schema.json` (`scripts/lane.mjs result` checks it). The orchestrator reads no diff, log or transcript.
-- It answers technical questions itself and records them on the ticket. Questions on the stop list, and about goal, scope or priority, come to you together, each with a recommended answer, while the other lanes go on.
+- It answers technical questions itself and records them on the ticket. Questions on the stop list, and about goal, scope or priority, come to you together, each with a recommended answer, while the other lanes go on. Each question is also a comment on its issue, labelled `ready-for-human`.
+- After each finished goal, and after a compaction, it restarts itself in the same thread with a fresh context and rebuilds its picture from `scripts/tracker.mjs board` and the T3 thread list (`scripts/lane.mjs lanes`). Running lanes are picked up, and a question already asked is not asked again.
 
 ## What the hooks enforce
 
