@@ -39,7 +39,7 @@ Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" r
 
 - `merged`: read the issue and PR states back from GitHub, then report.
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
-  - **Technical** (how to build, which tool, a test approach, a reversible choice): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
+  - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
 - `capped`: report it with its open findings; what to do at the cap is the owner's until its own ticket says otherwise.
 - A lane that failed on the account limit (`Claude API rate limit reached`): start it again on another account from its pushed branch, or report it.
