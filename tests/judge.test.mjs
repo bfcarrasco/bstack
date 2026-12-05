@@ -247,7 +247,7 @@ test('other agents start unchanged and read nothing', () => {
 });
 
 test('the model choice is one table: judge rows by tier and risk path, worker rows by expected tier and exposure', () => {
-  assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'worker']);
+  assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'lane', 'worker']);
   assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet', 'sonnet']);
   assert.equal(MODEL_TABLE.judge.at(-1).needed, false);
   assert.equal(MODEL_TABLE.worker.at(-1).model, null);
@@ -262,6 +262,39 @@ test('#227: a workflow stage asks the same table for the model on the command li
   assert.equal(ask(['worker', '12', '-R', 'o/r'], { exposure: 'internal\n', issues: { 12: ticket(1) } }), 'sonnet');
   assert.equal(ask(['worker', '12'], { issues: { 12: ticket(1) } }), 'session');
   for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
+});
+
+test('#321: a lane starts on the model and effort of its kind, a build lane on the worker row', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
+  const internal = tier => ({ exposure: 'internal\n', issues: { 12: ticket(tier) } });
+  assert.deepEqual(lane(['mechanical']), { model: 'haiku', effort: 'low' });
+  assert.deepEqual(lane(['research']), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(lane(['mechanical', '12', '-R', 'o/r'], internal(2)), { model: 'haiku', effort: 'low' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(1)), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(lane(['build', '12'], { issues: { 12: ticket(1) } }), { model: 'session', effort: 'medium' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(2)), { model: 'session', effort: 'high' });
+  assert.deepEqual(lane(['build']), { model: 'session', effort: 'high' }, 'no ticket, no known tier: the riskier effort');
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '2'], internal(1)), { model: 'fable', effort: 'high' });
+  assert.deepEqual(lane(['build', '--failed', '3']), { model: 'fable', effort: 'high' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(1)), { model: 'sonnet', effort: 'medium' });
+  for (const kind of ['research', 'mechanical']) assert.notEqual(lane([kind, '--failed', '5']).model, 'fable', `${kind} never gets the strongest model`);
+});
+
+test('#321: only a build lane with two failed lanes selects the strongest model, and the lane rows set every effort', () => {
+  const strongest = MODEL_TABLE.lane.filter(r => r.model === 'fable');
+  assert.deepEqual(strongest, [{ kind: 'build', failedLanes: { min: 2 }, model: 'fable', effort: 'high' }]);
+  for (const role of ['judge', 'worker']) assert.ok(MODEL_TABLE[role].every(r => r.model !== 'fable'));
+  assert.ok(MODEL_TABLE.lane.every(r => ['low', 'medium', 'high'].includes(r.effort)));
+});
+
+test('#321: an unknown kind, bad arguments or a ticket that cannot be read exit with the usage line', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const ask = args => modelOf(['lane', ...args], github({ issues: { 12: ticket(1) } }).d, '/repo');
+  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13']]) {
+    assert.throws(() => ask(args), /usage: model\.mjs/, JSON.stringify(args));
+  }
+  assert.throws(() => ask(['build', '13', '-R', 'o/r']), /cannot read ticket o\/r#13[\s\S]*usage: model\.mjs/);
 });
 
 test('PR 267 F1: a blocking result on a head closes the gate for that head, whatever result comes after it', () => {
