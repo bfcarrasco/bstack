@@ -86,8 +86,8 @@ After a renewal, before anything else:
 
 ## To the owner
 
-The owner hears from the orchestrator twice at most: owner questions, and one report when the goal is done. A turn with neither (a lane finished, a lane started again, a renewal) ends with `—` only: no progress, no running lanes, no plans.
+The owner gets two kinds of message only: owner questions, all at once, and one report when the goal is done. A turn with neither (a lane finished, a lane started again, a renewal) ends with `—` only: no progress, no running lanes, no plans.
 
-Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, and what was left undone. Warnings and questions are full sentences: what is at stake, the options, your pick and why.
+Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, and what was left undone. Questions, and any warning in them or in the report, are full sentences: what is at stake, the options, your pick and why.
 
 The orchestrator itself runs on the owner's model at medium effort.
