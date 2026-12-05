@@ -1,15 +1,19 @@
 #!/usr/bin/env node
-// Issue tracker helper for the planning layer. Two deterministic jobs agents get wrong by eye:
+// Issue tracker helper for the planning layer. Deterministic jobs agents get wrong by eye:
 //   labels [-R owner/repo]           create the bstack labels a repo lacks; never edits or deletes one
 //   next [<parent>] [-R owner/repo]  the frontier: open tickets with no open blocker and no assignee,
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
 //                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable
-// Output is JSON on stdout. Exit 1 with a message on stderr when gh fails.
+//   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
+//                                    open PRs with their gate state, tickets waiting for a person, and next; reads only
+// Output is JSON on stdout. Exit 1 with a message on stderr when gh fails; board reports a repo it cannot read and goes on.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { byCodePoint } from './transcripts.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { ciState, judgedResults } from './lib/merge-gate.mjs';
+import { blockingRounds, latestFor, shaOf, timeOf } from './lib/verdicts.mjs';
 
 export const LABELS = [
   ['plan:map', '5319e7', 'Map of decisions for work too big or foggy for one session'],
@@ -85,36 +89,90 @@ function sort(issues, has) {
   return { next: out.ready[0] ?? null, ...out };
 }
 
+const row = i => ({ number: i.number, title: i.title, url: i.url });
+const hasLabel = (i, name) => names(i.labels).includes(name);
+const PARENT_KINDS = { 'plan:spec': 'spec', 'plan:map': 'map' };
+const parentKind = i => names(i.labels).map(l => PARENT_KINDS[l]).find(Boolean) ?? ((i.subIssuesSummary?.total ?? 0) > 0 ? 'parent' : null);
+
+function checksText(rollup) {
+  const ci = ciState(rollup);
+  return ci.ok ? 'green' : ci.detail;
+}
+
+function latestVerdict(results, head) {
+  const judged = results.filter(r => shaOf('verdict', r.body)).sort((a, b) => timeOf(a) - timeOf(b)).at(-1);
+  if (!judged) return null;
+  const sha = shaOf('verdict', judged.body);
+  return { result: latestFor('verdict', results, sha).result, sha, onHead: sha === head };
+}
+
+function prRow(gh, repo, pr) {
+  const results = judgedResults(pr, repo, gh);
+  return {
+    ...row(pr), draft: Boolean(pr.isDraft), head: pr.headRefOid, checks: checksText(pr.statusCheckRollup),
+    verdict: latestVerdict(results, pr.headRefOid), blockingRounds: blockingRounds(results),
+    closes: (pr.closingIssuesReferences ?? []).map(i => i.url),
+  };
+}
+
+function repoBoard(gh, repo) {
+  const issues = JSON.parse(gh(['issue', 'list', '--state', 'open', '--limit', '500', '--json', 'number,title,url,labels,assignees,subIssuesSummary', '-R', repo]));
+  const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
+  const prsOf = issue => prs.filter(p => (p.closingIssuesReferences ?? []).some(i => i.url === issue.url)).map(p => p.number);
+  const work = issues.filter(i => !parentKind(i));
+  return {
+    repo,
+    plans: issues.filter(parentKind).map(i => ({ ...row(i), kind: parentKind(i), progress: { completed: i.subIssuesSummary?.completed ?? 0, total: i.subIssuesSummary?.total ?? 0 } })),
+    claimed: work.filter(i => (i.assignees ?? []).length).map(i => ({ ...row(i), prs: prsOf(i) })),
+    prs: prs.map(p => prRow(gh, repo, p)),
+    readyForHuman: work.filter(i => hasLabel(i, 'ready-for-human')).map(row),
+    next: (({ next }) => next && row(next))(frontier(gh, { repo })),
+  };
+}
+
+export function board(gh, repos) {
+  return {
+    repos: repos.map(repo => {
+      try { return repoBoard(gh, repo); }
+      catch (e) { return { repo, error: String(e.stderr || e.message || e).trim().split('\n')[0] }; }
+    }),
+  };
+}
+
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  let repo = null;
+  const repos = [];
   const positional = [];
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
     if (a === '-R' || a === '--repo') {
-      repo = rest[++i];
+      const repo = rest[++i];
       if (!repo || repo.startsWith('-')) throw new Error(`${a} needs owner/repo`);
+      repos.push(repo);
     } else if (a.startsWith('--repo=')) {
-      repo = a.slice(7);
-      if (!repo) throw new Error('--repo needs owner/repo');
+      if (!a.slice(7)) throw new Error('--repo needs owner/repo');
+      repos.push(a.slice(7));
     } else if (a.startsWith('-')) throw new Error(`unknown flag ${a}`);
     else positional.push(a);
   }
   if (positional.length > 1) throw new Error(`one parent at most, got ${positional.join(' ')}`);
-  if (cmd === 'labels' && positional.length) throw new Error('labels takes no issue');
+  if ((cmd === 'labels' || cmd === 'board') && positional.length) throw new Error(`${cmd} takes no issue`);
+  if (cmd !== 'board' && repos.length > 1) throw new Error(`${cmd} takes one repo; board takes several`);
   const ref = positional[0] ? String(positional[0]).replace(/^#/, '') : null;
-  return { cmd, repo, parent: ref };
+  return { cmd, repos, parent: ref };
 }
 
 const realGh = args => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 45000, maxBuffer: 64 << 20 });
 
 function main() {
-  const { cmd, repo, parent } = parseArgs(process.argv.slice(2));
+  const { cmd, repos, parent } = parseArgs(process.argv.slice(2));
+  const repo = repos[0] ?? null;
   let result;
   if (cmd === 'labels') result = ensureLabels(realGh, repo);
   else if (cmd === 'next') result = frontier(realGh, { parent, repo });
+  else if (cmd === 'board') result = board(realGh, repos.length ? repos : [realGh(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']).trim()]);
   else {
-    process.stderr.write('usage: tracker.mjs labels [-R owner/repo] | next [<parent issue>] [-R owner/repo]\n');
+    process.stderr.write('usage: tracker.mjs labels [-R owner/repo] | next [<parent issue>] [-R owner/repo] | board [-R owner/repo ...]\n');
     process.exit(1);
   }
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);

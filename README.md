@@ -52,6 +52,7 @@ idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket
 - **Build**: "take the next ticket" picks the first open, unblocked, unclaimed ticket (`scripts/tracker.mjs next`), builds it as one PR with `Closes #<n>`, and the judge judges it against the ticket's acceptance criteria.
 - Issues are kept by the agent, never by hand. Specs are temporary: once merged, the code and tests are the truth.
 - `scripts/tracker.mjs labels` creates the labels a repo lacks and changes nothing else. It needs `gh` 2.94 or newer.
+- `scripts/tracker.mjs board -R owner/repo [-R owner/repo ...]` rebuilds what is in flight from GitHub alone: open specs and maps with progress, claimed tickets with their PRs, open PRs with checks, latest verdict and blocking rounds, tickets waiting for a person, and `next`. It only reads, and prints no issue bodies, comments or diffs.
 
 ## What the hooks enforce
 
