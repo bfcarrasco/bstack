@@ -1,15 +1,18 @@
 #!/usr/bin/env node
-// The two ends of a lane the orchestrator starts (#323): the brief it sends, and the result it reads back.
+// The two ends of a lane the orchestrator starts (#323): the brief it sends, and the result it reads back;
+// and, after a renewal (#326), the lanes it started, read from the T3 thread list.
 //   lane.mjs brief < {"goal", "done", "constraints": [...]} or {"goal", "done", "open": true}
 //   lane.mjs result < the lane's last message
+//   lane.mjs lanes [<earlier orchestrator thread id> ...] < t3_thread_list output, one page or an array of pages
 // `result` prints the lane result as compact JSON when it matches lane-result.schema.json, else exits 1
-// with what did not fit.
+// with what did not fit. `lanes` keeps the threads whose parent is the orchestrator and whose title starts
+// with `<owner/repo>#<n>`, and prints them with the repos and the `-R` arguments for `tracker.mjs board`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './lib/is-main.mjs';
 
-const USAGE = 'usage: lane.mjs brief|result < input';
+const USAGE = 'usage: lane.mjs brief|result|lanes [<earlier orchestrator thread id> ...] < input';
 export const SCHEMA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'orchestrator', 'lane-result.schema.json');
 export const SCHEMA = JSON.parse(fs.readFileSync(SCHEMA_FILE, 'utf8'));
 
@@ -77,9 +80,27 @@ export function result(text) {
   return JSON.stringify(value);
 }
 
+const LANE_TITLE = /^([\w.-]+\/[\w.-]+)#(\d+)\b/;
+const FINISHED = new Set(['idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back']);
+
+export function lanes(pages, parents = []) {
+  const list = [pages].flat();
+  const current = list.find(p => p.currentThreadId)?.currentThreadId;
+  const own = new Set([current, ...parents].filter(Boolean));
+  if (!own.size) throw new Error('no currentThreadId in the thread list; pass the orchestrator thread id');
+  const found = list.flatMap(p => p.threads ?? [])
+    .filter(t => own.has(t.parentThreadId))
+    .map(t => ({ t, m: LANE_TITLE.exec(t.title ?? '') }))
+    .filter(({ m }) => m)
+    .map(({ t, m }) => ({ repo: m[1], ticket: Number(m[2]), thread: t.threadId, status: t.status, running: !FINISHED.has(t.status), link: t.link }));
+  const repos = [...new Set(found.map(l => l.repo))].sort();
+  return { orchestrator: [...own], lanes: found, repos, board: repos.flatMap(r => ['-R', r]).join(' ') };
+}
+
 const MODES = {
   brief: input => brief(JSON.parse(input)),
   result: input => `${result(input)}\n`,
+  lanes: (input, parents) => `${JSON.stringify(lanes(JSON.parse(input), parents))}\n`,
 };
 
 if (isMain(import.meta.url)) {
@@ -89,7 +110,7 @@ if (isMain(import.meta.url)) {
     process.exit(2);
   }
   try {
-    process.stdout.write(mode(fs.readFileSync(0, 'utf8').replace(/^﻿/, '')));
+    process.stdout.write(mode(fs.readFileSync(0, 'utf8').replace(/^﻿/, ''), process.argv.slice(3)));
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exit(1);
