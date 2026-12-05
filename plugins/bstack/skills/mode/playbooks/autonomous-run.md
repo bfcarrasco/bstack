@@ -1,6 +1,6 @@
 # Autonomous run
 
-For "keep going until X", background sessions and runs nobody watches.
+For "keep going until X", background sessions and runs nobody watches. In T3 Code, where the delegate tools are loaded, a goal runs through the `bstack:orchestrator` skill instead.
 
 **Goal:** a stop condition written as a checkable predicate, not a duration, and stated in the first reply: "every finding in the audit list has a merged PR or a stated reason", "every ticket under the spec is closed, or handed to the user as `ready-for-human`". **Done when** it holds on main.
 

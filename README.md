@@ -28,6 +28,7 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 | Session rules (`rules/`) | Injected at every session and subagent start by a hook, so they hold without anyone loading a skill. |
 | `bstack:mode` | Router: goal, smallest change, playbook and risk tier. Playbooks: investigate, bug-fix, feature, refactor, migration, ticket, ship, autonomous-run. |
 | `bstack:plan` | Sizes the work, grills you where intent is unclear, and writes a spec with ticket sub-issues, or a map of decision tickets for foggy work. Keeps `GLOSSARY.md` and ADRs. |
+| `bstack:orchestrator` | One T3 Code thread for all repos: takes a goal, starts one lane (a child thread in its own worktree) per ticket on the model `scripts/model.mjs lane` names, answers the lanes' technical questions and asks you only what is yours to decide. See [Orchestrator](#orchestrator). |
 | `bstack:triage` | Sorts incoming issues: checks the claim, finds duplicates and work already done, writes acceptance criteria, labels the state. |
 | `bstack:audit` | Review and clean up a whole repo: map, find, prove, present once, fix through small gated PRs. |
 | `bstack:vibecoding` | Prototype an idea fast when you ask for it: no plan, tests, PR or review before it runs. Then discard it, or harden it into a ticket that ships through the full gate. |
@@ -53,6 +54,14 @@ idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket
 - Issues are kept by the agent, never by hand. Specs are temporary: once merged, the code and tests are the truth.
 - `scripts/tracker.mjs labels` creates the labels a repo lacks and changes nothing else. It needs `gh` 2.94 or newer.
 - `scripts/tracker.mjs board -R owner/repo [-R owner/repo ...]` rebuilds what is in flight from GitHub alone: open specs and maps with progress, claimed tickets with their PRs, open PRs with checks, latest verdict and blocking rounds, tickets waiting for a person, and `next`. It only reads, and prints no issue bodies, comments or diffs.
+
+## Orchestrator
+
+Start a new thread in T3 Code, in any project, on your usual model at medium effort, and write `/bstack:orchestrator` followed by the goal, for example `/bstack:orchestrator byg #42 i owner/repo`. Leave the thread open; T3 wakes it when a lane finishes or asks.
+
+- Each ticket becomes a lane: a child thread started with `delegate_task` in a worktree from the default branch, with a brief of Goal, Done when, Constraints and Result form (`scripts/lane.mjs brief`). The lane is a full bstack session: it builds, starts its own judge and merges.
+- A lane answers with JSON that matches `skills/orchestrator/lane-result.schema.json` (`scripts/lane.mjs result` checks it). The orchestrator reads no diff, log or transcript.
+- It answers technical questions itself and records them on the ticket. Questions on the stop list, and about goal, scope or priority, come to you together, each with a recommended answer, while the other lanes go on.
 
 ## What the hooks enforce
 
