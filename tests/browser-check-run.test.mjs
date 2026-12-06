@@ -66,6 +66,20 @@ test('browser check runner with an unknown browser path exits 2 and names the pr
   assert.match(run.stderr, /no-such-browser-exe|ENOENT/);
 });
 
+test('browser check runner waits for the browser to open DevTools up to --timeout, names that as the cause and removes its profile (#346)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const browser = path.join(tmp, 'silent-browser');
+  fs.writeFileSync(browser, `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`, { mode: 0o755 });
+  const profiles = path.join(tmp, 'profiles');
+  fs.mkdirSync(profiles);
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', browser, '--timeout', '1'], { encoding: 'utf8', env: { ...process.env, TMPDIR: profiles, TEMP: profiles, TMP: profiles } });
+  const left = fs.readdirSync(profiles);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /the browser did not open DevTools within 1 s/);
+  assert.deepEqual(left, []);
+});
+
 const fixture = name => fs.readFileSync(new URL(`fixtures/browser-check/${name}`, import.meta.url));
 let releaseHeld;
 const held = new Promise(resolve => { releaseHeld = resolve; });

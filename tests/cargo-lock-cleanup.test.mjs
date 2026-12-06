@@ -28,17 +28,31 @@ test('the cargo-lock tests leave nothing behind in the temp dir (#236)', () => {
 });
 
 // On the GitHub Windows runner its agent (provjobd.exe) opens the executable of processes that ran, without delete
-// sharing and for seconds under load, so the fake cargo.exe cannot be removed meanwhile (#297). This holder opens it
-// the same way as soon as it appears and keeps it 6 s, past the end of the one test run here and into its cleanup.
+// sharing and for seconds under load, at times longer than any cleanup waits (#297, #346). This holder opens the fake
+// cargo.exe the same way as soon as it appears and keeps it until the test ends, past the cleanup of the run here.
 const HOLD_FILE_FROM_STDIN = `
+$ErrorActionPreference = 'Stop'
 'ready'
 $f = [IO.File]::Open([Console]::In.ReadLine(), 'Open', 'Read', 'Read')
 'held'
-Start-Sleep -Seconds 6
-$f.Close()
+Start-Sleep -Seconds 600
 `;
 
-test('the cargo-lock tests leave nothing behind while another process holds the fake cargo open (#297)', { skip: process.platform !== 'win32' && 'the hold is a Windows share mode' }, async () => {
+function symlinksAllowed() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-symlink-probe-'));
+  try {
+    fs.symlinkSync(process.execPath, path.join(dir, 'probe.exe'), 'file');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+const holdSkip = process.platform !== 'win32' ? 'the hold is a Windows share mode'
+  : !symlinksAllowed() && 'the fake cargo is a copy here: creating a symbolic link needs Developer Mode or an elevated shell';
+
+test('the cargo-lock tests leave nothing behind while another process holds the fake cargo open until the end (#297, #346)', { skip: holdSkip }, async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-cleanup-'));
   const holder = spawn('powershell', ['-NoProfile', '-Command', HOLD_FILE_FROM_STDIN]);
   let held = '';
