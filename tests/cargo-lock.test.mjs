@@ -252,12 +252,14 @@ test('real cargo: clippy reports each worktree\'s own code, also right after ano
   assert.deepEqual([libTime(clean), libTime(flagged)], inSlots);
 });
 // A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
-// Windows runs no script without a shell, so there it is node itself, else a stub that execs node.
+// Windows runs no script without a shell, so there it is a symbolic link to node, else a stub that execs node.
+// Whoever opens the link opens node, so no handle keeps the link itself from being deleted (#346); a hard link or
+// copy stays busy while the runner's agent holds it. Where links are not allowed, a copy.
 function fakeCargo() {
   const dir = tempDir('cargo-bin');
   if (process.platform === 'win32') {
     const bin = path.join(dir, 'cargo.exe');
-    try { fs.linkSync(process.execPath, bin); } catch { fs.copyFileSync(process.execPath, bin); }
+    try { fs.symlinkSync(process.execPath, bin, 'file'); } catch { fs.copyFileSync(process.execPath, bin); }
     return bin;
   }
   const bin = path.join(dir, 'cargo');

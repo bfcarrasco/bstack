@@ -64,18 +64,21 @@ function findBrowser(explicit) {
 
 function launch(exe, profile) {
   const child = spawn(exe, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--ignore-certificate-errors', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMP: profile, TEMP: profile, TMPDIR: profile } });
+  let devToolsOpen = false;
   const endpoint = new Promise((resolve, reject) => {
     let log = '';
     child.stderr.on('data', chunk => {
       log += chunk;
       const m = /DevTools listening on (ws:\/\/\S+)/.exec(log);
-      if (m) resolve(m[1]);
+      if (m) {
+        devToolsOpen = true;
+        resolve(m[1]);
+      }
     });
     child.on('error', error => reject(new Error(`cannot start ${exe}: ${error.message}`)));
     child.on('exit', code => reject(new Error(`browser exited (${code}) before DevTools was ready:\n${log}`)));
-    setTimeout(() => reject(new Error('browser did not open DevTools within 20 s')), 20000).unref();
   });
-  return { child, endpoint };
+  return { child, endpoint, devToolsOpen: () => devToolsOpen };
 }
 
 function connect(url) {
@@ -279,12 +282,15 @@ async function checkStatuses(cdp, sessionId, pages, paths, origin) {
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
-function giveUpSignal(seconds) {
+function giveUpSignal(seconds, devToolsOpen) {
   let timer;
   let stop;
+  const timedOut = () => (devToolsOpen()
+    ? `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`
+    : `the browser did not open DevTools within ${seconds} s (raise --timeout on a slow or busy machine)`);
   const stopped = new Promise((_, reject) => {
     stop = reject;
-    timer = setTimeout(() => reject(new Error(`no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`)), seconds * 1000);
+    timer = setTimeout(() => reject(new Error(timedOut())), seconds * 1000);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => reject(new Error(`stopped by ${signal}`)));
   });
   return { stopped, stop, clear: () => clearTimeout(timer) };
@@ -330,9 +336,9 @@ async function main() {
   removeStaleProfiles();
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = findBrowser(args.browser);
-  const giveUp = giveUpSignal(args.timeoutSeconds);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
-  const { child, endpoint } = launch(browser, profile);
+  const { child, endpoint, devToolsOpen } = launch(browser, profile);
+  const giveUp = giveUpSignal(args.timeoutSeconds, devToolsOpen);
   let cdp;
   let report;
   try {
