@@ -30,6 +30,7 @@ One lane per ticket, in the ticket's repo, in its own worktree. Every lane, on a
 Constraints every build brief carries:
 - Build issue <url> in <owner/repo> through the bstack ticket and ship playbooks; a `bstack:judge` you start judges.
 - Done means the PR that says `Closes #<n>` is squash-merged with green checks and a verdict for its head, read back as merged, the issue is closed, and the branch and worktree are removed.
+- Fresh base and fast check before merge: merge the default branch in right before merging and run `checks.mjs` on that head (the ship playbook; #349 is why).
 - Start from the default branch on origin.
 - No deploys. A question on the stop list of the session rules: do not ask anyone; stop and report it in `questions` with state `needs_owner`.
 - Three rounds with blocking findings: stop with state `capped`, the PR, its head and its open findings; ask no one.

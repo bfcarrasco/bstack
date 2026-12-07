@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 // Runs the commands in .github/bstack-checks.txt and the comment ratchet of the PR diff from the repo
 // root and, when the tree is the clean, pushed head of an open PR, posts the result as the commit status
-// `bstack/checks` that the merge gate reads. Usage: checks.mjs [--pr <n>] [-R owner/repo]
+// `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
+// the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
+// the repo has one, unless --full. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
-import { readBasePolicy } from './lib/base-policy.mjs';
+import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { BASELINE } from './comments.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { FAST_CHECKS_FILE, fastDescription, fullCheckBasis, fullRunUrl } from './lib/fast-checks.mjs';
+import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
 
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
@@ -19,7 +23,7 @@ const DESCRIPTION_MAX = 140;
 const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,baseRefOid,state';
 const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
-const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo]';
+const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
 
 const firstLine = err => String(err?.stderr || err?.message || err).trim().split(/\r?\n/)[0];
 const short = sha => String(sha).slice(0, 7);
@@ -31,10 +35,11 @@ const CARGO_LOCK = fileURLToPath(new URL('./cargo-lock.mjs', import.meta.url)).r
 export const underTargetLock = command => /^cargo\s/.test(command) ? `"${process.execPath}" "${CARGO_LOCK}" ${command}` : command;
 
 function parseArgs(argv) {
-  const opts = { pr: null, repo: null };
+  const opts = { pr: null, repo: null, full: false };
   for (let i = 0; i < argv.length; i += 2) {
     const value = argv[i + 1];
-    if (argv[i] === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
+    if (argv[i] === '--full') { opts.full = true; i--; }
+    else if (argv[i] === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
     else if (argv[i] === '-R' && /^[\w.-]+\/[\w.-]+$/.test(value ?? '')) opts.repo = value;
     else return null;
   }
@@ -56,8 +61,12 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   let root;
   try { root = git(['rev-parse', '--show-toplevel']).trim(); } catch (err) { log(`not a git repository: ${firstLine(err)}`); return 2; }
 
+  const listed = file => commandsOf(readFile(path.join(root, file)));
   let commands = [];
-  try { commands = commandsOf(readFile(path.join(root, CHECKS_FILE))); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${CHECKS_FILE}: ${firstLine(err)}`); return 2; } }
+  let fastCommands = [];
+  for (const [file, set] of [[CHECKS_FILE, list => { commands = list; }], [FAST_CHECKS_FILE, list => { fastCommands = list; }]]) {
+    try { set(listed(file)); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${file}: ${firstLine(err)}`); return 2; } }
+  }
   const snapshot = () => {
     const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
     try {
@@ -94,6 +103,9 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (base) childEnv.BSTACK_BASE_SHA = base;
   }
 
+  const fastOn = fastCommands.length && !opts.full && !blocker(before) ? fastBasis(before.pr, gh, log) : null;
+  if (fastOn) commands = fastCommands;
+
   const results = [];
   for (const command of commands) {
     log(`$ ${command}`);
@@ -107,7 +119,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (comments.status !== null) results.push({ command: comments.command ?? COMMENT_CHECK, status: comments.status });
   }
   const passed = results.every(r => r.status === 0);
-  const description = describe(results);
+  const description = fastOn ? fastDescription(fastOn, describe(results)).slice(0, DESCRIPTION_MAX) : describe(results);
   log(`${CONTEXT}: ${description}`);
 
   const after = snapshot();
@@ -119,13 +131,27 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   const state = passed ? 'success' : 'failure';
   const repo = repoOfUrl(after.pr.url);
   try {
-    gh(['api', `repos/${repo}/statuses/${after.head}`, '-f', `state=${state}`, '-f', `context=${CONTEXT}`, '-f', `description=${description}`]);
+    gh(['api', `repos/${repo}/statuses/${after.head}`, '-f', `state=${state}`, '-f', `context=${CONTEXT}`, '-f', `description=${description}`, ...(fastOn ? ['-f', `target_url=${fullRunUrl(repo, fastOn)}`] : [])]);
   } catch (err) {
     log(`could not post ${CONTEXT} on ${after.head}: ${String(err?.stderr || err?.message || err).trim()}`);
     return 2;
   }
   log(`posted: ${state} on ${repo}#${after.pr.number} at ${after.head}`);
   return passed ? 0 : 1;
+}
+
+// The commit of the full run a fast run on the PR head builds on, or null: then the full list runs.
+function fastBasis(pr, gh, log) {
+  const repo = repoOfUrl(pr.url);
+  try {
+    const isDocs = tierZeroDocs(policyLines(readBasePolicy(gh, repo, pr.baseRefName, RISK_PATHS)));
+    const basis = fullCheckBasis(args => gh(['api', ...args]), repo, pr, isDocs);
+    if (basis.from) { log(`fast tier: only merges of ${pr.baseRefName} since the full run on ${short(basis.from)}, and the PR diff is the same, so ${FAST_CHECKS_FILE} runs`); return basis.from; }
+    log(`full list: ${basis.refused}`);
+  } catch (err) {
+    log(`full list: bstack could not check for an earlier full run (${firstLine(err)})`);
+  }
+  return null;
 }
 
 function baselineOf({ pr }, git, gh) {

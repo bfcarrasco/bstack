@@ -1,17 +1,19 @@
-// The merge gate: gh pr merge passes only with green CI and a verdict for the head SHA, or one
-// carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs an
-// interrogate result, which a judge of a tier 2 head records (an adversary did before #254).
+// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, one
+// merge at a time per repo, with green CI and a verdict for the head SHA, or one carried across
+// merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs an interrogate
+// result, which a judge of a tier 2 head records (an adversary did before #254).
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
 import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
-import { mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
+import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
 import { CHECKS_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
+import { fullCheckBasis, fullRunOf } from './fast-checks.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
 
@@ -78,10 +80,59 @@ export function mergeGate(args, cwd, deps, c, line) {
     return `bstack could not read the PR to check the merge gate (${String(e.message ?? e).split('\n')[0]}). Fix that and retry; the gate fails closed.`;
   }
   if (pr.state && pr.state !== 'OPEN') return null;
+  const lockRepo = repoOfUrl(pr.url);
+  if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. Merge with the PR URL or -R owner/repo; the gate fails closed.`;
+  let lock;
+  try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
+  catch (e) { return `bstack could not take the merge lock of ${lockRepo} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
+  if (lock.busy) return mergeBusy(lockRepo, lock.busy, pr);
+  let passed = false;
+  try {
+    const reason = gate(pr, repo, cwd, deps);
+    passed = !reason;
+    return reason;
+  } finally {
+    if (!passed) deps.mergeLock.release(lockRepo, lock.held);
+  }
+}
+
+const mergeBusy = (repo, holder, pr) => `Another merge in ${repo} holds the merge lock (${holder.pr}, head ${String(holder.head ?? '').slice(0, 7)}): bstack merges one PR at a time per repo. Wait a minute and retry. Once it has merged, ${pr.baseRefName} has a new tip: git fetch origin ${pr.baseRefName}, merge origin/${pr.baseRefName} into the branch, push, let the checks run on the new head, then merge.`;
+
+// A head that lacks a commit of its base branch was checked and judged without it: a merge that GitHub
+// shows as clean can still break the base (#349). Fails closed when GitHub does not answer.
+function staleBase(pr, repo, cwd, deps) {
+  const base = pr.baseRefName;
+  const short = pr.headRefOid.slice(0, 7);
+  if (!PLAIN_BRANCH.test(base ?? '')) return `The base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is, so bstack cannot check that ${short} contains its tip. The gate fails closed.`;
+  let behind;
+  let tip;
+  try { [behind, tip] = String(deps.gh(cwd, ['api', `repos/${repo}/compare/${base}...${pr.headRefOid}`, '--jq', '[.behind_by, .base_commit.sha] | @tsv'])).trim().split('\t'); }
+  catch (e) { return `bstack could not read whether ${short} contains the tip of ${base} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
+  if (behind === '0') return null;
+  if (!/^\d+$/.test(behind ?? '')) return `bstack could not read whether ${short} contains the tip of ${base} (GitHub answered ${JSON.stringify(behind)}). Retry the merge; the gate fails closed.`;
+  return `Head ${short} lacks ${behind} commit${behind === '1' ? '' : 's'} of ${base} (tip ${String(tip).slice(0, 7)}): its checks and verdict prove the head, not what would land on ${base}. Get a fresh base: git fetch origin ${base}, merge origin/${base} into the branch, push, let the checks run on the new head (node "${CHECKS_SCRIPT}" in a repo with .github/bstack-checks.txt runs only its fast tier when the merge left the PR diff unchanged), then merge again. The verdict carries across that merge-in.`;
+}
+
+// A fast bstack/checks run on the head counts only while it builds on a full run of the same PR diff
+// that only merges of the base branch follow.
+function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
+  const run = (pr.statusCheckRollup ?? []).find(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS' && fullRunOf(c.targetUrl));
+  if (!run) return null;
+  const short = pr.headRefOid.slice(0, 7);
+  let basis;
+  try { basis = fullCheckBasis(args => deps.gh(cwd, ['api', ...args]), repo, pr, tierZeroDocs(extraPaths)); }
+  catch (e) { return `bstack could not check the full run the fast ${CHECKS_CONTEXT} on ${short} builds on (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
+  if (basis.refused) return `The ${CHECKS_CONTEXT} on ${short} ran only the fast tier, and it does not stand in for the full list: ${basis.refused}. Run node "${CHECKS_SCRIPT}" --full on the head.`;
+  return null;
+}
+
+function gate(pr, repo, cwd, deps) {
   const sha = pr.headRefOid;
   const short = sha.slice(0, 7);
   const unposted = postSaved(pr, cwd, deps);
   if (unposted) return unposted;
+  const stale = staleBase(pr, repoOfUrl(pr.url), cwd, deps);
+  if (stale) return stale;
 
   const assessed = prRisk(pr, repo, cwd, deps);
   if (assessed.refused) return assessed.refused;
@@ -95,6 +146,8 @@ export function mergeGate(args, cwd, deps, c, line) {
   catch (e) { return unreadable(BASELINE, e); }
   const checked = pr.statusCheckRollup.some(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS');
   if (baseline.trim() && !checked) return `${pr.baseRefName} carries ${BASELINE}, so the comment ratchet must pass on ${short}, and it has no ${CHECKS_CONTEXT} success. Run node "${CHECKS_SCRIPT}" on the pushed head; it posts ${CHECKS_CONTEXT}.`;
+  const fastRefused = fastChecksRefused(pr, prRepo, extraPaths, cwd, deps);
+  if (fastRefused) return fastRefused;
   const judgeRow = rowFor('judge', { tier: risk.tier, riskPath: plan.flow === 'rounds' });
   if (!judgeRow || judgeRow.needed === false) return null;
 
@@ -269,7 +322,6 @@ export const LABELS = {
   judge: r => `judge verdict ${r.result}`,
   interrogate: r => `interrogate result confirmed=${r.confirmed} blocking=${r.blocking}`,
 };
-const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
 const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
 
 function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {

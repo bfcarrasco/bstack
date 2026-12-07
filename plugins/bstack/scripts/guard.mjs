@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // PreToolUse guard for Bash, PowerShell, file writes, subagents and MCP tools. It blocks what a rule
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
-// branches, merges without green CI and a judge verdict for the head SHA (or one carried across
+// branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
+// merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
 // without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
@@ -16,6 +17,7 @@ import { ASSIGNMENT, UNRESOLVED, commandsIn, parseGit, redirectTargets } from '.
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
+import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
 import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
@@ -359,9 +361,14 @@ const OK_LINES = [
   [ORCHESTRATOR_OK_MARKER, ORCHESTRATOR_OK_BY_HAND],
 ];
 
+const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
+const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
+const HOOK_PATHS = [[hookPath(PENDING_NAME), SAVED_VERDICTS], [hookPath(MERGE_LOCK_NAME), MERGE_LOCKS]];
+
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
-  return [...pathArgs(c), ...redirectTargets(c.text, c.dialect).map(w => w.text)].some(a => PENDING_PATH.test(a)) ? SAVED_VERDICTS : null;
+  const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect).map(w => w.text)];
+  return HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
 // The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
@@ -380,7 +387,6 @@ function userOkRule(c, deps, line) {
   return OK_LINES.find(([marker]) => texts.some(text => marker.test(text ?? '')))?.[1] ?? null;
 }
 
-const PENDING_PATH = new RegExp(String.raw`(^|[\\/>=])${PENDING_NAME.source}([\\/]|$)`, 'i');
 const MESSAGE_OPTS = new Set(['-m', '--message', '-b', '--body', '-t', '--title']);
 
 function pathArgs({ cmd, args }) {
@@ -510,7 +516,7 @@ function rebaseRule(repo, deps) {
     upstream = deps.git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']).trim();
   } catch { return null; }
   if (upstream && upstream.split('/').slice(1).join('/') === branch) {
-    return `${branch} is already pushed, so rebasing rewrites shared history. Merge the default branch into it instead, and only when GitHub reports a conflict (a verdict carries across a merge-in that leaves the PR diff unchanged).`;
+    return `${branch} is already pushed, so rebasing rewrites shared history. Merge the default branch into it instead: on a conflict, and as the fresh base right before the merge (a verdict carries across a merge-in that leaves the PR diff unchanged).`;
   }
   return null;
 }
@@ -621,7 +627,8 @@ function mcpRule(tool, input) {
 }
 
 function writeRule(input) {
-  return PENDING_NAME.test(String(input.file_path ?? input.notebook_path ?? '')) ? SAVED_VERDICTS : null;
+  const file = String(input.file_path ?? input.notebook_path ?? '');
+  return PENDING_NAME.test(file) ? SAVED_VERDICTS : MERGE_LOCK_NAME.test(file) ? MERGE_LOCKS : null;
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
@@ -649,6 +656,7 @@ export const realDeps = {
   git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
   gh,
   pending: pendingStore(),
+  mergeLock: mergeLock(),
   postComment: (cwd, url, body) => {
     const file = path.join(os.tmpdir(), `bstack-saved-verdict-${process.pid}-${Date.now()}.md`);
     fs.writeFileSync(file, body, 'utf8');
