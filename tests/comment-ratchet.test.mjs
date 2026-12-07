@@ -55,8 +55,8 @@ function checksRun(repo, head, { file = 'npm test\n', pr = true, baseRefOid } = 
       return '{}';
     },
     run: () => 0,
-    readFile: () => {
-      if (file === null) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+    readFile: f => {
+      if (file === null || f.endsWith('bstack-checks-fast.txt')) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
       return file;
     },
     env: {},

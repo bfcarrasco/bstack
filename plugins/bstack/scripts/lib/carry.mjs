@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { parseDiff } from '../risk-tier.mjs';
 
 export const GITHUB_COMMIT_LIST_LIMIT = 250;
+export const PLAIN_BRANCH = /^[\w.-]+(\/[\w.-]+)*$/;
 
 // A second parent that is not a PR commit is on the base branch.
 export function mergeInChain(commits, head) {

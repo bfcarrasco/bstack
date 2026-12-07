@@ -4,7 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { decide } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { freshBase } from './github-statuses.mjs';
+const decide = (input, d) => guardDecide(input, freshBase(d));
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
 import { commentBody, latestFor, orchestratorOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';

@@ -5,7 +5,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { decide } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { freshBase } from './github-statuses.mjs';
+const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, computeResult, latestFor, parseReport, readFindings, statusArgs, statusRecords, timeOf } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 const SHA = 'c'.repeat(40);

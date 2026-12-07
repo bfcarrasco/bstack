@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { freshBase } from './github-statuses.mjs';
+const decide = (input, d) => guardDecide(input, freshBase(d));
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
 import { commentBody, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
