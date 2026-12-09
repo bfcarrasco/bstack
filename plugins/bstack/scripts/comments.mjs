@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './lib/is-main.mjs';
+import { pathMatcher, policyLines } from './lib/base-policy.mjs';
 
 const USAGE = `usage: comments.mjs count [paths...]   comment lines and suppressions per file and in total (JSON on stdout, summary on stderr)
        comments.mjs baseline           write .github/comment-baseline.json for the tracked files of this repo`;
@@ -29,6 +30,7 @@ export const SYNTAX = {
     line: ['//'],
     block: [['/*', '*/']],
     strings: [{ ...str('`', '\\', true), field: { open: '${' } }, unglued('"'), unglued("'")],
+    docComment: { block: /^\*(?![*/])/ },
     regex: true,
     lineNotAt: /(?<=[a-z]:)\/\/\S/iy,
     directives: [
@@ -79,6 +81,7 @@ export const SYNTAX = {
     line: ['//'],
     block: [['/*', '*/']],
     nestedBlock: true,
+    docComment: { line: /^(\/(?!\/)|!)/, block: /^(\*(?![*/])|!)/ },
     strings: [
       pattern(/b?r(#*)"/y, m => `"${m[1]}`),
       str('"', '\\', true),
@@ -199,16 +202,16 @@ export function decodeSource(buf) {
 
 export const syntaxFor = file => SYNTAX[EXTENSIONS[path.extname(file).slice(1).toLowerCase()]] ?? null;
 
-export function countSource(file, text) {
+export function countSource(file, text, published = false) {
   const syntax = syntaxFor(file);
-  return syntax ? countText(text, syntax) : null;
+  return syntax ? countText(text, syntax, published) : null;
 }
 
-export function countText(text, syntax) {
+export function countText(text, syntax, published = false) {
   const src = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
   const found = findComments(src, syntax);
   const lines = { comment: new Set(), suppression: new Set() };
-  const { kinds, exempt } = classify(found, syntax);
+  const { kinds, exempt } = classify(found, syntax, published);
   kinds.forEach((kind, k) => {
     for (let l = found[k].from; l <= found[k].to; l++) {
       if (kind !== 'licence') lines[kind]?.add(l);
@@ -262,7 +265,8 @@ function findComments(src, syn) {
 
   const found = [];
   let code = false, prev = '', word = '', lastEnd = -1, regexFailsBefore = -1, depth = 0, fieldLevel = 0;
-  const push = (from, stop, body, kind) => found.push({ from: lineOf(from), to: lineOf(Math.max(from, stop - 1)), body, kind, header: !code });
+  const push = (from, stop, body, kind, doc = Boolean(syn.docComment?.[kind]?.test(body))) =>
+    found.push({ from: lineOf(from), to: lineOf(Math.max(from, stop - 1)), body, kind, doc, header: !code });
   const operand = () => prev === 's' || prev === ')' || prev === ']' || (prev === 'w' && !REGEX_AFTER_WORD.has(word));
   const isDocstring = (token, stop) => {
     DOC_TAIL.lastIndex = stop;
@@ -307,7 +311,7 @@ function findComments(src, syn) {
   const readString = (token, { s, body, close }, prefix = '') => {
     const stop = skipString(body, s, close, s.field ?? (syn.field?.prefix.test(prefix) ? syn.field : null));
     if (syn.docstrings && s.doc && (s.multiline || !/[fbt]/i.test(prefix)) && isDocstring(token, stop)) {
-      push(token, stop, src.slice(body, Math.max(body, stop - close.length)), 'block');
+      push(token, stop, src.slice(body, Math.max(body, stop - close.length)), 'block', true);
     } else {
       code = true;
       prev = 's';
@@ -414,7 +418,7 @@ function findComments(src, syn) {
   return found;
 }
 
-function classify(found, syn) {
+function classify(found, syn, published) {
   const headers = new Set();
   const exempt = new Set();
   const licence = items => {
@@ -439,6 +443,7 @@ function classify(found, syn) {
   const kinds = found.map(f => {
     const text = f.body.trim().replace(/^\*+\s*/, '');
     if (f.kind === 'suppression' || suppresses(f.body)) return 'suppression';
+    if (published && f.doc) return 'exempt';
     if (f.from < 2 && syn.encoding?.test(text)) return 'exempt';
     if (syn.directives?.some(re => re.test(text)) || RESUMES.some(re => re.test(text))) return 'exempt';
     if (f.kind === 'block' && syn.blockDirectives?.some(re => re.test(text))) return 'exempt';
@@ -458,7 +463,23 @@ export function listFiles(cwd, paths = []) {
   return [...new Set(files.map(f => f.replace(/\\/g, '/')))].filter(syntaxFor).sort(byPath);
 }
 
-export function countFiles(cwd, files) {
+export const PUBLISHED_DOCS = '.github/bstack-published-docs.txt';
+export const publishedDocs = text => pathMatcher(policyLines(text));
+
+function publishedIn(cwd) {
+  let root, prefix;
+  try {
+    root = git(['rev-parse', '--show-toplevel'], cwd).trim();
+    prefix = git(['rev-parse', '--show-prefix'], cwd).trim();
+  } catch {
+    return () => false;
+  }
+  const file = path.join(root, PUBLISHED_DOCS);
+  const published = publishedDocs(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+  return f => published(path.posix.normalize(prefix + f));
+}
+
+export function countFiles(cwd, files, published = () => false) {
   const out = {};
   for (const f of files) {
     let text;
@@ -468,13 +489,13 @@ export function countFiles(cwd, files) {
       if (e.code === 'ENOENT' || e.code === 'EISDIR') continue;
       throw e;
     }
-    out[f] = countSource(f, text);
+    out[f] = countSource(f, text, published(f));
   }
   return out;
 }
 
 export function count(cwd, paths = []) {
-  const counted = Object.entries(countFiles(cwd, listFiles(cwd, paths)));
+  const counted = Object.entries(countFiles(cwd, listFiles(cwd, paths), publishedIn(cwd)));
   const sum = key => counted.reduce((acc, [, c]) => acc + c[key], 0);
   return {
     files: Object.fromEntries(counted.filter(([, c]) => c.comments || c.suppressions)),
@@ -486,7 +507,7 @@ export const BASELINE = '.github/comment-baseline.json';
 
 export function writeBaseline(cwd) {
   const root = git(['rev-parse', '--show-toplevel'], cwd).trim();
-  const counted = countFiles(root, listFiles(root));
+  const counted = countFiles(root, listFiles(root), publishedIn(root));
   const files = Object.fromEntries(Object.entries(counted).map(([f, c]) => [f, c.comments]));
   const target = path.join(root, BASELINE);
   fs.mkdirSync(path.dirname(target), { recursive: true });

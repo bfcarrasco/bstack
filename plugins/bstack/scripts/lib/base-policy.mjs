@@ -14,3 +14,13 @@ export function readBasePolicy(gh, repo, base, file) {
 }
 
 export const policyLines = text => String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+
+function globToRegex(glob) {
+  const esc = glob.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*').replace(/\?/g, '.');
+  return new RegExp(`^${esc}$`);
+}
+
+export const pathMatcher = globs => {
+  const res = globs.map(globToRegex);
+  return p => res.some(re => re.test(p));
+};

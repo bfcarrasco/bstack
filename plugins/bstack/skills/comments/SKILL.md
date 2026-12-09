@@ -27,7 +27,8 @@ The report is accepted only when every check holds:
 - Every line has five fields (the proof is all after the fourth ` | `) and a class with an action it allows: tautology and stale `delete`; excuse `fix` or `issue`; a suppression of any class also `fix`; decision `adr` or `delete`; constraint `encode` or `issue`; external `keep`.
 - Every line has proof, and the file and line hold a comment in scope as step 1 defines it. Run every command a proof names that only reads; its output must match. One that writes, installs, changes git state or reaches a host other than localhost is not run, and its line fails.
 - No comment in scope is missing: compare against a search for the comment markers in the scope's files.
-- Every `keep` is external, and its proof holds when you check it again: run the command, or open the link and find the pinned version in the repo.
+- Every `keep` is external, and its proof holds when you check it again: run the command, or open the link and find the pinned version in the repo. A `published docs: <glob>` proof holds when that line is in the base branch's `.github/bstack-published-docs.txt` (`git show origin/<base>:.github/bstack-published-docs.txt`) and matches the file.
+- Every docstring in a file that file's globs match is `external`, `keep`.
 - Every `adr` meets all three parts of the ADR bar in `bstack:plan` (hard to reverse, surprising without context, a real trade-off). A decision that fails one is deleted.
 
 A rejected report gets **one** rerun: a fresh critic with the same input and the failed lines, each with the check it failed. If the rerun is rejected too, the skill fails: act on nothing and report every comment in scope as open.
@@ -38,7 +39,7 @@ A rejected report gets **one** rerun: a fresh critic with the same input and the
 |-|-|
 | tautology, stale; decision `delete` | Delete the comment. |
 | decision, `adr` | Write `docs/adr/NNNN-slug.md` (a paragraph: context, decision, what it costs to reverse) and delete the comment. |
-| external, `keep` | Keep it as `external: <fact> (<proof>)`, the proof in the comment so the judge can check it. |
+| external, `keep` | Keep it as `external: <fact> (<proof>)`, the proof in the comment so the judge can check it. A published docstring stays as it is. |
 | excuse, `fix` | Fix the root cause with the smallest change, with no symptom guard (a retry, catch, default or special case around the symptom). Remove the hack and the comment. |
 | suppression, `fix` | Fix what it hides, then remove it. A suppression with another action follows its class's row. |
 | constraint, `encode` | Find the check that holds it: the existing one the proof names, else add the cheapest in scope (test, type, runtime check, lint rule). Break the constraint on purpose, run the check, see it fail, restore the code, see it pass. Then delete the comment. When no check fails, it is an `issue`. |
