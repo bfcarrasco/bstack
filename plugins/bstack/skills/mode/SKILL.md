@@ -47,15 +47,17 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 Spend weekly quota where risk is.
 - Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
 - Worker and judge: the guard sets `model` from a table in code unless a worker call names one.
-- Mechanical work (polling CI, bulk renames): a Haiku subagent.
+- Mechanical work you delegate (polling CI, bulk renames): a Haiku subagent is enough.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
 
 ## Subagents
 
-- A scoped change goes to a `bstack:worker`.
+Delegate when it pays: independent pieces that can run in parallel (a `bstack:worker` each), or reading the main thread need not hold (a wide search through Explore, when only its conclusion matters). Otherwise work directly: a handoff costs a brief and a summary, and detail drops both ways.
+
+- The judge is never optional: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- A new ticket gets a fresh worker. At most three builders at once where builds share a target dir (`CARGO_TARGET_DIR`): more only queue on its lock.
-- Big read-only searches go to Explore. Parallel work in one repo uses one worktree per agent.
+- A new ticket gets a fresh worker when a worker builds it. At most three builders at once where builds share a target dir (`CARGO_TARGET_DIR`): more only queue on its lock.
+- Parallel work in one repo uses one worktree per agent.
 
 ## Gates
 
