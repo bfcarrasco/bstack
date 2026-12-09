@@ -8,7 +8,7 @@ One issue labelled `plan:map`. An index, not a store: each decision lives in its
 
 ```markdown
 ## Destination
-What reaching the end looks like: usually a spec that can be built, sometimes one locked decision or a change made in place. One or two lines.
+What reaching the end looks like: usually a spec that can be built, sometimes one locked decision or a change made in place. Written for the session that opens the map to see where the work is going.
 
 ## Notes
 Domain, constraints, skills every session should use, standing preferences.

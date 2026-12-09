@@ -26,7 +26,7 @@ The user's intent is the one input no tool can produce. Interview in rounds:
 ## Shared language
 
 `GLOSSARY.md` and `docs/adr/` at the repo root, created when the first term or decision settles, never upfront.
-- Glossary: terms specific to this project, one or two lines each, what the thing is (not how it is built), with the words to avoid. One word per concept, used the same in issues, code and tests.
+- Glossary: terms specific to this project, each written for a reader who meets the term mid-task: what the thing is (not how it is built), with the words to avoid. One word per concept, used the same in issues, code and tests.
 - ADR (`docs/adr/NNNN-slug.md`, a paragraph is enough): only for a decision that is hard to reverse, surprising without context, and the result of a real trade-off.
 - Say so when a plan contradicts an ADR.
 
