@@ -29,7 +29,9 @@ export function brief({ goal, done, constraints = [], open = false }) {
   if (open) return `${lines.join('\n')}\n`;
   if (constraints.length) lines.push('', 'Constraints:', ...constraints.map(c => `- ${c.trim()}`));
   lines.push('', 'Result form: your last message is only one JSON object that matches this schema, nothing around it.',
-    JSON.stringify(SCHEMA.properties), `Required: ${SCHEMA.required.join(', ')}.`);
+    JSON.stringify(SCHEMA.properties), `Required: ${SCHEMA.required.join(', ')}.`,
+    ...Object.entries(SCHEMA.properties).filter(([key, p]) => p.description && !SCHEMA.required.includes(key))
+      .map(([key, p]) => `Optional: ${key}. ${p.description}`));
   return `${lines.join('\n')}\n`;
 }
 

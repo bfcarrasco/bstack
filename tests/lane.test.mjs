@@ -61,6 +61,30 @@ test('a result that does not fit the schema says what is wrong', () => {
   assert.throws(() => result('I merged it.'), /no JSON object/);
 });
 
+// #359: a lane can report where bstack itself got in its way; the field is optional.
+const PROBLEMS = [{ kind: 'script_failed', detail: 'checks.mjs crashed on a path with a space' }, { kind: 'other', detail: 'x' }];
+
+test('a result with harness problems and one without both parse', () => {
+  assert.equal(result(JSON.stringify({ ...MERGED, harness_problems: PROBLEMS })), JSON.stringify({ ...MERGED, harness_problems: PROBLEMS }));
+  assert.equal(result(JSON.stringify(MERGED)), JSON.stringify(MERGED));
+  assert.deepEqual(check({ ...MERGED, harness_problems: [] }), []);
+});
+
+test('a harness problem with an unknown kind or without detail names the field', () => {
+  assert.deepEqual(check({ ...MERGED, harness_problems: [{ kind: 'flaky', detail: 'x' }] }),
+    ['result.harness_problems[0].kind: "flaky" is not one of script_failed, rule_in_the_way, tool_failed_silently, other']);
+  assert.deepEqual(check({ ...MERGED, harness_problems: [PROBLEMS[0], { kind: 'other' }] }), ['result.harness_problems[1]: missing detail']);
+  const bad = run('result', JSON.stringify({ ...MERGED, harness_problems: [{ kind: 'rule_in_the_way' }] }));
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /harness_problems\[0\]: missing detail/);
+});
+
+test('the Result form asks for problems with bstack: the script or tool, and what happened', () => {
+  const form = brief(BUILD).split('Result form:')[1];
+  assert.match(form, /^Optional: harness_problems\. Each time bstack itself got in your way\..*which script, rule or tool, and what happened\.$/m);
+  assert.ok(!SCHEMA.required.includes('harness_problems'));
+});
+
 test('the command prints the result or exits 1 with the reason', () => {
   const ok = run('result', JSON.stringify(MERGED));
   assert.equal(ok.status, 0);

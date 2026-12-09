@@ -59,6 +59,7 @@ Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" r
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
 - `capped`: see [At the cap](#at-the-cap).
+- `harness_problems` (where bstack itself got in the lane's way): pass them on as the lane wrote them, unread and unjudged, in the report under that lane's ticket. `bstack:correct` gets every one from `friction-report.mjs`, which reads each `lane.mjs result` output in the transcripts, across renewals.
 - A judge verdict UNPROVEN (the lane reports what proof could not run where it is): the gate stays shut. Start a fresh judge where that proof can run, as a lane on a machine that has it (`t3_environment_links`), with the goal "Run bstack:judge on PR <n> in <owner/repo>" and done when its verdict for the head is posted. Only when no machine has it is it the owner's: the OK line the gate names.
 - A lane that failed on the account limit (its result starts with `Claude API rate limit reached`): run `place.mjs quota` again, so that account reads `rejected` until its reset, and start the lane again through `place.mjs pick`. Its brief adds the constraint "Continue from the pushed branch <branch> and its PR; do not start over", with the branch from `gh pr list -R <repo> --search "Closes #<n> in:body" --json number,headRefName` or the ticket's status comment. No pushed branch: start from the default branch.
 
@@ -89,6 +90,6 @@ After a renewal, before anything else:
 
 The owner gets two kinds of message only: owner questions, all at once, and one report when the goal is done. A turn with neither (a lane finished, a lane started again, a renewal) ends with `—` only: no progress, no running lanes, no plans.
 
-Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, and what was left undone. Questions, and any warning in them or in the report, are full sentences: what is at stake, the options, your pick and why.
+Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, its harness problems, and what was left undone. Questions, and any warning in them or in the report, are full sentences: what is at stake, the options, your pick and why.
 
 The orchestrator itself runs on the owner's model at medium effort.

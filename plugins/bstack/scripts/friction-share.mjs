@@ -66,7 +66,7 @@ export function scrubReason(reason, privateNames, labels = []) {
   return privateNames.reduce((s, re) => s.replace(re, '<x>'), unlabelled.replace(VARIABLE, '<x>'));
 }
 
-const TEXT_KEYS = new Set(['reason', 'subject', 'error']);
+const TEXT_KEYS = new Set(['reason', 'subject', 'error', 'detail']);
 
 const repoLabels = value => Array.isArray(value) ? value.flatMap(repoLabels)
   : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => k === 'repo' && typeof v === 'string' ? [v] : repoLabels(v))

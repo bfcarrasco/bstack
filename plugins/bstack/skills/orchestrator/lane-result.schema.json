@@ -19,6 +19,19 @@
       }
     },
     "questions": { "type": "array", "items": { "type": "string" } },
-    "decisions": { "type": "array", "items": { "type": "string" } }
+    "decisions": { "type": "array", "items": { "type": "string" } },
+    "harness_problems": {
+      "description": "Each time bstack itself got in your way. kind: script_failed, rule_in_the_way, tool_failed_silently or other; detail: which script, rule or tool, and what happened.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "detail"],
+        "properties": {
+          "kind": { "enum": ["script_failed", "rule_in_the_way", "tool_failed_silently", "other"] },
+          "detail": { "type": "string" }
+        }
+      }
+    }
   }
 }

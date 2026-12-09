@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { friction, mergedReport, readCalls } from '../plugins/bstack/scripts/friction-report.mjs';
-import { aliasOf, ghApi, machineId, markerLine, mergePosts, parsePost, postSummary, readPosts, scrubReason, shareArgs, shareConfig } from '../plugins/bstack/scripts/friction-share.mjs';
+import { aliasOf, anonymise, ghApi, machineId, markerLine, mergePosts, parsePost, postSummary, readPosts, scrubReason, shareArgs, shareConfig } from '../plugins/bstack/scripts/friction-share.mjs';
 import { judges, readJudges } from '../plugins/bstack/scripts/judges.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -174,4 +174,10 @@ test('share options: an issue number, owner/repo, and one mode at a time', () =>
   fails(['-R', 'o/r'], /-R goes with --post or --merge/);
   fails(['--merge', '1', '-R', 'not a repo'], /-R needs owner\/repo/);
   fails(['--post'], /--post needs a value/);
+});
+
+test('a harness problem detail is scrubbed like a refusal reason before it is posted', () => {
+  const summary = { harness: { laneResults: 1, kinds: [{ kind: 'script_failed', count: 1, problems: [{ ticket: 7, detail: 'checks.mjs failed on /home/u/acme-shop/a.js in acme-shop' }] }] } };
+  const posted = anonymise(summary, { aliases: { 'acme-shop': 'shop' }, privateNames: [] });
+  assert.equal(posted.harness.kinds[0].problems[0].detail, 'checks.mjs failed on <x> in <x>');
 });
