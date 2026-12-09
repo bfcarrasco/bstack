@@ -11,7 +11,7 @@
 
 Title: `type(scope): subject`, a Conventional Commit, imperative, at most 72 characters. It becomes the squash commit.
 
-Body under 40 lines, empty sections dropped:
+Body for the reviewer and the judge, who check the change against the request in one read, empty sections dropped:
 - **Request**: the user's ask, verbatim, or for a ticket its link and acceptance criteria. The judge judges against this.
 - `Closes #<issue>` for the ticket the PR builds, so the merge closes it.
 - **Why**: the problem in the user's terms.
