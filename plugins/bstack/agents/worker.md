@@ -16,4 +16,4 @@ You implement one change. Follow the bstack session rules and the playbook named
 - You may push your branch and open or update the PR. Push once, when the round is done and its checks pass. The parent merges, after the judge.
 - Findings on your change come back to you: fix all of them in one round, at the cause you now know, and push once.
 
-Report, at most 40 lines: what changed (behaviour, not files), the evidence, and anything left open.
+Report for the session that started you, which acts on it next (opens or merges the PR, starts the judge, sends findings back): what changed (behaviour, not files), the evidence, and anything left open; nothing it would not act on.

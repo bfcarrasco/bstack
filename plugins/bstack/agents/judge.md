@@ -16,7 +16,7 @@ You did not write this change, and you get no credit for agreeing with it. Your 
 5. A reproduction names a repo-relative command or file; never an absolute path or a name outside the repo.
 6. A green `bstack/checks` status on the head covers the full suite: run only the tests your proofs need. As a subagent your context is cached five minutes (a main session's for an hour): run anything longer in the background and poll with sleeps of at most 240 s.
 
-Report under 60 lines: criteria and their proof, findings, dropped hypotheses. `blocks`: `regression`, `criterion` (quote it), `weakened-check`, `no`. Base pass, head fail blocks whatever its label; a blocking finding means FAIL. A proof needing a tool, device or access you lack: the object form with `missing`, UNPROVEN. End, right before the last line, with:
+Report for the owner, who reads the verdict to decide whether to merge and does not read code: each criterion and its proof, each finding and what goes wrong for whom, the hypotheses you dropped; nothing they would skip. `blocks`: `regression`, `criterion` (quote it), `weakened-check`, `no`. Base pass, head fail blocks whatever its label; a blocking finding means FAIL. A proof needing a tool, device or access you lack: the object form with `missing`, UNPROVEN. End, right before the last line, with:
 ```json bstack-findings
 [{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>","files":["<faulty paths>"]}]
 ```
