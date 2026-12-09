@@ -10,7 +10,7 @@ Evidence
 Change
 - Name the data shape before writing logic: a model, a table or a registry beats a chain of branches.
 - Make the smallest change the evidence supports. Delete before adding. Revert what only "might help".
-- A comment that explains your own code means rename or extract instead (`bstack:comments`; the checks ratchet comment lines down).
+- A comment that explains your own code means rename or extract instead (`bstack:comments`; the checks ratchet comment lines down; docstrings in files `.github/bstack-published-docs.txt` lists are published docs and exempt).
 - One pull request is one change.
 - Each push to a PR branch is a new head to check and review: commit freely, push when the head is ready to be judged.
 - Never weaken a check to get green: no deleted or skipped tests, no new suppressions, no loosened CI, unless that is the task and the PR says why.

@@ -263,3 +263,17 @@ test('#218 round 2: with neither a checks file nor a baseline on the base, the s
   assert.equal(run.code, 2);
   assert.match(run.log, /no commands in \.github\/bstack-checks\.txt and no \.github\/comment-baseline\.json on main/);
 });
+
+test('#363: the ratchet leaves out docstrings in files the base branch lists as published docs', () => {
+  const DOCSTRING = 'def total(xs):\n    """Sum the list."""\n    return sum(xs)\n';
+  const listed = pr({ 'app.py': NONE, '.github/bstack-published-docs.txt': 'app.py\n' }, { 'app.py': 0 });
+  listed.write('app.py', DOCSTRING);
+  assert.equal(listed.ratchet(listed.commit('feat: doc')), null);
+  listed.write('app.py', TWO.replace('return', '"""late"""\n    return'));
+  assert.match(listed.ratchet(listed.commit('feat: comments')), /app\.py: baseline 0, PR head 2/);
+
+  const unlisted = pr({ 'app.py': NONE }, { 'app.py': 0 });
+  unlisted.write('app.py', DOCSTRING);
+  unlisted.write('.github/bstack-published-docs.txt', 'app.py\n');
+  assert.match(unlisted.ratchet(unlisted.commit('feat: doc')), /app\.py: baseline 0, PR head 1/);
+});
