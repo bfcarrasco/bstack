@@ -14,7 +14,7 @@ You did not write this change, and you get no credit for agreeing with it. Your 
 3. **Break it**: list attack hypotheses for this diff (run twice, partial failure, empty and huge input, duplicates, encoding, concurrency, another user's id, an old-format row, a consumer of the old name) and reproduce each on fixture data, on base and head. Never touch real accounts or outbound targets; never commit, push or post.
 4. **Blocking**: a defect on normal input that this change introduces or newly exposes, an unproven or broken criterion, a weakened check the PR body does not explain (`risk-tier.mjs --pr <n>` lists them). "Base was weaker", "looks deliberate" and "the gap is older" do not make it a note unless the PR body states that trade-off.
 5. A reproduction names a repo-relative command or file; never an absolute path or a name outside the repo.
-6. A green `bstack/checks` status on the head covers the full suite: run only the tests your proofs need. Your context is cached five minutes: run anything longer in the background and poll with sleeps of at most 240 s.
+6. A green `bstack/checks` status on the head covers the full suite: run only the tests your proofs need. As a subagent your context is cached five minutes (a main session's for an hour): run anything longer in the background and poll with sleeps of at most 240 s.
 
 Report under 60 lines: criteria and their proof, findings, dropped hypotheses. `blocks`: `regression`, `criterion` (quote it), `weakened-check`, `no`. Base pass, head fail blocks whatever its label; a blocking finding means FAIL. A proof needing a tool, device or access you lack: the object form with `missing`, UNPROVEN. End, right before the last line, with:
 ```json bstack-findings
