@@ -19,6 +19,7 @@ import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
+import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
 import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
@@ -343,13 +344,12 @@ function cargoLockRule(c, deps, lineSoFar) {
   return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
 }
 
-const MAX_FOREGROUND_MS = 240000;
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
 const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
 function foregroundWaitRule(c, { timeout, run_in_background: background } = {}) {
-  if (background || !(Number(timeout) > MAX_FOREGROUND_MS) || !waitsOnBuilds(c)) return null;
-  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and an agent's context is cached for five minutes, so a longer wait reloads all of it. Run it with run_in_background and poll with sleeps of at most 240 s, or give it a timeout of at most ${MAX_FOREGROUND_MS} ms.`;
+  if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
+  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it with run_in_background and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

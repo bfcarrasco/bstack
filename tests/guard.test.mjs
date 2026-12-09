@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide as guardDecide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
+import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
@@ -1309,11 +1310,20 @@ test('a call that waits on cargo builds runs in the background or with a timeout
   const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
   for (const command of waiting) {
     for (const tool of ['Bash', 'PowerShell']) {
-      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.* run_in_background .* at most 240000 ms\.$/, `${tool}: ${command}`);
+      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.* sleeps of at most 240 s, .* at most 240000 ms\.$/, `${tool}: ${command}`);
+      assert.match(decide(call(command, { timeout: MAX_WAIT_MS + 1 }, tool), shared) ?? '', /run_in_background/, `${tool}: ${command}`);
     }
-    for (const tool_input of [{}, { timeout: 240000 }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
+    for (const tool_input of [{}, { timeout: MAX_WAIT_MS - 1 }, { timeout: MAX_WAIT_MS }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
   }
   for (const command of ['npm test', 'cargo fmt --all', 'node scripts/build.mjs', 'git status']) allowed(call(command, { timeout: 600000 }), shared);
+});
+
+test('#356: the judge and worker poll inside the same subagent cache lifetime the guard holds', () => {
+  assert.equal(MAX_WAIT_MS, 240000);
+  for (const agent of ['judge', 'worker']) {
+    const text = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'agents', `${agent}.md`), 'utf8');
+    assert.match(text, new RegExp(`cached five minutes .*sleeps of at most ${MAX_WAIT_MS / 1000} s`), agent);
+  }
 });
 
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode and shell', () => {
