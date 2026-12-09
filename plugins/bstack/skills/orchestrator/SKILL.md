@@ -7,7 +7,7 @@ description: Run a goal from brief to merged through lanes, child threads in T3 
 
 **Goal:** the owner gives a goal; every ticket under it ends merged, capped or with a question for the owner, and the owner is asked only what is theirs to decide. Any thread that loads this skill is the orchestrator. It keeps no memory: GitHub and the T3 thread list hold the state, so its context can be thrown away at any time.
 
-**Done when** every lane's ticket reads back closed and its PR merged (`gh issue view <n> -R <repo> --json state`, `gh pr view <pr> -R <repo> --json state,mergedAt`), or the owner has the open questions.
+**Done when** every lane has a result that parses with `state: merged`, or the owner has the open questions. The lane reads its own merge back before it reports `merged`; trust that result. Read the ticket and PR states from GitHub only for what no lane reported: a renewal, or a lane that ended without a result that parses.
 
 Reading code, diffs, logs or a lane's transcript, and fixing anything, is the lane's work. Read a lane's thread only when it is stuck: it failed without a result, or its result does not parse.
 
@@ -53,8 +53,8 @@ When the owner answers, remove the label and send the answer to the lane, or sta
 
 Pipe the lane's last message to `node "${CLAUDE_PLUGIN_ROOT}/scripts/lane.mjs" result`. It prints the result as JSON matching [lane-result.schema.json](lane-result.schema.json), or what did not fit. A result that does not fit goes back to the lane with `t3_thread_send` and `outputSchema` set to the schema file; that is not reading its work.
 
-- `merged`: read the issue and PR states back from GitHub.
-- A lane nothing waits on any more (merged and read back, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
+- `merged`: the lane read the merge back; do not read GitHub again for it.
+- A lane nothing waits on any more (merged, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
