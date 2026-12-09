@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BASELINE, countSource, decodeSource, syntaxFor } from '../comments.mjs';
+import { BASELINE, PUBLISHED_DOCS, countSource, decodeSource, publishedDocs, syntaxFor } from '../comments.mjs';
 
 const COMMENTS_SCRIPT = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), 'comments.mjs').replace(/\\/g, '/');
 const ZERO = /^0+$/;
@@ -24,11 +24,14 @@ export function commentRatchet(base, head, git, baseBaseline = null, headLabel =
   }
   const changed = parseRaw(raw).filter(r => r.status !== 'D' && REGULAR.test(r.dstMode) && syntaxFor(r.path));
   if (!changed.length) return null;
-  const counts = countBlobs(changed.map(r => ({ object: r.dstSha, path: r.path })), git);
+  let policy = '';
+  try { git(['cat-file', '-e', `${base}:${PUBLISHED_DOCS}`]); policy = git(['show', `${base}:${PUBLISHED_DOCS}`]); } catch {}
+  const published = publishedDocs(policy);
+  const counts = countBlobs(changed.map(r => ({ object: r.dstSha, path: r.path })), git, published);
   const over = changed.map((r, k) => ({ ...r, now: counts[k], base: Math.max(limits[r.path] ?? 0, r.from ? limits[r.from] ?? 0 : 0) }))
     .filter(r => r.now > r.base);
   const known = over.filter(r => !ZERO.test(r.srcSha) && REGULAR.test(r.srcMode));
-  const before = countBlobs(known.map(r => ({ object: r.srcSha, path: r.from ?? r.path })), git);
+  const before = countBlobs(known.map(r => ({ object: r.srcSha, path: r.from ?? r.path })), git, published);
   known.forEach((r, k) => { r.head = before[k]; });
   const refused = over.filter(r => r.now > (r.head ?? 0));
   return refused.length ? refusal(refused, headLabel) : null;
@@ -59,7 +62,7 @@ function parseRaw(raw) {
   return out;
 }
 
-function countBlobs(blobs, git) {
+function countBlobs(blobs, git, published) {
   if (!blobs.length) return [];
   const buf = git(['cat-file', '--batch'], { input: `${blobs.map(b => b.object).join('\n')}\n`, buffer: true });
   const counts = [];
@@ -71,7 +74,7 @@ function countBlobs(blobs, git) {
     if (type !== 'blob') throw new Error(`git cat-file could not read ${blob.path}`);
     const body = buf.subarray(eol + 1, eol + 1 + Number(size));
     at = eol + 1 + Number(size) + 1;
-    counts.push(countSource(blob.path, decodeSource(body))?.comments ?? 0);
+    counts.push(countSource(blob.path, decodeSource(body), published(blob.path))?.comments ?? 0);
   }
   return counts;
 }

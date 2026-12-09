@@ -156,6 +156,7 @@ The goal is fewer comments: what a comment says becomes a better name, a check, 
 
 - `bstack:comments` spawns the critic on a diff or paths, checks its report, and acts per class: deletes tautologies and stale comments, fixes excuses and suppressions that hide bugs, encodes constraints as checks, writes ADRs, opens issues for the rest. Only external facts with proof stay, as `external: <fact> (<proof>)`.
 - `scripts/comments.mjs count` estimates comment lines and suppressions per file. The skill's first run in a repo writes `.github/comment-baseline.json` with `comments.mjs baseline` after the cleanup; later runs rewrite it when counts fell.
+- Published docstrings: globs in `.github/bstack-published-docs.txt` (one per line, `#` comments, like `risk-paths.txt`) mark files whose docstrings a tool publishes as documentation (Python docstrings; JSDoc `/** */`; Rust `///`, `//!`, `/** */`, `/*! */`). Their docstrings are not counted, and the critic keeps them as `external`; plain comments and suppressions in those files still count. `count` and `baseline` read the file from the working tree, the ratchet from the PR's base sha, so a PR cannot exempt its own files. Without the file every docstring counts.
 - The ratchet: in a repo with the baseline, `checks.mjs` also fails `bstack/checks` when a file in the PR diff has more comment lines than both its baseline and its version at the PR base, with the files and the fix. `bstack:audit` sends its comment findings to `bstack:comments`.
 
 ## Auditing your repos

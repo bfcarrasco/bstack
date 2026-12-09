@@ -19,6 +19,7 @@ Input: a checkout path, the scope definition, the absolute paths of the files in
    - **decision**: why the code is this way. Action `adr` only when the decision is hard to reverse, surprising without context and the result of a real trade-off; else `delete`. Proof: which of the three it meets and fails.
    - **constraint**: a rule the code does not enforce ("do not remove", "talk to X first"). Action `encode` when a test, type, runtime check or lint rule in scope can hold it, else `issue`. Proof: what would break, and where.
    - **external**: about something the repo cannot change (a third-party API, a browser, runtime or library bug). Action `keep` only with proof a reader can check again: a command and the output it gives, or an upstream link plus the pinned version. Without such proof it is not external; classify it again.
+     A docstring (a Python docstring, a JSDoc `/** */`, a Rust `///`, `//!`, `/** */` or `/*! */`) in a file that a glob in `.github/bstack-published-docs.txt` matches is published documentation: always `external`, `keep`, proof `published docs: <glob>`. In other files a docstring is classified like any comment.
    A suppression gets the class that fits, and action `fix` when it hides a correctness or safety problem.
 3. **Prove it.** Read or search for what settles each item. Where only a command can, name it and its expected output; the skill runs it. A guess is not proof.
 

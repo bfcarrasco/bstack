@@ -725,3 +725,75 @@ test('a YAML double-quoted scalar may span lines', () => {
   assert.deepEqual(countSource('a.yml', 'a: "line one\n  # not a comment\n  line two"\n# real\n'), { comments: 1, suppressions: 0 });
   assert.deepEqual(countSource('a.yml', 'size: 5" screen # real\n'), { comments: 1, suppressions: 0 });
 });
+
+test('#363: doc comments are docstrings: Python docstrings, JSDoc /** */, Rust ///, //! and /** */ /*! */', () => {
+  const doc = (file, text, expected) => {
+    assert.deepEqual(countSource(file, text), { comments: expected, suppressions: 0 }, `${file}: ${text}`);
+    assert.deepEqual(countSource(file, text, true), { comments: 0, suppressions: 0 }, `${file} published: ${text}`);
+  };
+  doc('a.py', '"""Module doc."""\ndef f():\n    """Doc f.\n\n    More.\n    """\n', 5);
+  doc('a.ts', '/**\n * Adds two numbers.\n */\nexport const add = (a, b) => a + b;\n', 3);
+  doc('a.rs', '//! Crate doc.\n/// Adds.\nfn add() {}\n/** Block doc. */\nfn b() {}\n/*! Inner block doc. */\n', 4);
+  const plain = (file, text, expected) => assert.deepEqual(countSource(file, text, true), { comments: expected, suppressions: 0 }, `${file}: ${text}`);
+  plain('a.js', '/* plain block */\n// line\n/***** banner *****/\n/**/\nconst a = 1;\n', 4);
+  plain('a.rs', '//// not doc\n// plain\n/* plain */\n/*** banner */\nfn a() {}\n', 4);
+  plain('a.py', 'x = 1  # plain\n', 1);
+  plain('a.css', '/** not a doc comment in CSS */\n.a {}\n', 1);
+});
+
+test('#363: in a published-docs file, suppressions still count', () => {
+  assert.deepEqual(countSource('a.py', '"""Doc."""\nimport x  # noqa: F401\n', true), { comments: 0, suppressions: 1 });
+  assert.deepEqual(countSource('a.ts', '/** Doc. */\n// @ts-ignore\nf();\n', true), { comments: 0, suppressions: 1 });
+});
+
+function publishedRepo(globs) {
+  const dir = fixtureRepo();
+  fs.writeFileSync(path.join(dir, 'src', 'api.py'), '"""Public API."""\n# plain\ndef f():\n    """Doc f."""\n    import x  # noqa: F401\n');
+  fs.writeFileSync(path.join(dir, 'lib', 'api.py'), '"""Public API."""\n# plain\n');
+  execFileSync('git', ['add', 'src', 'lib'], { cwd: dir });
+  if (globs !== null) {
+    fs.mkdirSync(path.join(dir, '.github'));
+    fs.writeFileSync(path.join(dir, '.github', 'bstack-published-docs.txt'), globs);
+  }
+  return dir;
+}
+
+const countIn = (cwd, ...paths) => {
+  const out = run(cwd, 'count', ...paths);
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout).files;
+};
+
+test('#363: count leaves out docstrings only in files the published-docs globs match', () => {
+  const cases = [
+    [null, { 'src/api.py': 3, 'lib/api.py': 2 }],
+    ['', { 'src/api.py': 3, 'lib/api.py': 2 }],
+    ['# only a comment\n\nnothing/**\n', { 'src/api.py': 3, 'lib/api.py': 2 }],
+    ['src/**\n', { 'src/api.py': 1, 'lib/api.py': 2 }],
+    ['src/*.py\nlib/api.py\n', { 'src/api.py': 1, 'lib/api.py': 1 }],
+  ];
+  for (const [globs, expected] of cases) {
+    const dir = publishedRepo(globs);
+    try {
+      const files = countIn(dir);
+      assert.deepEqual({ 'src/api.py': files['src/api.py'].comments, 'lib/api.py': files['lib/api.py'].comments }, expected, String(globs));
+      assert.equal(files['src/api.py'].suppressions, 1, String(globs));
+      assert.equal(files['src/b.py'].comments, 2, String(globs));
+      assert.equal(countIn(path.join(dir, 'src'), 'api.py')['api.py'].comments, expected['src/api.py'], `from src/: ${globs}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test('#363: baseline leaves out published docstrings too', () => {
+  const dir = publishedRepo('src/**\n');
+  try {
+    assert.equal(run(dir, 'baseline').status, 0);
+    const { files } = JSON.parse(fs.readFileSync(path.join(dir, '.github', 'comment-baseline.json'), 'utf8'));
+    assert.equal(files['src/api.py'], 1);
+    assert.equal(files['lib/api.py'], 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

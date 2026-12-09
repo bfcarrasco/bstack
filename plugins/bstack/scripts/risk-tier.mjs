@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
+import { pathMatcher, policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 import { isMain } from './lib/is-main.mjs';
 
@@ -221,18 +221,8 @@ export function parseDiff(diff) {
   return files.map(({ header, rename, patch, inHunk, side, ...rest }) => ({ ...realPaths({ header, rename, patch }), ...rest }));
 }
 
-function globToRegex(glob) {
-  const esc = glob.trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*').replace(/\?/g, '.');
-  return new RegExp(`^${esc}$`);
-}
-
-const riskPathsMatcher = globs => {
-  const res = globs.map(globToRegex);
-  return p => res.some(re => re.test(p));
-};
-
 export const tierZeroDocs = extraPaths => {
-  const listed = riskPathsMatcher(extraPaths);
+  const listed = pathMatcher(extraPaths);
   return p => isDocs(p) && !listed(p);
 };
 
@@ -251,7 +241,7 @@ const STEPS = {
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
   const policyChange = tier === 2 && paths.some(p => POLICY_FILES.includes(p));
-  const flow = tier !== 2 ? null : policyChange || paths.some(riskPathsMatcher(extraPaths)) ? 'rounds' : 'once';
+  const flow = tier !== 2 ? null : policyChange || paths.some(pathMatcher(extraPaths)) ? 'rounds' : 'once';
   const steps = tier === 2 ? [...STEPS[flow], ...(policyChange ? [OWNER_OK] : [])] : STEPS[tier];
   return { flow, policyChange, steps };
 }
@@ -265,7 +255,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
   const raise = (t, why) => { if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
   const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
   const weakened = why => raise(1, WEAKENED + why);
-  const extra = riskPathsMatcher(extraPaths);
+  const extra = pathMatcher(extraPaths);
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
