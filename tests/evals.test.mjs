@@ -42,13 +42,15 @@ test('no case needs git, gh or the network', () => {
   }
 });
 
-test('the run compares both arms on the larger judge model and writes only under the cache dir', () => {
+test('the run compares both arms on Opus, grades on sonnet and writes only under the cache dir', () => {
   const opts = parseArgs([]);
   assert.equal(opts.runs, '3');
+  assert.equal(opts.model, 'opus');
   const runDir = path.join(cacheRoot({}, '/home/u'), 'stamp');
   const args = evalArgs(path.join(runDir, 'bstack'), runDir, opts);
   assert.equal(runDir, path.join('/home/u', '.cache', 'bstack-evals', 'stamp'));
   assert.deepEqual(args.slice(args.indexOf('--ablation'), args.indexOf('--ablation') + 2), ['--ablation', 'with-without']);
+  assert.equal(args[args.indexOf('--model') + 1], 'opus');
   assert.equal(args[args.indexOf('--judge-model') + 1], 'sonnet');
   assert.equal(args[args.indexOf('--runs') + 1], '3');
   for (const flag of ['--json', '--output-dir', '--report']) assert.ok(args[args.indexOf(flag) + 1].startsWith(runDir), flag);
@@ -56,9 +58,11 @@ test('the run compares both arms on the larger judge model and writes only under
   assert.equal(cacheRoot({ XDG_CACHE_HOME: '/c' }, '/home/u'), path.join('/c', 'bstack-evals'));
 });
 
-test('case and tag filters pass through, unknown flags are refused', () => {
+test('case, tag and model flags pass through, unknown flags are refused', () => {
   const args = evalArgs('/p', '/r', parseArgs(['--case', '0*', '--tag', 'evidence', '--runs', '1']));
   assert.deepEqual(args.slice(args.indexOf('--case'), args.indexOf('--case') + 4), ['--case', '0*', '--tag', 'evidence']);
+  const overridden = evalArgs('/p', '/r', parseArgs(['--model', 'sonnet']));
+  assert.equal(overridden[overridden.indexOf('--model') + 1], 'sonnet');
   assert.throws(() => parseArgs(['--runz', '1']), /unknown argument --runz/);
   assert.throws(() => parseArgs(['--runs']), /needs a value/);
 });

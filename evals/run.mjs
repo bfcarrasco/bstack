@@ -3,7 +3,7 @@
 // the pass rate in both arms and the delta. The plugin and the cases are copied into a fresh run
 // directory under the user cache dir, so `claude plugin eval` writes nothing into this repo.
 //
-//   node evals/run.mjs [--runs 3] [--model sonnet] [-j 4] [--case <glob>] [--tag <tag>] [--max-cost-usd <usd>] [--keep-temp]
+//   node evals/run.mjs [--runs 3] [--model opus] [-j 4] [--case <glob>] [--tag <tag>] [--max-cost-usd <usd>] [--keep-temp]
 //   node evals/run.mjs --from <result.json>     print the table of an earlier run
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -20,7 +20,7 @@ export function cacheRoot(env = process.env, home = os.homedir()) {
 }
 
 export function parseArgs(argv) {
-  const opts = { runs: '3', model: 'sonnet', concurrency: '4', case: null, tags: [], maxCost: null, from: null, keepTemp: false };
+  const opts = { runs: '3', model: 'opus', concurrency: '4', case: null, tags: [], maxCost: null, from: null, keepTemp: false };
   const takes = { '--runs': 'runs', '--model': 'model', '-j': 'concurrency', '--case': 'case', '--max-cost-usd': 'maxCost', '--from': 'from' };
   const lists = { '--tag': 'tags' };
   for (let i = 0; i < argv.length; i++) {
