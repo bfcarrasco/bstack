@@ -13,7 +13,6 @@ description: Try an idea out fast as a prototype or proof of concept, skipping t
 
 - In a repo: its own worktree on a `vibe/<slug>` branch from the default branch.
 - No repo yet: a local folder with `git init` and no remote.
-- First reply: the idea in one sentence and the first thing you will show running.
 
 ## Skipped
 

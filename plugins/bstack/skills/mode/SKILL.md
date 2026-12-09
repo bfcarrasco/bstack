@@ -5,13 +5,6 @@ description: The engineering method for every code task (bug fix, feature, refac
 
 # bstack mode
 
-## First reply in a code task
-
-Three lines, then start:
-- **Goal**: one sentence, in the user's terms.
-- **Smallest change**: what you will touch, and what you deliberately leave alone.
-- **Route**: playbook and expected risk tier.
-
 ## Route
 
 | The task | Playbook |
