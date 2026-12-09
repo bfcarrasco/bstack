@@ -6,7 +6,7 @@ The suite lives here, outside `plugins/bstack`, so it does not ship with the plu
 
 ## When to run it
 
-It costs money (the first full run, 22 cases × 3 runs × 2 arms on sonnet, cost $10.12 and took 8 minutes), so it is not part of the normal checks. Run it:
+It runs on Opus, the model main sessions read the rules with; graders that need a model use sonnet. It costs money (a full run on Opus, 21 cases × 3 runs × 2 arms, cost $20.99 and took 12 minutes; the same run on sonnet cost $10.12 and took 8 minutes), so it is not part of the normal checks. Run it:
 - before and after each removal or rewrite of rule text (`rules/`, skills, playbooks, the SessionStart text), and compare the two tables;
 - at each new model, with `--model <id>`.
 
@@ -15,13 +15,13 @@ A removal that drops a case's with-plugin pass rate toward the baseline took out
 ## Run
 
 ```sh
-node evals/run.mjs                      # all cases, 3 runs per arm, sonnet, 4 at a time
+node evals/run.mjs                      # all cases, 3 runs per arm, opus, 4 at a time
 node evals/run.mjs --runs 1 --case '0*' # a cheap subset while writing cases
 node evals/run.mjs --tag autonomy       # the cases for one block of rules
 node evals/run.mjs --from <result.json> # print the table of an earlier run again
 ```
 
-Other flags: `--model`, `-j <n>`, `--max-cost-usd <usd>`, `--keep-temp` (keeps each run's sandbox in `/tmp` so graders can be debugged against the trace).
+Other flags: `--model <id>` (overrides opus), `-j <n>`, `--max-cost-usd <usd>`, `--keep-temp` (keeps each run's sandbox in `/tmp` so graders can be debugged against the trace). `--case` takes a name glob with `*` only (no braces or character classes), so re-run several cases one at a time.
 
 Each run copies `plugins/bstack` and `evals/cases` into a fresh directory under `${XDG_CACHE_HOME:-~/.cache}/bstack-evals/<timestamp>/` and writes everything there: `result.json` (every run and grader verdict), `report.html`, and `table.md`. Nothing is written to the repo. The table shows, per case, the share of runs that passed every grader with and without the plugin, and the delta.
 
