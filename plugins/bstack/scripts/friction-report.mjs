@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Reports where the guard stops agents: per plugin version and role, tool calls, shell calls, guard
 // stops and stops per shell call, plus the stops grouped by refusal reason; then what the judges did
-// (judges.mjs) and the catches per gate (gate-catches.mjs). Read from the Claude Code transcripts.
+// (judges.mjs), the catches per gate (gate-catches.mjs) and the harness problems lanes reported in the
+// results the orchestrator read with `lane.mjs result`. Read from the Claude Code transcripts.
 // Read-only; `--repo <dir>` (repeatable) adds escaped defects and merged PRs from that repo's local git
 // log; `--github <dir>` does too, plus PR open-to-merge minutes and failed nightly runs from `gh`.
 // `--post <issue>` shares the JSON summary as an anonymised comment, `--merge <issue>` reads all
@@ -26,6 +27,18 @@ export function guardReasonOf(text) {
   return at < 0 ? null : text.slice(at + 'bstack guard: '.length).split(/\n\nThis hook comes from/)[0].trim();
 }
 
+const LANE_RESULT_CALL = /lane\.mjs"?\s+result\b/;
+
+export function laneResultOf(text) {
+  for (const line of text.split('\n').reverse()) {
+    try {
+      const value = JSON.parse(line);
+      if (value && typeof value === 'object' && 'state' in value && 'ticket' in value) return value;
+    } catch {}
+  }
+  return null;
+}
+
 const firstSentence = s => s.match(/^[\s\S]+?\.(?=\s|$)/)?.[0] ?? s;
 
 export function reasonKey(reason) {
@@ -46,6 +59,8 @@ export async function readCalls({ configDirs, since, until }) {
   const files = transcriptFiles(configDirs, from);
   const calls = new Map();
   const stops = new Map();
+  const laneCalls = new Set();
+  const laneResults = new Map();
   const versionOf = new Map();
   for (const file of files) {
     const agentType = agentTypeOf(file);
@@ -63,9 +78,12 @@ export async function readCalls({ configDirs, since, until }) {
       for (const b of content) {
         if (b?.type === 'tool_use' && b.id && !calls.has(b.id) && at >= from && at < to) {
           calls.set(b.id, { file, role, tool: b.name, input: b.input, cwd: o.cwd });
+          if (SHELL_TOOLS.has(b.name) && LANE_RESULT_CALL.test(b.input?.command ?? '')) laneCalls.add(b.id);
         } else if (b?.type === 'tool_result' && b.tool_use_id && !stops.has(b.tool_use_id)) {
           const reason = guardReasonOf(textOf(b.content));
           if (reason) stops.set(b.tool_use_id, reason);
+          const lane = laneCalls.has(b.tool_use_id) && laneResultOf(textOf(b.content));
+          if (lane) laneResults.set(JSON.stringify(lane), lane);
         }
       }
     }
@@ -74,6 +92,7 @@ export async function readCalls({ configDirs, since, until }) {
   return {
     files: files.length,
     calls: [...calls].map(([id, c]) => ({ id, role: c.role, tool: c.tool, input: c.input, cwd: c.cwd, version: version(c.file), stop: stops.get(id) ?? null })),
+    laneResults: [...laneResults.values()],
   };
 }
 
@@ -99,13 +118,34 @@ export function summarize(calls) {
   return { roles, reasons };
 }
 
-export function friction({ files, calls }) {
+export function harnessProblems(laneResults) {
+  const problems = laneResults.flatMap(r => (Array.isArray(r.harness_problems) ? r.harness_problems : [])
+    .map(p => ({ kind: p.kind, ticket: r.ticket, detail: p.detail })));
+  const kinds = [...countBy(problems, p => p.kind)].map(([kind, count]) => ({
+    kind,
+    count,
+    problems: problems.filter(p => p.kind === kind).map(({ ticket, detail }) => ({ ticket, detail })),
+  })).sort((a, b) => b.count - a.count || byCodePoint(a.kind, b.kind));
+  return { laneResults: laneResults.length, kinds };
+}
+
+export function friction({ files, calls, laneResults = [] }) {
   const versions = [...countBy(calls, c => c.version).keys()].sort()
     .map(version => ({ version, ...summarize(calls.filter(c => c.version === version)) }));
-  return { files, total: summarize(calls), versions };
+  return { files, total: summarize(calls), versions, harness: harnessProblems(laneResults) };
 }
 
 const pct = share => `${(100 * share).toFixed(1)} %`;
+
+function harnessSection({ laneResults, kinds }) {
+  const count = kinds.reduce((n, k) => n + k.count, 0);
+  const lines = ['', `Harness problems: ${count} in ${laneResults} lane results`];
+  for (const k of kinds) {
+    lines.push(`  ${k.kind} ${k.count}`);
+    for (const p of k.problems) lines.push(`    #${p.ticket}: ${p.detail}`);
+  }
+  return lines;
+}
 
 function section(title, { roles, reasons }) {
   const width = Math.max(4, ...roles.map(r => r.role.length));
@@ -127,6 +167,7 @@ export function report(result) {
   const lines = [`${calls} tool calls in ${result.files} transcript files, ${stops} guard stops`];
   lines.push(...section('All plugin versions', result.total));
   for (const v of result.versions) lines.push(...section(`Plugin version ${v.version}`, v));
+  if (result.harness) lines.push(...harnessSection(result.harness));
   if (result.judges) lines.push(...judgesReport(result.judges));
   if (result.catches) lines.push(...catchesReport(result.catches));
   if (result.escaped) lines.push(...escapedReport(result.escaped));
@@ -173,13 +214,13 @@ async function main() {
     defects: escapedDefects({ dirs: repoDirs, ...range, runs: everJudged }),
     nightly: dirs.length ? nightlyFailures({ dirs, ...range }) : null,
   } : null;
-  const { files, calls } = await readCalls(opts);
+  const { files, calls, laneResults } = await readCalls(opts);
   const catches = gateCatches({
     stops: calls.filter(c => c.stop).map(c => ({ version: c.version, reason: reasonKey(c.stop) })),
     runs: judgeRuns.runs,
     merged: repoDirs.length ? mergedPrs({ dirs: repoDirs, ...range }) : null,
   });
-  const result = { ...friction({ files, calls }), judges: judges(judgeRuns, merges), escaped, catches };
+  const result = { ...friction({ files, calls, laneResults }), judges: judges(judgeRuns, merges), escaped, catches };
   if (share.post) {
     const { action, id } = postSummary({ issue: share.post, repo: share.repo, summary: { since: opts.since, until: opts.until, ...result } });
     console.log(`friction ${opts.since}..${opts.until} ${action} as comment ${id} on ${share.repo}#${share.post}`);

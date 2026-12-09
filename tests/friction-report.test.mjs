@@ -7,9 +7,11 @@ import { friction, guardReasonOf, readCalls, reasonKey, report } from '../plugin
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = path.join(here, 'fixtures', 'friction-report');
+const lanesFixture = path.join(here, 'fixtures', 'friction-lanes');
 const script = path.join(here, '..', 'plugins', 'bstack', 'scripts', 'friction-report.mjs');
 const range = { configDirs: [fixture], since: '2026-11-21', until: '2026-11-25' };
 const cli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture], { encoding: 'utf8' });
+const lanesCli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, lanesFixture], { encoding: 'utf8' });
 
 test('a tool call stored on the assistant line and again on api-request-blob lines counts once', async () => {
   const { files, calls } = await readCalls(range);
@@ -62,7 +64,7 @@ test('the since and until days bound the calls', async () => {
 
 test('a config dir without transcripts reports zero', async () => {
   const empty = friction(await readCalls({ ...range, configDirs: [path.join(fixture, 'missing')] }));
-  assert.deepEqual(empty, { files: 0, total: { roles: [], reasons: [] }, versions: [] });
+  assert.deepEqual(empty, { files: 0, total: { roles: [], reasons: [] }, versions: [], harness: { laneResults: 0, kinds: [] } });
   assert.match(report(empty), /^0 tool calls in 0 transcript files, 0 guard stops/);
 });
 
@@ -82,4 +84,27 @@ test('a bad date or an unknown option stops with an error', () => {
   assert.equal(run.status, 1);
   assert.match(run.stderr, /friction-report failed: unknown option --repos/);
   assert.match(spawnSync(process.execPath, [script, '--since', 'monday'], { encoding: 'utf8' }).stderr, /--since needs a date/);
+});
+
+// #359: harness problems come from the lane results the orchestrator read with `lane.mjs result`, once each.
+const GROUPED = [
+  { kind: 'script_failed', count: 2, problems: [
+    { ticket: 7, detail: 'checks.mjs crashed on a file name with a space' },
+    { ticket: 8, detail: 'tracker.mjs next printed nothing and exited 0' }] },
+  { kind: 'rule_in_the_way', count: 1, problems: [{ ticket: 7, detail: 'the guard refused git worktree remove on its own worktree' }] },
+];
+
+test('harness problems from lane results group by kind, in text and --json', async () => {
+  const { harness } = friction(await readCalls({ ...range, configDirs: [lanesFixture] }));
+  assert.deepEqual(harness, { laneResults: 3, kinds: GROUPED });
+  const text = lanesCli();
+  assert.match(text, /^Harness problems: 3 in 3 lane results\n {2}script_failed 2\n {4}#7: checks\.mjs crashed on a file name with a space\n {4}#8: tracker\.mjs next printed nothing and exited 0\n {2}rule_in_the_way 1\n {4}#7: the guard refused/m);
+  assert.doesNotMatch(text, /not read by lane\.mjs/);
+  assert.deepEqual(JSON.parse(lanesCli('--json')).harness, { laneResults: 3, kinds: GROUPED });
+});
+
+test('a transcript without lane results prints no harness problems and does not fail', () => {
+  assert.match(cli(), /^Harness problems: 0 in 0 lane results$/m);
+  assert.doesNotMatch(cli(), /script_failed|rule_in_the_way/);
+  assert.deepEqual(JSON.parse(cli('--json')).harness, { laneResults: 0, kinds: [] });
 });
