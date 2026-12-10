@@ -27,7 +27,7 @@ const snapshot = dir => {
   const out = {};
   const walk = rel => {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
-      const child = path.join(rel, e.name);
+      const child = rel ? `${rel}/${e.name}` : e.name;
       if (e.isDirectory()) { out[`${child}/`] = ''; walk(child); }
       else out[child] = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, child))).digest('hex');
     }
@@ -35,7 +35,7 @@ const snapshot = dir => {
   walk('');
   return out;
 };
-const withoutPlugin = snap => Object.fromEntries(Object.entries(snap).filter(([k]) => !k.startsWith(path.join('plugins', 'bstack'))));
+const withoutPlugin = snap => Object.fromEntries(Object.entries(snap).filter(([k]) => !k.startsWith('plugins/bstack')));
 
 function homeWithProfiles(name) {
   const home = path.join(temp, name);
@@ -96,7 +96,7 @@ test('#402: with no Antigravity profile it exits 0 and says so', () => {
   const res = install(home);
   assert.equal(res.status, 0, res.stderr);
   assert.match(res.stdout, /no Antigravity profile under .*; nothing to install/);
-  assert.deepEqual(snapshot(home), { [`.gemini${path.sep}`]: '', [`.t3${path.sep}`]: '', [path.join('.t3', 'userdata') + path.sep]: '', [path.join('.t3', 'userdata', 'providers') + path.sep]: '', [path.join('.t3', 'userdata', 'providers', 'antigravity') + path.sep]: '' });
+  assert.deepEqual(Object.keys(snapshot(home)).sort(), ['.gemini/', '.t3/', '.t3/userdata/', '.t3/userdata/providers/', '.t3/userdata/providers/antigravity/']);
 });
 
 test('#402: a plugins/bstack folder holding something else is not replaced; the other profiles still get the plugin and the run exits 1', () => {
