@@ -38,9 +38,10 @@ const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision:
 
 const DIALECTS = new Set(['posix', 'powershell']);
 
-// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption }
+// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session }
 // | { kind: 'write', path } | { kind: 'mcp', tool, input }. backgroundOption names the agent's own
-// way to run a call in the background, for the reason text. A request it cannot read is denied: it is
+// way to run a call in the background, for the reason text; session, the asking session's id when its hook
+// names one, for the merge gate. A request it cannot read is denied: it is
 // an adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
@@ -56,9 +57,9 @@ export function judgeMayStart({ agent, task, pr, repo, cwd }, deps) {
   return verdictOf(judgedHeadRule({ agent, task, named }, cwd || process.cwd(), deps));
 }
 
-// { pr, repo, cwd }: may this PR merge now; a pass holds the repo's merge lock for the merge.
-export function mergeCheck({ pr, repo, cwd } = {}, deps) {
-  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd() }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
+// { pr, repo, cwd, session? }: may this PR merge now; a pass holds the repo's merge lock for the merge.
+export function mergeCheck({ pr, repo, cwd, session } = {}, deps) {
+  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd(), session }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
 }
 
 // { agent, task, model, cwd } -> { model?, task? }: the model a judge or worker starts on and the task
@@ -84,7 +85,7 @@ export function decide(input, deps) {
   if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (!SHELL_DIALECTS[tool]) return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background' }, deps));
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id }, deps));
 }
 
 export function agentInput(input, deps) {
@@ -95,11 +96,11 @@ export function agentInput(input, deps) {
   return { ...given, ...(plan.model ? { model: plan.model } : {}), ...(plan.task ? { prompt: plan.task } : {}) };
 }
 
-function shellRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption }, deps) {
+function shellRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption, session }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
-  const hostDeps = { ...deps, host };
+  const hostDeps = { ...deps, host, session };
   const checked = new Set();
   for (const literalParameters of READINGS) {
     const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, literalParameters), cwd, host);

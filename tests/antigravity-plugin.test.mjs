@@ -152,3 +152,47 @@ test('#400: a broken install still exits 0 with valid JSON', () => {
   assert.deepEqual(JSON.parse(res.stdout), {});
   assert.match(res.stderr, /bstack session-start failed/);
 });
+
+const JUDGE_SKILL = 'skills/judge/SKILL.md';
+const agentBody = text => text.split('\n---\n').slice(1).join('\n---\n');
+
+test('#403: the built plugin has a judge skill made from the judge agent, ending with the verdict command and what to do when it refuses', () => {
+  const out = built('judge');
+  const skill = fs.readFileSync(path.join(out, JUDGE_SKILL), 'utf8');
+  assert.match(skill, /^---\nname: judge\ndescription: Judges a pull request before merge: .*verdict command/);
+  const agent = fs.readFileSync(path.join(PLUGIN, 'agents', 'judge.md'), 'utf8');
+  for (const line of agentBody(agent).split('\n').filter(l => l && !/CLAUDE_PLUGIN_ROOT|never commit, push or post|As a subagent/.test(l))) {
+    assert.ok(skill.includes(line), `the judge agent's line is in the skill: ${line}`);
+  }
+  assert.doesNotMatch(skill, /CLAUDE_PLUGIN_ROOT|a hook posts|the guard picks/);
+  const [command] = /node "<bstack scripts>\/verdict\.mjs" post .*$/m.exec(skill);
+  const paragraphs = skill.trimEnd().split('\n\n');
+  assert.match(paragraphs.at(-1), /^When it refuses, it exits 1 and nothing is posted: .*Correct the report file and run the same command again, in this session/);
+  assert.ok(skill.lastIndexOf(command) > skill.lastIndexOf('bstack-judge: <PASS'), 'the verdict command comes after the report format');
+
+  const report = path.join(temp, 'judge report.md');
+  fs.writeFileSync(report, 'No result line.\n');
+  const args = command.replace('node "<bstack scripts>/verdict.mjs" ', '').replace('<report-file>', '').replace('<owner/repo>', 'o/r')
+    .replace('<your model>', 'gemini-4-carbon').split(' ').filter(Boolean);
+  const res = run([path.join(out, 'scripts', 'verdict.mjs'), args[0], report, ...args.slice(1)], { cwd: temp });
+  assert.equal(res.status, 1, res.stderr);
+  assert.match(res.stderr, /bstack: nothing was posted\. Correct the report and run the command again\.\n- The bstack:judge report has no result line\./);
+});
+
+test('#403: a change to the judge agent shows as a stale judge skill, and one that drops a phrase the skill rewords fails the build', () => {
+  const source = path.join(temp, 'judge-source');
+  fs.cpSync(PLUGIN, source, { recursive: true });
+  const sourceBuilder = path.join(source, 'scripts', 'antigravity-plugin.mjs');
+  const out = path.join(temp, 'judge-stale');
+  assert.equal(builder('build', out, sourceBuilder).status, 0);
+  const agent = path.join(source, 'agents', 'judge.md');
+  fs.appendFileSync(agent, '\nA new rule for judges.\n');
+  assert.match(builder('check', out, sourceBuilder).stderr, /differs skills\/judge\/SKILL\.md/);
+  assert.equal(builder('build', out, sourceBuilder).status, 0);
+  assert.match(fs.readFileSync(path.join(out, JUDGE_SKILL), 'utf8'), /A new rule for judges\.\n\n## Post the verdict/);
+
+  fs.writeFileSync(agent, fs.readFileSync(agent, 'utf8').replace('never commit, push or post.', 'never commit or push.'));
+  const res = builder('build', path.join(temp, 'judge-drift'), sourceBuilder);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /agents\/judge\.md no longer says "never commit, push or post\." once; update JUDGE_WORDING/);
+});
