@@ -11,6 +11,10 @@ permissions:
   contents: read
   issues: write
   pull-requests: read
+  actions: read
+
+env:
+  FOLLOW_UP_MAX_PERCENT: 10
 
 concurrency:
   group: nightly-${{ github.ref }}
@@ -22,6 +26,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -32,6 +38,10 @@ jobs:
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
         run: node tools/check-public-text.mjs --require-list
 
+      - name: Share of merged code PRs that needed a follow-up
+        if: ${{ !cancelled() }}
+        run: node plugins/bstack/scripts/merge-quality.mjs --max "$FOLLOW_UP_MAX_PERCENT"
+
       - name: Report the failed night on an issue
         if: failure()
         shell: bash
@@ -39,7 +49,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="Nightly failed on $GITHUB_REF_NAME"
-          body="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (commit $GITHUB_SHA)"
+          failed=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" \
+            --jq '[.jobs[].steps[] | select(.conclusion == "failure") | .name] | join(", ")') || failed=""
+          body="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (commit $GITHUB_SHA)
+          Failed: ${failed:-see the run}"
           open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" \
             --limit 100 --json number,title --jq '.[] | [.number, .title] | @tsv')
           number=$(awk -F '\t' -v title="$title" '$2 == title && !found { found = $1 } END { print found }' <<< "$open")
