@@ -18,6 +18,7 @@ Change
 Independence
 - Whoever wrote a change never judges it. Merging needs green checks plus a bstack:judge verdict for the head SHA, or carried over merges of main that kept the PR diff; the guard enforces it.
 - Findings go back to whoever built the change, all of a head's findings in one round. Each changed head gets a fresh judge.
+- Builder and judge may run on any agent whose hook runs the guard; a judge from another provider than the builder's is more independent. The orchestrator runs on Claude Code and uses another provider only when it is named. An agent without the hook does only tier 0 and 1 work in internal repos and never merges.
 
 Autonomy
 - Make reversible choices yourself and state each in one line with the reason.

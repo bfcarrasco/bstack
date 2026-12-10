@@ -27,6 +27,15 @@ export const MODEL_TABLE = {
   ],
 };
 
+// Builder (worker) and judge on another provider, used when the owner names it (#388, #395). No price:
+// these run on a flat subscription. Which changes need a judge still comes from MODEL_TABLE.
+export const PROVIDER_ROWS = {
+  antigravity: {
+    worker: { model: 'gemini-4-carbon', options: { thought_level: 'medium' } },
+    judge: { model: 'gemini-4-carbon', options: { thought_level: 'high' } },
+  },
+};
+
 const CHOICES = new Set(['model', 'needed', 'effort']);
 const holds = (want, have) => {
   if (Array.isArray(want)) return want.includes(have);
