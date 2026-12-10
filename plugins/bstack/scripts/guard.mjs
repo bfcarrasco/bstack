@@ -36,13 +36,18 @@ const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
 // --- entry points: neutral JSON in and out, the same for every agent's adapter ----------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
-// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background } | { kind: 'write', path } | { kind: 'mcp', tool, input }
+const DIALECTS = new Set(['posix', 'powershell']);
+
+// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption }
+// | { kind: 'write', path } | { kind: 'mcp', tool, input }. backgroundOption names the agent's own
+// way to run a call in the background, for the reason text. A request it cannot read is denied: it is
+// an adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
   if (kind === 'mcp') return verdictOf(mcpRule(String(request.tool ?? ''), request.input ?? {}));
   if (kind === 'write') return verdictOf(writeRule(request.path));
-  if (kind === 'shell') return verdictOf(shellRule(request, deps));
-  return verdictOf(null);
+  if (kind === 'shell' && DIALECTS.has(request.dialect ?? 'posix')) return verdictOf(shellRule(request, deps));
+  return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and a shell dialect posix or powershell (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
 }
 
 // { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
@@ -57,8 +62,8 @@ export function mergeCheck({ pr, repo, cwd } = {}, deps) {
 }
 
 // { agent, task, model, cwd } -> { model?, task? }: the model a judge or worker starts on and the task
-// it starts with, each only when it differs from what the caller gave. A model the caller names for a
-// worker wins: it is a cost choice, not a gate.
+// it starts with: the model whenever the table names one, the task only when a fix round adds to it. A
+// model the caller names for a worker wins: it is a cost choice, not a gate.
 export function agentPlan({ agent, task, model, cwd }, deps) {
   const role = roleOf(agent);
   if (!role || (role === 'worker' && model)) return {};
@@ -79,7 +84,7 @@ export function decide(input, deps) {
   if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (!SHELL_DIALECTS[tool]) return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background }, deps));
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background' }, deps));
 }
 
 export function agentInput(input, deps) {
@@ -90,20 +95,19 @@ export function agentInput(input, deps) {
   return { ...given, ...(plan.model ? { model: plan.model } : {}), ...(plan.task ? { prompt: plan.task } : {}) };
 }
 
-function shellRule({ command, dialect: given, cwd: start, timeoutMs, background }, deps) {
+function shellRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
-  const dialect = given === 'powershell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
   const checked = new Set();
   for (const literalParameters of READINGS) {
-    const commands = located(commandsIn(line, 0, dialect, '', { n: 0 }, false, literalParameters), cwd, host);
+    const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, literalParameters), cwd, host);
     for (const [i, c] of commands.entries()) {
       const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
       if (reason) return reason;
     }
   }
@@ -386,9 +390,9 @@ function cargoLockRule(c, deps, lineSoFar) {
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
 const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
-function foregroundWaitRule(c, timeout, background) {
+function foregroundWaitRule(c, timeout, background, backgroundOption) {
   if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
-  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it with run_in_background and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
+  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

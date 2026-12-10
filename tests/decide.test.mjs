@@ -25,7 +25,15 @@ test('#397: guard.check allows and denies a shell command, a file write and an M
   assert.deepEqual(guardCheck({ kind: 'write', path: '/repo/README.md' }, deps), { decision: 'allow' });
   assert.equal(guardCheck({ kind: 'mcp', tool: 'github.merge_pull_request', input: {} }, deps).decision, 'deny');
   assert.deepEqual(guardCheck({ kind: 'mcp', tool: 'github.get_issue', input: {} }, deps), { decision: 'allow' });
-  assert.deepEqual(guardCheck({ kind: 'unknown' }, deps), { decision: 'allow' });
+});
+
+test('#397: guard.check denies a request it cannot read, so a wrong adapter does not switch the guard off', () => {
+  for (const request of [{ kind: 'Shell', command: 'git status' }, { kind: 'shell', command: 'git status', dialect: 'pwsh' }, {}, null, []]) {
+    const result = guardCheck(request, deps);
+    assert.equal(result.decision, 'deny', JSON.stringify(request));
+    assert.match(result.reason, /cannot read this request: kind must be shell, write or mcp/);
+  }
+  assert.deepEqual(guardCheck({ kind: 'shell', command: 'git status' }, deps), { decision: 'allow' });
 });
 
 function run(entry, request, env = process.env) {
@@ -41,6 +49,9 @@ test('#397: each entry point runs as a command with a JSON request on stdin and 
   try {
     assert.equal(run('guard.check', { kind: 'shell', command: 'git push origin main', dialect: 'posix', cwd }).decision, 'deny');
     assert.deepEqual(run('guard.check', { kind: 'shell', command: 'git status', dialect: 'powershell', cwd }), { decision: 'allow' });
+    const wait = run('guard.check', { kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd, timeoutMs: 600000 });
+    assert.equal(wait.decision, 'deny');
+    assert.match(wait.reason, /Run it in the background and poll/);
     const merge = run('merge.check', { pr: 5, repo: 'o/r', cwd }, noGh);
     assert.equal(merge.decision, 'deny');
     assert.match(merge.reason, /could not read the PR.*fails closed/);
@@ -57,6 +68,11 @@ test('#397: an unknown entry point or a malformed request exits non-zero with th
   const unknown = spawnSync(process.execPath, [DECIDE, 'nope'], { input: '{}', encoding: 'utf8' });
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /usage: decide\.mjs <guard\.check\|merge\.check\|judge\.mayStart\|agent\.plan>/);
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    const inherited = spawnSync(process.execPath, [DECIDE, name], { input: '{}', encoding: 'utf8' });
+    assert.equal(inherited.status, 1, name);
+    assert.match(inherited.stderr, /usage: decide\.mjs/, name);
+  }
   const malformed = spawnSync(process.execPath, [DECIDE, 'guard.check'], { input: '{', encoding: 'utf8' });
   assert.equal(malformed.status, 1);
   assert.equal(malformed.stdout, '');
