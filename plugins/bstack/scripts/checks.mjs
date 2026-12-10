@@ -3,7 +3,8 @@
 // root and, when the tree is the clean, pushed head of an open PR, posts the result as the commit status
 // `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
 // the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
-// the repo has one, unless --full. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
+// the repo has one, unless --full. A command that fails runs again with the base tip checked out, so
+// the output tells a broken base (#421) from a failure the change caused. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,6 +53,11 @@ export function describe(results) {
     ? `${failed.length} of ${results.length} failed: ${failed[0].command}`
     : `${results.length} command${results.length === 1 ? '' : 's'} passed`;
   return text.slice(0, DESCRIPTION_MAX);
+}
+
+export function withBaseNote(description, { base, tip, failing, failed }) {
+  const note = `; ${failing.length} of ${failed} fail${failing.length === 1 ? 's' : ''} on ${base} ${short(tip)} too`;
+  return description.slice(0, DESCRIPTION_MAX - note.length) + note;
 }
 
 export function checks(argv, { git, gh, run, readFile, env, log }) {
@@ -119,7 +125,10 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (comments.status !== null) results.push({ command: comments.command ?? COMMENT_CHECK, status: comments.status });
   }
   const passed = results.every(r => r.status === 0);
-  const description = fastOn ? fastDescription(fastOn, describe(results)).slice(0, DESCRIPTION_MAX) : describe(results);
+  const failedCommands = results.filter(r => r.status !== 0 && commands.includes(r.command)).map(r => r.command);
+  const onBase = failedCommands.length && before.pr ? baseTipRun(before.pr, failedCommands, root, { git, run, readFile, env, log }) : null;
+  let description = fastOn ? fastDescription(fastOn, describe(results)).slice(0, DESCRIPTION_MAX) : describe(results);
+  if (onBase?.failing.length) description = withBaseNote(description, { ...onBase, failed: failedCommands.length });
   log(`${CONTEXT}: ${description}`);
 
   const after = snapshot();
@@ -138,6 +147,40 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   }
   log(`posted: ${state} on ${repo}#${after.pr.number} at ${after.head}`);
   return passed ? 0 : 1;
+}
+
+// { base, tip, failing } after a run without the PR variables on the base tip, checked out in this clean
+// tree so ignored files (installed deps, build output) stay; null when not compared.
+function baseTipRun(pr, failed, root, { git, run, readFile, env, log }) {
+  const base = pr.baseRefName;
+  const ref = `origin/${base}`;
+  try { git(['fetch', '-q', 'origin', base]); } catch (err) { log(`base tip: could not fetch ${base} (${firstLine(err)}), so ${ref} as this clone has it`); }
+  let tip;
+  try { tip = git(['rev-parse', '--verify', `${ref}^{commit}`]).trim(); } catch (err) { log(`base tip: not compared, ${ref} is missing (${firstLine(err)})`); return null; }
+  if (git(['status', '--porcelain']).trim()) { log('base tip: not compared, the tree has changes'); return null; }
+  let back;
+  try { back = git(['symbolic-ref', '-q', '--short', 'HEAD']).trim(); } catch { back = git(['rev-parse', 'HEAD']).trim(); }
+  log(`base tip: checking out ${base} ${short(tip)} here to run the failed commands again; if this stops half-way, git checkout ${back}`);
+  try { git(['checkout', '-q', '--detach', tip]); } catch (err) { log(`base tip: not compared, cannot check out ${short(tip)} (${firstLine(err)})`); return null; }
+  const baseEnv = { ...env };
+  for (const name of PR_VARS) delete baseEnv[name];
+  const failing = [];
+  let onBaseList;
+  try {
+    onBaseList = new Set([CHECKS_FILE, FAST_CHECKS_FILE].flatMap(file => { try { return commandsOf(readFile(path.join(root, file))); } catch { return []; } }));
+    for (const command of failed.filter(c => onBaseList.has(c))) {
+      log(`$ ${command}  (on ${base} ${short(tip)})`);
+      if (run(command, { cwd: root, env: baseEnv }) !== 0) failing.push(command);
+    }
+  } finally {
+    try { git(['checkout', '-q', back]); } catch (err) { log(`base tip: could not go back to ${back} (${firstLine(err)}): a check changed tracked files on ${base}; look at git status, then git checkout ${back}`); }
+  }
+  for (const command of failed) {
+    log(failing.includes(command) ? `BASE BROKEN: ${command} fails on ${base} ${tip} too, so the base broke it, not this change. Find or file the one broken-base issue; never fix it in this PR.`
+      : onBaseList.has(command) ? `CHANGE: ${command} passes on ${base} ${tip}, so this change broke it.`
+        : `CHANGE: ${command} is no check on ${base} ${tip}, so this change brought it and its failure.`);
+  }
+  return { base, tip, failing };
 }
 
 // The commit of the full run a fast run on the PR head builds on, or null: then the full list runs.
@@ -175,18 +218,22 @@ function commentCheck({ pr, prError, head }, base, baseline, git) {
   return { status: over ? 1 : 0, message: over };
 }
 
-function main() {
+export function realDeps() {
   const capture = (cmd, args, { input, buffer } = {}) => execFileSync(cmd, args, {
     encoding: buffer ? undefined : 'utf8', input, maxBuffer: 256 << 20, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   });
-  process.exitCode = checks(process.argv.slice(2), {
+  return {
     git: (args, opts) => capture('git', args, opts),
     gh: args => capture('gh', args),
     run: (command, { cwd, env }) => spawnSync(underTargetLock(command), { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
     readFile: file => fs.readFileSync(file, 'utf8'),
     env: process.env,
     log: line => console.log(line),
-  });
+  };
+}
+
+function main() {
+  process.exitCode = checks(process.argv.slice(2), realDeps());
 }
 
 if (isMain(import.meta.url)) main();

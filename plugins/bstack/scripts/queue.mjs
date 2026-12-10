@@ -5,7 +5,8 @@
 // object from ticket ref to the paths it is likely to touch. Tickets of one repo whose areas overlap form one
 // lane, in blocker order, and a lane runs one ticket at a time. Running: claimed tickets plus --running (lanes
 // alive without a claim). Prints { lanes, running, start, waiting, end } as JSON; `end` is "done" when no ticket
-// is open, "owner" when nothing runs or can start and the rest waits for a person, else null.
+// is open, "owner" when nothing runs or can start and the rest waits for a person, else null. In a repo with an open
+// broken-base issue (#421) only that fix starts; the other ready tickets wait for it.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { frontier } from './tracker.mjs';
@@ -13,6 +14,7 @@ import { isMain } from './lib/is-main.mjs';
 
 const USAGE = 'usage: queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref,...>] [--builders <n>]';
 export const BUILDERS = 3;
+export const BROKEN_BASE = 'broken-base';
 const OWNER_LABELS = {
   'ready-for-human': 'needs a person (ready-for-human)',
   'plan:grill': 'a decision to settle with the owner (plan:grill)',
@@ -103,6 +105,17 @@ export function lanes(tickets, areas = {}) {
   return [...groups.values()].map(g => ({ repo: g.repo, areas: [...g.areas].sort(), tickets: blockerOrder(g.tickets) }));
 }
 
+export function brokenBases(gh, repos) {
+  const broken = {};
+  for (const repo of new Set(repos)) {
+    const open = JSON.parse(gh(['issue', 'list', '-R', repo, '--state', 'open', '--label', BROKEN_BASE, '--json', 'url']));
+    if (open.length) broken[repo] = open.map(i => toRef(i.url));
+  }
+  return broken;
+}
+
+const heldFor = (ref, broken) => `the base of ${repoOf(ref)} is broken: waits for the fix in ${broken[repoOf(ref)].join(', ')}`;
+
 function waitsFor(t, all) {
   const label = labels(t).find(l => OWNER_LABELS[l]);
   if (label) return OWNER_LABELS[label];
@@ -110,10 +123,13 @@ function waitsFor(t, all) {
   return `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
 }
 
-export function plan(tickets, { areas = {}, running = [], builders = BUILDERS } = {}) {
+export function plan(tickets, { areas = {}, running = [], builders = BUILDERS, broken = {} } = {}) {
   const alive = new Set(running);
   const all = new Map(tickets.map(t => [t.ref, t]));
-  const stateOf = t => (alive.has(t.ref) ? 'running' : t.state === 'ready' && labels(t).some(l => OWNER_LABELS[l]) ? 'owner' : t.state);
+  const heldByBase = t => (broken[repoOf(t.ref)] ?? []).length > 0 && !broken[repoOf(t.ref)].includes(t.ref);
+  const stateOf = t => (alive.has(t.ref) ? 'running'
+    : t.state === 'ready' && labels(t).some(l => OWNER_LABELS[l]) ? 'owner'
+      : t.state === 'ready' && heldByBase(t) ? 'held' : t.state);
   const laneList = lanes(tickets, areas).map((lane, i) => ({
     lane: i + 1, repo: lane.repo, areas: lane.areas,
     tickets: lane.tickets.map(t => ({ ref: t.ref, number: t.number, title: t.title, url: t.url, state: stateOf(t) })),
@@ -126,8 +142,8 @@ export function plan(tickets, { areas = {}, running = [], builders = BUILDERS } 
     const next = l.tickets.find(t => t.state === 'ready');
     if (next) start.push({ ...next, lane: l.lane });
   }
-  const waiting = laneList.flatMap(l => l.tickets).filter(t => t.state === 'owner' || t.state === 'blocked')
-    .map(t => ({ ref: t.ref, url: t.url, title: t.title, for: waitsFor(all.get(t.ref), all) }));
+  const waiting = laneList.flatMap(l => l.tickets).filter(t => ['owner', 'blocked', 'held'].includes(t.state))
+    .map(t => ({ ref: t.ref, url: t.url, title: t.title, for: t.state === 'held' ? heldFor(t.ref, broken) : waitsFor(all.get(t.ref), all) }));
   const end = !tickets.length ? 'done' : !runningCount && !start.length ? 'owner' : null;
   return { lanes: laneList, running: runningCount, start, waiting, end };
 }
@@ -162,7 +178,9 @@ if (isMain(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
     const areas = args.areas ? JSON.parse(fs.readFileSync(args.areas, 'utf8').replace(/^﻿/, '')) : {};
-    const result = plan(collect(realGh, args.refs), { areas, running: args.running, builders: args.builders });
+    const tickets = collect(realGh, args.refs);
+    const broken = brokenBases(realGh, tickets.map(t => repoOf(t.ref)));
+    const result = plan(tickets, { areas, running: args.running, builders: args.builders, broken });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (e) {
     process.stderr.write(`queue: ${String(e.stderr || e.message || e).trim()}\n`);

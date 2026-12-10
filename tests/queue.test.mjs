@@ -163,3 +163,36 @@ test('collect marks a ticket whose proof surface is missing as waiting for the o
   assert.equal(ticket.state, 'owner');
   assert.equal(plan([ticket]).waiting[0].for, 'cannot be proven here: missing on PATH: nosuchtool');
 });
+
+test('#421: in a repo with an open broken-base issue only the fix starts; the rest waits for it, other repos go on', () => {
+  const tickets = [t(1), t(2, { labels: ['broken-base'] }), t(3), t(1, { repo: 'o/s' })];
+  const out = plan(tickets, { broken: { 'o/r': ['o/r#2'] } });
+  assert.deepEqual(out.start.map(s => s.ref), ['o/r#2', 'o/s#1']);
+  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [
+    ['o/r#1', 'the base of o/r is broken: waits for the fix in o/r#2'],
+    ['o/r#3', 'the base of o/r is broken: waits for the fix in o/r#2'],
+  ]);
+  assert.equal(out.end, null);
+});
+
+test('#421: a broken base outside the queue holds every ready ticket of its repo, and with nothing running the owner hears it', () => {
+  const out = plan([t(1), t(2, { state: 'blocked', blockedBy: [1] })], { broken: { 'o/r': ['o/r#40'] } });
+  assert.deepEqual(out.start, []);
+  assert.deepEqual(out.waiting.map(w => w.for), ['the base of o/r is broken: waits for the fix in o/r#40', 'blocked by o/r#1']);
+  assert.equal(out.end, 'owner');
+  assert.deepEqual(plan([t(1)], { broken: { 'o/r': ['o/r#40'] }, running: ['o/r#1'] }).waiting, [], 'a running lane is not held back');
+});
+
+test('#421: brokenBases asks each repo once for open broken-base issues', async () => {
+  const { brokenBases } = await import('../plugins/bstack/scripts/queue.mjs');
+  const calls = [];
+  const gh = args => {
+    calls.push(args);
+    return JSON.stringify(args[3] === 'o/r' ? [{ url: 'https://github.com/o/r/issues/40' }] : []);
+  };
+  assert.deepEqual(brokenBases(gh, ['o/r', 'o/s', 'o/r']), { 'o/r': ['o/r#40'] });
+  assert.deepEqual(calls.map(c => c.join(' ')), [
+    'issue list -R o/r --state open --label broken-base --json url',
+    'issue list -R o/s --state open --label broken-base --json url',
+  ]);
+});

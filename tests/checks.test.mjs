@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checks } from '../plugins/bstack/scripts/checks.mjs';
+import { checks, realDeps } from '../plugins/bstack/scripts/checks.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/checks.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -233,4 +233,117 @@ test('a cargo command runs under the target lock, any other command as written',
   const { underTargetLock } = await import('../plugins/bstack/scripts/checks.mjs');
   assert.match(underTargetLock('cargo test --workspace'), /cargo-lock\.mjs" cargo test --workspace$/);
   assert.equal(underTargetLock('npm test'), 'npm test');
+});
+
+// #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists or
+// the ignored deps/ (installed dependencies, as node_modules) is missing.
+function baseFixture({ badOnBase, newCheck = false }) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-base-'));
+  const origin = path.join(dir, 'origin.git');
+  const repo = path.join(dir, 'repo');
+  const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' });
+  fs.mkdirSync(repo);
+  git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'remote', 'add', 'origin', origin);
+  fs.mkdirSync(path.join(repo, '.github'));
+  fs.writeFileSync(path.join(repo, '.github', 'bstack-checks.txt'), 'node check.mjs\nnode -e "process.exit(0)"\n');
+  fs.writeFileSync(path.join(repo, 'check.mjs'), "import fs from 'node:fs';\nif (!fs.existsSync('deps/ok')) { console.log('deps missing'); process.exit(2); }\nif (fs.existsSync('bad.txt')) { console.log('bad.txt is here'); process.exit(1); }\n");
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'deps/\n');
+  fs.mkdirSync(path.join(repo, 'deps'));
+  fs.writeFileSync(path.join(repo, 'deps', 'ok'), '');
+  if (badOnBase) fs.writeFileSync(path.join(repo, 'bad.txt'), 'broken on main\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'base');
+  git(repo, 'push', '-q', 'origin', 'main');
+  git(repo, 'checkout', '-q', '-b', 'feature');
+  fs.writeFileSync(path.join(repo, 'bad.txt'), 'broken by the change\n');
+  if (newCheck) fs.appendFileSync(path.join(repo, '.github', 'bstack-checks.txt'), 'node -e "process.exit(3)"\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'change');
+  const head = git(repo, 'rev-parse', 'HEAD').trim();
+  const base = git(repo, 'rev-parse', 'origin/main').trim();
+  const pr = { number: 7, url: 'https://github.com/acme/widgets/pull/7', title: 'feat: change', headRefOid: head, baseRefName: 'main', state: 'OPEN' };
+  const posts = [];
+  const log = [];
+  const gh = args => {
+    if (args[0] === 'pr') return JSON.stringify(pr);
+    if (/\/statuses\//.test(args[1] ?? '')) { posts.push(args); return '{}'; }
+    if (/\/contents\//.test(args.at(-1) ?? '')) throw new Error('gh: Not Found (HTTP 404)');
+    return 'acme/widgets\n';
+  };
+  const runOut = [];
+  const run = (command, { cwd, env }) => {
+    const out = spawnSync(command, { shell: true, cwd, env, encoding: 'utf8' });
+    runOut.push({ command, cwd, env, stdout: out.stdout, at: git(cwd, 'rev-parse', 'HEAD').trim() });
+    return out.status ?? 1;
+  };
+  const backOnBranch = () => git(repo, 'symbolic-ref', '--short', 'HEAD').trim() === 'feature' && git(repo, 'status', '--porcelain') === '';
+  const description = () => posts[0]?.find(a => a.startsWith('description='))?.slice('description='.length);
+  const deps = { ...realDeps(), gh, run, log: line => log.push(line) };
+  const onBaseTip = r => r.at === base;
+  return { dir, repo, base, deps, log, posts, runOut, onBaseTip, backOnBranch, description, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('#421: a check that fails only on the head is the change\'s, and the output names the base commit, with the ignored deps in place on the base too', () => {
+  const f = baseFixture({ badOnBase: false });
+  const cwd = process.cwd();
+  try {
+    process.chdir(f.repo);
+    assert.equal(checks([], f.deps), 1);
+    const out = f.log.join('\n');
+    assert.match(out, new RegExp(`^CHANGE: node check\\.mjs passes on main ${f.base}, so this change broke it\\.$`, 'm'));
+    assert.doesNotMatch(out, /BASE BROKEN/);
+    assert.deepEqual(f.runOut.filter(f.onBaseTip).map(r => r.command), ['node check.mjs'], 'only the failed command runs again');
+    assert.equal(f.description(), '1 of 2 failed: node check.mjs');
+    assert.ok(f.backOnBranch(), 'the checkout is back on the PR branch with a clean tree');
+  } finally {
+    process.chdir(cwd);
+    f.cleanup();
+  }
+});
+
+test('#421: a check that fails on the head and on the base tip is the base\'s, named with its commit', () => {
+  const f = baseFixture({ badOnBase: true });
+  const cwd = process.cwd();
+  try {
+    process.chdir(f.repo);
+    assert.equal(checks([], f.deps), 1);
+    const out = f.log.join('\n');
+    assert.match(out, new RegExp(`^BASE BROKEN: node check\\.mjs fails on main ${f.base} too, so the base broke it, not this change\\.`, 'm'));
+    assert.doesNotMatch(out, /^CHANGE:/m);
+    const again = f.runOut.find(f.onBaseTip);
+    assert.match(again.stdout, /bad\.txt is here/);
+    for (const name of ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA']) assert.equal(name in again.env, false, name);
+    assert.equal(f.description(), `1 of 2 failed: node check.mjs; 1 of 1 fails on main ${f.base.slice(0, 7)} too`);
+    assert.match(f.posts[0].join(' '), /state=failure/, 'a broken base still fails the head');
+    assert.ok(f.backOnBranch(), 'the checkout is back on the PR branch with a clean tree');
+  } finally {
+    process.chdir(cwd);
+    f.cleanup();
+  }
+});
+
+test('#421: the base note keeps the description at 140 characters', async () => {
+  const { withBaseNote } = await import('../plugins/bstack/scripts/checks.mjs');
+  const text = withBaseNote('x'.repeat(140), { base: 'main', tip: 'c'.repeat(40), failing: ['a', 'b'], failed: 3 });
+  assert.equal(text.length, 140);
+  assert.match(text, /; 2 of 3 fail on main ccccccc too$/);
+});
+
+test('#421: a failing check the change adds is the change\'s and never runs on the base', () => {
+  const f = baseFixture({ badOnBase: true, newCheck: true });
+  const cwd = process.cwd();
+  try {
+    process.chdir(f.repo);
+    assert.equal(checks([], f.deps), 1);
+    const out = f.log.join('\n');
+    assert.match(out, new RegExp(`^CHANGE: node -e "process\\.exit\\(3\\)" is no check on main ${f.base}, so this change brought it and its failure\\.$`, 'm'));
+    assert.match(out, /^BASE BROKEN: node check\.mjs fails on main/m);
+    assert.deepEqual(f.runOut.filter(f.onBaseTip).map(r => r.command), ['node check.mjs']);
+    assert.equal(f.description(), `2 of 3 failed: node check.mjs; 1 of 2 fails on main ${f.base.slice(0, 7)} too`);
+  } finally {
+    process.chdir(cwd);
+    f.cleanup();
+  }
 });
