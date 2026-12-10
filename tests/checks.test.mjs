@@ -235,6 +235,8 @@ test('a cargo command runs under the target lock, any other command as written',
   assert.equal(underTargetLock('npm test'), 'npm test');
 });
 
+const onBaseTip = r => path.basename(r.cwd).startsWith('bstack-base-');
+
 // #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists.
 function baseFixture({ badOnBase, newCheck = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-base-'));
@@ -289,7 +291,7 @@ test('#421: a check that fails only on the head is the change\'s, and the output
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^CHANGE: node check\\.mjs passes on main ${f.base}, so this change broke it\\.$`, 'm'));
     assert.doesNotMatch(out, /BASE BROKEN/);
-    assert.deepEqual(f.runOut.filter(r => r.cwd !== f.repo).map(r => r.command), ['node check.mjs'], 'only the failed command runs again');
+    assert.deepEqual(f.runOut.filter(onBaseTip).map(r => r.command), ['node check.mjs'], 'only the failed command runs again');
     assert.equal(f.description(), '1 of 2 failed: node check.mjs');
     assert.equal(f.worktrees(), 1, 'the base worktree is removed');
   } finally {
@@ -307,7 +309,7 @@ test('#421: a check that fails on the head and on the base tip is the base\'s, n
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^BASE BROKEN: node check\\.mjs fails on main ${f.base} too, so the base broke it, not this change\\.`, 'm'));
     assert.doesNotMatch(out, /^CHANGE:/m);
-    const again = f.runOut.find(r => r.cwd !== f.repo);
+    const again = f.runOut.find(onBaseTip);
     assert.match(again.stdout, /bad\.txt is here/);
     for (const name of ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA']) assert.equal(name in again.env, false, name);
     assert.equal(f.description(), `1 of 2 failed: node check.mjs; 1 of 1 fails on main ${f.base.slice(0, 7)} too`);
@@ -335,7 +337,7 @@ test('#421: a failing check the change adds is the change\'s and never runs on t
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^CHANGE: node -e "process\\.exit\\(3\\)" is no check on main ${f.base}, so this change brought it and its failure\\.$`, 'm'));
     assert.match(out, /^BASE BROKEN: node check\.mjs fails on main/m);
-    assert.deepEqual(f.runOut.filter(r => r.cwd !== f.repo).map(r => r.command), ['node check.mjs']);
+    assert.deepEqual(f.runOut.filter(onBaseTip).map(r => r.command), ['node check.mjs']);
     assert.equal(f.description(), `2 of 3 failed: node check.mjs; 1 of 2 fails on main ${f.base.slice(0, 7)} too`);
   } finally {
     process.chdir(cwd);
