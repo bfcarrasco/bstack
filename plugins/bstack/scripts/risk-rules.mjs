@@ -107,7 +107,7 @@ export function ruleReport(repos, table, days) {
     if (r.error) { lines.push(`  ${r.dir}: skipped, ${r.error}`); continue; }
     lines.push(`  ${r.repo ?? r.dir}: ${r.prs.length} PRs on ${r.branch} at ${r.tip}${r.judgeError ? `; judge results not read (${r.judgeError}), blocking counts as 0` : ''}`);
   }
-  lines.push('', `${'rule'.padEnd(36)}  PRs  bad${' '.repeat(31)}alone  bad`);
+  lines.push('', `${'rule'.padEnd(36)}  PRs  bad${' '.repeat(33)}alone  bad`);
   for (const row of table.rows) {
     lines.push(`${row.rule.padEnd(36)} ${cells(row.raised)}${row.alone ? ` ${cells(row.alone)}` : ''}`.trimEnd());
   }
