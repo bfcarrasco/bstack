@@ -235,9 +235,8 @@ test('a cargo command runs under the target lock, any other command as written',
   assert.equal(underTargetLock('npm test'), 'npm test');
 });
 
-const onBaseTip = r => path.basename(r.cwd).startsWith('bstack-base-');
-
-// #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists.
+// #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists or
+// the ignored deps/ (installed dependencies, as node_modules) is missing.
 function baseFixture({ badOnBase, newCheck = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-base-'));
   const origin = path.join(dir, 'origin.git');
@@ -249,7 +248,10 @@ function baseFixture({ badOnBase, newCheck = false }) {
   git(repo, 'remote', 'add', 'origin', origin);
   fs.mkdirSync(path.join(repo, '.github'));
   fs.writeFileSync(path.join(repo, '.github', 'bstack-checks.txt'), 'node check.mjs\nnode -e "process.exit(0)"\n');
-  fs.writeFileSync(path.join(repo, 'check.mjs'), "import fs from 'node:fs';\nif (fs.existsSync('bad.txt')) { console.log('bad.txt is here'); process.exit(1); }\n");
+  fs.writeFileSync(path.join(repo, 'check.mjs'), "import fs from 'node:fs';\nif (!fs.existsSync('deps/ok')) { console.log('deps missing'); process.exit(2); }\nif (fs.existsSync('bad.txt')) { console.log('bad.txt is here'); process.exit(1); }\n");
+  fs.writeFileSync(path.join(repo, '.gitignore'), 'deps/\n');
+  fs.mkdirSync(path.join(repo, 'deps'));
+  fs.writeFileSync(path.join(repo, 'deps', 'ok'), '');
   if (badOnBase) fs.writeFileSync(path.join(repo, 'bad.txt'), 'broken on main\n');
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'base');
@@ -273,16 +275,17 @@ function baseFixture({ badOnBase, newCheck = false }) {
   const runOut = [];
   const run = (command, { cwd, env }) => {
     const out = spawnSync(command, { shell: true, cwd, env, encoding: 'utf8' });
-    runOut.push({ command, cwd, env, stdout: out.stdout });
+    runOut.push({ command, cwd, env, stdout: out.stdout, at: git(cwd, 'rev-parse', 'HEAD').trim() });
     return out.status ?? 1;
   };
-  const worktrees = () => git(repo, 'worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree ')).length;
+  const backOnBranch = () => git(repo, 'symbolic-ref', '--short', 'HEAD').trim() === 'feature' && git(repo, 'status', '--porcelain') === '';
   const description = () => posts[0]?.find(a => a.startsWith('description='))?.slice('description='.length);
   const deps = { ...realDeps(), gh, run, log: line => log.push(line) };
-  return { dir, repo, base, deps, log, posts, runOut, worktrees, description, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  const onBaseTip = r => r.at === base;
+  return { dir, repo, base, deps, log, posts, runOut, onBaseTip, backOnBranch, description, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
 }
 
-test('#421: a check that fails only on the head is the change\'s, and the output names the base commit', () => {
+test('#421: a check that fails only on the head is the change\'s, and the output names the base commit, with the ignored deps in place on the base too', () => {
   const f = baseFixture({ badOnBase: false });
   const cwd = process.cwd();
   try {
@@ -291,9 +294,9 @@ test('#421: a check that fails only on the head is the change\'s, and the output
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^CHANGE: node check\\.mjs passes on main ${f.base}, so this change broke it\\.$`, 'm'));
     assert.doesNotMatch(out, /BASE BROKEN/);
-    assert.deepEqual(f.runOut.filter(onBaseTip).map(r => r.command), ['node check.mjs'], 'only the failed command runs again');
+    assert.deepEqual(f.runOut.filter(f.onBaseTip).map(r => r.command), ['node check.mjs'], 'only the failed command runs again');
     assert.equal(f.description(), '1 of 2 failed: node check.mjs');
-    assert.equal(f.worktrees(), 1, 'the base worktree is removed');
+    assert.ok(f.backOnBranch(), 'the checkout is back on the PR branch with a clean tree');
   } finally {
     process.chdir(cwd);
     f.cleanup();
@@ -309,12 +312,12 @@ test('#421: a check that fails on the head and on the base tip is the base\'s, n
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^BASE BROKEN: node check\\.mjs fails on main ${f.base} too, so the base broke it, not this change\\.`, 'm'));
     assert.doesNotMatch(out, /^CHANGE:/m);
-    const again = f.runOut.find(onBaseTip);
+    const again = f.runOut.find(f.onBaseTip);
     assert.match(again.stdout, /bad\.txt is here/);
     for (const name of ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA']) assert.equal(name in again.env, false, name);
     assert.equal(f.description(), `1 of 2 failed: node check.mjs; 1 of 1 fails on main ${f.base.slice(0, 7)} too`);
     assert.match(f.posts[0].join(' '), /state=failure/, 'a broken base still fails the head');
-    assert.equal(f.worktrees(), 1, 'the base worktree is removed');
+    assert.ok(f.backOnBranch(), 'the checkout is back on the PR branch with a clean tree');
   } finally {
     process.chdir(cwd);
     f.cleanup();
@@ -337,7 +340,7 @@ test('#421: a failing check the change adds is the change\'s and never runs on t
     const out = f.log.join('\n');
     assert.match(out, new RegExp(`^CHANGE: node -e "process\\.exit\\(3\\)" is no check on main ${f.base}, so this change brought it and its failure\\.$`, 'm'));
     assert.match(out, /^BASE BROKEN: node check\.mjs fails on main/m);
-    assert.deepEqual(f.runOut.filter(onBaseTip).map(r => r.command), ['node check.mjs']);
+    assert.deepEqual(f.runOut.filter(f.onBaseTip).map(r => r.command), ['node check.mjs']);
     assert.equal(f.description(), `2 of 3 failed: node check.mjs; 1 of 2 fails on main ${f.base.slice(0, 7)} too`);
   } finally {
     process.chdir(cwd);
