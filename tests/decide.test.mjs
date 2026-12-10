@@ -67,7 +67,7 @@ test('#397: each entry point runs as a command with a JSON request on stdin and 
 test('#397: an unknown entry point or a malformed request exits non-zero with the reason on stderr', () => {
   const unknown = spawnSync(process.execPath, [DECIDE, 'nope'], { input: '{}', encoding: 'utf8' });
   assert.equal(unknown.status, 1);
-  assert.match(unknown.stderr, /usage: decide\.mjs <guard\.check\|merge\.check\|judge\.mayStart\|agent\.plan>/);
+  assert.match(unknown.stderr, /usage: decide\.mjs <guard\.check\|merge\.check\|judge\.mayStart\|agent\.plan\|verdict\.check\|verdict\.post>/);
   for (const name of ['constructor', 'toString', '__proto__']) {
     const inherited = spawnSync(process.execPath, [DECIDE, name], { input: '{}', encoding: 'utf8' });
     assert.equal(inherited.status, 1, name);

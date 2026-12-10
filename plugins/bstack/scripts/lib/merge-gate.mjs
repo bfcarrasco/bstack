@@ -449,7 +449,7 @@ function postSaved(pr, cwd, deps) {
     }
     const unposted = e => `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
     let refused = null;
-    try { deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result, null, entry.comment, entry.at); }
+    try { deps.postStatus(cwd, pr.url, entry.sha, entry.kind, result, null, entry.comment, entry.at, entry.by); }
     catch (e) {
       if (transient(e)) return unposted(e);
       refused = e;

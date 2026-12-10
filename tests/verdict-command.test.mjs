@@ -1,0 +1,201 @@
+// #398: a judge that is not a Claude Code subagent checks and posts its verdict by command.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deliver, envAuthor, verdictCheck, verdictPost } from '../plugins/bstack/scripts/verdict.mjs';
+import { authorOf, sessionKey, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+
+const SHA = 'c'.repeat(40);
+const PR7 = 'https://github.com/o/r/pull/7';
+const VERDICT = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
+const DECIDE = fileURLToPath(new URL('../plugins/bstack/scripts/decide.mjs', import.meta.url));
+const LINE = ['bstack', 'judge'].join('-');
+
+const block = findings => `\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\`\n`;
+const PASSING = `PR 7 in o/r works.${block([])}${LINE}: PASS pr=7 sha=${SHA}`;
+const REGRESSION = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
+const MALFORMED = `Broken.${block([{ id: 'X', title: '', reproduction: 'node t.mjs', base: 'pass', head: 'fail', blocks: 'regression' }])}${LINE}: FAIL pr=7 sha=${SHA}`;
+const AUTHOR = { provider: 'antigravity', model: 'gemini-4-carbon', session: '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b' };
+
+function recording(head = SHA) {
+  const calls = [];
+  const gh = (_cwd, args) => {
+    calls.push(args);
+    if (args[1] === 'view') return JSON.stringify({ number: 7, url: PR7, headRefOid: head, baseRefName: 'main', comments: [] });
+    return args[1] === 'comment' ? `${PR7}#issuecomment-99` : '';
+  };
+  return { gh, calls, posts: () => calls.filter(a => a[1] === 'comment' || String(a[1]).includes('/statuses/')) };
+}
+
+const field = (args, name) => args.find(a => String(a).startsWith(`${name}=`))?.slice(name.length + 1);
+const statusOf = calls => calls.find(a => String(a[1]).includes('/statuses/'));
+const commentFile = calls => calls.find(a => a[1] === 'comment');
+
+test('#398: the command posts the same comment and status as the Claude Code hook for the same report', () => {
+  const hook = recording();
+  const bodies = [];
+  const keep = calls => (cwd, args) => { if (args[1] === 'comment') bodies.push(fs.readFileSync(args.at(-1), 'utf8')); return calls.gh(cwd, args); };
+  deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: PASSING }, { gh: keep(hook), read: () => [], save: () => assert.fail('nothing should be saved') });
+  const command = recording();
+  const out = verdictPost({ report: PASSING, cwd: '/repo' }, { gh: keep(command), save: () => assert.fail('nothing should be saved') });
+  assert.deepEqual(out, { posted: PR7 });
+  assert.deepEqual(command.calls.map(a => a[1]), hook.calls.map(a => a[1]));
+  assert.deepEqual(statusOf(command.calls), statusOf(hook.calls));
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[1], bodies[0]);
+  assert.equal(field(statusOf(command.calls), 'description'), 'PASS pr=7');
+});
+
+test('#398: a malformed report posts nothing and lists each problem', () => {
+  const github = recording();
+  const out = verdictPost({ report: MALFORMED, cwd: '/repo', by: AUTHOR }, { gh: github.gh, save: () => assert.fail('nothing should be saved') });
+  assert.deepEqual(out.refused, ['finding 1: id must be F followed by a number.', 'finding 1: title must be a non-empty string.']);
+  assert.match(out.ask, /End the report with this block/);
+  assert.deepEqual(github.calls, []);
+  assert.deepEqual(verdictCheck({ report: MALFORMED, cwd: '/repo' }, { gh: github.gh }).refused, out.refused);
+  const lineless = verdictPost({ report: 'Looks fine to me.', cwd: '/repo' }, { gh: github.gh });
+  assert.deepEqual(lineless.refused, ['The bstack:judge report has no result line.']);
+  assert.match(lineless.ask, /Then run the verdict command again\.$/);
+});
+
+test('#398: a result line the findings block disagrees with is refused, not corrected silently', () => {
+  const github = recording();
+  const out = verdictPost({ report: `Fine.${block([REGRESSION])}${LINE}: PASS pr=7 sha=${SHA}`, cwd: '/repo' }, { gh: github.gh });
+  assert.match(out.refused.join(' '), /result line says PASS, but the findings block makes it FAIL/);
+  assert.deepEqual(github.posts(), []);
+});
+
+test('#398: a head that moved past the judged SHA is refused with what to do', () => {
+  const github = recording('d'.repeat(40));
+  const moved = (cwd, args) => (args[0] === 'api' && args[1] !== 'graphql' ? JSON.stringify([]) : github.gh(cwd, args));
+  const out = verdictPost({ report: PASSING, cwd: '/repo' }, { gh: moved });
+  assert.match(out.refused[0], /head changed while the judge ran/);
+  assert.match(out.ask, /end with the line for the new SHA/);
+  assert.deepEqual(github.posts(), []);
+});
+
+test('#398: check reads the PR and posts nothing', () => {
+  const github = recording();
+  assert.deepEqual(verdictCheck({ report: PASSING, cwd: '/repo' }, { gh: github.gh }), { ok: true, pr: '7', repo: 'o/r', sha: SHA, result: 'PASS' });
+  assert.deepEqual(github.posts(), []);
+});
+
+test('#398: the status names provider, model and session, and the gate still reads its result', () => {
+  const github = recording();
+  verdictPost({ report: PASSING, cwd: '/repo', by: AUTHOR }, { gh: github.gh });
+  const description = field(statusOf(github.calls), 'description');
+  assert.equal(description, `PASS pr=7 by=antigravity/gemini-4-carbon/${AUTHOR.session}`);
+  assert.deepEqual(authorOf(description).by, AUTHOR);
+  const status = { sha: SHA, context: 'bstack/judge', description, targetUrl: field(statusOf(github.calls), 'target_url'), createdAt: '2026-12-10T10:00:00Z' };
+  assert.match(statusRecords([status], PR7)[0].body, new RegExp(`^${LINE}: PASS sha=${SHA}$`, 'm'));
+});
+
+test('#398: the description stays within 140 characters, and the result gives way before the author', () => {
+  const long = { provider: 'p'.repeat(50), model: 'm'.repeat(80), session: 's'.repeat(80) };
+  const missing = 'a device lab with an iPhone 15, an Android tablet and a Windows laptop with a touch screen and a pen';
+  const cases = [
+    [{ result: 'UNPROVEN', tier: 2, missing }, null, '', null],
+    [{ result: 'UNPROVEN', tier: 2, missing }, null, '', '2026-12-10T09:00:00.000Z'],
+    [{ result: 'PASS+NOTES', tier: 2, blocking: 99 }, 'e'.repeat(40), 'orchestrator-ok judge=', null],
+    [{ result: 'UNPROVEN', tier: 2, missing }, 'e'.repeat(40), 'orchestrator-ok judge=', null],
+  ];
+  for (const [result, carried, lead, at] of cases) {
+    const description = field(statusArgs('https://github.com/o/r/pull/12345', SHA, 'judge', result, carried, null, lead, at, long), 'description');
+    assert.ok(description.length <= 140, `${description.length}: ${description}`);
+    assert.match(description, / pr=12345( by=\S+)?$/);
+  }
+  const roomy = field(statusArgs(PR7, SHA, 'judge', { result: 'UNPROVEN', missing }, null, null, '', null, AUTHOR), 'description');
+  assert.ok(roomy.endsWith(` pr=7 by=antigravity/gemini-4-carbon/${AUTHOR.session}`), roomy);
+  assert.equal(field(statusArgs(PR7, SHA, 'judge', { result: 'PASS' }, null, null, '', null, { provider: 'claude-code' }), 'description'), 'PASS pr=7 by=claude-code/?/?');
+  assert.deepEqual(authorOf('PASS pr=7 by=claude-code/?/?').by, { provider: 'claude-code', model: null, session: null });
+});
+
+test('#398: a long session id, such as a T3 Code thread id, is recorded as a hash that tells threads apart', () => {
+  const thread = n => `thread:delegated-task:command%3Amcp%3A${'1'.repeat(36)}%3Adelegate-task%3A${String(n).repeat(36)}`;
+  assert.match(sessionKey(thread(2)), /^sha256:[0-9a-f]{24}$/);
+  assert.notEqual(sessionKey(thread(2)), sessionKey(thread(3)));
+  assert.equal(sessionKey(AUTHOR.session), AUTHOR.session);
+  assert.equal(sessionKey('a b'), sessionKey(' a b '));
+  const description = field(statusArgs(PR7, SHA, 'judge', { result: 'PASS' }, null, null, '', null, { ...AUTHOR, session: thread(2) }), 'description');
+  assert.equal(authorOf(description).by.session, sessionKey(thread(2)));
+});
+
+test('#398: the Claude Code hook records the judge subagent and the model from its transcript', () => {
+  const github = recording();
+  const transcript = [
+    { type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } },
+    { type: 'assistant', message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: PASSING }] } },
+  ];
+  deliver({ agent_type: 'bstack:judge', agent_id: 'a1c01c7750e4db5d2', session_id: 'builder-session', cwd: '/repo' }, { gh: github.gh, read: () => transcript, save: () => assert.fail('nothing should be saved') });
+  assert.equal(field(statusOf(github.calls), 'description'), 'PASS pr=7 by=claude-code/claude-opus-5-5/a1c01c7750e4db5d2');
+});
+
+test('#398: a verdict saved during an outage keeps its author for the guard to post', () => {
+  const saved = [];
+  const down = () => { throw new Error('Command failed: gh pr view 7\nerror connecting to api.github.com\n'); };
+  const out = verdictPost({ report: PASSING, cwd: '/repo', by: AUTHOR }, { gh: down, save: e => saved.push(e) });
+  assert.deepEqual(out.saved, { repo: 'o/r', pr: '7', sha: SHA });
+  assert.deepEqual(saved[0].by, AUTHOR);
+});
+
+test('#398: the author comes from the environment when the caller names none', () => {
+  assert.deepEqual(envAuthor({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc' }), { provider: 'claude-code', model: null, session: 'abc' });
+  assert.deepEqual(envAuthor({ CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc', T3CODE_THREAD_ID: 't3' }).session, 't3');
+  assert.deepEqual(envAuthor({}), { provider: null, model: null, session: null });
+});
+
+// gh is node itself under that name, so `gh pr ...` and `gh api ...` run the files pr and api in the cwd.
+function fakeGh() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-command-'));
+  const bin = path.join(dir, 'bin');
+  const work = path.join(dir, 'work');
+  const log = path.join(dir, 'gh.log');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(work);
+  const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
+  if (process.platform === 'win32') fs.copyFileSync(process.execPath, gh);
+  else fs.symlinkSync(process.execPath, gh);
+  const record = cmd => `require('fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(cmd)} + ' ' + process.argv.slice(2).join(' ') + '\\n');\n`;
+  const view = JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, baseRefName: 'main', comments: [] });
+  fs.writeFileSync(path.join(work, 'pr'), `${record('pr')}if (process.argv[2] === 'view') process.stdout.write(${JSON.stringify(view)});\n`);
+  fs.writeFileSync(path.join(work, 'api'), record('api'));
+  const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: dir, USERPROFILE: dir, CLAUDECODE: '', T3CODE_THREAD_ID: '', CLAUDE_CODE_SESSION_ID: '' };
+  const reportFile = text => { const file = path.join(dir, 'report.md'); fs.writeFileSync(file, text); return file; };
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  return { work, env, reportFile, calls };
+}
+
+test('#398: verdict.mjs post with a report file posts the comment and the status, exit 0', () => {
+  const { work, env, reportFile, calls } = fakeGh();
+  const run = spawnSync(process.execPath, [VERDICT, 'post', reportFile(PASSING), '--provider', 'antigravity', '--model', 'gemini-4-carbon', '--session', 'thread-1'], { cwd: work, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { posted: PR7 });
+  assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file /m);
+  assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=antigravity/gemini-4-carbon/thread-1 `, 'm'));
+});
+
+test('#398: verdict.mjs post with a malformed report posts nothing, exits 1 and prints each problem', () => {
+  const { work, env, reportFile, calls } = fakeGh();
+  const run = spawnSync(process.execPath, [VERDICT, 'post', reportFile(MALFORMED)], { cwd: work, env, encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^- finding 1: id must be F followed by a number\.$/m);
+  assert.match(run.stderr, /^- finding 1: title must be a non-empty string\.$/m);
+  assert.equal(calls(), '');
+});
+
+test('#398: decide.mjs runs verdict.check with a JSON request', () => {
+  const { work, env } = fakeGh();
+  const run = spawnSync(process.execPath, [DECIDE, 'verdict.check'], { input: JSON.stringify({ report: PASSING, cwd: work }), cwd: work, env, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { ok: true, pr: '7', repo: 'o/r', sha: SHA, result: 'PASS' });
+});
+
+test('#398: verdict.mjs without an action or a report file prints its usage and exits 1', () => {
+  const run = spawnSync(process.execPath, [VERDICT, 'post'], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /usage: verdict\.mjs <check\|post> <report-file>/);
+});
