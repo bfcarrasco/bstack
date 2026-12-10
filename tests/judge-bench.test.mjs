@@ -14,8 +14,8 @@ const failReport = fs.readFileSync(path.join(here, 'fixtures', 'judge-bench', 'f
 const shipped = readCases(SHIPPED_CASES, { local: false });
 const byId = id => shipped.find(c => c.id === id);
 
-test('the shipped cases are four known-bad heads of PR 198 and 200 and their two merged heads as clean controls', () => {
-  assert.deepEqual(shipped.filter(c => c.known).map(c => c.head.slice(0, 7)), ['e632dc2', '76df645', 'b9fc32f', '53757ce']);
+test('the hand-written shipped cases are four known-bad heads of PR 198 and 200 and their two merged heads as clean controls', () => {
+  assert.deepEqual(shipped.filter(c => c.known && !c.id.includes('-escaped-')).map(c => c.head.slice(0, 7)), ['e632dc2', '76df645', 'b9fc32f', '53757ce']);
   assert.deepEqual(shipped.filter(c => c.clean).map(c => c.head.slice(0, 7)), ['001fe1c', 'a65faf5']);
 });
 

@@ -163,7 +163,7 @@ function cannedReport(c) {
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const hasCommit = (repo, sha) => spawnSync('git', ['-C', repo, 'cat-file', '-e', `${sha}^{commit}`]).status === 0;
 
-function originOf(dir) {
+export function originOf(dir) {
   try {
     return /github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/i.exec(git(dir, ['remote', 'get-url', 'origin']))?.[1] ?? null;
   } catch {
