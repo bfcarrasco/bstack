@@ -1,6 +1,7 @@
 // The verdict format shared by the SubagentStop hook (which posts judge verdicts) and the guard (which
 // reads their statuses before a merge). The verdict and interrogate kinds were written by the reviewer
 // and adversary agents before #254; their stored statuses, comments and transcripts are still read.
+import { createHash } from 'node:crypto';
 
 export const KINDS = {
   verdict: {
@@ -101,7 +102,7 @@ export function readFindings(text) {
   const problems = findings.flatMap(findingProblems);
   const ids = findings.map(f => f?.id).filter(id => typeof id === 'string');
   problems.push(...[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].map(id => `${id} is used twice.`));
-  if (problems.length) return { error: problems.join(' ') };
+  if (problems.length) return { error: problems.join(' '), problems };
   return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
 }
 
@@ -115,7 +116,7 @@ export const blocks = f => f.blocks !== 'no' || regressed(f);
 // { ask } when the report has to be restated first.
 export function computeResult(kind, report) {
   const read = readFindings(report.body);
-  if (read.error) return { ask: 'restate', problems: [read.error] };
+  if (read.error) return { ask: 'restate', problems: read.problems ?? [read.error] };
   const blocking = read.findings.filter(blocks).map(f => f.id);
   const raised = read.findings.filter(f => f.blocks === 'no' && regressed(f)).map(f => f.id);
   const posted = result => ({ result, blocking, raised });
@@ -146,7 +147,7 @@ const oneLine = (s, max = 80) => String(s).replace(/\s+/g, ' ').trim().slice(0, 
 const missingText = s => oneLine(s).replaceAll(' carried-from=', ' carried-from ');
 const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
-function resultText(kind, result, room = Infinity) {
+export function resultText(kind, result, room = Infinity) {
   if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
   const { result: said, missing, blocking, tier } = verdictOf(result);
   const judged = `${said}${tier === undefined ? '' : ` tier=${tier}`}`;
@@ -229,14 +230,42 @@ export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}
 // a repo that requires the context needs. statusRecords reads none of them as a PASS.
 // judgedAt: the time a result saved during an outage was judged, written first as `at=<time> `, so a
 // late post does not outrank a result judged after it.
-export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '', judgedAt = null) {
+// by: who wrote the result, { provider, model, session }, written last as ` by=<provider>/<model>/<session>`
+// with ? for a part not known. It gives way when the result would have fewer than RESULT_ROOM characters.
+export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '', judgedAt = null, by = null) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = lead || (kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result));
   const stamp = judgedAt && Date.parse(judgedAt) ? `at=${new Date(judgedAt).toISOString()} ` : '';
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
-  const text = latest ? resultText(kind, latest, STATUS_DESCRIPTION - suffix.length - lead.length - stamp.length) : '';
+  const room = STATUS_DESCRIPTION - suffix.length - lead.length - stamp.length;
+  const author = room - authorText(by).length >= RESULT_ROOM ? authorText(by) : '';
+  const text = latest ? resultText(kind, latest, room - author.length) : '';
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
-    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${stamp}${lead}${text}${suffix}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
+    '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${stamp}${lead}${text}${suffix}${author}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
+}
+
+const RESULT_ROOM = 40;
+const SESSION_MAX = 40;
+const word = value => String(value ?? '').trim().replace(/[^\w.:@+-]+/g, '_');
+// A T3 Code thread id runs to 130 characters with a shared prefix, so a long session id is recorded
+// as a hash of it, which a later check can compute from the builder's id too.
+export const sessionKey = session => {
+  const id = String(session ?? '').trim();
+  if (!id) return '';
+  return word(id).length <= SESSION_MAX && word(id) === id ? id : `sha256:${createHash('sha256').update(id).digest('hex').slice(0, 24)}`;
+};
+const AUTHOR_PARTS = { provider: v => word(v).slice(0, 16), model: v => word(v).slice(0, 32), session: sessionKey };
+export const authorText = by => (by && Object.keys(AUTHOR_PARTS).some(k => by[k])
+  ? ` by=${Object.entries(AUTHOR_PARTS).map(([k, part]) => part(by[k]) || '?').join('/')}` : '');
+const AUTHOR = / by=([^\s/]+)\/([^\s/]+)\/([^\s/]+)$/;
+const unknown = part => (part === '?' ? null : part);
+
+// The author a status description ends with, and the description without it.
+export function authorOf(description) {
+  const text = String(description ?? '');
+  const m = AUTHOR.exec(text);
+  if (!m) return { text, by: null };
+  return { text: text.slice(0, m.index), by: { provider: unknown(m[1]), model: unknown(m[2]), session: unknown(m[3]) } };
 }
 
 const STAMP = /^at=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) /;
@@ -272,7 +301,7 @@ function servedByJudge(sha, judged, createdAt) {
 export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt: postedAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
-  const { text, at: createdAt } = stampOf(String(description ?? ''), postedAt);
+  const { text, at: createdAt } = stampOf(authorOf(description).text, postedAt);
   const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   if (!ours) return [];
   const okd = kind === 'judge' ? OK_STATUS.exec(text)?.[0] : null;

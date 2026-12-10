@@ -1,13 +1,18 @@
 #!/usr/bin/env node
 // The guard's decisions for any agent: reads one JSON request on stdin, prints one JSON result.
-// Usage: node decide.mjs <guard.check|merge.check|judge.mayStart|agent.plan> < request.json
+// Usage: node decide.mjs <entry point> < request.json
 //   guard.check     { kind: 'shell', command, dialect, cwd, timeoutMs, background, backgroundOption } | { kind: 'write', path } | { kind: 'mcp', tool, input }
 //   merge.check     { pr, repo, cwd }
 //   judge.mayStart  { agent, task, cwd } or { agent, pr, repo, cwd }
 //   agent.plan      { agent, task, model, cwd } -> { model?, task? }
+//   verdict.check   { report, repo?, cwd } -> { ok: true, pr, repo, sha, result } or { ok: false, refused, ask }
+//   verdict.post    { report, repo?, cwd, by? } -> { posted }, { saved, note }, { already } or { refused, ask }
 // The checks answer { decision: 'allow' } or { decision: 'deny', reason }.
-import { ENTRY_POINTS } from './guard.mjs';
+import { ENTRY_POINTS as GUARD_ENTRY_POINTS } from './guard.mjs';
+import { VERDICT_ENTRY_POINTS } from './verdict.mjs';
 import { isMain } from './lib/is-main.mjs';
+
+const ENTRY_POINTS = { ...GUARD_ENTRY_POINTS, ...VERDICT_ENTRY_POINTS };
 
 async function main() {
   const entry = Object.hasOwn(ENTRY_POINTS, process.argv[2] ?? '') ? ENTRY_POINTS[process.argv[2]] : null;

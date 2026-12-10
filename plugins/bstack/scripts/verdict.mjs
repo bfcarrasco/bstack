@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// SubagentStop hook for bstack:judge, and PreToolUse on its hand-back (see handbackCheck). It reads the judge's
+// SubagentStop hook for bstack:judge, PreToolUse on its hand-back (see handbackCheck), and the verdict
+// command a judge on another agent ends with (verdict.mjs post <report-file>). Each reads the judge's
 // final report, checks that the SHA it judged is still the PR head or that only merges of the base
 // branch followed it, and posts the result as a commit status on that SHA and the report as a PR
-// comment with the verdict marker. The model never posts verdicts itself, so the merge gate reads only this output.
+// comment with the verdict marker. The model never writes a status itself, so the merge gate reads only this output.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, statusArgs } from './lib/verdicts.mjs';
+import { parseArgs } from 'node:util';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, resultText, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { firstLine, pendingStore, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
@@ -142,15 +144,18 @@ function repoFor(pr, texts) {
 
 const repoArgs = repo => (repo ? ['-R', repo] : []);
 
-// { report, judged } when the newest report can be posted, or { sendBack: [problem, ask] }.
-function readReport(kind, agentType, texts) {
+// { report, judged } when the newest report can be posted, or { sendBack: [problem, ask], problems }.
+function readReport(kind, agentType, texts, byCommand = false) {
   const report = texts.map(text => parseReport(kind, text)).find(Boolean);
   if (!report) {
-    return { sendBack: [`The ${agentType} report has no result line.`,
-      `End your report with exactly one line:\n${LAST_LINE}\nThe bstack hook posts it; do not post it yourself.`] };
+    const problem = `The ${agentType} report has no result line.`;
+    const then = byCommand ? 'Then run the verdict command again.' : 'The bstack hook posts it; do not post it yourself.';
+    return { sendBack: [problem, `End your report with exactly one line:\n${LAST_LINE}\n${then}`], problems: [problem] };
   }
   const judged = computeResult(kind, report);
-  return judged.ask ? { sendBack: ASKS[judged.ask](judged) } : { report, judged };
+  if (!judged.ask) return { report, judged };
+  const sendBack = ASKS[judged.ask](judged);
+  return { sendBack, problems: judged.problems ?? [sendBack[0]] };
 }
 
 export const HANDBACK_RETRIES = 2;
@@ -194,6 +199,37 @@ export function handbackCheck(input, gh) {
   return handbackDecision({ permissionDecision: 'allow', updatedInput: { ...input.tool_input, message: `${message}\n\n${note}` } });
 }
 
+// The checks a judge report passes before it is posted, the same for every agent. texts: what the
+// judge wrote, newest first; the newest with a result line is the report. strict, for the verdict
+// command: a result line the findings block disagrees with is sent back too. Returns
+// { sendBack: [problem, ask], problems } or { lost: [where, problem, ask] } when nothing can be posted,
+// { save } when GitHub did not answer, {} when the same comment is already on the PR, or { post }.
+function readVerdict({ kind, agentType, texts, prompt = '', repo: named, cwd, by = null, strict = false }, gh) {
+  const { report, judged, sendBack, problems } = readReport(kind, agentType, texts, strict);
+  if (sendBack) return { sendBack, problems };
+  const disagree = strict ? disagreements(report, judged).problems : [];
+  if (disagree.length) return { sendBack: [disagree.join(' '), 'bstack posts the result the findings block gives.'], problems: disagree };
+  const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
+  const repo = named || repoFor(report.pr, [...texts, prompt]);
+  const { pr, lost, unread } = judgedPr(report, repo, cwd, gh);
+  if (lost) return { lost };
+  if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha), by } };
+  let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(cwd, args)));
+  if (pr.headRefOid !== report.sha) {
+    text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
+  }
+  const result = { ...judged.result, ...tierOf(pr, repo, cwd, gh) };
+  const body = commentBody(kind, result, report.sha, text);
+  if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
+  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text, by } };
+}
+
+// The judge subagent's own id, not the session that started it, which is the builder's.
+function hookAuthor(input, entries) {
+  const model = entries.findLast(e => e.type === 'assistant' && e.message?.model)?.message.model;
+  return model || input.agent_id ? { provider: 'claude-code', model, session: input.agent_id } : null;
+}
+
 // Returns { post: { pr, repo, body } }, { block: reason } for the agent, { warn: message } for the user, or {}.
 export function handle(input, gh, read = readTranscript) {
   const kind = kindOf(String(input.agent_type ?? ''));
@@ -206,21 +242,10 @@ export function handle(input, gh, read = readTranscript) {
     : { warn: `bstack: nothing was posted for ${where}. ${problem} Run a fresh ${input.agent_type} agent for it.` });
 
   const texts = reportTexts(input, entries).map(text => withoutMachinePaths(text));
-  const { report, judged, sendBack } = readReport(kind, input.agent_type, texts);
-  if (sendBack) return fail(promptedPr(entries), ...sendBack);
-  const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
-  const repo = repoFor(report.pr, [...texts, promptText(entries)]);
-  const { pr, lost, unread } = judgedPr(report, repo, input.cwd, gh);
-  if (lost) return fail(...lost);
-  if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha) } };
-  let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(input.cwd, args)));
-  if (pr.headRefOid !== report.sha) {
-    text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
-  }
-  const result = { ...judged.result, ...tierOf(pr, repo, input.cwd, gh) };
-  const body = commentBody(kind, result, report.sha, text);
-  if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
-  return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text } };
+  const out = readVerdict({ kind, agentType: input.agent_type, texts, prompt: promptText(entries), cwd: input.cwd, by: hookAuthor(input, entries) }, gh);
+  if (out.sendBack) return fail(promptedPr(entries), ...out.sendBack);
+  if (out.lost) return fail(...out.lost);
+  return out;
 }
 
 // The judged PR as GitHub has it, { lost: [where, problem, ask] } when no verdict can be posted for
@@ -304,23 +329,22 @@ function postComment(cwd, post, gh) {
   }
 }
 
-// Returns the hook's stdout object, or null when there is nothing to say.
-export function deliver(input, { gh, read = readSettled, save = pendingStore().save, origin = originRepo, now = () => new Date().toISOString() }) {
-  const out = handle(input, gh, read);
-  if (out.block) return { decision: 'block', reason: out.block };
-  if (out.warn) return { systemMessage: out.warn };
+// Posts what readVerdict returned: the comment, then the status. Returns { posted: prUrl }, { saved, why,
+// after } when it is kept for the guard to post at the next merge, { unknownRepo, why } when it cannot
+// be kept, or null when there was nothing to post.
+function postVerdict(out, cwd, { gh, save = pendingStore().save, origin = originRepo, now = () => new Date().toISOString() }) {
   let unposted = out.save;
   let failed = null;
   if (out.post) {
-    const { kind, repo, number, sha, head, result, report, pr } = out.post;
-    unposted = { kind, repo: repo ?? repoOfUrl(pr), pr: number, sha, head, result, report };
+    const { kind, repo, number, sha, head, result, report, pr, by } = out.post;
+    unposted = { kind, repo: repo ?? repoOfUrl(pr), pr: number, sha, head, result, report, by };
     let commentUrl;
-    try { commentUrl = postComment(input.cwd, out.post, gh); }
+    try { commentUrl = postComment(cwd, out.post, gh); }
     catch (e) { failed = { what: 'comment', e }; }
     if (!failed) {
       try {
-        gh(input.cwd, statusArgs(pr, sha, kind, result, undefined, commentUrl));
-        return { systemMessage: `bstack: verdict posted on ${pr}` };
+        gh(cwd, statusArgs(pr, sha, kind, result, undefined, commentUrl, '', null, by));
+        return { posted: pr };
       } catch (e) {
         failed = { what: `${STATUS_CONTEXTS[kind]} status`, e, after: ' If GitHub refuses the status again, that merge uses the posted comment only.' };
         unposted.comment = commentUrl || pr;
@@ -330,14 +354,63 @@ export function deliver(input, { gh, read = readSettled, save = pendingStore().s
   if (!unposted) return null;
   const { result, report, ...where } = unposted;
   const at = now();
-  const saved = { ...where, repo: where.repo ?? origin(input.cwd), at, body: commentBody(where.kind, result, where.sha, report, at) };
+  const saved = { ...where, repo: where.repo ?? origin(cwd), at, body: commentBody(where.kind, result, where.sha, report, at) };
   const why = failed && !transient(failed.e) ? `GitHub refused the ${failed.what} (${firstLine(failed.e)})` : 'GitHub did not answer';
-  if (!saved.repo) {
-    return { systemMessage: `bstack: ${why} and the repository of PR ${saved.pr} is unknown, so nothing was posted. Run a fresh ${input.agent_type} agent for it.` };
-  }
+  if (!saved.repo) return { unknownRepo: saved, why };
   save(saved);
-  return { systemMessage: `bstack: ${why}, so the ${saved.kind} for PR ${saved.pr} in ${saved.repo} (${saved.sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.${failed?.after ?? ''}` };
+  return { saved, why, after: failed?.after ?? '' };
 }
+
+function sentText(sent, agentType) {
+  if (sent.posted) return `bstack: verdict posted on ${sent.posted}`;
+  if (sent.unknownRepo) return `bstack: ${sent.why} and the repository of PR ${sent.unknownRepo.pr} is unknown, so nothing was posted. Run a fresh ${agentType} agent for it.`;
+  const { kind, pr, repo, sha } = sent.saved;
+  return `bstack: ${sent.why}, so the ${kind} for PR ${pr} in ${repo} (${sha.slice(0, 7)}) was saved locally. The guard posts it at the next gh pr merge of that PR.${sent.after}`;
+}
+
+// Returns the hook's stdout object, or null when there is nothing to say.
+export function deliver(input, deps) {
+  const out = handle(input, deps.gh, deps.read ?? readSettled);
+  if (out.block) return { decision: 'block', reason: out.block };
+  if (out.warn) return { systemMessage: out.warn };
+  const sent = postVerdict(out, input.cwd, deps);
+  return sent && { systemMessage: sentText(sent, input.agent_type) };
+}
+
+// The verdict entry points for a judge that posts by command rather than through the Claude Code
+// hook. Request: { report: the report text, repo?: owner/repo, cwd, by?: { provider, model, session } }.
+const JUDGE = { kind: 'judge', agentType: 'bstack:judge', strict: true };
+const commandRead = ({ report, repo, cwd, by }, gh) => readVerdict({ ...JUDGE, texts: [withoutMachinePaths(report ?? '')], repo, cwd, by }, gh);
+const refusal = out => ({ refused: out.problems ?? [out.lost[1]], ask: (out.sendBack ?? out.lost.slice(1))[1] });
+
+// verdict.check: { ok: true, pr, repo, sha, result } when the report would be posted as it is, or
+// { ok: false, refused, ask }. Reads the PR, posts nothing.
+export function verdictCheck(request, { gh }) {
+  const out = commandRead(request, gh);
+  if (out.sendBack || out.lost) return { ok: false, ...refusal(out) };
+  const found = out.post ?? out.save;
+  if (!found) return { ok: true, already: true };
+  return { ok: true, pr: found.number ?? found.pr, repo: found.repo ?? repoOfUrl(found.pr), sha: found.sha, result: resultText(found.kind, found.result) };
+}
+
+// verdict.post: { posted: prUrl }, { saved: { repo, pr, sha }, note }, { already: true } when the same
+// comment is on the PR, or { refused, ask } with nothing posted.
+export function verdictPost(request, deps) {
+  const out = commandRead({ ...request, by: request.by ?? deps.author?.() ?? null }, deps.gh);
+  if (out.sendBack || out.lost) return refusal(out);
+  const sent = postVerdict(out, request.cwd, deps);
+  if (!sent) return { already: true };
+  if (sent.posted) return { posted: sent.posted };
+  const { repo, pr, sha } = sent.saved ?? sent.unknownRepo;
+  return sent.saved ? { saved: { repo, pr, sha }, note: sentText(sent, 'bstack:judge') } : { refused: [sentText(sent, 'bstack:judge')], ask: 'Name the repository (--repo owner/repo, or repo in the request) and run it again.' };
+}
+
+// Who runs the command, as far as the environment says.
+export const envAuthor = (env = process.env) => ({
+  provider: env.CLAUDECODE ? 'claude-code' : null,
+  model: null,
+  session: env.T3CODE_THREAD_ID || env.CLAUDE_CODE_SESSION_ID || null,
+});
 
 const ghCli = timeout => (cwd, args) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
 
@@ -358,8 +431,34 @@ async function handbackMain() {
   }
 }
 
+export const VERDICT_ENTRY_POINTS = {
+  'verdict.check': { run: verdictCheck, deps: () => ({ gh: retrying(ghCli(25000)) }) },
+  'verdict.post': { run: verdictPost, deps: () => ({ gh: retrying(ghCli(25000)), author: envAuthor }) },
+};
+
+const USAGE = 'usage: verdict.mjs <check|post> <report-file> [--repo owner/repo] [--provider name] [--model name] [--session id]';
+
+// The judge's command: prints the entry point's JSON result, and on a refusal each problem on stderr
+// with exit 1.
+function commandMain(argv) {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: Object.fromEntries(['repo', 'provider', 'model', 'session'].map(k => [k, { type: 'string' }])) });
+  const [action, file] = positionals;
+  if (!['check', 'post'].includes(action) || !file || positionals.length > 2) throw new Error(USAGE);
+  const flags = { provider: values.provider, model: values.model, session: values.session };
+  const by = Object.fromEntries(Object.entries(envAuthor()).map(([k, v]) => [k, flags[k] ?? v]));
+  const request = { report: fs.readFileSync(file, 'utf8'), repo: values.repo, cwd: process.cwd(), by };
+  const entry = VERDICT_ENTRY_POINTS[`verdict.${action}`];
+  const out = entry.run(request, entry.deps());
+  process.stdout.write(`${JSON.stringify(out)}\n`);
+  if (out.refused) {
+    process.stderr.write(`bstack: nothing was posted. Correct the report and run the command again.\n${out.refused.map(p => `- ${p}`).join('\n')}\n${out.ask}\n`);
+    process.exitCode = 1;
+  }
+}
+
 async function main() {
   if (process.argv[2] === 'handback') return handbackMain();
+  if (['check', 'post'].includes(process.argv[2])) return commandMain(process.argv.slice(2));
   const input = await readInput();
   const gh = retrying(ghCli(25000));
   const out = deliver(input, { gh });
