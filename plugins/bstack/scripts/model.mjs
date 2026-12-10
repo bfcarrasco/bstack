@@ -3,23 +3,36 @@
 // without the Agent tool and so without the guard's hook (#227). Prints the model, `session` for the
 // session's model, or `none` for a change that needs no judge. `lane` prints the model and effort a
 // lane starts on as JSON (#321); `--failed` counts the ticket's failed lanes on the largest regular model.
+// `--provider antigravity` prints `{ provider, model, options }` for a builder or judge there (#404).
 import { agentRow, realDeps, ticketFacts } from './guard.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { rowFor } from './lib/models.mjs';
+import { PROVIDER_ROWS, rowFor } from './lib/models.mjs';
 
 const USAGE = 'usage: model.mjs judge <pr> -R owner/repo | model.mjs worker <issue> [-R owner/repo]'
+  + ' (either with --provider claude|antigravity)'
   + ' | model.mjs lane build|research|mechanical [<issue>] [-R owner/repo] [--failed <n>]';
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const COUNT = /^\d+$/;
 
 export function modelOf(args, deps, cwd) {
   if (args[0] === 'lane') return JSON.stringify(laneOf(args.slice(1), deps, cwd));
-  const [role, number, flag, repo] = args;
-  const valid = COUNT.test(number ?? '') && (flag === undefined || (flag === '-R' && REPO.test(repo ?? '')));
+  const { rest, provider } = providerArg(args);
+  const [role, number, flag, repo] = rest;
+  const valid = rest.length <= 4 && COUNT.test(number ?? '') && (flag === undefined || (flag === '-R' && REPO.test(repo ?? '')));
   if (!valid || !(role === 'worker' || (role === 'judge' && repo))) throw new Error(USAGE);
   const prompt = role === 'judge' ? `PR ${number} in ${repo}` : `${repo ?? ''}#${number}`;
   const row = agentRow(role, prompt, cwd, deps);
-  return row && row.needed !== false ? row.model ?? 'session' : 'none';
+  if (!row || row.needed === false) return 'none';
+  if (provider === 'claude') return row.model ?? 'session';
+  return JSON.stringify({ provider, ...PROVIDER_ROWS[provider][role] });
+}
+
+function providerArg(args) {
+  const at = args.indexOf('--provider');
+  if (at < 0) return { rest: args, provider: 'claude' };
+  const provider = args[at + 1];
+  if (provider !== 'claude' && !Object.hasOwn(PROVIDER_ROWS, provider ?? '')) throw new Error(USAGE);
+  return { rest: args.toSpliced(at, 2), provider };
 }
 
 function laneOf([kind, ...rest], deps, cwd) {

@@ -266,6 +266,20 @@ test('#227: a workflow stage asks the same table for the model on the command li
   for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
 });
 
+test('#404: on Antigravity the model command prints provider, model and options for a builder and a judge', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const ask = (args, opts) => modelOf(args, github(opts).d, '/repo');
+  const onAntigravity = level => JSON.stringify({ provider: 'antigravity', model: 'gemini-4-carbon', options: { thought_level: level } });
+  assert.equal(ask(['judge', '5', '-R', 'o/r', '--provider', 'antigravity'], { diff: CODE_DIFF }), onAntigravity('high'));
+  assert.equal(ask(['judge', '5', '-R', 'o/r', '--provider', 'antigravity'], { diff: DATA_DIFF }), onAntigravity('high'));
+  assert.equal(ask(['judge', '5', '-R', 'o/r', '--provider', 'antigravity'], { diff: DOCS_DIFF }), 'none', 'tier 0 needs no judge on any provider');
+  assert.equal(ask(['worker', '12', '--provider', 'antigravity'], { issues: { 12: ticket(1) } }), onAntigravity('medium'));
+  assert.equal(ask(['judge', '5', '-R', 'o/r', '--provider', 'claude'], { diff: CODE_DIFF }), 'sonnet');
+  for (const args of [['judge', '5', '-R', 'o/r', '--provider'], ['judge', '5', '-R', 'o/r', '--provider', 'toString'], ['worker', '12', '--provider', 'gemini'], ['worker', '12', '-R', 'o/r', 'x']]) {
+    assert.throws(() => ask(args, { issues: { 12: ticket(1) } }), /usage: model\.mjs/, JSON.stringify(args));
+  }
+});
+
 test('#321: a lane starts on the model and effort of its kind, a build lane on the worker row', async () => {
   const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
   const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
