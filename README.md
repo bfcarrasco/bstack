@@ -40,6 +40,7 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 | `bstack:comment-critic` agent | Classifies each comment and suppression with proof; has only Read, Grep and Glob. |
 | `bstack:worker` agent | Its own context for one scoped change, and for the fix rounds on it. |
 | `scripts/checks.mjs` | Runs the repo's check commands on the builder's machine and posts the result on the PR head. See [Checks](#checks). |
+| `scripts/antigravity-plugin.mjs` | `build <folder>` writes the Antigravity plugin from the same rules, skills (all but `setup`) and scripts, plus `antigravity/` (`plugin.json`, `hooks.json`, a session-start hook that injects the rules naming its own scripts folder). `check <folder>` exits 1 and names each file of a built or installed copy that is stale against the sources. |
 
 ## From idea to merge
 
