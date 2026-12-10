@@ -1,6 +1,6 @@
 # bstack: always-on rules
 
-These hold in every session and subagent. Before changing code, load the `bstack:mode` skill and follow the playbook it routes to. bstack scripts live in `{{PLUGIN_ROOT}}/scripts`.
+These hold in every session and subagent. Before changing code, load the `bstack:mode` skill and follow the playbook it routes to. bstack scripts live in `{{BSTACK_SCRIPTS}}`; skills write that folder as `<bstack scripts>`.
 
 Evidence
 - Prove it on the real artifact: the running app, the stored row, the command's output. "It compiles", a green typecheck or "inconclusive" is not a pass.

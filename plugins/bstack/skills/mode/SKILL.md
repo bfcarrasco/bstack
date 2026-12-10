@@ -27,7 +27,7 @@ When several fit, the riskiest wins. Every route that changes code ends in ship,
 
 ## Risk tier
 
-Computed, not chosen. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/risk-tier.mjs"` after the first diff (or `--pr <n>`); it prints the gate steps. The guard recomputes it from the PR diff. Treat a change as riskier, never as safer.
+Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff (or `--pr <n>`); it prints the gate steps. The guard recomputes it from the PR diff. Treat a change as riskier, never as safer.
 
 - **0** docs only: nothing.
 - **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.

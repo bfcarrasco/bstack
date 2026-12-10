@@ -138,7 +138,7 @@ test('the lanes command reads the thread list from stdin', () => {
 test('the skill points at the schema file and the commands it runs', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
   assert.match(skill, /\]\(lane-result\.schema\.json\)/);
-  for (const cmd of ['scripts/model.mjs" lane', 'scripts/lane.mjs" brief', 'scripts/lane.mjs" result', 'scripts/lane.mjs" lanes', 'scripts/tracker.mjs" board']) assert.ok(skill.includes(cmd), cmd);
+  for (const cmd of ['<bstack scripts>/model.mjs" lane', '<bstack scripts>/lane.mjs" brief', '<bstack scripts>/lane.mjs" result', '<bstack scripts>/lane.mjs" lanes', '<bstack scripts>/tracker.mjs" board']) assert.ok(skill.includes(cmd), cmd);
   assert.ok(skill.includes('`<owner/repo>#<n> <ticket title>`'), 'lane titles are what a renewal finds lanes by');
   assert.match(skill, /freshContext: true/);
 });

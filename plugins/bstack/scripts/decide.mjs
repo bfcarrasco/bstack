@@ -7,12 +7,14 @@
 //   agent.plan      { agent, task, model, cwd } -> { model?, task? }
 //   verdict.check   { report, repo?, cwd } -> { ok: true, pr, repo, sha, result } or { ok: false, refused, ask }
 //   verdict.post    { report, repo?, cwd, by? } -> { posted }, { saved, note }, { already } or { refused, ask }
+//   context.text    { scripts, start: 'session' | 'subagent', sharedCargoTarget? } -> { text }
 // The checks answer { decision: 'allow' } or { decision: 'deny', reason }.
 import { ENTRY_POINTS as GUARD_ENTRY_POINTS } from './guard.mjs';
 import { VERDICT_ENTRY_POINTS } from './verdict.mjs';
+import { CONTEXT_ENTRY_POINTS } from './context.mjs';
 import { isMain } from './lib/is-main.mjs';
 
-const ENTRY_POINTS = { ...GUARD_ENTRY_POINTS, ...VERDICT_ENTRY_POINTS };
+const ENTRY_POINTS = { ...GUARD_ENTRY_POINTS, ...VERDICT_ENTRY_POINTS, ...CONTEXT_ENTRY_POINTS };
 
 async function main() {
   const entry = Object.hasOwn(ENTRY_POINTS, process.argv[2] ?? '') ? ENTRY_POINTS[process.argv[2]] : null;

@@ -9,7 +9,7 @@ description: Sort incoming GitHub issues (bug reports and requests) into work an
 
 ## States
 
-Each triaged issue carries one category and one state label. Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/tracker.mjs" labels` once per repo before the first label write.
+Each triaged issue carries one category and one state label. Run `node "<bstack scripts>/tracker.mjs" labels` once per repo before the first label write.
 - Category: `bug` (something is broken) or `enhancement` (new or better behaviour).
 - State: `needs-triage` (not yet judged), `needs-info` (waiting on the reporter), `ready-for-agent`, `ready-for-human` (needs judgement, access or manual testing; say which), `wontfix` (closed with the reason).
 
