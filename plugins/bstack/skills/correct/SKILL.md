@@ -11,6 +11,7 @@ description: Turn repeated mistakes into checks and drop checks that catch nothi
 
 - `node "<bstack scripts>/friction-report.mjs" --since <date> --repo <dir>...`: stops per role, FAIL causes, findings that changed something, escaped defects, catches per gate, and the harness problems lanes reported (a script failed, a rule in the way, a tool failed silently), grouped by kind. Then `--merge <issue>` for both machines; if it warns of two plugin versions, compare no numbers.
 - `merge-quality.mjs --days 7 <repo dirs>` beside it: reverts, and fixes naming an earlier PR.
+- `risk-rules.mjs --days 60 <repo dirs>` before proposing a change to a tier 2 rule of the risk tier: per rule, the PRs it raised (and raised alone) and how many had a blocking judge result or a follow-up, against PRs no rule raised. Read-only; fetch the clones first.
 - FAIL, NOTES and confirmed findings in judge comments; review threads on merged PRs.
 - `gh run list --branch main --status failure`.
 
