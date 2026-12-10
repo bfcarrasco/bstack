@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { decide } from '../plugins/bstack/scripts/guard.mjs';
+import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { checks } from '../plugins/bstack/scripts/checks.mjs';
 import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -256,4 +256,17 @@ test('#349: checks.mjs runs the full list without a fast file, with --full, afte
     assert.equal(run.description, '2 commands passed', why);
   }
   assert.match(checksWorld({ head: FIX, commits: FIXED_AFTER }).log, /full list: 3333333 is not a merge of main into an earlier head of the PR/);
+});
+
+test('#397: merge.check takes { pr, repo, cwd } and allows or denies as the guard does on gh pr merge', () => {
+  const passing = () => github({
+    prs: { 5: { head: MERGE, commits: MERGED_IN, comments: [verdict()], rollup: [...GREEN, checksRun(JUDGED)] } },
+    diffs: { [JUDGED]: JUDGED_DIFF, [MERGE]: MERGED_DIFF },
+    checksOn: { [JUDGED]: ['success', ''] },
+  });
+  assert.deepEqual(mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, passing().deps), { decision: 'allow' });
+  const behind = () => github({ prs: { 5: { head: JUDGED, commits: MERGED_IN.slice(0, 2), behind: 1, comments: [verdict()] } }, diffs: { [JUDGED]: JUDGED_DIFF } });
+  const denied = mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, behind().deps);
+  assert.equal(denied.decision, 'deny');
+  assert.equal(denied.reason, merge(behind()));
 });

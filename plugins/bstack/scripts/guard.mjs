@@ -21,7 +21,7 @@ import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
-import { LABELS, blockingOnHead, ciState, judgedResults, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
+import { LABELS, blockingOnHead, ciState, judgedResults, mergeCheck as mergeRule, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
@@ -30,17 +30,71 @@ import { isMain } from './lib/is-main.mjs';
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
+const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
+const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
 
+// --- entry points: neutral JSON in and out, the same for every agent's adapter ----------------------
+const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
+
+// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background } | { kind: 'write', path } | { kind: 'mcp', tool, input }
+export function guardCheck(request, deps) {
+  const { kind } = request ?? {};
+  if (kind === 'mcp') return verdictOf(mcpRule(String(request.tool ?? ''), request.input ?? {}));
+  if (kind === 'write') return verdictOf(writeRule(request.path));
+  if (kind === 'shell') return verdictOf(shellRule(request, deps));
+  return verdictOf(null);
+}
+
+// { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
+export function judgeMayStart({ agent, task, pr, repo, cwd }, deps) {
+  const named = pr && repo ? { pr: String(pr), repo } : null;
+  return verdictOf(judgedHeadRule({ agent, task, named }, cwd || process.cwd(), deps));
+}
+
+// { pr, repo, cwd }: may this PR merge now; a pass holds the repo's merge lock for the merge.
+export function mergeCheck({ pr, repo, cwd } = {}, deps) {
+  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd() }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
+}
+
+// { agent, task, model, cwd } -> { model?, task? }: the model a judge or worker starts on and the task
+// it starts with, each only when it differs from what the caller gave. A model the caller names for a
+// worker wins: it is a cost choice, not a gate.
+export function agentPlan({ agent, task, model, cwd }, deps) {
+  const role = roleOf(agent);
+  if (!role || (role === 'worker' && model)) return {};
+  const prompt = String(task ?? '');
+  const at = cwd || process.cwd();
+  const row = agentRow(role, prompt, at, deps);
+  const brief = role === 'judge' ? fixRound(prompt, at, deps) : '';
+  return { ...(row?.model ? { model: row.model } : {}), ...(brief ? { task: `${prompt}\n\n${brief}` } : {}) };
+}
+
+// --- Claude Code adapter: its PreToolUse payload to an entry point's request, and the result back ----
 export function decide(input, deps) {
   const tool = String(input.tool_name ?? '');
-  const cwd = input.cwd || process.cwd();
-  if (tool.startsWith('mcp__')) return mcpRule(tool, input.tool_input ?? {});
-  if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(input.tool_input ?? {}, cwd, deps);
+  const given = input.tool_input ?? {};
+  const cwd = input.cwd;
+  const reasonOf = result => result.reason ?? null;
+  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given }, deps));
+  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
+  if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
+  if (!SHELL_DIALECTS[tool]) return null;
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background }, deps));
+}
+
+export function agentInput(input, deps) {
+  const given = input.tool_input;
+  if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
+  const plan = agentPlan({ agent: given.subagent_type, task: given.prompt, model: given.model, cwd: input.cwd }, deps);
+  if (!plan.model && !plan.task) return null;
+  return { ...given, ...(plan.model ? { model: plan.model } : {}), ...(plan.task ? { prompt: plan.task } : {}) };
+}
+
+function shellRule({ command, dialect: given, cwd: start, timeoutMs, background }, deps) {
+  const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
-  if (/^(Write|Edit|MultiEdit|NotebookEdit)$/.test(tool)) return writeRule(input.tool_input ?? {});
-  if (tool !== 'Bash' && tool !== 'PowerShell') return null;
-  const line = String(input.tool_input?.command ?? '');
-  const dialect = tool === 'PowerShell' ? 'powershell' : 'posix';
+  const line = String(command ?? '');
+  const dialect = given === 'powershell' ? 'powershell' : 'posix';
   const hostDeps = { ...deps, host };
   const checked = new Set();
   for (const literalParameters of READINGS) {
@@ -49,7 +103,7 @@ export function decide(input, deps) {
       const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, input.tool_input) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
       if (reason) return reason;
     }
   }
@@ -65,9 +119,9 @@ const singlePr = prompt => {
 };
 
 // Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
-function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
+function judgedHeadRule({ agent: type, task: prompt, named: given }, cwd, deps) {
   const kind = typeof type === 'string' ? kindOf(type) : null;
-  const named = kind && typeof prompt === 'string' ? singlePr(prompt) : null;
+  const named = kind && (given ?? (typeof prompt === 'string' ? singlePr(prompt) : null));
   if (!named) return null;
   const { pr, repo } = named;
   try {
@@ -94,21 +148,6 @@ function openBlockingOrNull(pr, repo, cwd, deps) {
   } catch {
     return blockingOnHead(pr.results, pr.headRefOid)[0] ? { ...blockingOnHead(pr.results, pr.headRefOid)[0], on: pr.headRefOid } : null;
   }
-}
-
-// The tool input a judge or a worker starts with, its model taken from MODEL_TABLE, or null to keep
-// the call as it is. A model the caller names for a worker wins: it is a cost choice, not a gate.
-export function agentInput(input, deps) {
-  const given = input.tool_input;
-  if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
-  const role = roleOf(given.subagent_type);
-  if (!role || (role === 'worker' && given.model)) return null;
-  const prompt = String(given.prompt ?? '');
-  const cwd = input.cwd || process.cwd();
-  const row = agentRow(role, prompt, cwd, deps);
-  const brief = role === 'judge' ? fixRound(prompt, cwd, deps) : '';
-  if (!row?.model && !brief) return null;
-  return { ...given, ...(row?.model ? { model: row.model } : {}), ...(brief ? { prompt: `${prompt}\n\n${brief}` } : {}) };
 }
 
 // A judge after the first on a PR gets the open posted findings and the range since the last judged
@@ -347,7 +386,7 @@ function cargoLockRule(c, deps, lineSoFar) {
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
 const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
-function foregroundWaitRule(c, { timeout, run_in_background: background } = {}) {
+function foregroundWaitRule(c, timeout, background) {
   if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
   return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it with run_in_background and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
@@ -626,8 +665,8 @@ function mcpRule(tool, input) {
   return null;
 }
 
-function writeRule(input) {
-  const file = String(input.file_path ?? input.notebook_path ?? '');
+function writeRule(target) {
+  const file = String(target ?? '');
   return PENDING_NAME.test(file) ? SAVED_VERDICTS : MERGE_LOCK_NAME.test(file) ? MERGE_LOCKS : null;
 }
 
@@ -666,11 +705,19 @@ export const realDeps = {
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
+const agentStartDeps = () => agentDeps(runGh);
+export const ENTRY_POINTS = {
+  'guard.check': { run: guardCheck, deps: () => realDeps },
+  'merge.check': { run: mergeCheck, deps: () => realDeps },
+  'judge.mayStart': { run: judgeMayStart, deps: agentStartDeps },
+  'agent.plan': { run: agentPlan, deps: agentStartDeps },
+};
+
 async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw || '{}');
-  const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentDeps(runGh) : realDeps;
+  const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentStartDeps() : realDeps;
   const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
