@@ -46,8 +46,8 @@ test('#400: one command builds a plugin with plugin.json and hooks.json at its r
   const out = built('plain');
   assert.equal(JSON.parse(fs.readFileSync(path.join(out, 'plugin.json'), 'utf8')).name, 'bstack');
   const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8')).bstack;
-  const commands = Object.values(hooks).flat().map(h => h.command);
-  assert.deepEqual(commands, ['node ./hooks/session-start.mjs']);
+  const commands = Object.values(hooks).flat().flatMap(h => h.hooks ?? [h]).map(h => h.command);
+  assert.deepEqual(commands, ['node ./hooks/session-start.mjs', 'node ./hooks/pre-tool.mjs']);
   for (const c of commands) assert.ok(fs.existsSync(path.join(out, c.split(' ')[1])), c);
   for (const part of ['rules/core.md', 'rules/style.md', 'scripts/context.mjs', 'scripts/decide.mjs', 'scripts/lib/is-main.mjs', 'skills/mode/SKILL.md', 'skills/mode/playbooks/ship.md']) {
     assert.ok(fs.readFileSync(path.join(out, part)).equals(fs.readFileSync(path.join(PLUGIN, part))), part);
@@ -55,10 +55,10 @@ test('#400: one command builds a plugin with plugin.json and hooks.json at its r
   assert.equal(builder('check', out).status, 0);
 });
 
-test('#400: the built plugin has no pre-tool hook, no Claude Code agent definitions and no Claude Code-only skill or manifest', () => {
+test('#400: the built plugin has only the session-start and pre-tool hooks, no Claude Code agent definitions and no Claude Code-only skill or manifest', () => {
   const out = built('contents');
   const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8')).bstack;
-  assert.deepEqual(Object.keys(hooks), ['SessionStart']);
+  assert.deepEqual(Object.keys(hooks), ['SessionStart', 'PreToolUse']);
   for (const absent of ['agents', '.claude-plugin', 'skills/setup', 'hooks/hooks.json', 'antigravity']) assert.ok(!fs.existsSync(path.join(out, absent)), absent);
 });
 
