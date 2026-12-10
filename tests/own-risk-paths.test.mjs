@@ -1,19 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { policyLines } from '../plugins/bstack/scripts/lib/base-policy.mjs';
+import { pathMatcher, policyLines } from '../plugins/bstack/scripts/lib/base-policy.mjs';
 import { RISK_PATHS, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 
 const extraPaths = policyLines(fs.readFileSync(new URL(`../${RISK_PATHS}`, import.meta.url), 'utf8'));
 const edit = p => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, '+const x = 1;'].join('\n');
 
+const LIB = 'plugins/bstack/scripts/lib';
 const gateFiles = [
   'plugins/bstack/scripts/guard.mjs',
-  'plugins/bstack/scripts/lib/shell.mjs',
-  'plugins/bstack/scripts/lib/verdicts.mjs',
+  `${LIB}/shell.mjs`,
+  `${LIB}/verdicts.mjs`,
   'plugins/bstack/scripts/risk-tier.mjs',
   'plugins/bstack/hooks/hooks.json',
 ];
+const decidesNothing = ['cache.mjs', 'cargo.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
+const listed = pathMatcher(extraPaths);
 
 for (const p of gateFiles) {
   test(`bstack's own risk-paths make a change to ${p} tier 2 and name it`, () => {
@@ -26,3 +29,19 @@ for (const p of gateFiles) {
 test("bstack's own risk-paths leave a docs-only change at tier 0", () => {
   assert.equal(riskTier([edit('README.md'), edit('CHANGELOG.md')].join('\n'), { extraPaths }).tier, 0);
 });
+
+test(`every file in ${LIB} is either on bstack's risk-paths or named as deciding nothing, never both (#422)`, () => {
+  const libFiles = fs.readdirSync(new URL(`../${LIB}`, import.meta.url)).map(f => `${LIB}/${f}`);
+  const unplaced = libFiles.filter(p => !listed(p) && !decidesNothing.includes(p));
+  const both = libFiles.filter(p => listed(p) && decidesNothing.includes(p));
+  assert.deepEqual(unplaced, [], 'put each new lib file on .github/risk-paths.txt if it decides a merge, a verdict, the tier or a policy, else on decidesNothing');
+  assert.deepEqual(both, []);
+  assert.deepEqual(decidesNothing.filter(p => !libFiles.includes(p)), []);
+});
+
+for (const p of decidesNothing) {
+  test(`a change to ${p} is not raised by bstack's own risk-paths`, () => {
+    const r = riskTier(edit(p), { extraPaths });
+    assert.ok(!r.reasons.some(why => why.startsWith('listed in .github/risk-paths.txt')), r.reasons.join('; '));
+  });
+}
