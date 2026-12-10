@@ -23,5 +23,6 @@ Then check, one line each:
 3. `git config --get user.email` is set.
 4. List old copies of bstack's rules (a global CLAUDE.md, other skills) for the user to trim; never delete them.
 5. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-status.mjs" <each config dir>` compares each install with main. Behind: run the update it prints, with the owner's OK.
+6. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-antigravity.mjs"` places the Antigravity plugin in every Antigravity profile (`~/.gemini/config` and each `~/.t3/userdata/providers/antigravity/*/config`), replacing a copy from another bstack version. It prints one line per profile, or that there is none.
 
 Changes take effect in the next session.

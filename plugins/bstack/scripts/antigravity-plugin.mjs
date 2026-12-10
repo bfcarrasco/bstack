@@ -2,8 +2,10 @@
 // Builds the Antigravity plugin from the same rules, skills and scripts as the Claude Code plugin,
 // plus the Antigravity-only files in antigravity/ (plugin.json, hooks.json, hooks/), and checks a built
 // or installed copy against those sources.
-//   node antigravity-plugin.mjs build <folder>   writes the plugin there, replacing an earlier build
+//   node antigravity-plugin.mjs build <folder>   writes the plugin there, replacing an earlier build, stamped
+//                                                with the bstack version: a digest of the files it holds
 //   node antigravity-plugin.mjs check <folder>   exits 1 and names each stale file when it differs
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,9 +13,11 @@ import { isMain } from './lib/is-main.mjs';
 
 const SOURCE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// [folder in the Claude Code plugin, folder in the built plugin]; the setup skill configures Claude Code only.
+// [folder in the Claude Code plugin, folder in the built plugin]. Left out: the setup skill configures Claude Code
+// only, and the builder and installer need the sources, which a built copy does not have.
 const PARTS = [['antigravity', ''], ['rules', 'rules'], ['scripts', 'scripts'], ['skills', 'skills']];
-const LEFT_OUT = new Set(['skills/setup']);
+const LEFT_OUT = new Set(['skills/setup', 'scripts/antigravity-plugin.mjs', 'scripts/install-antigravity.mjs']);
+export const STAMP = 'bstack-version';
 
 const walk = (dir, rel = '') => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => {
   const child = rel ? `${rel}/${e.name}` : e.name;
@@ -32,6 +36,24 @@ export function pluginFiles(source = SOURCE) {
   return files;
 }
 
+const emptyDirs = (dir, rel = '') => fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).flatMap(e => {
+  if (!e.isDirectory()) return [];
+  const child = rel ? `${rel}/${e.name}` : e.name;
+  return fs.readdirSync(path.join(dir, child)).length ? emptyDirs(dir, child) : [`${child}/`];
+});
+
+export function version(source = SOURCE) {
+  const hash = crypto.createHash('sha256');
+  for (const [rel, from] of [...pluginFiles(source)].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    hash.update(`${rel}\0`).update(fs.readFileSync(from)).update('\0');
+  }
+  return hash.digest('hex').slice(0, 16);
+}
+
+export function stampOf(dir) {
+  try { return fs.readFileSync(path.join(dir, STAMP), 'utf8').trim(); } catch { return null; }
+}
+
 const isBuild = dir => {
   try { return JSON.parse(fs.readFileSync(path.join(dir, 'plugin.json'), 'utf8')).name === 'bstack'; } catch { return false; }
 };
@@ -39,7 +61,8 @@ const isBuild = dir => {
 export function build(out, source = SOURCE) {
   const target = path.resolve(out);
   const inside = path.relative(source, target);
-  if (!inside.startsWith('..') && !path.isAbsolute(inside)) throw new Error(`will not build inside the plugin it builds from: ${target}`);
+  const outside = inside === '..' || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside);
+  if (!outside) throw new Error(`will not build inside the plugin it builds from: ${target}`);
   if (fs.existsSync(target) && fs.readdirSync(target).length && !isBuild(target)) throw new Error(`${target} is not empty and holds no bstack plugin; not replacing it`);
   const files = pluginFiles(source);
   fs.rmSync(target, { recursive: true, force: true });
@@ -47,6 +70,7 @@ export function build(out, source = SOURCE) {
     fs.mkdirSync(path.dirname(path.join(target, rel)), { recursive: true });
     fs.copyFileSync(from, path.join(target, rel));
   }
+  fs.writeFileSync(path.join(target, STAMP), `${version(source)}\n`);
   return { out: target, files: files.size };
 }
 
@@ -60,7 +84,9 @@ export function check(dir, source = SOURCE) {
     if (!present.has(rel)) stale.push(`missing ${rel}`);
     else if (!fs.readFileSync(from).equals(fs.readFileSync(path.join(target, rel)))) stale.push(`differs ${rel}`);
   }
-  for (const rel of present) if (!expected.has(rel)) stale.push(`extra ${rel}`);
+  if (stampOf(target) !== version(source)) stale.push(`${present.has(STAMP) ? 'differs' : 'missing'} ${STAMP}`);
+  for (const rel of present) if (!expected.has(rel) && rel !== STAMP) stale.push(`extra ${rel}`);
+  for (const rel of emptyDirs(target)) stale.push(`extra ${rel}`);
   return { stale: stale.sort() };
 }
 
