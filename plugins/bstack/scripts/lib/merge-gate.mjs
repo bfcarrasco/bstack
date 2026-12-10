@@ -71,8 +71,13 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
   const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
   if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
+  return mergeCheck({ pr: selector, repo, cwd }, deps);
+}
 
-  const target = [...(selector ? [selector] : []), ...(repo ? ['-R', repo] : [])];
+// Whether the PR (a number, URL or branch; the branch checked out in cwd when absent) may merge now. A
+// pass holds the repo's merge lock for the merge that follows.
+export function mergeCheck({ pr: selector, repo, cwd }, deps) {
+  const target = [...(selector ? [String(selector)] : []), ...(repo ? ['-R', repo] : [])];
   let pr;
   try {
     pr = JSON.parse(deps.gh(cwd, ['pr', 'view', ...target, '--json', 'number,url,headRefOid,baseRefName,state,statusCheckRollup,comments']));

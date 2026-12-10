@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { agentInput, decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { agentInput, agentPlan, decide as guardDecide, judgeMayStart } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, kindOf, latestFor, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -408,4 +408,22 @@ test('PR 267 round 5 F2: a model the caller names for a worker wins; for a judge
   for (const model of ['fable', 'haiku', 'opus', 'sonnet']) assert.equal(startWorker(internal, 'Build #12.', model), null, model);
   assert.equal(startWorker({ ...internal, issues: { 12: ticket(2) } }, 'Build #12.', 'haiku'), null);
   assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable').model, 'sonnet');
+});
+
+test('#397: judge.mayStart takes { agent, task, cwd } or { agent, pr, repo, cwd } and denies a second judge on a judged head', () => {
+  const ask = (request, comments) => judgeMayStart({ cwd: '/repo', ...request }, freshBase(github({ comments }).d));
+  const denied = ask({ agent: 'bstack:judge', task: 'PR 5 in o/r' }, [judged({ result: 'PASS' })]);
+  assert.equal(denied.decision, 'deny');
+  assert.match(denied.reason, /already has the judge verdict PASS for head aaaaaaa/);
+  assert.equal(ask({ agent: 'judge', pr: 5, repo: 'o/r' }, [judged({ result: 'PASS' })]).decision, 'deny');
+  assert.deepEqual(ask({ agent: 'bstack:judge', task: 'PR 5 in o/r' }, []), { decision: 'allow' });
+  assert.deepEqual(ask({ agent: 'bstack:worker', task: 'PR 5 in o/r' }, [judged({ result: 'PASS' })]), { decision: 'allow' });
+});
+
+test('#397: agent.plan takes { agent, task, model, cwd } and returns only the model and task that change', () => {
+  const { d } = github({ diff: CODE_DIFF });
+  assert.deepEqual(agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, d), { model: 'sonnet' });
+  assert.deepEqual(agentPlan({ agent: 'bstack:worker', task: 'Build #12.', model: 'haiku', cwd: '/repo' }, d), {});
+  assert.deepEqual(agentPlan({ agent: 'Explore', task: 'PR 5 in o/r', cwd: '/repo' }, d), {});
+  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, d).model, 'sonnet');
 });
