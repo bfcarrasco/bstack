@@ -59,7 +59,7 @@ test('#400: the built plugin has only the session-start and pre-tool hooks, no C
   const out = built('contents');
   const hooks = JSON.parse(fs.readFileSync(path.join(out, 'hooks.json'), 'utf8')).bstack;
   assert.deepEqual(Object.keys(hooks), ['SessionStart', 'PreToolUse']);
-  for (const absent of ['agents', '.claude-plugin', 'skills/setup', 'hooks/hooks.json', 'antigravity']) assert.ok(!fs.existsSync(path.join(out, absent)), absent);
+  for (const absent of ['agents', '.claude-plugin', 'skills/setup', 'hooks/hooks.json', 'antigravity', 'scripts/antigravity-plugin.mjs', 'scripts/install-antigravity.mjs']) assert.ok(!fs.existsSync(path.join(out, absent)), absent);
 });
 
 test('#400: the check fails and names the file when a built copy is stale against the sources', () => {
@@ -98,9 +98,25 @@ test('#400: the build replaces an earlier build but refuses a folder holding som
   assert.match(refused.stderr, /not empty and holds no bstack plugin/);
   assert.equal(fs.readFileSync(path.join(other, 'notes.txt'), 'utf8'), 'keep\n');
 
-  const inside = builder('build', path.join(PLUGIN, 'build-here'));
-  assert.equal(inside.status, 1);
-  assert.ok(!fs.existsSync(path.join(PLUGIN, 'build-here')));
+  for (const name of ['build-here', '..build-here']) {
+    const inside = builder('build', path.join(PLUGIN, name));
+    assert.equal(inside.status, 1, name);
+    assert.match(inside.stderr, /will not build inside the plugin it builds from/);
+    assert.ok(!fs.existsSync(path.join(PLUGIN, name)), name);
+  }
+});
+
+test('#411: the check reports an empty extra folder and a missing or stale version stamp', () => {
+  const out = built('stamp');
+  assert.match(fs.readFileSync(path.join(out, 'bstack-version'), 'utf8'), /^[0-9a-f]{16}\n$/);
+  fs.mkdirSync(path.join(out, 'skills', 'empty'));
+  fs.writeFileSync(path.join(out, 'bstack-version'), '0000000000000000\n');
+  const res = builder('check', out);
+  assert.equal(res.status, 1);
+  assert.match(res.stderr, /extra skills\/empty\//);
+  assert.match(res.stderr, /differs bstack-version/);
+  fs.rmSync(path.join(out, 'bstack-version'));
+  assert.match(builder('check', out).stderr, /missing bstack-version/);
 });
 
 test('#400: the session-start hook, given Antigravity SessionStart input, injects the rules naming the built plugin scripts folder', () => {

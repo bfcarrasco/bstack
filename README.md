@@ -40,7 +40,8 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 | `bstack:comment-critic` agent | Classifies each comment and suppression with proof; has only Read, Grep and Glob. |
 | `bstack:worker` agent | Its own context for one scoped change, and for the fix rounds on it. |
 | `scripts/checks.mjs` | Runs the repo's check commands on the builder's machine and posts the result on the PR head. See [Checks](#checks). |
-| `scripts/antigravity-plugin.mjs` | `build <folder>` writes the Antigravity plugin from the same rules, skills (all but `setup`) and scripts, plus `antigravity/` (`plugin.json`, `hooks.json`, a session-start hook that injects the rules naming its own scripts folder, and a pre-tool hook that puts the command line of each `run_command` call through `guard.check`). `check <folder>` exits 1 and names each file of a built or installed copy that is stale against the sources. |
+| `scripts/antigravity-plugin.mjs` | `build <folder>` writes the Antigravity plugin from the same rules, skills (all but `setup`) and scripts, plus `antigravity/` (`plugin.json`, `hooks.json`, a session-start hook that injects the rules naming its own scripts folder, and a pre-tool hook that puts the command line of each `run_command` call through `guard.check`). Each build is stamped with the bstack version, a digest of its files, in `bstack-version`. `check <folder>` exits 1 and names each file or empty folder of a built or installed copy that is stale against the sources. |
+| `scripts/install-antigravity.mjs` | Places the Antigravity plugin in `~/.gemini/config/plugins/bstack` and each `~/.t3/userdata/providers/antigravity/*/config/plugins/bstack`: replaces a copy stamped with another version, leaves a current one, touches nothing else in a profile, and exits 0 when there is no profile. `bstack:setup` runs it; `--home <folder>` points it at another home. |
 
 ## From idea to merge
 
