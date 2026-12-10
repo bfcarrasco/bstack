@@ -301,13 +301,14 @@ function servedByJudge(sha, judged, createdAt) {
 export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sha, context, description, targetUrl, createdAt: postedAt }) => {
   const kind = Object.keys(STATUS_CONTEXTS).find(k => STATUS_CONTEXTS[k] === context);
   const suffix = ` pr=${PR_URL.exec(prUrl ?? '')?.[2]}`;
-  const { text, at: createdAt } = stampOf(authorOf(description).text, postedAt);
+  const { text: described, by: author } = authorOf(description);
+  const { text, at: createdAt } = stampOf(described, postedAt);
   const ours = kind && (targetUrl === prUrl || commentOf(prUrl, targetUrl)) && text.endsWith(suffix) && !/[\r\n]/.test(text);
   if (!ours) return [];
   const okd = kind === 'judge' ? OK_STATUS.exec(text)?.[0] : null;
   const result = text.slice(okd?.length ?? 0, -suffix.length);
   const body = !(okd && /^PASS/.test(result)) && resultBody(kind, result, sha, '', createdAt);
-  const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => (i ? r : { ...r, comment: commentOf(prUrl, targetUrl) })) : [];
+  const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => ({ ...r, ...(i ? {} : { comment: commentOf(prUrl, targetUrl) }), ...(author ? { author } : {}) })) : [];
   return okd ? [...records, { body: '', okOn: sha, createdAt }] : records;
 });
 
@@ -351,11 +352,11 @@ export const orchestratorOkFor = (comments, sha) => (comments ?? []).some(c => {
 export function latestFor(kind, comments, sha) {
   const hits = (comments ?? [])
     .filter(c => shaOf(kind, c.body) === sha)
-    .map(c => ({ at: timeOf(c), m: KINDS[kind].line.exec(String(c.body)), by: c.by }))
+    .map(c => ({ at: timeOf(c), m: KINDS[kind].line.exec(String(c.body)), by: c.by, author: c.author }))
     .sort((a, b) => a.at - b.at);
   if (!hits.length) return null;
-  const { m, by } = hits.at(-1);
+  const { m, by, author } = hits.at(-1);
   const result = kind === 'interrogate' ? findings(m)
     : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}), ...(m.groups.tier ? { tier: Number(m.groups.tier) } : {}) };
-  return by ? { ...result, by } : result;
+  return { ...result, ...(by ? { by } : {}), ...(author ? { author } : {}) };
 }

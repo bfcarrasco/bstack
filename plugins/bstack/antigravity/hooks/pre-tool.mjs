@@ -16,7 +16,8 @@ export async function preTool(input, deps, platform = process.platform) {
   if (call?.name !== SHELL_TOOL || typeof command !== 'string') return ALLOW;
   const { guardCheck, realDeps } = await import('../scripts/guard.mjs');
   const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
-  return guardCheck({ kind: 'shell', command, dialect: platform === 'win32' ? 'powershell' : 'posix', cwd, timeoutMs: call.args.WaitMsBeforeAsync }, deps ?? realDeps);
+  const session = typeof input.conversationId === 'string' ? input.conversationId : undefined;
+  return guardCheck({ kind: 'shell', command, dialect: platform === 'win32' ? 'powershell' : 'posix', cwd, timeoutMs: call.args.WaitMsBeforeAsync, session }, deps ?? realDeps);
 }
 
 const realPath = p => {

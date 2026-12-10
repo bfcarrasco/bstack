@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, recordsOf, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -71,12 +71,13 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
   const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
   if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
-  return mergeCheck({ pr: selector, repo, cwd }, deps);
+  return mergeCheck({ pr: selector, repo, cwd, session: deps.session }, deps);
 }
 
 // Whether the PR (a number, URL or branch; the branch checked out in cwd when absent) may merge now. A
-// pass holds the repo's merge lock for the merge that follows.
-export function mergeCheck({ pr: selector, repo, cwd }, deps) {
+// pass holds the repo's merge lock for the merge that follows. session: the asking session's id as its
+// agent's hook names it, when it does.
+export function mergeCheck({ pr: selector, repo, cwd, session }, deps) {
   const target = [...(selector ? [String(selector)] : []), ...(repo ? ['-R', repo] : [])];
   let pr;
   try {
@@ -93,7 +94,7 @@ export function mergeCheck({ pr: selector, repo, cwd }, deps) {
   if (lock.busy) return mergeBusy(lockRepo, lock.busy, pr);
   let passed = false;
   try {
-    const reason = gate(pr, repo, cwd, deps);
+    const reason = gate(pr, repo, cwd, { ...deps, asking: askingSessions(session, deps.host) });
     passed = !reason;
     return reason;
   } finally {
@@ -129,6 +130,18 @@ function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
   catch (e) { return `bstack could not check the full run the fast ${CHECKS_CONTEXT} on ${short} builds on (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
   if (basis.refused) return `The ${CHECKS_CONTEXT} on ${short} ran only the fast tier, and it does not stand in for the full list: ${basis.refused}. Run node "${CHECKS_SCRIPT}" --full on the head.`;
   return null;
+}
+
+// The asking session as a verdict records it: the id its hook names and the ones its environment names,
+// read the way the verdict command reads its own.
+const askingSessions = (session, host) => [session, host?.env?.T3CODE_THREAD_ID, host?.env?.CLAUDE_CODE_SESSION_ID].map(sessionKey).filter(Boolean);
+
+// A verdict recorded as written by the session asking to merge. Mistake-proof, not forgery-proof (#391):
+// a verdict without a recorded session, or an asker that names none, passes.
+function selfJudged(verdict, asking, url) {
+  const recorded = verdict.result.author?.session;
+  if (!recorded || !asking.includes(recorded)) return null;
+  return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one.`;
 }
 
 function gate(pr, repo, cwd, deps) {
@@ -181,6 +194,8 @@ function gate(pr, repo, cwd, deps) {
   };
   if (capped && !verdict.result) return atCap();
   if (!verdict.result) return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
+  const self = selfJudged(verdict, deps.asking ?? [], pr.url);
+  if (self) return self;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
   if (verdict.result.result === 'UNPROVEN' && !userOkFor(pr.comments, sha)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (capped) return atCap();
