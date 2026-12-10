@@ -14,6 +14,9 @@ permissions:
   issues: write
   actions: read
 
+env:
+  FOLLOW_UP_MAX_PERCENT: 10
+
 concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: false
@@ -42,11 +45,14 @@ jobs:
 
       - uses: actions/checkout@v4
         if: steps.moved.outputs.run == 'true'
+        with:
+          fetch-depth: 0
 
       # TOOLCHAIN: set up the language toolchain and cache dependency installs here, for example
       # actions/setup-node with `cache: npm`, then the install command.
 
       - name: The commands that gate a pull request
+        id: checks
         if: steps.moved.outputs.run == 'true'
         shell: bash
         run: |
@@ -69,19 +75,31 @@ jobs:
           fi
           exit "$failed"
 
+      - name: Share of merged code PRs that needed a follow-up
+        id: follow-up-share
+        if: ${{ !cancelled() && steps.moved.outputs.run == 'true' }}
+        shell: bash
+        run: |
+          git clone -q --depth 1 https://github.com/bfcarrasco/bstack "$RUNNER_TEMP/bstack"
+          node "$RUNNER_TEMP/bstack/plugins/bstack/scripts/merge-quality.mjs" --max "$FOLLOW_UP_MAX_PERCENT"
+
       # CLEAN MACHINE AND TIME: add here what a session cannot run or what changes without a diff,
       # for example the container or release build, dependency advisories, the minimum supported
-      # toolchain. Each step takes `if: ${{ !cancelled() && steps.moved.outputs.run == 'true' }}`: a plain
-      # `if:` carries an implicit success(), so one failed check would hide what the later steps find.
+      # toolchain. Each step takes an `id:`, which names it in the failure issue, and
+      # `if: ${{ !cancelled() && steps.moved.outputs.run == 'true' }}`: a plain `if:` carries an
+      # implicit success(), so one failed check would hide what the later steps find.
 
       - name: Report the failed night on an issue
         if: failure()
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          STEPS: ${{ toJSON(steps) }}
         run: |
           title="Nightly failed on $GITHUB_REF_NAME"
-          body="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (commit $GITHUB_SHA)"
+          failed=$(jq -r '[to_entries[] | select(.value.outcome == "failure") | .key] | join(", ")' <<< "$STEPS")
+          body="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (commit $GITHUB_SHA)
+          Failed steps: ${failed:-none recorded, see the run}"
           open=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" \
             --limit 100 --json number,title --jq '.[] | [.number, .title] | @tsv')
           number=$(awk -F '\t' -v title="$title" '$2 == title && !found { found = $1 } END { print found }' <<< "$open")
