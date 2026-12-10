@@ -113,5 +113,5 @@ test('the command prints placements as JSON or exits 1 with the reason', () => {
 
 test('the skill runs placement before every lane and posts its line', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
-  for (const cmd of ['scripts/place.mjs" quota', 'scripts/place.mjs" pick']) assert.ok(skill.includes(cmd), cmd);
+  for (const cmd of ['<bstack scripts>/place.mjs" quota', '<bstack scripts>/place.mjs" pick']) assert.ok(skill.includes(cmd), cmd);
 });

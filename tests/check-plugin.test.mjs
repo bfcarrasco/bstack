@@ -110,3 +110,33 @@ test('files under .claude/ (agent worktrees) are not scanned', () => {
   const { code, out } = check(root, { args: ['--names', namesFile] });
   assert.equal(code, 0, out);
 });
+
+for (const [what, file, text] of [
+  ['a script path by Claude Code variable in a playbook', 'plugins/bstack/skills/mode/playbooks/extra.md', 'run `node "${CLAUDE_PLUGIN_ROOT}/scripts/checks.mjs"`'],
+  ['the bare variable in a rule', 'plugins/bstack/rules/extra.md', 'scripts live in $CLAUDE_PLUGIN_ROOT/scripts'],
+  ['the old template marker in a rule', 'plugins/bstack/rules/extra.md', 'scripts live in `{{PLUGIN_ROOT}}/scripts`'],
+  ["Claude Code's config folder in a skill", 'plugins/bstack/skills/plan/extra.md', 'see ~/.claude/settings.json'],
+]) {
+  test(`#399: ${what} fails the check, naming the file`, () => {
+    const { root } = fixture({ [file]: text });
+    const { code, out } = check(root);
+    assert.equal(code, 1);
+    assert.match(out, new RegExp(`${file.replace(/[./]/g, '\\$&')}: ".+" is a Claude Code-only path or variable`));
+  });
+}
+
+test('#399: the setup skill and the agent definitions may name Claude Code paths', () => {
+  const { root } = fixture({
+    'plugins/bstack/skills/setup/extra.md': 'see ~/.claude/settings.json and ${CLAUDE_PLUGIN_ROOT}/scripts/checks.mjs',
+    'plugins/bstack/agents/judge.md': fs.readFileSync(path.join(source, 'plugins/bstack/agents/judge.md'), 'utf8') + '\n${CLAUDE_PLUGIN_ROOT}/scripts/checks.mjs\n',
+  });
+  const { code, out } = check(root);
+  assert.equal(code, 0, out);
+});
+
+test('#399: a <bstack scripts> reference to a script that does not exist fails', () => {
+  const { root } = fixture({ 'plugins/bstack/skills/plan/extra.md': '`node "<bstack scripts>/nowhere.mjs"`' });
+  const { code, out } = check(root);
+  assert.equal(code, 1);
+  assert.match(out, /plugins\/bstack\/skills\/plan\/extra\.md: references missing bstack script nowhere\.mjs/);
+});

@@ -49,7 +49,7 @@ Only `fix` and `encode` change code; every other edit changes only comment text.
 
 **Issues.** One per root cause. The title names the hack and its `file:line` after all your edits; the body quotes the hack's code and the deleted comment and says why it is out of scope; label `ready-for-agent` (or none, saying so, when the repo lacks it). First search open issues (`gh issue list --state open --search "<file> <key words>"`); when one names the same hack, link it instead. When `gh repo view` fails (no GitHub remote) or the user asks for a dry run, print each issue's title, label and body and open none.
 
-**Baseline.** Then run `node "${CLAUDE_PLUGIN_ROOT}/scripts/comments.mjs" baseline` on its own when `.github/comment-baseline.json` is missing or a count fell, and commit it with the cleanup.
+**Baseline.** Then run `node "<bstack scripts>/comments.mjs" baseline` on its own when `.github/comment-baseline.json` is missing or a count fell, and commit it with the cleanup.
 
 ## 5. Report
 

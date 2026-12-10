@@ -27,7 +27,7 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 
 ## UI changes
 
-When the diff touches HTML, CSS, templates or client JS, run `node "${CLAUDE_PLUGIN_ROOT}/skills/verify/browser-check-run.mjs" <origin> /changed /other` (Node 22, Chrome or Edge). It loads pages top-level. Behind a login add `--login /login --user <u> --password <p>` or `--cookie <name>=<value>`; seed data via its forms with `curl -F` on localhost. With only browser tools, evaluate [browser-check.js](browser-check.js) then `({ paths: ['/changed'] })` on a same-origin page. It returns JSON:
+When the diff touches HTML, CSS, templates or client JS, run [browser-check-run.mjs](browser-check-run.mjs), next to this skill file: `node "<this skill's folder>/browser-check-run.mjs" <origin> /changed /other` (Node 22, Chrome or Edge). It loads pages top-level. Behind a login add `--login /login --user <u> --password <p>` or `--cookie <name>=<value>`; seed data via its forms with `curl -F` on localhost. With only browser tools, evaluate [browser-check.js](browser-check.js) then `({ paths: ['/changed'] })` on a same-origin page. It returns JSON:
 - `findings`: overflow per width, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
 - `breakpoints`: each grid or flex-wrap switch from 320 to 1600 px with its narrowest column in ch. A report, not a gate.
 

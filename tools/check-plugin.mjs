@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Structural checks for the plugin that `claude plugin validate` does not cover: skill and agent
-// frontmatter, links and plugin-root references that resolve, the plugin's markdown total (reported, not capped),
+// frontmatter, links and plugin-root references that resolve, no Claude Code-only path in text every agent gets, the plugin's markdown total (reported, not capped),
 // shell hooks that also cover PowerShell, PreToolUse guards that block when they fail, and no private name from the private list in this public repo.
 //   node tools/check-plugin.mjs [--names file]
 // The private list loads as in check-public-text.mjs; without one the name check is skipped.
@@ -18,6 +18,10 @@ const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
 });
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// Rule and skill text every agent's plugin gets; the setup skill stays Claude Code-specific (#399).
+const sharedWithEveryAgent = file => /^plugins\/bstack\/(rules|skills)\//.test(file) && !file.startsWith('plugins/bstack/skills/setup/');
+const CLAUDE_CODE_ONLY = /\$\{?CLAUDE_[A-Z_]+\}?|\{\{PLUGIN_ROOT\}\}|~[/\\]\.claude\b/g;
 
 // PreToolUse hooks that only ask a judge to restate its report: blocking on their failure would
 // refuse every hand-back, so they let a failing call through.
@@ -76,6 +80,12 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
     }
     for (const m of text.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([\w./-]+)/g)) {
       if (!fs.existsSync(path.join(plugin, m[1]))) fail(`${rel(f)}: references missing plugin file ${m[1]}`);
+    }
+    for (const m of text.matchAll(/<bstack scripts>\/([\w./-]+)/g)) {
+      if (!fs.existsSync(path.join(plugin, 'scripts', m[1]))) fail(`${rel(f)}: references missing bstack script ${m[1]}`);
+    }
+    if (sharedWithEveryAgent(rel(f))) {
+      for (const m of text.matchAll(CLAUDE_CODE_ONLY)) fail(`${rel(f)}: "${m[0]}" is a Claude Code-only path or variable; write <bstack scripts>/<script> instead`);
     }
   }
 
