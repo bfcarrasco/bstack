@@ -13,7 +13,7 @@ permissions:
   pull-requests: read
 
 env:
-  FOLLOW_UP_MAX_PERCENT: 10
+  FOLLOW_UP_MAX_PERCENT: 4
 
 concurrency:
   group: nightly-${{ github.ref }}
