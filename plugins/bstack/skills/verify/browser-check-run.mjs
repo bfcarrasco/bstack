@@ -191,7 +191,7 @@ async function signIn(cdp, sessionId, args, run) {
   const login = new URL(args.login, args.origin);
   const shown = login.pathname + login.search;
   const before = (await visit(cdp, sessionId, login, shown, run)).href;
-  const outcome = await afterSubmit(cdp, sessionId, before, () => evaluate(cdp, sessionId, `${FILL_LOGIN}(${JSON.stringify({ user: args.user, password: args.password })})`).catch(error => {
+  const outcome = await afterSubmit(cdp, sessionId, before, run.ended, () => evaluate(cdp, sessionId, `${FILL_LOGIN}(${JSON.stringify({ user: args.user, password: args.password })})`).catch(error => {
     throw new Error(`sign-in at ${shown}: ${error.message}`);
   }));
   if (!outcome) throw new Error(`sign-in at ${shown} changed nothing within ${SIGN_IN_WAIT_MS / 1000} s (no page load, URL change or new cookie); check --user and --password`);
@@ -200,7 +200,7 @@ async function signIn(cdp, sessionId, args, run) {
 
 const SIGN_IN_WAIT_MS = 5000;
 
-async function afterSubmit(cdp, sessionId, before, submit) {
+async function afterSubmit(cdp, sessionId, before, ended, submit) {
   const page = { loading: false, loads: 0 };
   cdp.on('Page.frameStartedLoading', msg => msg.sessionId === sessionId && (page.loading = true));
   cdp.on('Page.frameStoppedLoading', msg => msg.sessionId === sessionId && (page.loading = false));
@@ -209,7 +209,7 @@ async function afterSubmit(cdp, sessionId, before, submit) {
   const cookiesBefore = await cookies();
   await submit();
   const deadline = Date.now() + SIGN_IN_WAIT_MS;
-  while (page.loading || Date.now() < deadline) {
+  while (!ended.aborted && (page.loading || Date.now() < deadline)) {
     await new Promise(resolve => setTimeout(resolve, 200));
     if (page.loading) continue;
     const href = await evaluate(cdp, sessionId, 'document.readyState === "complete" && location.href').catch(() => false);

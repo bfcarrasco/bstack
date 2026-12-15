@@ -117,6 +117,7 @@ const routes = {
     res.writeHead(200, { 'set-cookie': 'session=ok; HttpOnly; Path=/' }).end('ok');
   },
   '/auth/login': signIn,
+  '/auth/silent-login': (req, res) => req.method !== 'POST' && html(LOGIN_FORM)(req, res),
   '/auth/account': (req, res) => {
     if (!/(^|; )session=ok(;|$)/.test(req.headers.cookie ?? '')) return res.writeHead(302, { location: '/auth/login' }).end();
     res.writeHead(200, { 'content-type': 'text/html', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'" }).end(fixture('defects.html'));
@@ -387,6 +388,13 @@ test('browser check runner exits 2 in time and says the start page did not answe
 
 test('browser check runner exits at --timeout when a later page never answers its status request', { skip: noBrowser }, async () => {
   const run = await runAsync([origin, '/clean', '/never', '--timeout', '5']);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /no result within 5 s/);
+  assert.ok(run.seconds < 15, `took ${run.seconds} s`);
+});
+
+test('browser check runner exits at --timeout when the sign-in never gets an answer', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/auth/account', '--login', '/auth/silent-login', '--user', 'demo', '--password', 'secret', '--timeout', '5']);
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /no result within 5 s/);
   assert.ok(run.seconds < 15, `took ${run.seconds} s`);
