@@ -4,7 +4,7 @@
 // branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
+// (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
 // without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
 // model from MODEL_TABLE.
@@ -578,6 +578,7 @@ function ghRule(c, cwd, deps, line) {
   if (action === undefined && flag !== null && !GH_SINGLE_WORD.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
   const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
+  if (/^(pr|issue)$/.test(group) && action === 'comment' && c.args.some(a => CHANGES_LAST_COMMENT.test(a))) return POSTED_COMMENT_STAYS;
   if (group === 'api') return apiRule(without(1), without(1, (_, i) => Boolean(c.expands?.has(i) || c.expressions?.has(i))));
   return null;
 }
@@ -626,15 +627,19 @@ const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-
 const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
 const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
+const POSTED_COMMENT = /(?<!repos\/([^/]+\/[^/]+|[^/]*\$[^/]*)\/contents(\/.*)?)(^|\/)(issues|pulls)\/comments(?![^?#]*\/reactions(\/|$|[?#]))(\/|$|[?#])/i;
+const CHANGES_LAST_COMMENT = /^--(delete|edit)-last(=|$)/;
+const POSTED_COMMENT_STAYS = 'A posted comment stays as it is: judge reports, findings and OK lines are comments, so editing or deleting one can lift a FAIL or reset the round count. Post a new comment that corrects it (gh pr comment <n> --body-file <file>), or ask the user to remove it.';
 const GRAPHQL_REFUSALS = [
   [/mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
   [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
+  [/(update|delete)(IssueComment|PullRequestReviewComment)/, POSTED_COMMENT_STAYS],
 ];
 const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?(\.{0,2}\/)*(api\/)?graphql\/*([?#]|$)/i;
 const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
-const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER]];
+const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER], [POSTED_COMMENT, POSTED_COMMENT_STAYS]];
 
 function apiRule(args, filled = []) {
   const { endpoint, methods, queries, input } = apiWords(args, filled);
