@@ -23,12 +23,19 @@ const stem = word => {
   return cut.length >= 4 ? cut : word;
 };
 
+const joined = parts => parts.join('');
+const holds = (word, inner) => word.some((_, i) => joined(word.slice(i)).startsWith(joined(inner)));
+const distinct = words => words.filter((w, i) => !words.some((other, j) => j !== i && holds(w, other) && (j < i || !holds(other, w))));
+
 export function knownPattern(subject) {
   const description = subject.replace(/^[^:]*:\s*/, '').replace(/\s*\(#\d+\)\s*$/, '');
-  const words = [...new Set(description.toLowerCase().match(/[a-z][a-z0-9]*(?:-[a-z0-9]+)*/g) ?? [])]
+  const stems = (description.toLowerCase().match(/[a-z][a-z0-9]*(?:-[a-z0-9]+)*/g) ?? [])
     .filter(w => w.length >= 4 && !STOP_WORDS.has(w))
-    .map(w => w.split('-').map(part => escapeRegex(stem(part))).join('[- ]?'));
-  return words.length ? `/\\b(?:${words.join('|')})/i` : null;
+    .map(w => w.split('-').map(stem));
+  const words = distinct(stems).map(parts => parts.map(escapeRegex).join('[- ]?'));
+  if (words.length < 2) return null;
+  const pairs = words.slice(0, -1).map((w, i) => `(?=[\\s\\S]*\\b${w})(?=[\\s\\S]*\\b(?:${words.slice(i + 1).join('|')}))`);
+  return `/^(?:${pairs.join('|')})/i`;
 }
 
 export function requestOf(body = '') {
@@ -40,6 +47,18 @@ export function requestOf(body = '') {
 
 const REPO_NAME = String.raw`[\w.-]+\/[\w.-]+`;
 
+const PATH_TAIL = String.raw`[^\s\x60'")]*`;
+const NOT_IN_A_LONGER_PATH = String.raw`(?<![\p{L}\p{N}.\/@#%)\]}…]|[\p{L}\p{N}]_)`;
+const NOT_AFTER_A_PLACEHOLDER = String.raw`(?<!<(?!(?:code|pre|td)>)[^<>\n]*>)`;
+const NOT_AFTER_A_GLOB_STAR = String.raw`(?<!\*(?!\S*[^\s*\/]\*+(?![\w.\/*])))`;
+const OUTSIDE_PATHS = new RegExp([
+  String.raw`\bfile:\/\/${PATH_TAIL}`,
+  String.raw`(?:[\w.$%{}~-]+[\\\/])*(?<![\p{L}\p{N}.])\.\.[\\\/](?=[^\s\x60'")])${PATH_TAIL}`,
+  String.raw`(?<![\p{L}\p{N}])(?:~|[A-Za-z]:)[\\\/]${PATH_TAIL}`,
+  String.raw`${NOT_IN_A_LONGER_PATH}${NOT_AFTER_A_PLACEHOLDER}${NOT_AFTER_A_GLOB_STAR}\/[^\s\/\x60'"()<>\\^*]+\/+[.,;:!?]*[^\s\/\x60'").,;:!?]${PATH_TAIL}`,
+].join('|'), 'giu');
+const EMAILS = /[\p{L}\p{N}_][\p{L}\p{N}._%+'&-]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+/gu;
+
 export function sanitize(text, { repo, pr }) {
   const issue = (name, n) => (name.toLowerCase() === repo.toLowerCase() ? (Number(n) === pr ? 'this change' : `issue ${n}`) : 'an issue in another repo');
   return text
@@ -50,7 +69,8 @@ export function sanitize(text, { repo, pr }) {
     .replace(/\b(ticket|spec|issue)\s+#(\d+)\b/gi, (_, word, n) => `${word} ${n}`)
     .replace(/\bPRs?\s*#?(\d+)\b/gi, (_, n) => issue(repo, n))
     .replace(/#(\d+)\b/g, (_, n) => issue(repo, n))
-    .replace(/(?<=^|[\s`'"(=])(?:~[\\/]|\/(?:home|Users|root|tmp|var|etc|opt|usr|mnt|private)\/|[A-Za-z]:[\\/])[^\s`'")]*/gm, '<a path outside the repo>')
+    .replace(OUTSIDE_PATHS, '<a path outside the repo>')
+    .replace(EMAILS, '<an email address>')
     .replace(/(?<![\w.\/`@-])@(?!me\b)[A-Za-z0-9][A-Za-z0-9-]*\b(?!\/)/g, 'someone')
     .trim();
 }
@@ -90,7 +110,7 @@ export function caseOf(defect, { dir, repo, gh = defaultGh }) {
     return skip(`the head ${view.headRefOid.slice(0, 7)} of PR ${n} is gone from the remote: ${firstLine(e)}`);
   }
   const known = knownPattern(defect.fix.subject);
-  if (!known) return skip(`the fix subject has no word to match: ${defect.fix.subject}`);
+  if (!known) return skip(`the fix subject has fewer than two words to match: ${defect.fix.subject}`);
   const request = sanitize(requestOf(view.body), { repo, pr: n });
   if (!request) return skip(`PR ${n} has no request text`);
   const c = { id, repo, base, head: view.headRefOid, known: [known], request };

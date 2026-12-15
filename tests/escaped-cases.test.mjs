@@ -151,7 +151,7 @@ test('#427: prose with slashes, repo-relative paths, URLs and placeholders stay 
   ]) assert.equal(sanitized(text), text);
 });
 
-test('#427: the known pattern needs two distinct content words of the fix subject', () => {
+test('the known pattern takes the content words of the fix subject', () => {
   const known = pattern(knownPattern('fix(verdict): wait for the hand-back to reach the transcript (#18)'));
   for (const one of ['The hand back payload is never read, and the handback is hand-back', 'the transcripts are not in the transcript', 'the risk tier is wrong']) assert.ok(!known.test(one), one);
   for (const two of ['the hand-back never reaches the hook', 'the transcript\nis read before the handback lands', 'Waits for the TRANSCRIPT']) assert.ok(known.test(two), two);
