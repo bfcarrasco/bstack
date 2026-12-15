@@ -246,6 +246,9 @@ test('#176 real cargo: marking sources follows no link, looping or not, and stil
   }
   const run = await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: target });
   assert.equal(run.code, 0, run.stderr);
+  const links = ['src', 'tests'].flatMap(dir => ['loop', 'outside'].map(name => path.join(path.basename(mine), dir, name)));
+  const [, named] = /does not mark files behind links as changed: (.*?)\. A target/.exec(run.stderr) ?? [];
+  assert.deepEqual(named?.split(', ').map((link, i) => link.endsWith(links[i])), [true, true, true, true], run.stderr);
   assert.equal(fs.statSync(behindLink).mtimeMs, old.getTime());
   for (const file of own) assert.ok(fs.statSync(file).mtimeMs > old.getTime(), file);
 });

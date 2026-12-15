@@ -40,6 +40,7 @@ const COPY_IN_USE = /^(EBUSY|ETXTBSY|EPERM|EACCES)$/;
 const MAX_COPIES = 64;
 const CHILD_RECORD_WAIT_MS = 1000;
 const POLL_MS = 250;
+const UNREADABLE_WAIT_MS = 2000;
 const WORKSPACE_SOURCES = ['src', 'tests', 'benches', 'examples', 'build.rs', 'Cargo.toml'];
 const say = msg => process.stderr.write(`bstack cargo-lock: ${msg}\n`);
 
@@ -47,16 +48,27 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// null when the file is gone or cannot be opened, [] when what it holds names no process.
 function ownersOf(file) {
   try {
-    const pids = fs.readFileSync(file, 'utf8').trim().split(/\s+/).map(Number).filter(Number.isInteger);
-    return pids.length ? pids : null;
+    return fs.readFileSync(file, 'utf8').split(/\s+/).filter(word => /^[1-9]\d{0,9}$/.test(word)).map(Number);
   } catch {
     return null;
   }
 }
 
-const deadOwners = owners => owners !== null && !owners.some(alive);
+const unreadableSince = new Map();
+
+// Why nobody holds this lock, or null. One that names no process may still be changing, so it counts only after a wait.
+function staleReason(file) {
+  const owners = ownersOf(file);
+  if (owners?.length !== 0) {
+    unreadableSince.delete(file);
+    return owners && !owners.some(alive) ? ` from process ${owners.join(' and ')}, which is no longer running` : null;
+  }
+  if (!unreadableSince.has(file)) unreadableSince.set(file, performance.now());
+  return performance.now() - unreadableSince.get(file) >= UNREADABLE_WAIT_MS ? `, unreadable for ${UNREADABLE_WAIT_MS / 1000} s: it names no process` : null;
+}
 
 // A hard link appears atomically with the owner's pid already in it, so no reader sees an empty lock.
 function claim(file) {
@@ -84,16 +96,23 @@ function recordChild(file, childPid) {
   }
 }
 
-// Only the holder of the takeover lock may delete a lock it did not create, and only after it read dead
-// owners while holding it; so a lock taken over by a live process is never deleted by a second waiter.
-function removeDead(file) {
+function removeIfStale(file) {
+  const reason = staleReason(file);
+  if (!reason) return;
+  say(`taking over ${file}${reason}`);
+  fs.rmSync(file, { force: true });
+}
+
+// Only the holder of the takeover lock may delete a lock it did not create, and only after it read it as
+// stale while holding it; so a lock taken over by a live process is never deleted by a second waiter.
+function takeOver(file) {
   const takeover = `${file}.takeover`;
   if (!claim(takeover)) {
-    if (deadOwners(ownersOf(takeover))) fs.rmSync(takeover, { force: true });
+    removeIfStale(takeover);
     return;
   }
   try {
-    if (deadOwners(ownersOf(file))) fs.rmSync(file, { force: true });
+    removeIfStale(file);
   } finally {
     fs.rmSync(takeover, { force: true });
   }
@@ -103,10 +122,9 @@ async function acquire(file) {
   let told = false;
   while (!claim(file)) {
     const owners = ownersOf(file);
-    if (deadOwners(owners)) {
-      say(`taking over ${file} from process ${owners.join(' and ')}, which is no longer running`);
-      removeDead(file);
-    } else if (owners && !told) {
+    if (staleReason(file)) {
+      takeOver(file);
+    } else if (owners?.length && !told) {
       say(`waiting for ${file}, held by process ${owners.join(' and ')}`);
       told = true;
     }
@@ -141,17 +159,19 @@ function workspaceOf(program, args) {
   return { root: root ?? null, members: packages.map(p => path.dirname(p.manifest_path)) };
 }
 
+// Marks the files under entry as changed and returns the links it left alone.
 function touch(entry, now) {
-  const stat = fs.statSync(entry, { throwIfNoEntry: false });
-  if (stat?.isDirectory()) for (const name of fs.readdirSync(entry)) touch(path.join(entry, name), now);
-  else if (stat) fs.utimesSync(entry, now, now);
+  const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) return [entry];
+  if (stat?.isDirectory()) return fs.readdirSync(entry).flatMap(name => touch(path.join(entry, name), now));
+  if (stat) fs.utimesSync(entry, now, now);
+  return [];
 }
 
 function touchSources(members) {
   const now = new Date();
-  for (const member of members) {
-    for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now);
-  }
+  const links = members.flatMap(member => WORKSPACE_SOURCES.flatMap(name => touch(path.join(member, name), now)));
+  if (links.length) say(`does not mark files behind links as changed: ${links.join(', ')}. A target with only linked files may run another worktree's build; change the mtime of one of its files to rebuild it.`);
 }
 
 function markSourcesChanged({ root, members }, target) {
