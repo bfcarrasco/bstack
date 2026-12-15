@@ -463,8 +463,15 @@ console.log(JSON.stringify({ result: 'ok\\nbstack-judge: PASS pr=bench sha=${hea
 });
 
 const until = async (check, ms = 10000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) if (check()) return;
-  throw new Error('timed out waiting');
+  let lastError;
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(r => setTimeout(r, 50))) {
+    try {
+      if (check()) return;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw new Error(`timed out waiting${lastError ? `; last error: ${lastError.message}` : ''}`);
 };
 
 const cleaned = (g, outDir) => g('worktree', 'list').split('\n').length === 1 && !fs.readdirSync(outDir).some(n => n.startsWith('tmp-'));
