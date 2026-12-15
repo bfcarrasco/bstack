@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
-import { commentBody, sessionKey } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-self-judged-'));
@@ -113,3 +113,23 @@ for (const [what, judged] of OK_CASES) {
     assert.match(denied.reason, /An OK comment does not lift this/);
   });
 }
+
+test('#416: a verdict saved during an outage refuses its own session, at the merge that posts it and from the status it leaves', () => {
+  const at = '2026-12-10T11:00:00.000Z';
+  const result = { result: 'PASS', blocking: 0, tier: 1 };
+  const statuses = [];
+  const askWithSaved = (by, session) => {
+    const entry = { kind: 'judge', repo: 'o/r', pr: '5', sha: HEAD, head: HEAD, at, by, body: commentBody('judge', result, HEAD, 'report', at) };
+    const deps = { ...github(null), pending: { list: () => [{ file: 'saved.json', entry }], remove: () => {} } };
+    deps.postStatus = (_cwd, url, sha, kind, latest, from, comment, judgedAt, author) => statuses.push(statusArgs(url, sha, kind, latest, from, comment, '', judgedAt, author));
+    return ask(deps, session);
+  };
+  for (const session of [BUILDER, T3_THREAD]) {
+    const by = { provider: 'antigravity', model: 'gemini-4-carbon', session };
+    assert.match(askWithSaved(by, session).reason, SELF);
+    assert.deepEqual(askWithSaved(by, JUDGE), { decision: 'allow' });
+  }
+  assert.deepEqual(askWithSaved(null, BUILDER), { decision: 'allow' });
+  const description = statuses[0].find(a => a.startsWith('description=')).slice('description='.length);
+  assert.equal(description, `at=${at} PASS tier=1 pr=5 by=antigravity/gemini-4-carbon/${BUILDER}`);
+});

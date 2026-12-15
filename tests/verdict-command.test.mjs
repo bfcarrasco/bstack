@@ -115,6 +115,22 @@ test('#398: the description stays within 140 characters, and the result gives wa
   assert.deepEqual(authorOf('PASS pr=7 by=claude-code/?/?').by, { provider: 'claude-code', model: null, session: null });
 });
 
+test('#416: a late post of a saved verdict keeps the session, giving up the model and then the provider before it', () => {
+  const missing = 'a device lab with an iPhone 15, an Android tablet and a Windows laptop with a touch screen and a pen';
+  const at = '2026-12-10T09:00:00.000Z';
+  const longest = { provider: 'p'.repeat(16), model: 'm'.repeat(32), session: 's'.repeat(40) };
+  const author = (result, by, pr = 12345) => {
+    const description = field(statusArgs(`https://github.com/o/r/pull/${pr}`, SHA, 'judge', result, null, null, '', at, by), 'description');
+    assert.ok(description.length <= 140, `${description.length}: ${description}`);
+    return authorOf(description).by;
+  };
+  assert.deepEqual(author({ result: 'PASS+NOTES', tier: 2 }, AUTHOR), AUTHOR);
+  assert.deepEqual(author({ result: 'FAIL', tier: 2, blocking: 12 }, AUTHOR), AUTHOR);
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, AUTHOR), { ...AUTHOR, model: null });
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, longest), { ...longest, model: null });
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, longest, 1234567), { provider: null, model: null, session: longest.session });
+});
+
 test('#398: a long session id, such as a T3 Code thread id, is recorded as a hash that tells threads apart', () => {
   const thread = n => `thread:delegated-task:command%3Amcp%3A${'1'.repeat(36)}%3Adelegate-task%3A${String(n).repeat(36)}`;
   assert.match(sessionKey(thread(2)), /^sha256:[0-9a-f]{24}$/);
