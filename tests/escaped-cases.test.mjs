@@ -151,6 +151,15 @@ test('#427: prose with slashes, repo-relative paths, URLs and placeholders stay 
   ]) assert.equal(sanitized(text), text);
 });
 
+test('#427: a request with one very long token is sanitized in linear time', () => {
+  const n = 50000;
+  const longs = ['x'.repeat(n) + '.@' + 'x'.repeat(n) + '.', 'a.'.repeat(n), 'a@'.repeat(n), `a@${'b.'.repeat(n)}`, 'a/'.repeat(n), 'a/../'.repeat(n), '*/'.repeat(n), '*a'.repeat(n), '/a'.repeat(n), '<a>'.repeat(n)];
+  for (const text of longs) {
+    const started = Date.now();
+    sanitized(text);
+    assert.ok(Date.now() - started < 1000, `${text.slice(0, 8)} took ${Date.now() - started} ms`);
+  }
+});
 test('the known pattern takes the content words of the fix subject', () => {
   const known = pattern(knownPattern('fix(verdict): wait for the hand-back to reach the transcript (#18)'));
   for (const one of ['The hand back payload is never read, and the handback is hand-back', 'the transcripts are not in the transcript', 'the risk tier is wrong']) assert.ok(!known.test(one), one);
