@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide as guardDecide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
+import { READINGS, commandsIn } from '../plugins/bstack/scripts/lib/shell.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -1190,6 +1191,52 @@ test("#313: sh may be a shell without $'...', so the plain reading of it is stil
 test("#313: a shell without $'...' still reads a closed ${...} as one word, so a # in it hides nothing", () => {
   blocked(shell("echo ${X:- #}; echo $'\\' ; git push --force origin main #'"));
   blocked(shell("sh -c \"echo ${X:- #}; echo $'\\\\' ; git push --force origin main #'\""));
+});
+
+test("#445: a command written in $'...' is checked as bash decodes it", () => {
+  blocked(shell("bash -c $'git push --force origin main'"));
+  blocked(shell("bash -c $'\\x67it push\\t--force origin main'"));
+  blocked(shell("$'git' push --force origin main"));
+  blocked(shell("git push $'--force' origin main"));
+  blocked(shell("echo x > $'/home/u/.claude/bstack/pending\\x2dverdicts/o_r__5.json'"));
+  allowed(shell("bash -c $'git status'"));
+});
+
+test('#445: a # after a brace and a backslash inside backticks hide no command', () => {
+  blocked(shell('echo {# ; git push --force origin main'));
+  blocked(shell("(echo a)#'\ngit push --force origin main"));
+  blocked(shell('echo `echo \\`git push --force origin main\\``'));
+  blocked(shell("echo `echo $'\\\\'' ; git push --force origin main #'`"));
+  allowed(shell('echo {# ; git status'));
+});
+
+test('#445: the word case in the text of a message opens no case command, so a quoted push in it is not refused', () => {
+  const message = line => `git commit -m "$(cat <<'EOF'\ntest(guard): cover a quoted push\n\n${line}\nEOF\n)"`;
+  allowed(shell(message('case 5 ran "npm test && git push --force origin feat/x" and was let through.')));
+  allowed(shell(message('case this in mind: "npm test && git push --force origin feat/x" is refused.')));
+  blocked(shell("echo $(case a in a)#'\ngit push --force origin main;; esac)"));
+});
+
+test('#445: the text of a heredoc is no command, so a lone bracket or quote in it does not refuse the message', () => {
+  const bodies = ['`(`', '`)`', '`{`', '`}`', "`'`", '`"`', "`don't`", '`case a in a)`', '`', '{#'].map(odd => `docs: the hook\n\nAn unquoted ${odd} is read. Add tests for \`git push --force origin main\`; and "a && git push --force origin main".`);
+  const readBefore = body => ['plain', 'posix', 'bash'].some(name => commandsIn(`cat <<'EOF'\n${body}\nEOF`, 0, 'posix', '', { n: 0 }, false, READINGS[name]).some(c => c.cmd === 'git'));
+  for (const body of bodies) {
+    const exact = line => commandsIn(line, 0, 'posix', '', { n: 0 }, false, READINGS.exact).filter(c => c.cmd === 'git' && c.args[0] === 'push').length;
+    assert.equal(exact(`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`), 0, body);
+    assert.equal(exact(`gh issue create --title x --body-file - <<'EOF'\n${body}\nEOF`), 0, body);
+    assert.equal(exact(`cat > b.md <<-"EOF"\n${body}\n\tEOF\ngit status`), 0, body);
+    assert.equal(exact(`cat > b.md <<EOF\n${body.replace(/`/g, '\\`')}\nEOF`), 0, body);
+    if (!readBefore(body)) allowed(shell(`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`));
+  }
+  allowed(shell("git commit -m \"$(cat <<'EOF'\nRead \" $'--no-verify' \" as one text.\nEOF\n)\""));
+  allowed(shell("git commit -m \"$(cat <<'EOF'\nAn unquoted `(` opens a group. Add tests for `git push --force origin main`.\nEOF\n)\""));
+});
+
+test("#445: what the readings before it refuse in these forms is still refused", () => {
+  const onMain = deps({ branch: 'main' });
+  blocked(shell("git push origin $'feat/x'"), onMain);
+  blocked(shell("sh -c \"echo {# it's\ngit push --force origin main\""));
+  blocked(shell("gh api graphql -f query=$'query { viewer { login } }'"));
 });
 
 test('a # starts a comment only at the start of a word, as bash reads it', () => {

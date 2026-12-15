@@ -2,10 +2,13 @@
 // recognise git and gh invocations. It evaluates nothing: variables and substitutions stay text.
 
 // Whether a closed ${...} is one word, and whether $'...' takes backslash escapes; a POSIX sh may lack the latter.
+// exact also decodes $'...' and the backslashes in backticks, and starts a # comment only where bash does. It is a reading
+// of its own because the guard checks every reading: what the others refuse stays refused.
 export const READINGS = Object.freeze({
-  plain: Object.freeze({ parameters: false, ansiC: false }),
-  posix: Object.freeze({ parameters: true, ansiC: false }),
-  bash: Object.freeze({ parameters: true, ansiC: true }),
+  plain: Object.freeze({ parameters: false, ansiC: false, exact: false }),
+  posix: Object.freeze({ parameters: true, ansiC: false, exact: false }),
+  bash: Object.freeze({ parameters: true, ansiC: true, exact: false }),
+  exact: Object.freeze({ parameters: true, ansiC: true, exact: true }),
 });
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
@@ -99,18 +102,28 @@ function knownDialect(dialect) {
   if (!Object.hasOwn(ESCAPE, dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
 }
 
+const readsExactly = (dialect, reading) => reading.exact && dialect === 'posix';
+
 function quotedSubstitution(line, i, dialect, closes, reading) {
-  if (line.startsWith('$(', i)) {
-    const close = closingParen(line, i + 1, dialect, closes, reading);
-    return close > 0 ? { inner: i + 2, close } : null;
-  }
-  if (line[i] !== '`' || dialect !== 'posix') return null;
-  const close = closingBacktick(line, i);
-  return close > 0 ? { inner: i + 1, close } : null;
+  const dollar = line.startsWith('$(', i);
+  if (!dollar && (line[i] !== '`' || dialect !== 'posix')) return null;
+  const open = dollar ? i + 1 : i;
+  const close = dollar ? closingParen(line, open, dialect, closes, reading) : closingBacktick(line, open);
+  return close > 0 ? { open, close } : null;
+}
+
+const ESCAPED_IN_BACKTICKS = { unquoted: /\\([`\\$])/g, quoted: /\\([`\\$"])/g };
+
+// What runs between an opening ( or backtick and its closer. An arithmetic (( )) keeps its parentheses, so it is still read as one.
+function substitutedText(line, open, close, dialect, reading, closes, where = 'unquoted') {
+  const inner = line.slice(open + 1, close);
+  if (!readsExactly(dialect, reading)) return inner;
+  if (line[open] === '`') return inner.replace(ESCAPED_IN_BACKTICKS[where], '$1');
+  return arithmeticClose(line, open, closes) === close ? line.slice(open, close + 1) : inner;
 }
 
 function closingParen(line, open, dialect = 'posix', closes = new Map(), reading = READINGS.bash) {
-  if (!closes.has(open)) closes.set(open, scanToClosingParen(line, open, dialect, closes, reading));
+  if (!closes.has(open)) closes.set(open, (readsExactly(dialect, reading) ? exactClosingParen : scanToClosingParen)(line, open, dialect, closes, reading));
   return closes.get(open);
 }
 
@@ -138,6 +151,125 @@ function scanToClosingParen(line, open, dialect, closes, reading) {
     else if (ch === ')' && --depth === 0) return i;
   }
   return -1;
+}
+
+// Only an esac proves that a word case is the command: in the text of a heredoc it is prose, and then the scan ignores it.
+function exactClosingParen(line, open, dialect, closes, reading) {
+  const close = scanExactlyToClosingParen(line, open, dialect, closes, reading, true);
+  return close > 0 ? close : scanExactlyToClosingParen(line, open, dialect, closes, reading, false);
+}
+
+function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCase) {
+  const opens = [];
+  let heredocs = [];
+  let quote = null;
+  let wordStart = true;
+  for (let i = open; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
+      if (sub) i = sub.close;
+      else if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, dialect)) i++;
+      continue;
+    }
+    const atWordStart = wordStart;
+    wordStart = false;
+    if (ch === '\\') { wordStart = line[++i] === '\n' && atWordStart; continue; }
+    if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol - 1; continue; }
+    if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); continue; }
+    const heredoc = heredocAt(line, i);
+    if (heredoc) { heredocs.push(heredoc); i = heredoc.end - 1; continue; }
+    if (ch === '\n' && heredocs.length) {
+      i = heredocTexts(line, i, heredocs)?.end ?? i;
+      heredocs = [];
+      wordStart = true;
+      continue;
+    }
+    const whole = ch === '`' ? closingBacktick(line, i)
+      : ch === '{' && opensParameter(line, i, dialect, reading) ? closingBrace(line, i, reading, closes)
+        : ch === '(' ? arithmeticClose(line, i, closes) : -1;
+    if (whole > 0) { if (i === open) return whole; i = whole; continue; }
+    if (readsCase && atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
+    if (ch === '(') opens.push({ at: i, cases: 0 });
+    if (ch !== ')' || opens.at(-1).cases) { wordStart = WORD_BREAK.test(ch); continue; }
+    const opened = opens.pop();
+    if (!opens.length) return i;
+    wordStart = !wordContinuesAfter(line, opened.at, i);
+  }
+  return -1;
+}
+
+// The ) that ends an arithmetic ((...)), where # is no comment; -1 when the inner ( closes earlier, as in ((a); b).
+function arithmeticClose(line, open, closes) {
+  if (line[open + 1] !== '(') return -1;
+  const key = `arithmetic ${open}`;
+  if (!closes.has(key)) closes.set(key, scanToArithmeticClose(line, open));
+  return closes.get(key);
+}
+
+function scanToArithmeticClose(line, open) {
+  let depth = 0;
+  let quote = null;
+  for (let i = open; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, 'posix')) i++;
+    } else if (ch === '\\') i++;
+    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 1) return line[i + 1] === ')' ? i + 1 : -1;
+  }
+  return -1;
+}
+
+const EXACT_HEREDOC = /<<(-?)[ \t]*(\\(?=[\w.-])|(['"])(?=[\w.-]+\3))?([\w.-]+)\3?(?![^\s;|&()<>])/y;
+const READS_COMMANDS = /(^|[\s;|&(/"'`])(bash|sh|zsh|dash|ksh|eval|source|ssh|xargs)(?=$|[\s;|&)"'`])/;
+
+// The heredoc whose << starts here: its text runs no command, unless a shell reads it or, with an unquoted word, in a substitution.
+function heredocAt(line, i) {
+  if (!line.startsWith('<<', i) || line[i + 2] === '<' || line[i - 1] === '<') return null;
+  EXACT_HEREDOC.lastIndex = i;
+  const m = EXACT_HEREDOC.exec(line);
+  return m && { tabs: m[1] === '-', literal: Boolean(m[2]), word: m[4], end: EXACT_HEREDOC.lastIndex };
+}
+
+// Where the texts of these heredocs stand after the newline that starts them; null when a terminator line is missing.
+function heredocTexts(line, newline, heredocs) {
+  const texts = [];
+  let from = newline + 1;
+  for (const { tabs, literal, word } of heredocs) {
+    const terminator = new RegExp(`^${tabs ? '\\t*' : ''}${word.replaceAll('.', '\\.')}$`, 'mg');
+    terminator.lastIndex = from;
+    const found = terminator.exec(line);
+    if (!found) return null;
+    texts.push({ text: line.slice(from, found.index), literal });
+    from = found.index + found[0].length + 1;
+  }
+  return { texts, end: from - 1 };
+}
+
+const CASE_OR_ESAC = /(case|esac)(?![^\s;|&()<>])/y;
+const COMMAND_POSITION = /(^|[;&|`\n]|(?<!=)\(|(^|[\s;&|(`])(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
+
+// How a word that starts here changes the number of open case commands, whose patterns end in a ) that closes nothing.
+function caseChange(line, i, openCases) {
+  CASE_OR_ESAC.lastIndex = i;
+  const word = CASE_OR_ESAC.exec(line)?.[1];
+  if (word === 'esac') return openCases ? -1 : 0;
+  return word === 'case' && COMMAND_POSITION.test(line.slice(Math.max(0, i - 20), i)) ? 1 : 0;
+}
+
+const PAREN_IN_WORD = /[$<>=@?*+]/;
+const REGEX_OPERAND = /^=~\s+\S*$/;
+
+// Whether what follows a ( ) still belongs to the same word, as after $( ), a=( ), @( ) or a regex; after a subshell, f() or a case pattern it does not.
+function wordContinuesAfter(line, open, close) {
+  const before = line[open - 1] ?? ' ';
+  if (PAREN_IN_WORD.test(before)) return true;
+  if (WORD_BREAK.test(before)) return REGEX_OPERAND.test(line.slice(Math.max(0, line.lastIndexOf('=~', open)), open));
+  return line.slice(open + 1, close).trim() !== '';
 }
 
 function closingBacktick(line, open) {
@@ -181,7 +313,7 @@ function opensParameter(line, brace, dialect = 'posix', reading = READINGS.bash)
   return (dollars - runBefore(line, brace - dollars, '\\') % 2) % 2 === 1;
 }
 
-function closingBrace(line, open, reading = READINGS.bash) {
+function closingBrace(line, open, reading = READINGS.bash, closes = new Map()) {
   let depth = 0;
   let quote = null;
   for (let i = open; i < line.length; i++) {
@@ -192,6 +324,7 @@ function closingBrace(line, open, reading = READINGS.bash) {
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', reading);
     else if (ch === '{' && opensParameter(line, i, 'posix', reading)) depth++;
+    else if (reading.exact && ch === '(' && (/[<>]/.test(line[i - 1]) || followsLiveDollar(line, i))) i = Math.max(i, closingParen(line, i, 'posix', closes, reading));
     else if (ch === '}' && --depth === 0) return i;
   }
   return -1;
@@ -215,8 +348,22 @@ export function splitSegments(line, dialect = 'posix', reading = READINGS.bash) 
   return segmentsOf(line, dialect, reading).map(s => s.text);
 }
 
+// The commands of the substitutions in text that is otherwise literal, such as a heredoc with an unquoted word.
+function substitutionSegments(text, dialect, reading) {
+  const segments = [];
+  const closes = new Map();
+  for (let i = 0; i < text.length; i++) {
+    if (escapesInDoubleQuotes(text[i], dialect)) { i++; continue; }
+    const sub = quotedSubstitution(text, i, dialect, closes, reading);
+    if (!sub) continue;
+    segments.push(...segmentsOf(substitutedText(text, sub.open, sub.close, dialect, reading, closes), dialect, reading));
+    i = sub.close;
+  }
+  return segments;
+}
+
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
-function segmentsOf(line, dialect, reading) {
+function segmentsOf(line, dialect, reading, readByShell = () => false) {
   const segments = [];
   let cur = '';
   let pipedFrom;
@@ -225,6 +372,10 @@ function segmentsOf(line, dialect, reading) {
   let inGh = false;
   const groups = [];
   const closes = new Map();
+  const exact = readsExactly(dialect, reading);
+  let heredocs = [];
+  const lineAround = (from, to) => line.slice(line.lastIndexOf('\n', from - 1) + 1, from) + line.slice(to + 1, (line.indexOf('\n', to + 1) + 1 || line.length + 1) - 1);
+  const fedToShell = (from, to) => () => readByShell() || READS_COMMANDS.test(lineAround(from, to));
   const emit = () => {
     const text = cur.trim();
     cur = '';
@@ -241,7 +392,7 @@ function segmentsOf(line, dialect, reading) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
-        segments.push(...segmentsOf(line.slice(sub.inner, sub.close), dialect, reading));
+        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading, fedToShell(i, sub.close)));
         cur += line.slice(i, sub.close + 1);
         i = sub.close;
         continue;
@@ -259,21 +410,37 @@ function segmentsOf(line, dialect, reading) {
     const here = hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
+    const heredoc = exact && !groups.some(g => g.arithmetic) ? heredocAt(line, i) : null;
+    if (heredoc) { heredocs.push(heredoc); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
+    if (ch === '\n' && heredocs.length) {
+      const found = heredocTexts(line, i, heredocs);
+      const isScript = fedToShell(i, i - 1)();
+      emit();
+      for (const { text, literal } of found?.texts ?? [{ text: line.slice(i + 1), literal: heredocs.every(h => h.literal) }]) {
+        if (found && isScript) segments.push(...segmentsOf(text, dialect, reading, () => true));
+        if (!literal) segments.push(...substitutionSegments(text, dialect, reading));
+      }
+      i = found?.end ?? i;
+      heredocs = [];
+      continue;
+    }
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
-    if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
+    if (startsPosixComment(ch, dialect, atWordStart) && !groups.some(g => g.arithmetic)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); cur += ch; continue; }
-    if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
+    if (!exact && ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
     if (close > 0) {
-      segments.push(...segmentsOf(line.slice(i + 1, close), dialect, reading));
+      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading, fedToShell(i, close)));
       cur += line.slice(i, close + 1);
+      wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
       continue;
     }
     const variableName = reading.parameters && ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
+    if (exact && ch === '{' && !opensParameter(line, i, dialect, reading) && !(atWordStart && /\s/.test(line[i + 1] ?? ' '))) { cur += ch; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
     PLACEHOLDER.lastIndex = i;
     const placeholder = PLACEHOLDER.exec(line)?.[0];
@@ -282,7 +449,7 @@ function segmentsOf(line, dialect, reading) {
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
-      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading) > 0 });
+      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes) > 0 });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
@@ -290,7 +457,9 @@ function segmentsOf(line, dialect, reading) {
       continue;
     }
     if (ch === groups.at(-1)?.closer) {
-      if (groups.pop().splits) emit(); else cur += ch;
+      const { splits, open } = groups.pop();
+      if (splits) emit(); else cur += ch;
+      if (exact) wordStart = ch === ')' && !wordContinuesAfter(line, open, i);
       continue;
     }
     if (ch === '\n' || ch === '\r' || ch === ';') { emit(); continue; }
@@ -309,7 +478,7 @@ function segmentsOf(line, dialect, reading) {
       emit(); continue;
     }
     cur += ch;
-    wordStart = /\s/.test(ch);
+    wordStart = /\s/.test(ch) || (exact && ch === ')');
   }
   emit();
   return segments;
@@ -325,6 +494,38 @@ function expandsAt(segment, i, dialect, quoted) {
   return segment[i] === '$' && !escaped && after.test(segment[i + 1] ?? '');
 }
 
+const ANSI_C_ESCAPE = /\\(?:(?<octal>[0-7]{1,3})|x(?:(?<hex>[\da-fA-F]{1,2})|\{(?<braced>[\da-fA-F]*)\}?)|(?:u(?<u4>[\da-fA-F]{1,4})|U(?<u8>[\da-fA-F]{1,8}))|c(?<control>\\\\|[^])|(?<named>[abeEfnrtv\\'"?]))/g;
+const ANSI_C_NAMED = { a: 7, b: 8, e: 27, E: 27, f: 12, n: 10, r: 13, t: 9, v: 11 };
+const LAST_CODE_POINT = 0x10ffff;
+
+function ansiCBytes({ octal, hex, braced, u4, u8, control, named }) {
+  if (octal) return Buffer.of(parseInt(octal, 8) & 0xff);
+  const hexDigits = hex ?? braced;
+  if (hexDigits !== undefined) return Buffer.of(parseInt(hexDigits.slice(-2) || '0', 16));
+  if (u4 ?? u8) return Buffer.from(String.fromCodePoint(Math.min(parseInt(u4 ?? u8, 16), LAST_CODE_POINT)));
+  if (control) return Buffer.of(control === '?' ? 0x7f : control.charCodeAt(0) & 0x1f);
+  return Buffer.of(ANSI_C_NAMED[named] ?? named.charCodeAt(0));
+}
+
+// The text between $' and ' as bash decodes it: escapes are bytes of UTF-8, an unknown one stays, and a NUL ends the text.
+function decodedAnsiC(body) {
+  const bytes = [];
+  let at = 0;
+  for (const m of body.matchAll(ANSI_C_ESCAPE)) {
+    bytes.push(Buffer.from(body.slice(at, m.index)), ansiCBytes(m.groups));
+    at = m.index + m[0].length;
+  }
+  return Buffer.concat([...bytes, Buffer.from(body.slice(at))]).toString('utf8').split('\0')[0];
+}
+
+function closingAnsiCQuote(text, open) {
+  for (let i = open + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++;
+    else if (text[i] === "'") return i;
+  }
+  return text.length;
+}
+
 const QUOTED_CHAR = '\0';
 const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
@@ -333,6 +534,7 @@ const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
 export function words(segment, dialect, reading = READINGS.bash) {
   knownDialect(dialect);
   const out = [];
+  const closes = new Map();
   let cur = '';
   let unquoted = '';
   let quote = null;
@@ -350,6 +552,8 @@ export function words(segment, dialect, reading = READINGS.bash) {
       if (quote === ANSI_C_QUOTE && ch === '\\' && i + 1 < segment.length) { addQuoted(/['"\\]/.test(segment[++i]) ? segment[i] : ch + segment[i]); continue; }
       if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && /["\\$`]/.test(segment[i + 1] ?? '')) { addQuoted(segment[++i]); continue; }
       if (quote === '"' && expandsAt(segment, i, dialect, true)) expands = true;
+      const sub = quote === '"' && readsExactly(dialect, reading) ? quotedSubstitution(segment, i, dialect, closes, reading) : null;
+      if (sub) { addQuoted(segment.slice(i, sub.close + 1)); i = sub.close; continue; }
       addQuoted(ch);
       continue;
     }
@@ -360,7 +564,18 @@ export function words(segment, dialect, reading = READINGS.bash) {
       continue;
     }
     if (expandsAt(segment, i, dialect, false)) expands = true;
-    if (ch === '"' || ch === "'") { quote = quoteAt(segment, i, dialect, reading); started = true; continue; }
+    if (ch === '"' || ch === "'") {
+      quote = quoteAt(segment, i, dialect, reading);
+      started = true;
+      if (quote !== ANSI_C_QUOTE || !reading.exact) continue;
+      const close = closingAnsiCQuote(segment, i);
+      cur = cur.slice(0, -1);
+      unquoted = unquoted.slice(0, -1);
+      addQuoted(decodedAnsiC(segment.slice(i + 1, close)));
+      quote = null;
+      i = close;
+      continue;
+    }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
     const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1, 'posix', reading) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1, reading) : -1;
     const verbatimEnd = Math.max(backtick, brace);
@@ -491,7 +706,7 @@ export const UNRESOLVED = /[$%`]/;
 const MAX_NESTING = 3;
 
 // Every simple command in a line, including commands nested in bash -c, pwsh -Command and cmd /c.
-export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.bash) {
+export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.exact) {
   const out = [];
   const commandOf = new Map();
   for (const part of segmentsOf(line, dialect, reading)) {
