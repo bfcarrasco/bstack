@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './lib/is-main.mjs';
+import { HOLDS_A_PROCESS } from './place.mjs';
 
 const USAGE = 'usage: lane.mjs brief|result|lanes [<earlier orchestrator thread id> ...] < input';
 export const SCHEMA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'orchestrator', 'lane-result.schema.json');
@@ -84,6 +85,7 @@ export function result(text) {
 
 const LANE_TITLE = /^([\w.-]+\/[\w.-]+)#(\d+)\b/;
 const FINISHED = new Set(['idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back']);
+const runningOf = status => (HOLDS_A_PROCESS.has(status) ? true : FINISHED.has(status) ? false : null);
 
 export function lanes(pages, parents = []) {
   const list = [pages].flat();
@@ -94,7 +96,7 @@ export function lanes(pages, parents = []) {
     .filter(t => own.has(t.parentThreadId))
     .map(t => ({ t, m: LANE_TITLE.exec(t.title ?? '') }))
     .filter(({ m }) => m)
-    .map(({ t, m }) => ({ repo: m[1], ticket: Number(m[2]), thread: t.threadId, status: t.status, running: !FINISHED.has(t.status), link: t.link }));
+    .map(({ t, m }) => ({ repo: m[1], ticket: Number(m[2]), thread: t.threadId, status: t.status, running: runningOf(t.status), link: t.link }));
   const repos = [...new Set(found.map(l => l.repo))].sort();
   return { orchestrator: [...own], lanes: found, repos, board: repos.flatMap(r => ['-R', r]).join(' ') };
 }

@@ -12,7 +12,7 @@ import { isMain } from './lib/is-main.mjs';
 
 const USAGE = 'usage: place.mjs quota [--settings <file>] | place.mjs pick < input';
 const CLAUDE_DRIVER = 'claudeAgent';
-const HOLDS_A_PROCESS = new Set(['running', 'starting', 'preparing', 'queued']);
+export const HOLDS_A_PROCESS = new Set(['running', 'starting', 'preparing', 'queued']);
 const PROBE_ARGS = ['-p', '--model', 'haiku', '--output-format', 'stream-json', '--verbose', '--max-turns', '1'];
 
 export const settingsFile = () => path.join(os.homedir(), '.t3', 'userdata', 'settings.json');
