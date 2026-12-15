@@ -121,7 +121,7 @@ function substitutedText(line, open, close, dialect, reading, where = 'unquoted'
 }
 
 function closingParen(line, open, dialect = 'posix', closes = new Map(), reading = READINGS.bash) {
-  if (!closes.has(open)) closes.set(open, (readsExactly(dialect, reading) ? scanExactlyToClosingParen : scanToClosingParen)(line, open, dialect, closes, reading));
+  if (!closes.has(open)) closes.set(open, (readsExactly(dialect, reading) ? exactClosingParen : scanToClosingParen)(line, open, dialect, closes, reading));
   return closes.get(open);
 }
 
@@ -151,7 +151,13 @@ function scanToClosingParen(line, open, dialect, closes, reading) {
   return -1;
 }
 
-function scanExactlyToClosingParen(line, open, dialect, closes, reading) {
+// Only an esac proves that a word case is the command: in the text of a heredoc it is prose, and then the scan ignores it.
+function exactClosingParen(line, open, dialect, closes, reading) {
+  const close = scanExactlyToClosingParen(line, open, dialect, closes, reading, true);
+  return close > 0 ? close : scanExactlyToClosingParen(line, open, dialect, closes, reading, false);
+}
+
+function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCase) {
   const opens = [];
   let quote = null;
   let wordStart = true;
@@ -170,10 +176,10 @@ function scanExactlyToClosingParen(line, open, dialect, closes, reading) {
     if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); continue; }
     const whole = ch === '`' ? closingBacktick(line, i)
-      : ch === '{' && opensParameter(line, i, dialect, reading) ? closingBrace(line, i, reading)
+      : ch === '{' && opensParameter(line, i, dialect, reading) ? closingBrace(line, i, reading, closes)
         : ch === '(' ? arithmeticClose(line, i) : -1;
     if (whole > 0) { if (i === open) return whole; i = whole; continue; }
-    if (atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
+    if (readsCase && atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
     if (ch === '(') opens.push({ at: i, cases: 0 });
     if (ch !== ')' || opens.at(-1).cases) { wordStart = WORD_BREAK.test(ch); continue; }
     const opened = opens.pop();
@@ -202,7 +208,7 @@ function arithmeticClose(line, open) {
 }
 
 const CASE_OR_ESAC = /(case|esac)(?![^\s;|&()<>])/y;
-const COMMAND_POSITION = /(^|[;&|(`\n]|(^|\s)(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
+const COMMAND_POSITION = /(^|[;&|(`\n]|(^|[\s;&|(`])(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
 
 // How a word that starts here changes the number of open case commands, whose patterns end in a ) that closes nothing.
 function caseChange(line, i, openCases) {
@@ -264,7 +270,7 @@ function opensParameter(line, brace, dialect = 'posix', reading = READINGS.bash)
   return (dollars - runBefore(line, brace - dollars, '\\') % 2) % 2 === 1;
 }
 
-function closingBrace(line, open, reading = READINGS.bash) {
+function closingBrace(line, open, reading = READINGS.bash, closes = new Map()) {
   let depth = 0;
   let quote = null;
   for (let i = open; i < line.length; i++) {
@@ -275,6 +281,7 @@ function closingBrace(line, open, reading = READINGS.bash) {
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', reading);
     else if (ch === '{' && opensParameter(line, i, 'posix', reading)) depth++;
+    else if (reading.exact && ch === '(' && followsLiveDollar(line, i)) i = Math.max(i, closingParen(line, i, 'posix', closes, reading));
     else if (ch === '}' && --depth === 0) return i;
   }
   return -1;
@@ -357,16 +364,16 @@ function segmentsOf(line, dialect, reading) {
     }
     const variableName = reading.parameters && ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
+    if (exact && ch === '{' && !opensParameter(line, i, dialect, reading) && !(atWordStart && /\s/.test(line[i + 1] ?? ' '))) { cur += ch; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
-      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i) > 0 });
+      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i) > 0 });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
       pipedFrom = intoGroup ? UNSEEN_PIPE_SOURCE : undefined;
-      if (exact) wordStart = ch === '(';
       continue;
     }
     if (ch === groups.at(-1)?.closer) {

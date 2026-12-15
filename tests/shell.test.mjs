@@ -423,6 +423,8 @@ const RUN_BY_BASH = {
     "case a in (a)#'\ntouch M;; esac",
     "echo $(case a in a)#'\ntouch M;; esac)",
     "echo \"$(case a in (a)#'\ntouch M;; esac)\"",
+    "echo \"$({ case a in a)#\ntouch M;; esac; } #'\n)\"",
+    'a=(${X:-$(echo }#)#})# ; ( echo a ); touch M',
     '[[ a =~ (a)# ]] ; touch M',
     '[[ a =~ (a)|(d)# ]] ; touch M',
     "echo $(#'\ntouch M)",
