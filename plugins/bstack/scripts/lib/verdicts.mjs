@@ -348,6 +348,18 @@ export const orchestratorOkFor = (comments, sha) => (comments ?? []).some(c => {
   return tag === ORCHESTRATOR_OK_TAG && ORCHESTRATOR_OK.exec(line ?? '')?.[1] === sha;
 });
 
+// Anyone who can comment on a PR can write a marker, so one counts only from the account bstack itself
+// posts with (docs/adr/0001). Throws when GitHub does not name that account.
+export function postingAccount(gh) {
+  const login = String(gh(['api', 'user', '--jq', '.login']) ?? '').trim();
+  if (!/^[\w-]+$/.test(login)) throw new Error(`gh api user answered ${JSON.stringify(login)}, not a login`);
+  return login;
+}
+
+export const isAccount = (author, login) => Boolean(login) && String(author ?? '').toLowerCase() === login.toLowerCase();
+
+export const commentsBy = (login, comments) => (comments ?? []).filter(c => isAccount(c.author?.login, login));
+
 // The newest result of a kind for exactly this head SHA, from `gh pr view --json comments`.
 export function latestFor(kind, comments, sha) {
   const hits = (comments ?? [])

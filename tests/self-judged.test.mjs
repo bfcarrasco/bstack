@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { commentBody, sessionKey } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { FREE_LOCK, statusOf } from './github-statuses.mjs';
+import { ACCOUNT, FREE_LOCK, isAccountRead, statusOf } from './github-statuses.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-self-judged-'));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -40,6 +40,7 @@ function github(by, env = {}) {
     gh: (_cwd, args) => {
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: [] });
       if (args[0] === 'pr' && args[1] === 'diff') return DIFF;
+      if (isAccountRead(args)) return ACCOUNT;
       if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify(status);
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       if (endpoint === 'repos/o/r') return 'o/r';

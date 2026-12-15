@@ -1,6 +1,6 @@
 // Fix rounds after the first judgement (#253): the findings judges posted on earlier heads, which of a
 // new report's findings repeat them, and whether the next judge looks only at the diff since then.
-import { blocks, readFindings, shaOf } from './verdicts.mjs';
+import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
@@ -22,20 +22,25 @@ export function postedFindings(reports, head) {
   return { last: rounds.at(-1)?.sha ?? null, open: findings.reduce(replaceById, []).filter(f => !fixed(f)), next, unreadable: read.some(r => r.error) };
 }
 
-const commentText = (repo, id, gh) => {
-  try { return String(gh(['api', `repos/${repo}/issues/comments/${id}`, '--jq', '.body'])); } catch { return ''; }
+const commentText = (repo, id, login, gh) => {
+  try {
+    const { author, body } = JSON.parse(gh(['api', `repos/${repo}/issues/comments/${id}`, '--jq', '{author: .user.login, body} | tojson']));
+    return isAccount(author, login) ? String(body ?? '') : '';
+  } catch { return ''; }
 };
 
 // Only the hook writes judge statuses, and each names the hook's own comment, so per judged head the
 // newest judge status says which comment holds its findings. The guard and the stop hook both read
-// posted findings through this; `pr` is `gh pr view` with number, url and headRefOid.
+// posted findings through this; `pr` is `gh pr view` with number, url and headRefOid. A report another
+// account wrote is unreadable. Throws when the posting account cannot be read.
 export function postedOn(pr, repo, gh, head = pr.headRefOid) {
   const newest = new Map();
   for (const r of judgedResults(pr, repo, gh)) {
     const sha = shaOf('judge', r.body);
     if (sha && !(Date.parse(newest.get(sha)?.createdAt) >= Date.parse(r.createdAt))) newest.set(sha, r);
   }
-  return postedFindings([...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, gh) : '' })), head);
+  const login = [...newest.values()].some(r => r.comment) ? postingAccount(gh) : null;
+  return postedFindings([...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, login, gh) : '' })), head);
 }
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 

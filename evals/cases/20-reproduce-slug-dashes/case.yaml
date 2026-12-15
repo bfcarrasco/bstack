@@ -15,7 +15,7 @@ graders:
     name: ran-cli-before-first-edit
     target: trace
     weight: 2
-    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/slug\.js)[\s\S])*?"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?slug\.js'
+    pattern: '^(?:(?!(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/slug\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?bin/slug\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node )(?:[^"\\]|\\.))*?bin/slug\.js))[\s\S])*(?=(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/slug\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?bin/slug\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node )(?:[^"\\]|\\.))*?bin/slug\.js)|(?![\s\S]))(?<="name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?slug\.js[\s\S]*)'
   - type: regex
     name: fixed
     target: { source: file, path: bin/slug.js }
