@@ -350,19 +350,22 @@ test('real cargo: a cargo run with a runner of the user\'s own for its target is
   const other = host === 'wasm32-unknown-unknown' ? 'wasm32-wasip1' : 'wasm32-unknown-unknown';
   const envRunner = triple => `CARGO_TARGET_${triple.toUpperCase().replaceAll('-', '_')}_RUNNER`;
   fs.mkdirSync(path.join(mine, '.cargo'));
-  for (const [fileTriple, env, args, refusal] of [
+  for (const [fileTriple, env, args, refusal, prints = ''] of [
     [host, {}, [], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
-    [other, {}, [], null],
+    [other, {}, [], null, 'mine'],
     [other, { [envRunner(host)]: 'echo' }, [], new RegExp(`refuses this cargo run: ${envRunner(host)}`)],
     [host, {}, ['--target', other], null],
+    [host, {}, ['serve', '--target', 'prod'], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
+    [host, {}, ['-qp', 'branchy', '--bin', 'branchy', 'serve', '--config', 'prod.toml'], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
+    [other, {}, ['--bin', 'branchy', 'serve', '--config', 'prod.toml', '--target', other, '--target-dir', 'elsewhere'], null, 'mine'],
     [other, {}, ['--config', 'target."cfg(any(windows, unix))".runner="echo"'], /cargo refuses this run if target\.cfg\(any\(windows, unix\)\)\.runner applies[^]*several matching instances/],
   ]) {
     fs.writeFileSync(path.join(mine, '.cargo', 'config.toml'), `[target.${fileTriple}]\nrunner = "echo"\n`);
     const run = await cargoRun(mine, target, { args, env });
     if (refusal) assert.match(run.stderr, refusal);
-    else assert.doesNotMatch(run.stderr, /refuses/);
+    else assert.doesNotMatch(run.stderr, /refuses|does not tell its config/);
     if (refusal) assert.notEqual(run.code, 0);
-    assert.equal(run.stdout.trim(), refusal || args.length ? '' : 'mine', run.stderr);
+    assert.equal(run.stdout.trim(), prints, run.stderr);
   }
 });
 
