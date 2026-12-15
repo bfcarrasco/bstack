@@ -1136,6 +1136,15 @@ test('PR 461 F1: a removed Go spec or expect helper keeps its weakened-check rea
   assert.deepEqual(reasonsOf(p, { del: ['\ttest("rejects", func() {'] }), [`weakened check: test removed: ${p}`]);
 });
 
+test('PR 474 F1: an added Go error check does not stand in for a removed assert', () => {
+  const p = 'pkg/api_test.go';
+  const del = ['\tassert.Equal(t, 403, resp.StatusCode)'];
+  for (const add of [['\tif err != nil {', '\t\tt.Fatal(err)', '\t}'], ['\trequire.NoError(t, err)'], ['\tt.Errorf("got %d", n)'], []]) {
+    assert.deepEqual(outcome(p, { del, add }), { tier: 1, reasons: [`weakened check: fewer assertions: ${p}`] }, add.join(' '));
+  }
+  assert.deepEqual(reasonsOf(p, { del, add: ['\tassert.Equal(t, 401, resp.StatusCode)'] }), []);
+});
+
 test('#202: an ordinary edit to a Go test is quiet', () => {
   const p = 'pkg/api_test.go';
   for (const [del, add] of [

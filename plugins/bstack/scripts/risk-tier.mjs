@@ -420,9 +420,8 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     const go = GO_TEST_FILE.test(p);
     if (isTest && (f.removed.some(l => TEST_REMOVED.test(l)) || (go && losesGoTest(f)))) weakened(`test removed: ${p}`);
     if (isTest) {
-      const asserts = lines => lines.filter(l => ASSERT.test(l) || (go && GO_ASSERT.test(l))).length;
-      const lost = asserts(f.removed) - asserts(f.added);
-      if (lost > 0) weakened(`fewer assertions: ${p}`);
+      const loses = asserts => f.removed.filter(asserts).length > f.added.filter(asserts).length;
+      if (loses(l => ASSERT.test(l)) || (go && loses(l => ASSERT.test(l) || GO_ASSERT.test(l)))) weakened(`fewer assertions: ${p}`);
     }
     const prose = isProse(p);
     const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
