@@ -1106,6 +1106,30 @@ test("#313: a shell without $'...' still reads a closed ${...} as one word, so a
   blocked(shell("sh -c \"echo ${X:- #}; echo $'\\\\' ; git push --force origin main #'\""));
 });
 
+test("#445: a command written in $'...' is checked as bash decodes it", () => {
+  blocked(shell("bash -c $'git push --force origin main'"));
+  blocked(shell("bash -c $'\\x67it push\\t--force origin main'"));
+  blocked(shell("$'git' push --force origin main"));
+  blocked(shell("git push $'--force' origin main"));
+  blocked(shell("echo x > $'/home/u/.claude/bstack/pending\\x2dverdicts/o_r__5.json'"));
+  allowed(shell("bash -c $'git status'"));
+});
+
+test('#445: a # after a brace and a backslash inside backticks hide no command', () => {
+  blocked(shell('echo {# ; git push --force origin main'));
+  blocked(shell("(echo a)#'\ngit push --force origin main"));
+  blocked(shell('echo `echo \\`git push --force origin main\\``'));
+  blocked(shell("echo `echo $'\\\\'' ; git push --force origin main #'`"));
+  allowed(shell('echo {# ; git status'));
+});
+
+test("#445: what the readings before it refuse in these forms is still refused", () => {
+  const onMain = deps({ branch: 'main' });
+  blocked(shell("git push origin $'feat/x'"), onMain);
+  blocked(shell("sh -c \"echo {# it's\ngit push --force origin main\""));
+  blocked(shell("gh api graphql -f query=$'query { viewer { login } }'"));
+});
+
 test('a # starts a comment only at the start of a word, as bash reads it', () => {
   blocked(shell('echo a\\ #; git push --force origin main'));
   blocked(shell('echo a\\\n#; git push --force origin main'));

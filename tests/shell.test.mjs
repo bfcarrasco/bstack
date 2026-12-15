@@ -345,3 +345,104 @@ test("#313: PowerShell and the plain split read $'...' as a single-quoted string
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', READINGS.plain), ["echo $'\\'", 'git push']);
   assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', READINGS.plain).map(w => w.text), ['a.txt']);
 });
+
+const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
+
+function bashRunsTouch(line) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-runs-'));
+  try {
+    spawnSync('bash', [], { cwd: dir, input: line, timeout: 20000 });
+    return fs.existsSync(path.join(dir, 'M'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const showsTouch = line => commandsIn(line).some(c => c.cmd === 'touch');
+
+const RUN_BY_BASH = {
+  "a command written in $'...'": [
+    "bash -c $'touch M'",
+    "bash -c $'\\164ouch M'",
+    "bash -c $'\\x74ouch\\x20M'",
+    "bash -c $'\\x{74}ouch M'",
+    "bash -c $'\\u0074ouch M'",
+    "bash -c $'\\U00000074ouch M'",
+    "bash -c $'echo a\\ntouch M'",
+    "bash -c $'touch\\tM'",
+    "bash -c $'echo \\'a\\' ; touch M'",
+    "bash -c $'echo \\\\\\'a ; touch M'",
+    "bash -c $'echo \\\"a\\\" ; touch M'",
+    "bash -c $'touch M\\0 ; echo \"'",
+    "bash -c $'tou'$'ch M'",
+    "bash -c $\\\n'touch M'",
+    "bash -c $'bash -c $\\'touch M\\''",
+    "$'touch' M",
+    "$'\\x74'ouch M",
+    "tou$'\\143'h M",
+    "bash $'-c' 'touch M'",
+  ],
+  'a # next to a brace or a parenthesis': [
+    'echo {# ; touch M',
+    "echo {#'a' ; touch M",
+    '{# ; touch M',
+    'echo }# ; touch M',
+    'echo {a,b}# ; touch M',
+    'echo {a}# ; touch M',
+    'echo ${X}# ; touch M',
+    'echo ${X:-{#} ; touch M',
+    'echo $(echo {# ; touch M)',
+    "(echo a)#'\ntouch M",
+    "(#'\ntouch M)",
+    "(echo a)#(\ntouch M",
+    'echo $(echo a)# ; touch M',
+    'echo $((1))# ; touch M',
+    'echo <(echo a)# ; touch M',
+    'a=(1)# ; touch M',
+    'a+=(1)# ; touch M',
+    "f()#'\n{ touch M; }; f",
+    "f ()#'\n{ touch M; }; f",
+    '((#)) ; touch M',
+    "case a in a)#'\ntouch M;; esac",
+    "case a in (a)#'\ntouch M;; esac",
+    "echo $(#'\ntouch M)",
+    "echo $( (echo a)#)\ntouch M)",
+    'echo $(echo $(echo a)#) ; touch M',
+    'echo $(echo \\;#) ; touch M',
+    'echo $(echo \\;# ; touch M)',
+    'echo $(a=(1)# ; touch M)',
+  ],
+  'backticks': [
+    'echo `touch M`',
+    'echo `echo \\`touch M\\``',
+    'echo "`echo \\`touch M\\``"',
+    'echo `echo "\\`touch M\\`"`',
+    'echo `echo \\`echo \\\\\\`touch M\\\\\\`\\``',
+    "echo `echo $'\\\\'' ; touch M #'`",
+    'echo "`echo \\"a\\" ; touch M`"',
+    'echo "`bash -c \\"touch M\\"`"',
+    'echo `echo \\"a ; touch M`',
+    'echo `echo \\$(touch M)`',
+    'echo "`echo \\$(touch M)`"',
+    "echo `bash -c $'touch M'`",
+    'echo $(echo `touch M`)',
+    'echo $(echo `echo \\)` ; touch M)',
+    'echo $(echo `echo \\`touch M\\``)',
+    'echo `(touch M)`',
+    'echo `{ touch M; }`',
+    'echo ``; touch M',
+    'echo `echo {# ; touch M`',
+    'echo `# a\ntouch M`',
+    'echo `echo a`# ; touch M',
+  ],
+};
+
+for (const [form, lines] of Object.entries(RUN_BY_BASH)) {
+  test(`#445: real bash runs the command in each case of ${form}`, { skip: bashIsMissing && 'bash is missing' }, () => {
+    for (const line of lines) assert.ok(bashRunsTouch(line), `bash: ${line}`);
+  });
+
+  test(`#445: the splitter shows each command bash runs in ${form}`, () => {
+    assert.deepEqual(lines.filter(line => !showsTouch(line)), []);
+  });
+}
