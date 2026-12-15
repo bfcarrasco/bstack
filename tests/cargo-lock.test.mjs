@@ -137,6 +137,18 @@ for (const [name, text] of [['an empty', ''], ['a garbage', 'not a pid']]) {
   });
 }
 
+test('#176: a takeover lock held by a running process is waited for, with a message that names it', async () => {
+  const target = tempDir('target');
+  const lock = path.join(target, LOCK_NAME);
+  fs.writeFileSync(lock, String(spawnSync(process.execPath, ['-e', '']).pid));
+  fs.writeFileSync(`${lock}.takeover`, String(process.pid));
+  let released = false;
+  const releaseOnWait = stderr => { if (!released && /waiting for/.test(stderr)) { released = true; setTimeout(() => fs.rmSync(`${lock}.takeover`), 500); } };
+  const run = await wrapped([process.execPath, '-e', 'console.log("ran")'], { cwd: target, targetDir: target, onStderr: releaseOnWait });
+  assert.deepEqual([run.code, run.stdout.trim()], [0, 'ran'], run.stderr);
+  assert.equal(run.stderr.match(new RegExp(`waiting for .*\\.takeover, held by process ${process.pid}`, 'g')).length, 1);
+});
+
 test('#176: a lock that names a running process before the delay is over is waited for', async () => {
   const target = tempDir('target');
   const lock = path.join(target, LOCK_NAME);
@@ -315,46 +327,53 @@ function linkedWorktree(name, linkedDir) {
   return dir;
 }
 
-const LOGGING_WRAPPER = `use std::{env, fs, process::{exit, Command}};
-fn main() {
-    fs::write(env::var_os("WRAPPER_LOG").unwrap(), "called").unwrap();
-    let mut args = env::args_os().skip(1);
-    exit(Command::new(args.next().unwrap()).args(args).status().unwrap().code().unwrap_or(1));
-}
-`;
-
-function loggingWrapper() {
-  const dir = tempDir('own-wrapper');
-  const bin = path.join(dir, process.platform === 'win32' ? 'own-wrapper.exe' : 'own-wrapper');
-  fs.writeFileSync(path.join(dir, 'own-wrapper.rs'), LOGGING_WRAPPER);
-  const rustc = spawnSync('rustc', [path.join(dir, 'own-wrapper.rs'), '-o', bin], { cwd: dir, encoding: 'utf8' });
-  assert.equal(rustc.status, 0, rustc.stderr);
-  return { bin, log: path.join(dir, 'log') };
-}
-
 test('#176 real cargo: a worktree whose targets are behind a link runs its own code, not that of the worktree that built before it', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const appArgs = ['run', '--offline', '--quiet'];
   const testArgs = ['test', '--offline', '--quiet', '--test', 'own', '--', '--nocapture'];
-  for (const [linkedDir, args, ownWrapper] of [['src', appArgs], ['tests', testArgs], ['tests', testArgs, loggingWrapper()]]) {
+  const slotted = tempDir('cargo-target');
+  await wrapped(['cargo', 'build', '--offline', '--quiet'], { cwd: crateWorktree('ok'), targetDir: slotted });
+  const passThrough = path.join(slotted, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
+  for (const [linkedDir, args, wrapperVariable] of [['src', appArgs], ['tests', testArgs], ['tests', testArgs, 'CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER']]) {
     const target = tempDir('cargo-target');
     const [first, second] = ['first', 'second'].map(name => linkedWorktree(name, linkedDir));
-    const env = { BSTACK_CARGO_SLOTS: '1', ...(ownWrapper && { RUSTC_WORKSPACE_WRAPPER: ownWrapper.bin, WRAPPER_LOG: ownWrapper.log }) };
+    const env = { BSTACK_CARGO_SLOTS: '1', ...(wrapperVariable && { [wrapperVariable]: passThrough }) };
     const runs = [];
     for (const cwd of [first, second, second, first]) runs.push(await wrapped(['cargo', ...args], { cwd, targetDir: target, env }));
-    assert.deepEqual(runs.map(r => /first|second/.exec(r.stdout)?.[0]), ['first', 'second', 'second', 'first'], `${linkedDir} ${args[0]} ${ownWrapper?.bin}\n${runs.map(r => r.stderr).join('\n')}`);
-    if (ownWrapper) assert.ok(fs.existsSync(ownWrapper.log));
+    assert.deepEqual(runs.map(r => /first|second/.exec(r.stdout)?.[0]), ['first', 'second', 'second', 'first'], `${linkedDir} ${args[0]} ${wrapperVariable}\n${runs.map(r => r.stderr).join('\n')}`);
   }
 });
 
-test('#176 real cargo: clippy of a worktree whose sources are behind a link reports its own code', { skip: !hasClippy && 'cargo clippy is not installed' }, async () => {
+test('#176 real cargo: clippy, also through an alias, reports a worktree\'s own code when a crate\'s sources are behind a link', { skip: !hasClippy && 'cargo clippy is not installed' }, async () => {
   const target = tempDir('cargo-target');
-  const [clean, flagged] = ['clean', 'flagged'].map(name => linkedWorktree(name, 'src'));
-  fs.writeFileSync(path.join(flagged, 'real', 'lib.rs'), "pub fn status() -> &'static str { return \"ok\"; }\n");
-  const runs = [];
-  for (const cwd of [clean, flagged, flagged, clean]) runs.push(await wrapped(['cargo', 'clippy', '--offline', '--', '-D', 'warnings'], { cwd, targetDir: target, env: { BSTACK_CARGO_SLOTS: '1' } }));
-  assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], runs.map(r => r.stderr).join('\n'));
+  const [clean, flagged] = ['"ok"', 'return "ok";'].map(body => {
+    const root = tempDir('workspace');
+    const crate = path.join(root, 'crates', 'branchy');
+    fs.cpSync(crateWorktree('ok', body), crate, { recursive: true });
+    fs.renameSync(path.join(crate, 'src'), path.join(crate, 'real'));
+    fs.symlinkSync(path.join(crate, 'real'), path.join(crate, 'src'), 'junction');
+    fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nresolver = "2"\nmembers = ["crates/branchy"]\n');
+    fs.mkdirSync(path.join(root, '.cargo'));
+    fs.writeFileSync(path.join(root, '.cargo', 'config.toml'), '[alias]\nlint = "clippy --offline -- -D warnings"\n');
+    return root;
+  });
+  for (const args of [['clippy', '--offline', '--', '-D', 'warnings'], ['lint']]) {
+    const runs = [];
+    for (const cwd of [clean, flagged, flagged, clean]) runs.push(await wrapped(['cargo', ...args], { cwd, targetDir: target, env: { BSTACK_CARGO_SLOTS: '1' } }));
+    assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], `${args[0]}\n${runs.map(r => r.stderr).join('\n')}`);
+  }
 });
 
+test('#176 real cargo: no file of a member that is itself a link is marked', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const root = tempDir('workspace');
+  const outside = crateWorktree('ok');
+  const old = new Date('2020-01-01T00:00:00Z');
+  fs.utimesSync(path.join(outside, 'src', 'lib.rs'), old, old);
+  fs.symlinkSync(outside, path.join(root, 'branchy'), 'junction');
+  fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nresolver = "2"\nmembers = ["branchy"]\n');
+  const run = await wrapped(['cargo', 'check', '--offline', '--quiet'], { cwd: root, targetDir: tempDir('cargo-target') });
+  assert.equal(run.code, 0, run.stderr);
+  assert.equal(libTime(outside), old.getTime());
+});
 // A program named cargo that is node.
 // Windows runs no script without a shell, so there it is a symbolic link to node, else a stub that execs node.
 // Whoever opens the link opens node, so no handle keeps the link itself from being deleted (#346); a hard link or
