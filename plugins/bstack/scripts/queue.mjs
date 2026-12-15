@@ -150,7 +150,11 @@ export function plan(tickets, { areas = {}, running = [], builders = BUILDERS, b
 
 export function parseArgs(argv) {
   const out = { refs: [], repo: null, areas: null, running: [], builders: BUILDERS };
+  const used = new Set();
   const value = (flag, v) => {
+    const option = flag === '--repo' ? '-R' : flag;
+    if (option !== '--running' && used.has(option)) throw new Error(`${flag} is repeated\n${USAGE}`);
+    used.add(option);
     if (v === undefined || v.startsWith('-')) throw new Error(`${flag} needs a value\n${USAGE}`);
     return v;
   };
