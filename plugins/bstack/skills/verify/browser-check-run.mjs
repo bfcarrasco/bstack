@@ -166,20 +166,44 @@ async function visit(cdp, sessionId, url, shownPath, run) {
   return landed;
 }
 
-const samePage = (a, b) => a.origin + a.pathname === b.origin + b.pathname;
+const withoutTrailingSlash = url => url.origin + url.pathname.replace(/\/$/, '');
+const samePage = (a, b) => withoutTrailingSlash(a) === withoutTrailingSlash(b);
+
+const LOGIN_FORM = `(() => {
+  const secret = document.querySelector('input[type="password"]');
+  if (!secret?.form) return null;
+  const usual = ['text', 'email'];
+  const unusual = ['tel', 'number'];
+  const typed = [...secret.form.querySelectorAll('input')].filter(input => [...usual, ...unusual, 'search'].includes(input.type));
+  const ahead = typed.filter(input => input.compareDocumentPosition(secret) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const firstOf = types => ahead.find(input => types.includes(input.type));
+  const name = firstOf(usual) ?? firstOf(unusual) ?? ahead[0] ?? typed[0];
+  const submitter = [...document.querySelectorAll('button, input')].find(control => control.form === secret.form && ['submit', 'image'].includes(control.type));
+  return { form: secret.form, secret, name, submitter };
+})()`;
+
+const LOGIN_PAGE_STATE = `(() => {
+  const login = ${LOGIN_FORM};
+  const passwords = login && [...login.form.querySelectorAll('input[type="password"]')];
+  return {
+    complete: document.readyState === 'complete',
+    href: location.href,
+    loginFields: login && [login.name, ...passwords].map(input => input?.name).join(),
+    formVisible: login !== null && login.secret.getClientRects().length > 0,
+  };
+})()`;
 
 const FILL_LOGIN = `(({ user, password }) => {
-  const secret = document.querySelector('input[type="password"]');
-  if (!secret?.form) throw new Error('no password field inside a form');
-  const name = secret.form.querySelector('input:not([type]), input[type="text"], input[type="email"]');
+  const login = ${LOGIN_FORM};
+  if (!login) throw new Error('no password field inside a form');
   const set = (input, value) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  if (name) set(name, user);
-  set(secret, password);
-  secret.form.requestSubmit();
+  if (login.name) set(login.name, user);
+  set(login.secret, password);
+  login.form.requestSubmit(login.submitter);
 })`;
 
 async function signIn(cdp, sessionId, args, run) {
@@ -190,32 +214,74 @@ async function signIn(cdp, sessionId, args, run) {
   if (!args.login) return;
   const login = new URL(args.login, args.origin);
   const shown = login.pathname + login.search;
-  const before = (await visit(cdp, sessionId, login, shown, run)).href;
-  const outcome = await afterSubmit(cdp, sessionId, before, run.ended, () => evaluate(cdp, sessionId, `${FILL_LOGIN}(${JSON.stringify({ user: args.user, password: args.password })})`).catch(error => {
+  await visit(cdp, sessionId, login, shown, run);
+  const outcome = await afterSubmit(cdp, sessionId, run.ended, args.password, () => evaluate(cdp, sessionId, `${FILL_LOGIN}(${JSON.stringify({ user: args.user, password: args.password })})`).catch(error => {
     throw new Error(`sign-in at ${shown}: ${error.message}`);
   }));
-  if (!outcome) throw new Error(`sign-in at ${shown} changed nothing within ${SIGN_IN_WAIT_MS / 1000} s (no page load, URL change or new cookie); check --user and --password`);
-  if (samePage(outcome.landed, login) && !outcome.newCookie) throw new Error(`sign-in at ${shown} stayed on ${shown}; check --user and --password`);
+  if (outcome?.signedIn) return;
+  const advice = 'check --user and --password';
+  if (!outcome) throw new Error(`sign-in at ${shown} changed nothing within ${SIGN_IN_WAIT_MS / 1000} s (no page load, URL change or new session cookie); ${advice}`);
+  if (samePage(outcome.landed, login)) throw new Error(`sign-in at ${shown} stayed on ${shown}; ${advice}`);
+  throw new Error(`sign-in at ${shown} was refused at ${outcome.landed.pathname}; ${advice}`);
 }
 
 const SIGN_IN_WAIT_MS = 5000;
 
-async function afterSubmit(cdp, sessionId, before, ended, submit) {
-  const page = { loading: false, loads: 0 };
-  cdp.on('Page.frameStartedLoading', msg => msg.sessionId === sessionId && (page.loading = true));
-  cdp.on('Page.frameStoppedLoading', msg => msg.sessionId === sessionId && (page.loading = false));
-  cdp.on('Page.loadEventFired', msg => msg.sessionId === sessionId && page.loads++);
-  const cookies = async () => JSON.stringify((await cdp.send('Network.getCookies', { urls: [before] }, sessionId)).cookies.map(c => [c.name, c.value]));
-  const cookiesBefore = await cookies();
+function carries(password, body = '') {
+  const inForm = new URLSearchParams({ p: password }).toString().slice(2);
+  const inJson = JSON.stringify(password).slice(1, -1);
+  return [password, inForm, inJson, encodeURIComponent(password)].some(written => body.includes(written));
+}
+
+async function watchSubmit(cdp, sessionId, password) {
+  const page = { loading: false, loads: 0, answer: undefined };
+  const here = handler => msg => msg.sessionId === sessionId && handler(msg.params);
+  cdp.on('Page.frameStartedLoading', here(() => { page.loading = true; }));
+  cdp.on('Page.frameStoppedLoading', here(() => { page.loading = false; }));
+  cdp.on('Page.loadEventFired', here(() => { page.loads++; }));
+  let posted;
+  const answered = (requestId, response) => {
+    if (requestId === posted && response) page.answer ??= response.status;
+  };
+  cdp.on('Network.requestWillBeSent', here(({ requestId, request, redirectResponse }) => {
+    answered(requestId, redirectResponse);
+    if (carries(password, request.postData)) posted ??= requestId;
+  }));
+  cdp.on('Network.responseReceived', here(({ requestId, response }) => answered(requestId, response)));
+  await cdp.send('Network.enable', {}, sessionId);
+  return page;
+}
+
+function isSignedIn({ answer, loads, moved, loginFormBack, cookies, cookiesBefore }) {
+  if (answer >= 400) return false;
+  if (loads && loginFormBack) return false;
+  if (moved) return true;
+  const changed = [...cookies].filter(([name, value]) => cookiesBefore.get(name) !== value);
+  return loginFormBack ? changed.some(([name]) => !cookiesBefore.has(name)) : changed.length > 0;
+}
+
+async function afterSubmit(cdp, sessionId, ended, password, submit) {
+  const page = await watchSubmit(cdp, sessionId, password);
+  const look = () => evaluate(cdp, sessionId, LOGIN_PAGE_STATE);
+  const before = await look();
+  const readCookies = async () => new Map((await cdp.send('Network.getCookies', { urls: [before.href] }, sessionId)).cookies.map(c => [c.name, c.value]));
+  const cookiesBefore = await readCookies();
   await submit();
   const deadline = Date.now() + SIGN_IN_WAIT_MS;
   while (!ended.aborted && (page.loading || Date.now() < deadline)) {
     await new Promise(resolve => setTimeout(resolve, 200));
     if (page.loading) continue;
-    const href = await evaluate(cdp, sessionId, 'document.readyState === "complete" && location.href').catch(() => false);
-    if (!href) continue;
-    const newCookie = (await cookies()) !== cookiesBefore;
-    if (page.loads || newCookie || href !== before) return { landed: new URL(href), newCookie };
+    const now = await look().catch(() => null);
+    if (!now?.complete) continue;
+    const landed = new URL(now.href);
+    const signedIn = isSignedIn({
+      ...page,
+      moved: !samePage(landed, new URL(before.href)),
+      loginFormBack: now.loginFields === before.loginFields && (now.formVisible || !before.formVisible),
+      cookies: await readCookies(),
+      cookiesBefore,
+    });
+    if (signedIn || page.loads || now.href !== before.href) return { landed, signedIn };
   }
   return null;
 }
@@ -234,10 +300,11 @@ async function navigationError(start, startPath, errorText, ended) {
   return new Error(`could not open ${start.href} (${errorText}); is the app running?`);
 }
 
-function redirectError(redirects, origin) {
+function redirectError(redirects, { origin, login }) {
   const shown = href => (new URL(href).origin === origin ? href.slice(origin.length) : href);
   const list = redirects.map(([requested, landed]) => `${shown(requested)} redirected to ${shown(landed)}`).join(', ');
-  return new Error(`${list}; pass the path it lands on, or sign in first with --login <path> --user <name> --password <secret> or --cookie <name>=<value>`);
+  const signIn = login ? 'check --user and --password' : 'sign in first with --login <path> --user <name> --password <secret> or --cookie <name>=<value>';
+  return new Error(`${list}; pass the path it lands on, or ${signIn}`);
 }
 
 function responseOf(url, cookie, signal) {
@@ -261,6 +328,7 @@ async function pageStatuses(cdp, sessionId, pages, paths, ended) {
 async function runCheck(cdp, args, check, run) {
   const pages = args.paths.map(p => new URL(p, args.origin));
   const [start] = pages;
+  const site = { origin: start.origin, login: args.login };
   const sameOriginPath = url => (url.origin === start.origin ? url.pathname + url.search + url.hash : url.href);
   const paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
@@ -268,14 +336,14 @@ async function runCheck(cdp, args, check, run) {
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
     const landed = await visit(cdp, sessionId, pages[i], paths[i], run);
-    if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], start.origin);
+    if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], site);
   };
   const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(options)}, resize: ${RESIZE_IN_PAGE} })`);
   const report = { findings: [], breakpoints: [] };
   for (const [i, path] of paths.entries()) {
     for (const [n, width] of (args.widths ?? DEFAULT_WIDTHS).entries()) {
       await load(i, width);
-      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, start.origin, run.ended);
+      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, site, run.ended);
       report.findings.push(...(await checkLoaded({ paths: [path], widths: [width], statics: n === 0, sweep: false })).findings);
     }
     await load(i, SWEEP_FROM);
@@ -284,10 +352,10 @@ async function runCheck(cdp, args, check, run) {
   return report;
 }
 
-async function checkStatuses(cdp, sessionId, pages, paths, origin, ended) {
+async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
   const statuses = await pageStatuses(cdp, sessionId, pages, paths, ended);
   const redirects = statuses.filter(s => s.status >= 300 && s.status < 400 && s.landed);
-  if (redirects.length) throw redirectError(redirects.map(s => [s.requested, s.landed]), origin);
+  if (redirects.length) throw redirectError(redirects.map(s => [s.requested, s.landed]), site);
   const missing = statuses.filter(s => s.status >= 400);
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
