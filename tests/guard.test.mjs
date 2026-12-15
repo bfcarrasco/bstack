@@ -595,6 +595,16 @@ test('#294: an agent cannot create, change or delete the repo rulesets, and can 
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
+test('#106: the gate endpoints are refused with unquoted {owner}/{repo} placeholders too', () => {
+  for (const command of [
+    'gh api -X DELETE repos/{owner}/{repo}/rulesets/5',
+    'gh api repos/{owner}/{repo}/statuses/abc -f state=success',
+    'gh api -X PUT repos/{owner}/{repo}/pulls/5/merge',
+    'gh api -X DELETE repos/{owner}/{repo}/branches/{branch}/protection',
+  ]) blocked(shell(command));
+  allowed(shell('gh api repos/{owner}/{repo}/rulesets'));
+});
+
 test('#106: the main session and a worker cannot edit or delete a posted comment, and can still read and post one', () => {
   const STAYS = /posted comment stays as it is/i;
   for (const as of [shell, command => ({ ...shell(command), agent_type: 'bstack:worker' }), ps]) {
@@ -614,6 +624,14 @@ test('#106: the main session and a worker cannot edit or delete a posted comment
       'gh api -X DELETE repos/o/r/issues/%63omments/5',
       'gh api -X DELETE "repos/o/r/issues/comments/5?x=/reactions"',
       'gh api -X DELETE "repos/o/r/issues/comments/$ID"',
+      'gh api -X DELETE repos/{owner}/{repo}/issues/comments/5',
+      'gh api -X PATCH repos/{owner}/{repo}/pulls/comments/5 -F body={branch}',
+      'gh api -F body={branch} -X PATCH repos/{owner}/{repo}/issues/comments/5',
+      'gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
+      '{ gh api -X DELETE repos/{owner}/{repo}/issues/comments/5; }',
+      'echo 5 | xargs -I{} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
+      'gh api -X DELETE repos/o/contents/issues/comments/5',
+      'gh api -X DELETE repos/contents/r/issues/comments/5',
       `gh api graphql -f query='mutation{deleteIssueComment(input:{id:"IC_1"}){clientMutationId}}'`,
       `gh api graphql -f query='mutation{updateIssueComment(input:{id:"IC_1",body:"x"}){clientMutationId}}'`,
       `gh api graphql -f query='mutation{deletePullRequestReviewComment(input:{id:"PRRC_1"}){clientMutationId}}'`,
@@ -635,7 +653,12 @@ test('#106: the main session and a worker cannot edit or delete a posted comment
       'gh api repos/o/r/pulls/5/comments/7/replies -f body=x',
       'gh api repos/o/r/issues/comments/5/reactions -f content=eyes',
       'gh api -X DELETE repos/o/r/issues/comments/5/reactions/7',
+      'gh api repos/{owner}/{repo}/issues/comments/5',
+      'gh api repos/{owner}/{repo}/issues/5/comments -f body=x',
       'gh api -X PUT repos/o/r/contents/app/api/issues/comments/route.ts -f branch=feat/x -f message=m',
+      'gh api -X PUT repos/o/r/contents/issues/comments/a.md -f branch=feat/x -f message=m',
+      'gh api -X PUT repos/{owner}/{repo}/contents/pulls/comments/a.md -f branch=feat/x -f message=m',
+      'gh api -X PUT "repos/$R/contents/issues/comments/a.md" -f branch=feat/x -f message=m',
       `gh api graphql -f query='mutation{addComment(input:{subjectId:"PR_1",body:"x"}){clientMutationId}}'`,
       'gh pr comment 5 -b x',
       'gh issue comment 5 --body "why --edit-last is refused"',
