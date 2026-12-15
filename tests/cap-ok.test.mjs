@@ -14,6 +14,7 @@ import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
 const PR5 = 'https://github.com/o/r/pull/5';
+const OLDER = 'c'.repeat(40);
 const BRANCH = 'fix/cart';
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const RED = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'FAILURE' }];
@@ -36,13 +37,17 @@ const FILED = { 12: issue(12, `Follow-up of ${PR5} F1: empty cart.`), 13: issue(
 const FOLLOW_UPS = ['--follow-up', 'F1=12', '--follow-up', 'F2=#13'];
 const okComment = (sha = SHA) => ({ body: orchestratorOkBody(sha, ['checked']), createdAt: '2026-12-04T10:00:00Z' });
 
-function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', checkout = { branch: 'main', head: 'f'.repeat(40) } } = {}) {
+function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', checkout = { branch: 'main', head: 'f'.repeat(40) }, commits = [OLDER, SHA] } = {}) {
   const posted = [];
   const statuses = [];
   const policy = { 'risk-paths.txt': riskPaths, 'bstack-exposure.txt': exposure };
   const gh = (_cwd, args) => {
     const end = String(args.at(-1));
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, state, headRefOid: SHA, headRefName: BRANCH, baseRefName: 'main', statusCheckRollup: rollup, comments: [...judgements, ...comments] });
+    if (args.some(a => /^repos\/o\/r\/pulls\/5\/commits\b/.test(a))) {
+      if (!commits) throw new Error('gh: Bad Gateway (HTTP 502)');
+      return commits.map((sha, i) => `${sha} ${commits[i - 1] ?? '9'.repeat(40)}`).join('\n');
+    }
     if (isStatusRead(args)) return resultStatuses(judgements, PR5);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     if (args[0] === 'issue' && args[1] === 'view') return issues[args[2]] ? JSON.stringify(issues[args[2]]) : (() => { throw NOT_FOUND(); })();
@@ -107,6 +112,29 @@ test('cap-ok refuses, naming each condition that failed, and posts nothing', () 
     assert.deepEqual(deps.posted, [], `${reason} posts nothing`);
   }
   assert.equal(refusals({ rollup: RED, diff: POLICY_DIFF, checkout: { branch: BRANCH, head: SHA } }, []).length, 5, 'one line per failed condition');
+});
+
+test('a follow-up counts only when its body names the PR URL as a whole', () => {
+  const named = body => capOk({ issues: { ...FILED, 13: issue(13, body) } });
+  for (const url of [`${PR5}5`, `${PR5}0/files`]) {
+    const { code, out, deps } = named(`Follow-up of ${url} F2.`);
+    assert.equal(code, 1, url);
+    assert.match(out, /F2 names #13, whose body does not name https:\/\/github\.com\/o\/r\/pull\/5 and F2/);
+    assert.deepEqual(deps.posted, []);
+  }
+  for (const body of [`F2 of ${PR5}`, `F2 of ${PR5}\nmore`, `${PR5} F2`, `F2 (${PR5}).`, `F2, see ${PR5}#issuecomment-77`, `Not ${PR5}5 but ${PR5}: F2`]) {
+    const { code, out } = named(body);
+    assert.equal(code, 0, `${body}: ${out}`);
+  }
+});
+
+test('cap-ok refuses in a checkout at an older commit of the PR and names the commit', () => {
+  const { code, out, deps } = capOk({ checkout: { branch: 'HEAD', head: OLDER } });
+  assert.equal(code, 1, out);
+  assert.match(out, /not running in a checkout of the PR's branch: \/orchestrator is at ccccccc, a commit of the PR/);
+  assert.deepEqual(deps.posted, []);
+  assert.equal(capOk({ checkout: { branch: 'HEAD', head: 'f'.repeat(40) } }).code, 0, 'a checkout at an unrelated commit');
+  assert.throws(() => capOk({ commits: null }), /HTTP 502/, 'unread commits never pass as unrelated');
 });
 
 test('cap-ok allows tier 2 in an internal repo when only listed paths raise it', () => {
