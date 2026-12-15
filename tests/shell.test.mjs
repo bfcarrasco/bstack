@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { READINGS, splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -360,6 +360,18 @@ function bashRunsTouch(line) {
 
 const showsTouch = line => commandsIn(line).some(c => c.cmd === 'touch');
 
+const ANSI_C_WORDS = [
+  "a\\'b\\\\c\\\"d\\?", '\\a\\b\\e\\E\\f\\n\\r\\t\\v', '\\101\\60z\\1012\\501', '\\x41\\x4g\\x414\\xg', '\\x{41}b\\x{141}\\x{4g}',
+  '\\u41\\u00e9\\u20acx\\ug', '\\U41\\U0001F600', '\\xc3\\xa9\\303\\251', '\\ca\\c?\\c\\\\z', 'a\\0b', 'a\\x{}b', 'a\\c@b', '\\q\\8\\\nz\\c',
+];
+
+test("#445: a $'...' word has the text bash gives it", { skip: bashIsMissing && 'bash is missing' }, () => {
+  for (const body of ANSI_C_WORDS) {
+    const { stdout } = spawnSync('bash', [], { input: `LC_ALL=C.UTF-8\nprintf %s a$'${body}'b`, encoding: 'utf8' });
+    assert.equal(words(`a$'${body}'b`, 'posix', READINGS.exact)[0].text, stdout, body);
+  }
+});
+
 const RUN_BY_BASH = {
   "a command written in $'...'": [
     "bash -c $'touch M'",
@@ -405,6 +417,10 @@ const RUN_BY_BASH = {
     '((#)) ; touch M',
     "case a in a)#'\ntouch M;; esac",
     "case a in (a)#'\ntouch M;; esac",
+    "echo $(case a in a)#'\ntouch M;; esac)",
+    "echo \"$(case a in (a)#'\ntouch M;; esac)\"",
+    '[[ a =~ (a)# ]] ; touch M',
+    '[[ a =~ (a)|(d)# ]] ; touch M',
     "echo $(#'\ntouch M)",
     "echo $( (echo a)#)\ntouch M)",
     'echo $(echo $(echo a)#) ; touch M',
