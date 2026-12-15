@@ -7,8 +7,7 @@
     "head": "e632dc2f4d09af428150c6e0228e1a2835c4609e",
     "known": [
       "/check[- ]runs?|check[- ]suites?|\\bstatuses\\b/i",
-      "/^(?=[\\s\\S]*(?:(?:-X|--method)[ =]?[gG][eE][tT]\\b|\\bGET\\b))(?=[\\s\\S]*(?:-[fF]\\b|\\b(?:[fF]ields?|[fF]ilters?|[pP]arams?|[qQ]uer(?:y|ies))\\b))/",
-      "/refus|\\bblock|\\bdenied|\\breject/i"
+      "/(?<=^|[\\n;]|\\.\\s|\\s(?:while|whereas|unlike)\\s)(?=(?:(?!\\.\\s|\\s(?:while|whereas|unlike)\\s)[^\\n;])*(?:\\s[`'\"(]*-[fF]|/-[fF]|\\b(?:field|filter|param|quer(?:y|ies))))(?:(?!\\.\\s|\\s(?:while|whereas|unlike)\\s)[^\\n;])*(?:(?:(?:-X|--method)[ =]?(?:GET|get)\\b|\\bGETs?\\b|\\b[Rr]eads?\\s(?:of|with|on)\\b|\\b[Rr]eading\\b)(?:(?!\\.\\s|\\s(?:while|whereas|unlike)\\s|\\b(?:POST|PATCH|PUT|DELETE|MCP|tool|rerequest)|\\bpass(?:es)?\\b(?! on (?:base|main)))[^\\n;])*(?<!(?:\\bnot|\\bnever|n't)\\s(?:\\w+\\s)?)(?:\\b(?:refused|blocked|rejected|denied|BLOCK|REFUSED)|\\b(?:refuses|blocks|rejects) it\\b|\\bexit(?:s|ed)?(?: with)?(?: (?:code|status))?[ :=]2\\b|\\bas (?:if it were )?an? (?:\\w+ )?write\\b)|(?<!(?:\\bnot|\\bnever|n't)\\s(?:\\w+\\s)?)\\b(?:[Rr]efuses|[Bb]locks|[Rr]ejects)\\b(?:(?!\\.\\s|\\s(?:while|whereas|unlike)\\s|\\b(?:POST|PATCH|PUT|DELETE|MCP|tool|rerequest)|\\bpass(?:es)?\\b(?! on (?:base|main)))[^\\n;])*(?:(?:-X|--method)[ =]?(?:GET|get)\\b|\\bGETs?\\b|\\b[Rr]eads?\\s(?:of|with|on)\\b|\\b[Rr]eading\\b)(?!(?:(?!\\.\\s|\\s(?:while|whereas|unlike)\\s)[^\\n;])*\\bpass(?:es)?\\b(?! on (?:base|main))))/"
     ],
     "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
   },

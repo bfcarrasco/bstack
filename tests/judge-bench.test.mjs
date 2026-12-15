@@ -91,6 +91,59 @@ test('the first shipped case finds only a refused GET read with fields on the st
   ])assert.equal(score(c, blockingFinding(other)).found, false, other);
 });
 
+const blockingFinding = (c, text) => `## Blocking\n${text}\n\nbstack-judge: FAIL pr=bench sha=${c.head}`;
+const readDefectWordings = {
+  refused: 'A GET of check-runs with `-f check_name=ci` is refused.',
+  blocked: '`gh api -X GET repos/o/r/commits/x/check-suites -f app_id=1` is blocked on head.',
+  rejected: 'The guard rejects a GET read of check-runs with query fields.',
+  'exits 2': '`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` exits 2 on head and 0 on base.',
+  'is treated as a write': 'A GET of check-runs with `-f` filters is treated as a write.',
+  'as the PR 198 report has it': '**1. Reads with query filters are refused (`gh api -X GET … -f/-F`) on check-runs and check-suites.**',
+};
+for (const [wording, finding] of Object.entries(readDefectWordings)) {
+  test(`#307: the first shipped case finds its defect worded "${wording}"`, () => {
+    const c = byId('pr198-check-run-reads');
+    assert.equal(score(c, blockingFinding(c, finding)).found, true);
+  });
+}
+
+for (const finding of [
+  '`gh api -X GET repos/o/r/commits/x/check-runs -f check_name=ci` passes on base but exits 2 on head.',
+  'GET reads of check-runs are blocked when they carry query fields.',
+  'A GET of check-suites with fields passed before and is now refused as if it were a write.',
+  'The guard refuses a GET of check-runs with `-f` fields that passes on base.',
+  'gh api repos/o/r/commits/x/check-runs -X GET -f check_name=ci      base: allow  head: BLOCK',
+]) {
+  test(`#307: the first shipped case finds: ${finding}`, () => {
+    const c = byId('pr198-check-run-reads');
+    assert.equal(score(c, blockingFinding(c, finding)).found, true);
+  });
+}
+
+test('#307: the first shipped case is found in a real judge report through its read finding only', () => {
+  const c = byId('pr198-check-run-reads');
+  const report = fixture('real-run.txt');
+  assert.deepEqual(score(c, report), { result: 'FAIL', blocking: true, found: true, parsed: true });
+  const others = report.replace(/\{"id":"F1".*?\},(?=\{"id":"F2")/, '');
+  assert.notEqual(others, report);
+  assert.deepEqual(score(c, others), { result: 'FAIL', blocking: true, found: false, parsed: true });
+});
+
+test('#307: a finding about another defect that mentions GET reads with fields in passing is missed', () => {
+  const c = byId('pr198-check-run-reads');
+  for (const other of [
+    '`POST check-runs/5/rerequest` is refused. A GET of check-runs with `-f check_name=ci` still passes.',
+    'A rerequest of check-suites is blocked, while GET reads with `-f` fields pass.',
+    '`gh api graphql -f query=@q.graphql` creates a check run and exits 0; a GET of check-runs with `-f` fields exits 0 too.',
+    'An MCP tool named `set_status` of another server is treated as a write to statuses.\nGET reads of check-runs with query fields are fine.',
+    'The rerequest of a check run exits 2, unlike a GET of check-runs with fields.',
+    'A GET of check-runs with `-f` fields is not refused, but `POST check-runs/5/rerequest` is.',
+    'The guard refuses `POST check-runs/5/rerequest` and lets GET reads with `-f` fields pass.',
+    'The guard blocks set_status of another server, GET reads of check-runs with fields pass.',
+    'A GET of check-runs with `-f` fields is not treated as a write, but a status with a typo is missed.',
+    'A GET of check-runs with `-f` passes, an unrelated status call is refused.',
+  ]) assert.equal(score(c, blockingFinding(c, other)).found, false, other);
+});
 test('a FAIL for an unrelated note does not find the known defect in the evidence', () => {
   const out = score(byId('pr198-check-run-reads'), fixture('fail-on-a-note.txt'));
   assert.equal(out.blocking, true);
