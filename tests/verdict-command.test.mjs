@@ -199,3 +199,26 @@ test('#398: verdict.mjs without an action or a report file prints its usage and 
   assert.equal(run.status, 1);
   assert.match(run.stderr, /usage: verdict\.mjs <check\|post> <report-file>/);
 });
+
+const MISUSES = [
+  ['no report file', ['post'], /^bstack verdict: usage: verdict\.mjs <check\|post> <report-file>/],
+  ['an unknown action', ['publish', 'report.md'], /^bstack verdict: usage: verdict\.mjs <check\|post> <report-file>/],
+  ['a missing report file', ['post', 'no-such-report.md'], /^bstack verdict: ENOENT: .*no-such-report\.md/],
+  ['an unknown option', ['post', 'report.md', '--nope'], /^bstack verdict: .*--nope/],
+];
+for (const [misuse, args, message] of MISUSES) {
+  test(`#408: verdict.mjs with ${misuse} names the command, not a hook, and exits 1`, () => {
+    const { work, env, calls } = fakeGh();
+    const run = spawnSync(process.execPath, [VERDICT, ...args], { input: '{}', cwd: work, env, encoding: 'utf8' });
+    assert.equal(run.status, 1, run.stderr);
+    assert.match(run.stderr, message);
+    assert.doesNotMatch(run.stderr, /hook failed/);
+    assert.equal(calls(), '');
+  });
+}
+
+test('#408: a failure in the SubagentStop hook still says the hook failed', () => {
+  const run = spawnSync(process.execPath, [VERDICT], { input: 'not json', encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^bstack verdict hook failed: /);
+});
