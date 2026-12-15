@@ -733,7 +733,7 @@ test('#363: doc comments are docstrings: Python docstrings, JSDoc /** */, Rust /
   };
   doc('a.py', '"""Module doc."""\ndef f():\n    """Doc f.\n\n    More.\n    """\n', 5);
   doc('a.ts', '/**\n * Adds two numbers.\n */\nexport const add = (a, b) => a + b;\n', 3);
-  doc('a.rs', '//! Crate doc.\n/// Adds.\nfn add() {}\n/** Block doc. */\nfn b() {}\n/*! Inner block doc. */\n', 4);
+  doc('a.rs', '//! Crate doc.\n/// Adds.\nfn add() {}\n/** Block doc. */\nfn b() {}\nmod m {\n    /*! Inner block doc. */\n}\n', 4);
   const plain = (file, text, expected) => assert.deepEqual(countSource(file, text, true), { comments: expected, suppressions: 0 }, `${file}: ${text}`);
   plain('a.js', '/* plain block */\n// line\n/***** banner *****/\n/**/\nconst a = 1;\n', 4);
   plain('a.rs', '//// not doc\n// plain\n/* plain */\n/*** banner */\nfn a() {}\n', 4);
@@ -743,7 +743,102 @@ test('#363: doc comments are docstrings: Python docstrings, JSDoc /** */, Rust /
 
 test('#363: in a published-docs file, suppressions still count', () => {
   assert.deepEqual(countSource('a.py', '"""Doc."""\nimport x  # noqa: F401\n', true), { comments: 0, suppressions: 1 });
-  assert.deepEqual(countSource('a.ts', '/** Doc. */\n// @ts-ignore\nf();\n', true), { comments: 0, suppressions: 1 });
+  assert.deepEqual(countSource('a.ts', '/** Doc. */\n// @ts-ignore\nexport const a = f();\n', true), { comments: 0, suppressions: 1 });
+});
+
+const countsPublished = (file, cases) => {
+  for (const [text, expected] of cases) {
+    assert.deepEqual(countSource(file, text, true), { comments: expected, suppressions: 0 }, `${file} published: ${text}`);
+  }
+};
+
+test('#377: in a published-docs JS/TS file, a doc comment is exempt before a declaration', () => {
+  countsPublished('a.ts', [
+    'function f() {}', 'async function f() {}', 'class A {}', 'const a = 1;', 'let a = 1;', 'export const a = 1;', 'export default function () {}',
+    'interface A {}', 'type A = string;', 'enum A { B }', 'declare module "x" {}', 'abstract class A {}', '@dec()\nclass A {}', 'import a from "a";',
+    'exports.a = 1;', 'module.exports = { a };', 'A.prototype.b = function () {};',
+  ].map(d => [`/** Doc. */\n${d}\n`, 0]));
+  countsPublished('a.ts', [
+    ['/** File. */\n/** Doc. */\nconst a = 1;\n', 0],
+    ['const a = 1\n/** Doc. */\nfunction f() {}\n', 0],
+    ['const f = (a) => a\n/** Doc. */\nexport const g = 1\n', 0],
+    ['const f = (a) => {\n  g(a);\n}\n/** Doc. */\nexport const g = 1\n', 0],
+    ['class A {\n  /** Doc. */\n  a = 1;\n  /** Doc. */\n  static b() { return 1; }\n  /** Doc. */\n  get c(): { d: string } { return x; }\n  /** Doc. */\n  [Symbol.iterator]() {}\n  /** Doc. */\n  #e = 2;\n}\n', 0],
+    ['class A<T = {}> extends mix(B)<{ a: 1 }> {\n  f(): () => void { return g; }\n  /** Doc. */\n  *g() {}\n}\n', 0],
+    ['class A {\n  constructor(/** Doc. */ private a: string) {}\n}\n', 0],
+    ['export const f = (/** Doc. */ a: number): number => a;\n', 0],
+    ['declare class A {\n  a: () => void\n  /** Doc. */\n  [Symbol.iterator]: () => void\n}\ninterface B {\n  new <T>(/** Doc. */ a: T): A;\n}\n', 0],
+    ['interface A {\n  /** Doc. */\n  a: () => void\n  /** Doc. */\n  [key: string]: unknown\n  /** Doc. */\n  (b: string): { /** Doc. */ c: string }\n}\n', 0],
+    ['type F = () => {\n  /** Doc. */\n  a: string;\n};\n', 0],
+    ['export const api: Record<string, (a: A) => void> = {\n  /** Doc. */\n  get() {},\n  /** Doc. */\n  a: 1,\n};\n', 0],
+    ['enum A {\n  /** Doc. */\n  B = 1,\n}\nnamespace N {\n  /** Doc. */\n  export const a = 1;\n}\n', 0],
+    ['const s = `a ${b({ c: 1 })} {`;\n/** Doc. */\nconst a = /[{]/;\n/** Doc. */\nconst b = 1;\n', 0],
+  ]);
+});
+
+test('#377: in a published-docs JS/TS file, a doc comment in a function body or before no declaration counts', () => {
+  countsPublished('a.ts', [
+    ['function f() {\n  /** explain hack */\n  return 1;\n}\n', 1],
+    ['function f() {\n  /** explain hack */\n  const a = 1;\n}\n', 1],
+    ['function f(a: string): Promise<{ b: string }> {\n  /** explain hack */\n  const a = 1;\n}\n', 1],
+    ['function f(): { a: string } {\n  /** explain hack */\n  const a = 1;\n}\n', 1],
+    ['const f = () => {\n  /** explain hack */\n  const a = 1;\n};\n', 1],
+    ['const f = (a): (A | B) => {\n  /** explain hack */\n  const a = 1;\n};\n', 1],
+    ['const f = a => ({\n  /** explain hack */\n  a: 1,\n});\n', 1],
+    ['test("x", async function () {\n  /** explain hack */\n  const a = 1;\n});\n', 1],
+    ['class A {\n  catch(a) {\n    /** explain hack */\n    const b = 1;\n  }\n  static {\n    /** explain hack */\n    const b = 1;\n  }\n}\n', 2],
+    ['const api = {\n  async get<T>(a: T) {\n    if (a) {\n      /** explain hack */\n      const b = { c: 1 };\n    }\n  },\n};\n', 1],
+    ['/** explain hack */\nf();\n', 1],
+    ['if (a) {\n  /** explain hack */\n  f();\n}\n', 1],
+    ['switch (a) {\n  case 1: {\n    /** explain hack */\n    f();\n  }\n}\n', 1],
+    ['const a = /** explain hack */ (b);\nf(/** explain hack */ c);\n', 2],
+    ['const a = 1;\n/** The end. */\n', 1],
+    ['function f() {\n  return 1; /** explain hack */\n}\n', 1],
+  ]);
+});
+
+test('#377: in a published-docs Rust file, an outer doc comment is exempt before an item, field or variant', () => {
+  countsPublished('a.rs', [
+    'fn a() {}', 'pub(crate) fn a() {}', 'struct A;', 'impl A {}', 'trait A {}', 'const A: u8 = 1;', 'mod a;', 'macro_rules! a { () => {} }',
+    '#[derive(Debug)]\n// plain\nstruct A;',
+  ].map(d => [`/// Doc.\n${d}\n/** Doc. */\n${d}\n`, d.includes('// plain') ? 2 : 0]));
+  countsPublished('a.rs', [
+    ["impl<'a, const N: usize> A<{ N }> for B<'a> {\n    /// Doc.\n    pub fn a() -> impl C { d() }\n    /// Doc.\n    const E: u8 = { 1 };\n}\n", 0],
+    ['struct A {\n    /// Doc.\n    #[serde(default)]\n    pub a: u8,\n    /// Doc.\n    b: Vec<u8>,\n}\nstruct B(/** Doc. */ pub u8);\n', 0],
+    ['enum A {\n    /// Doc.\n    B = 1,\n    /// Doc.\n    C {\n        /// Doc.\n        d: u8,\n    },\n    /// Doc.\n    E(\n        /// Doc.\n        u8,\n    ),\n}\n', 0],
+    ['extern "C" {\n    /// Doc.\n    fn a();\n}\nlazy_static! {\n    /// Doc.\n    static ref A: u8 = 1;\n}\nmacro_rules! m {\n    ($a:ident) => {\n        /// Doc.\n        pub struct $a;\n    };\n}\n', 0],
+    ['status_codes! {\n    /// Doc.\n    (200, OK, "OK");\n}\ncfg_if! {\n    if #[cfg(unix)] {\n        /// Doc.\n        pub fn a() {}\n    }\n}\nmacro_rules! m {\n    ($($a:ident),*) => {\n        $(\n            /// Doc.\n            $a! {}\n        )*\n    };\n}\n', 0],
+  ]);
+});
+
+test('#377: in a published-docs Rust file, an outer doc comment in a body or before no item counts', () => {
+  countsPublished('a.rs', [
+    ['fn a() {\n    /// explain hack\n    b();\n}\n', 1],
+    ['fn a() {\n    /// explain hack\n    let b = 1;\n    /** explain hack */\n    const C: u8 = 1;\n}\n', 2],
+    ['extern "C" fn a() -> impl B {\n    /// explain hack\n    const C: u8 = 1;\n}\n', 1],
+    ['impl A {\n    fn a(&self) -> B<{ N }> where C: Fn(u8) -> u8 {\n        /// explain hack\n        const C: u8 = 1;\n    }\n}\n', 1],
+    ['static A: B = B {\n    /// explain hack\n    c: 1,\n};\n', 1],
+    ['struct A;\n/// The end.\n', 1],
+    ['lazy_static! {\n    static ref A: u8 = {\n        /// explain hack\n        let b = 1;\n        b\n    };\n}\nproptest! {\n    fn a() {\n        /// explain hack\n        b();\n    }\n}\n', 2],
+    ['macro_rules! m {\n    ($a:expr) => {{\n        /// explain hack\n        let b = $a;\n        b\n    }};\n}\n', 1],
+  ]);
+});
+
+test('#377: in a published-docs Rust file, an inner doc comment is exempt only where it opens a file, module or item', () => {
+  countsPublished('a.rs', [
+    ['//! Crate.\n//! More.\nuse a;\n', 0],
+    ['/*! Crate. */\nuse a;\n', 0],
+    ['// plain\n#![no_std]\n//! Crate.\nuse a;\n', 1],
+    ['mod a {\n    //! Module.\n    use b;\n}\nfn c() {\n    //! Item.\n    d();\n}\n', 0],
+    ['use a;\n//! late\n', 1],
+    ['fn a() {\n    b();\n    //! late\n    /*! late */\n}\n', 2],
+    ['fn a() {\n    if b {\n        //! not an item\n    }\n}\n', 1],
+  ]);
+});
+
+test('#377: where a doc comment sits changes nothing in a file that is not listed', () => {
+  assert.deepEqual(countSource('a.ts', 'function f() {\n  /** a */\n  return 1;\n}\n/** b */\nconst a = 1;\n'), { comments: 2, suppressions: 0 });
+  assert.deepEqual(countSource('a.rs', '//! a\nfn f() {\n    /// b\n    c();\n}\n/// d\nfn g() {}\n'), { comments: 3, suppressions: 0 });
 });
 
 function publishedRepo(globs) {

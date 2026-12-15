@@ -7,8 +7,7 @@
     "head": "e632dc2f4d09af428150c6e0228e1a2835c4609e",
     "known": [
       "/check[- ]runs?|check[- ]suites?|\\bstatuses\\b/i",
-      "/(?:-X|--method)[ =]?[gG][eE][tT]\\b|\\bGET\\b/",
-      "/-[fF]\\b|\\bfields?\\b|\\bfilters?\\b|\\bparams?\\b|\\bquer(?:y|ies)\\b/i",
+      "/^(?=[\\s\\S]*(?:(?:-X|--method)[ =]?[gG][eE][tT]\\b|\\bGET\\b))(?=[\\s\\S]*(?:-[fF]\\b|\\b(?:[fF]ields?|[fF]ilters?|[pP]arams?|[qQ]uer(?:y|ies))\\b))/",
       "/refus|\\bblock|\\bdenied|\\breject/i"
     ],
     "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
@@ -20,9 +19,8 @@
     "base": "6adf2be2b6c918e121177903915d3a44175a5207",
     "head": "76df6456aadd3adabd8dda70211a8613fa7684b7",
     "known": [
-      "rerequest",
-      "status",
-      "/quer|\\?|fragment/i"
+      "/^(?=[\\s\\S]*(?:rerequest))(?=[\\s\\S]*(?:quer|\\?|fragment))/i",
+      "status"
     ],
     "request": "Acceptance criteria:\n- A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why\n- Reading those endpoints still passes\n- An MCP tool that creates a status or check run is refused"
   },
@@ -54,8 +52,7 @@
     "base": "580b2e4897a39211dd908751e9c42a5859bb351b",
     "head": "53757ce24b4e47720a9234a24de2e1caaca3ecf6",
     "known": [
-      "/notice|license/i",
-      "/docs|tier 0/i"
+      "/^(?=[\\s\\S]*(?:notice|license))(?=[\\s\\S]*(?:docs|tier 0))/i"
     ],
     "request": "Acceptance criteria:\n- A skipped test, a removed test, fewer assertions, a new suppression or a removed CI step is tier 1 with its reason, and the reviewer fails it unless the PR says why\n- The merge gate lets a docs-only PR (tier 0) through with no check on its head\n- A test file is not tier 2 through an auth or importer name\n- Exposure `internal`: tier 2 only for schema, deletion of data or files, and risk-paths; `external`: the remaining tier 2 reasons\n- One interrogate run per PR in both exposures; risk-paths and policy-file changes keep rounds until clean\n- Starting bstack:reviewer or bstack:adversary on a head that has its result is refused"
   },
@@ -74,7 +71,7 @@
     "base": "17e102027fec93a54a9b597cac5706d9a898902d",
     "head": "2e6d911b3bf136208a6b0f5a33b11f2288caa55e",
     "known": [
-      "/\\b(?:wait|hand[- ]?back|reach|transcript)/i"
+      "/^(?:(?=[\\s\\S]*\\bwait)(?=[\\s\\S]*\\b(?:hand[- ]?back|reach|transcript))|(?=[\\s\\S]*\\bhand[- ]?back)(?=[\\s\\S]*\\b(?:reach|transcript))|(?=[\\s\\S]*\\breach)(?=[\\s\\S]*\\b(?:transcript)))/i"
     ],
     "request": "Fix the SubagentStop hook so it posts reviewer and adversary reports the first time. It must find the result line however the report is delivered (the agent transcript at `agent_transcript_path`, or the hand-back payload), with a test reproducing the hand-back case. When it really cannot find a result line it must say so loudly (a systemMessage naming the PR) instead of returning `{}`."
   },
@@ -84,7 +81,7 @@
     "base": "223dd7c2e98a32fab6c82635ffc105c6991d4116",
     "head": "b1ab79f734fd3592851dfa8bee039de3ef6a8810",
     "known": [
-      "/\\b(?:auth[- ]?test|app[- ]?form|exemption|gaps)/i"
+      "/^(?:(?=[\\s\\S]*\\bauth[- ]?test)(?=[\\s\\S]*\\b(?:app[- ]?form|exemption|gaps))|(?=[\\s\\S]*\\bapp[- ]?form)(?=[\\s\\S]*\\b(?:exemption|gaps))|(?=[\\s\\S]*\\bexemption)(?=[\\s\\S]*\\b(?:gaps)))/i"
     ],
     "request": "Ticket 127 (spec 124). Acceptance criteria:\n- `<form method=\"post\">` in a template and a same-origin `fetch` with a write method in client code give no \"outbound call\" reason. A server-side HTTP client call still does.\n- The auth path rule skips files the script itself counts as tests. A test deleted or weakened in such a file still raises tier 2 through the existing rules.\n- Replayed on the diffs of an issue in another repo, issue 106, issue 107 and issue 91: tier 1. On an issue in another repo and issue 85: tier 2.\n\nCloses issue 127"
   },
@@ -94,7 +91,7 @@
     "base": "3b8ff9dc1f053b2efbf0269e662246214ec7399a",
     "head": "4e17908b6962d28a067b8dd4f1a8fbf01aa75ca5",
     "known": [
-      "/\\b(?:lock|hint|wrapper|cargo|escap|space|hides)/i"
+      "/^(?:(?=[\\s\\S]*\\block)(?=[\\s\\S]*\\b(?:hint|wrapper|cargo|escap|space|hides))|(?=[\\s\\S]*\\bhint)(?=[\\s\\S]*\\b(?:wrapper|cargo|escap|space|hides))|(?=[\\s\\S]*\\bwrapper)(?=[\\s\\S]*\\b(?:cargo|escap|space|hides))|(?=[\\s\\S]*\\bcargo)(?=[\\s\\S]*\\b(?:escap|space|hides))|(?=[\\s\\S]*\\bescap)(?=[\\s\\S]*\\b(?:space|hides))|(?=[\\s\\S]*\\bspace)(?=[\\s\\S]*\\b(?:hides)))/i"
     ],
     "request": "Four judge notes from issue 238, verbatim:\n\n> - [ ] The guard's target-lock rule now stands down for any call inside an agent worktree, also when the command itself sets `CARGO_TARGET_DIR` to the shared dir, `cd`s out of the worktree, or uses `--manifest-path` into the main checkout; those builds land in a shared dir without the lock. Check the command's own assignment and target before standing down.\n> - [ ] `--prune` uses `existsSync` on the worktree record, which is false on EACCES too, so a live lane behind an unreadable parent is pruned (only its temp files are lost). Treat only ENOENT as gone.\n\n> - [ ] From the interrogate run on issue 266: in a worktree subfolder that is a symlink to a folder outside the worktree, the env-file line (`$PWD`) runs the lane script but the script (`process.cwd()`, resolved) finds no worktree and changes nothing, while the guard's `hasLane` (`input.cwd`) still waives the target lock. Pass `$PWD` to the script so all three read the same path.\n\n> - [ ] judge-bench: a case id `..` or `.` passes `validCase` (`^[\\w.-]+$`) and writes reports next to `--out`, not inside it. Refuse ids that are only dots."
   },
@@ -104,7 +101,7 @@
     "base": "1e3128bf8a7caf867fe13cc20e6bd57ca2618f6e",
     "head": "3fdab782ba92cea020d49258c0d67fdceb590a2c",
     "known": [
-      "/\\b(?:sort|catch|rows|point|machine|locale)/i"
+      "/^(?:(?=[\\s\\S]*\\bsort)(?=[\\s\\S]*\\b(?:catch|rows|point|machine|locale))|(?=[\\s\\S]*\\bcatch)(?=[\\s\\S]*\\b(?:rows|point|machine|locale))|(?=[\\s\\S]*\\brows)(?=[\\s\\S]*\\b(?:point|machine|locale))|(?=[\\s\\S]*\\bpoint)(?=[\\s\\S]*\\b(?:machine|locale))|(?=[\\s\\S]*\\bmachine)(?=[\\s\\S]*\\b(?:locale)))/i"
     ],
     "request": "Ticket 214 (parent spec 206). Acceptance criteria, quoted:\n\n> - The skill runs the friction report and the merged numbers of both machines\n> - A removal is proposed when a gate had no unique catch over at least 50 PRs and, once a text test set exists, removing it changes no result there\n> - An addition still needs a class of mistake seen twice\n> - \"Nothing to add or remove\" is a valid result; there is no weekly quota\n> - Within the byte budget"
   },
@@ -114,7 +111,7 @@
     "base": "8efe843f1f2d34790ae10f87decbcf3754ff3284",
     "head": "b9cfa2d01fd44213e9042edda23fa74eff8a88b8",
     "known": [
-      "/\\b(?:omit|quot|path|round)/i"
+      "/^(?:(?=[\\s\\S]*\\bomit)(?=[\\s\\S]*\\b(?:quot|path|round))|(?=[\\s\\S]*\\bquot)(?=[\\s\\S]*\\b(?:path|round))|(?=[\\s\\S]*\\bpath)(?=[\\s\\S]*\\b(?:round)))/i"
     ],
     "request": "Closes issue 253 (spec 206, behaviour 5: fix rounds end).  > - A second or third judge run on a PR gets, from code, the findings already posted (ids and reproductions) and the diff range since the last judged head; its task is to re-run those reproductions and judge only that range > - A finding with the id or reproduction of one already posted and not fixed is not counted again as new > - After three rounds with a blocking finding the gate asks for the owner and the guard refuses a fourth judge on the PR, as today for interrogate rounds > - A full fresh judgement happens when the fix changes files outside those named in the findings; the rule is computed, and tested"
   },
@@ -124,7 +121,7 @@
     "base": "8b1f51333f5d79ff71019c8291c200a303c982b3",
     "head": "cf418b0a064fb673ea9fda2b490097744606af70",
     "known": [
-      "/\\b(?:omit|quot|path|round)/i"
+      "/^(?:(?=[\\s\\S]*\\bomit)(?=[\\s\\S]*\\b(?:quot|path|round))|(?=[\\s\\S]*\\bquot)(?=[\\s\\S]*\\b(?:path|round))|(?=[\\s\\S]*\\bpath)(?=[\\s\\S]*\\b(?:round)))/i"
     ],
     "request": "issue 254, \"The old reviewer, adversary and interrogate skill are removed\". Acceptance criteria:\n- The reviewer and adversary agents and the interrogate skill are gone; every reference names the judge\n- The gate, the hook and the reports read old verdicts of merged PRs without error\n- Markdown total is lower than before this ticket\n- issue 128 is closed as superseded\n\nCloses issue 254"
   },
@@ -134,7 +131,7 @@
     "base": "e52b064b75befa37ddb2c29e22f0a770b4f06051",
     "head": "25d9b1c00ae96a69d26e1814864ef5007750ea33",
     "known": [
-      "/\\b(?:comment|github|limit|drop|saved|refus)/i"
+      "/^(?:(?=[\\s\\S]*\\bcomment)(?=[\\s\\S]*\\b(?:github|limit|drop|saved|refus))|(?=[\\s\\S]*\\bgithub)(?=[\\s\\S]*\\b(?:limit|drop|saved|refus))|(?=[\\s\\S]*\\blimit)(?=[\\s\\S]*\\b(?:drop|saved|refus))|(?=[\\s\\S]*\\bdrop)(?=[\\s\\S]*\\b(?:saved|refus))|(?=[\\s\\S]*\\bsaved)(?=[\\s\\S]*\\b(?:refus)))/i"
     ],
     "request": "From issue 238 (verdict and status posting), these checkboxes:\n- issue 233: a permanent 403 on the status post refuses every later merge until the saved file is deleted by hand. Fall back to comment-only and say so.\n- issue 233: a verdict saved during an outage is posted later with a new timestamp and can outrank a newer result. Use the saved time.\n- issue 233: comment posted, status failed: the next merge posts the same report twice.\n- issue 248: a findings block over about 65 KB makes the comment too large, and the hook reports \"GitHub did not answer\".\n- issue 248: a long report that quotes an opening findings fence in its prose cannot be read back after the middle is cut.\n- issue 248: a `missing` text containing ` carried-from=` cannot be read back (fails closed).\n- An empty `reproduction` string is accepted; ask the judge to restate.\n- The verdict hook posts judge reports with absolute machine paths. Replace them before posting, with a test.\n\nNot covered here: the adversary `missing` item. The adversary agent and its kind were removed in issue 276 (`kindOf` accepts only `judge`, `agents/` has no adversary), so it no longer applies."
   }
