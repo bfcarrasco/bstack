@@ -8,12 +8,14 @@
 // RUSTC_WORKSPACE_WRAPPER too, and every slot has that pass-through program at its own path. Clippy, whose
 // cargo command sets that variable itself, gets the slot as a --cfg, which it records with its result. A
 // worktree that takes a slot over has its workspace sources marked as changed; so has a command that
-// cannot use a slot, when another worktree built last.
+// cannot use a slot, when another worktree built last. Links are never followed for that, so a workspace with
+// a target whose root file is behind a link shares no artifacts of its own crates with any worktree.
 // The app of a `cargo run` may run for hours and cargo builds every worktree's app at one path, so cargo starts this script as
 // its runner: under the lock it starts a copy of the app just built, then releases the lock.
 // Without a target dir, or for a cargo command that builds nothing, it only runs the command.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,14 +27,17 @@ const LOCK_NAME = '.bstack-cargo.lock';
 const LAST_BUILDER_NAME = '.bstack-cargo.last';
 const SLOTS_NAME = '.bstack-cargo.slots';
 const SLOT_DIR = '.bstack-cargo-slots';
+const LINKED_DIR = '.bstack-cargo-linked';
 const SLOT_COUNT = Number(process.env.BSTACK_CARGO_SLOTS) || 6;
 const EXE = process.platform === 'win32' ? '.exe' : '';
 const BUILDS_WITH_RUSTC = /^(build|b|check|c|test|t|bench|doc|d|run|r|rustc)$/;
+const NEXT_WRAPPER_FILE = 'next-wrapper';
 const PASS_THROUGH = `use std::process::{exit, Command};
 fn main() {
-    let mut args = std::env::args_os().skip(1);
-    let rustc = args.next().expect("cargo passes rustc first");
-    exit(Command::new(rustc).args(args).status().expect("rustc starts").code().unwrap_or(1));
+    let next = std::env::current_exe().and_then(|me| std::fs::read_to_string(me.with_file_name("${NEXT_WRAPPER_FILE}")));
+    let mut args = next.ok().map(Into::into).into_iter().chain(std::env::args_os().skip(1));
+    let program = args.next().expect("cargo passes rustc first");
+    exit(Command::new(program).args(args).status().expect("the program starts").code().unwrap_or(1));
 }
 `;
 const RUN_BUILT_APP = '--run-built-app';
@@ -150,28 +155,31 @@ function cargoTargetDir(args, env) {
   return file ? path.resolve(file.base, file.dir) : undefined;
 }
 
+const behindLink = (dir, file) => {
+  try { return fs.realpathSync(file) !== path.join(fs.realpathSync(dir), path.relative(dir, file)); } catch { return false; }
+};
+
 function workspaceOf(program, args) {
   const manifest = optionValue(args, '--manifest-path');
   const cwd = path.resolve(optionValue(args, '-C') ?? '.');
   const metadata = spawnSync(program, ['metadata', '--no-deps', '--format-version', '1', ...(manifest ? ['--manifest-path', manifest] : [])], { cwd, encoding: 'utf8' });
-  if (metadata.status !== 0) return { root: null, members: [] };
+  if (metadata.status !== 0) return { root: null, members: [], linked: false };
   const { workspace_root: root, packages } = JSON.parse(metadata.stdout);
-  return { root: root ?? null, members: packages.map(p => path.dirname(p.manifest_path)) };
+  const linked = packages.some(p => p.targets.some(t => behindLink(path.dirname(p.manifest_path), t.src_path)));
+  return { root: root ?? null, members: packages.map(p => path.dirname(p.manifest_path)), linked };
 }
 
-// Marks the files under entry as changed and returns the links it left alone.
 function touch(entry, now) {
   const stat = fs.lstatSync(entry, { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) return [entry];
-  if (stat?.isDirectory()) return fs.readdirSync(entry).flatMap(name => touch(path.join(entry, name), now));
-  if (stat) fs.utimesSync(entry, now, now);
-  return [];
+  if (stat?.isDirectory()) for (const name of fs.readdirSync(entry)) touch(path.join(entry, name), now);
+  else if (stat && !stat.isSymbolicLink()) fs.utimesSync(entry, now, now);
 }
 
 function touchSources(members) {
   const now = new Date();
-  const links = members.flatMap(member => WORKSPACE_SOURCES.flatMap(name => touch(path.join(member, name), now)));
-  if (links.length) say(`does not mark files behind links as changed: ${links.join(', ')}. A target with only linked files may run another worktree's build; change the mtime of one of its files to rebuild it.`);
+  for (const member of members) {
+    for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now);
+  }
 }
 
 function markSourcesChanged({ root, members }, target) {
@@ -197,11 +205,10 @@ function slotOf(target, root) {
   return { index, taken: own < 0, from };
 }
 
-// The pass-through program at the slot's own path, compiled once per target dir; null when rustc cannot build it.
-function slotWrapper(target, index) {
-  const dir = path.join(target, SLOT_DIR);
+// The pass-through program at a path of its own under dir, compiled once per dir; null when rustc cannot build it.
+function wrapperAt(dir, name) {
   const built = path.join(dir, `rustc-wrapper${EXE}`);
-  const mine = path.join(dir, String(index), `rustc-wrapper${EXE}`);
+  const mine = path.join(dir, name, `rustc-wrapper${EXE}`);
   if (fs.existsSync(mine)) return mine;
   fs.mkdirSync(path.dirname(mine), { recursive: true });
   if (!fs.existsSync(built)) {
@@ -209,12 +216,28 @@ function slotWrapper(target, index) {
     fs.writeFileSync(source, PASS_THROUGH);
     const rustc = spawnSync('rustc', ['-O', source, '-o', built], { cwd: dir, encoding: 'utf8' });
     if (rustc.status !== 0) {
-      say(`no build slots, rustc could not build their wrapper: ${String(rustc.stderr || rustc.error?.message).trim().split(/\r?\n/)[0]}`);
+      say(`rustc could not build the wrapper that keeps the builds of worktrees apart: ${String(rustc.stderr || rustc.error?.message).trim().split(/\r?\n/)[0]}`);
       return null;
     }
   }
   fs.copyFileSync(built, mine);
   return mine;
+}
+
+// The environment that gives this workspace artifacts no other worktree has. A wrapper of the user's own is named in a file
+// next to ours, which calls it; a variable would reach every process below and make a wrapper that reads it call itself.
+function unsharedBuild(args, target, root) {
+  const { env } = process;
+  const given = env.RUSTC_WORKSPACE_WRAPPER || env.CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER || '';
+  const next = /[\\/]/.test(given) ? path.resolve(optionValue(args, '-C') ?? '.', given) : given;
+  const name = createHash('sha256').update(`${root}\n${next}`).digest('hex').slice(0, 16);
+  const wrapper = wrapperAt(path.join(target, LINKED_DIR), name);
+  if (!wrapper) {
+    say(`targets of ${root} are behind links, so this command may run another worktree's build of them`);
+    return null;
+  }
+  if (next) fs.writeFileSync(path.join(path.dirname(wrapper), NEXT_WRAPPER_FILE), next);
+  return { ...env, RUSTC_WORKSPACE_WRAPPER: wrapper };
 }
 
 const clippyInSlot = (args, index) => [...args, ...(args.includes('--') ? [] : ['--']), `--cfg=bstack_slot_${index}`];
@@ -224,10 +247,12 @@ function ownBuild(program, args, target) {
   const subcommand = cargoSubcommand(args);
   const workspace = workspaceOf(program, args);
   const env = process.env;
+  const unshared = workspace.linked && subcommand !== 'clippy' ? unsharedBuild(args, target, workspace.root) : null;
+  if (unshared) return { args, env: unshared };
   const wraps = BUILDS_WITH_RUSTC.test(subcommand ?? '') && !env.RUSTC_WORKSPACE_WRAPPER && !env.CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER;
   if (workspace.root && (wraps || subcommand === 'clippy')) {
     const slot = slotOf(target, workspace.root);
-    const wrapper = wraps ? slotWrapper(target, slot.index) : null;
+    const wrapper = wraps ? wrapperAt(path.join(target, SLOT_DIR), String(slot.index)) : null;
     if (slot.taken) {
       if (slot.from) say(`build slot ${slot.index} goes from ${slot.from} to ${workspace.root}, whose sources are marked as changed`);
       touchSources(workspace.members);

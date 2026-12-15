@@ -315,20 +315,34 @@ function linkedWorktree(name, linkedDir) {
   return dir;
 }
 
+const LOGGING_WRAPPER = `use std::{env, fs, process::{exit, Command}};
+fn main() {
+    fs::write(env::var_os("WRAPPER_LOG").unwrap(), "called").unwrap();
+    let mut args = env::args_os().skip(1);
+    exit(Command::new(args.next().unwrap()).args(args).status().unwrap().code().unwrap_or(1));
+}
+`;
+
+function loggingWrapper() {
+  const dir = tempDir('own-wrapper');
+  const bin = path.join(dir, process.platform === 'win32' ? 'own-wrapper.exe' : 'own-wrapper');
+  fs.writeFileSync(path.join(dir, 'own-wrapper.rs'), LOGGING_WRAPPER);
+  const rustc = spawnSync('rustc', [path.join(dir, 'own-wrapper.rs'), '-o', bin], { cwd: dir, encoding: 'utf8' });
+  assert.equal(rustc.status, 0, rustc.stderr);
+  return { bin, log: path.join(dir, 'log') };
+}
+
 test('#176 real cargo: a worktree whose targets are behind a link runs its own code, not that of the worktree that built before it', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const appArgs = ['run', '--offline', '--quiet'];
   const testArgs = ['test', '--offline', '--quiet', '--test', 'own', '--', '--nocapture'];
-  for (const [linkedDir, args, ownWrapper] of [['src', appArgs], ['tests', testArgs], ['tests', testArgs, true]]) {
+  for (const [linkedDir, args, ownWrapper] of [['src', appArgs], ['tests', testArgs], ['tests', testArgs, loggingWrapper()]]) {
     const target = tempDir('cargo-target');
     const [first, second] = ['first', 'second'].map(name => linkedWorktree(name, linkedDir));
-    const env = { BSTACK_CARGO_SLOTS: '1' };
-    if (ownWrapper) {
-      await wrapped(['cargo', 'build', '--offline', '--quiet'], { cwd: crateWorktree('ok'), targetDir: target, env });
-      env.RUSTC_WORKSPACE_WRAPPER = path.join(target, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
-    }
+    const env = { BSTACK_CARGO_SLOTS: '1', ...(ownWrapper && { RUSTC_WORKSPACE_WRAPPER: ownWrapper.bin, WRAPPER_LOG: ownWrapper.log }) };
     const runs = [];
     for (const cwd of [first, second, second, first]) runs.push(await wrapped(['cargo', ...args], { cwd, targetDir: target, env }));
-    assert.deepEqual(runs.map(r => /first|second/.exec(r.stdout)?.[0]), ['first', 'second', 'second', 'first'], `${linkedDir} ${args[0]} ${ownWrapper}\n${runs.map(r => r.stderr).join('\n')}`);
+    assert.deepEqual(runs.map(r => /first|second/.exec(r.stdout)?.[0]), ['first', 'second', 'second', 'first'], `${linkedDir} ${args[0]} ${ownWrapper?.bin}\n${runs.map(r => r.stderr).join('\n')}`);
+    if (ownWrapper) assert.ok(fs.existsSync(ownWrapper.log));
   }
 });
 
