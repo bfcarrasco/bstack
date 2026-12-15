@@ -19,8 +19,20 @@ export const runsApp = subcommand => /^(run|r)$/.test(subcommand ?? '');
 
 export const buildsNothing = subcommand => /^(fmt|machete|metadata|tree|fetch|update|audit|deny)$/.test(subcommand ?? '');
 
+const OPTION = /^-(?!-?$)/;
+const VALUED_RUN_OPTION = /^(-[qvr]*[CFZjmp]|--(bin|color|config|example|features|jobs|lockfile-path|manifest-path|message-format|package|profile|target|target-dir))$/;
+
+// external: `cargo run` gives its first word that is no option, and all that follows, to the app (cargo run --help: [OPTIONS] [ARGS]...).
+function withoutAppArgs(args) {
+  let end = subcommandIndex(args) + 1;
+  if (!runsApp(args[end - 1])) return args;
+  while (OPTION.test(args[end] ?? '')) end += VALUED_RUN_OPTION.test(args[end]) && !OPTION.test(args[end + 1] ?? '-x') ? 2 : 1;
+  return args.slice(0, end);
+}
+
 // Cargo's own options end at `--`; what follows goes to the test binary or the app.
-export function optionValues(args, name) {
+export function optionValues(allArgs, name) {
+  const args = withoutAppArgs(allArgs);
   const values = [];
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === name) values.push(args[++i]);
