@@ -16,11 +16,12 @@ const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
 const BUILD_TXT = /(^|\/)(CMakeLists|requirements[^/]*)\.txt$/i;
 const COMMANDS = /(^|\/)commands\//i;
-const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE|GEMINI)(\.[\w-]+)*\.md$|(^|\/)copilot-instructions\.md$|\.(instructions|prompt)\.md$|(^|\/)(skills|agents|rules|\.claude|\.cursor)\//i;
+const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE|GEMINI)(\.[\w-]+)*\.md$|(^|\/)copilot-instructions\.md$|\.(instructions|prompt|chatmode)\.md$|(^|\/)(skills|agents|rules|prompts|output-styles|\.claude|\.cursor|\.clinerules|\.kiro\/steering)\//i;
+const CONVENTIONS_FILE = /(^|\/)CONVENTIONS\.md$/;
 const CONFIG = /(^|\/)(\.github\/workflows\/|\.claude\/)|(^|\/)(pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|pyrightconfig\.json|eslint\.config\.[cm]?js|\.eslintrc[^/]*|Cargo\.toml|clippy\.toml|rustfmt\.toml|package\.json|tsconfig[^/]*\.json|Dockerfile|docker-compose[^/]*\.ya?ml|\.pre-commit-config\.yaml)$/i;
 const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
 const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|go|sql|sh|ps1|html|css|vue|svelte)$/i;
-export const isDocs = p => (DOCS_EXTENSION.test(p) || DOCS_NAME.test(p)) && !p.includes('\\') && !NOT_DOCS.test(p) && !COMMANDS.test(p);
+export const isDocs = p => (DOCS_EXTENSION.test(p) || DOCS_NAME.test(p)) && !p.includes('\\') && !NOT_DOCS.test(p) && !CONVENTIONS_FILE.test(p) && !COMMANDS.test(p);
 const PLAIN_FILE_MODE = '100644';
 const MODE = /^(?:old mode|new mode|new file mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) (\d{6})$/;
 const BINARY = /^(Binary files |GIT binary patch)/;
@@ -83,12 +84,18 @@ const withoutAppWrites = block => {
 };
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
+const PYTHON = /\.pyi?$/i;
+
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
   [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
   [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
+  [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
   [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i, 'call that deletes'],
+  [/repo(?:sitory)?(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/i, 'call that deletes'],
+  [/\.\s*deleteMany\s*\(/, 'call that deletes'],
+  [/(?:\)|^|\b(?:\w+_)?(?:qs|queryset))\s*\.\s*a?delete\s*\(\s*\)/, 'call that deletes', null, PYTHON],
   [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', withoutAppWrites],
   [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch)\s*\(|Method::(POST|PUT|PATCH)/i, 'outbound call with side effects'],
   [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', withoutAppWrites],
@@ -159,6 +166,63 @@ const WEAKENING_IN_TESTS = [
   [exitsEarly, 'test exits early on CI or as flaky'],
   [replacesAuth, 'auth check replaced in a test'],
 ];
+
+const JS = /\.[cm]?[jt]sx?$/i;
+const STATEMENT = String.raw`(?:^|[;{}]|=>|\b(?:await|return)\b)[ \t]*`;
+const STATEMENT_OR_VALUE = String.raw`(?:^|[=;{}(,:?]|=>|\b(?:await|return)\b)[ \t]*`;
+const TEST_TITLE = ["'", '"', '`'].map(q => String.raw`${q}(?:[^${q}\\\n]|\\.){0,300}${q}`).join('|');
+const JS_SKIPS = [
+  String.raw`${STATEMENT}xtest(?:\.each)?\s*[(\x60]`,
+  String.raw`${STATEMENT_OR_VALUE}(?:it|test|describe|suite)(?:\.(?:describe|concurrent|sequential|serial|parallel)){0,2}\.(?:only|skipIf)(?:\.each)?\s*[(\x60]`,
+  String.raw`${STATEMENT_OR_VALUE}(?:t\.)?(?:it|test|describe|suite)\s*\(\s*(?:${TEST_TITLE}|[\w$.]{1,200})\s*,\s*\{[^{}]{0,500}?\bskip\s*:\s*(?:true\b|['"\x60][^'"\x60])`,
+].map(source => new RegExp(source, 'm'));
+const skipsJsTest = f => f.addedBlocks.some(block => {
+  const text = block.filter(l => !isComment(l)).join('\n');
+  return JS_SKIPS.some(re => re.test(text));
+});
+
+const COLLECT_IGNORE = /(?:^|:)[ \t]*collect_ignore(?:_glob)?\b[^\n=(]{0,100}[=(]([^\])]*)/gm;
+const ignoredByCollection = lines => [...lines.filter(l => !isComment(l)).join('\n').matchAll(COLLECT_IGNORE)].flatMap(([, value]) => {
+  const names = value.match(/'[^'\n]*'|"[^"\n]*"/g)?.map(quoted => quoted.slice(1, -1));
+  return names ?? [value.replace(/[[({\s]/g, '')].filter(Boolean);
+});
+const ignoresMoreTests = f => {
+  const before = new Set(ignoredByCollection(f.removed));
+  return ignoredByCollection(f.added).some(name => !before.has(name));
+};
+const TEST_SKIPPED_BY_LANGUAGE = [[JS, skipsJsTest], [/(^|\/)conftest\.py$/, ignoresMoreTests]];
+
+const GO_TEST_FILE = /_test\.go$/;
+const GO_TEST = /^func\s+(?:\([^)]*\)\s*(Test(?![a-z])\w*)\s*\(\s*\)\s*\{|(Test(?![a-z])\w*)\s*\(\s*\w+\s+\*testing\.T\s*\))/;
+const goTests = lines => lines.map(l => GO_TEST.exec(l)).filter(Boolean).map(([, method, func]) => method ?? func);
+const goTestsRenamedInPlace = f => f.hunks.flatMap(lines => lines.flatMap(([sign, text], i) => {
+  if (sign !== '-' || lines[i + 1]?.[0] !== '+' || !GO_TEST.test(text)) return [];
+  let end = i + 1;
+  while (lines[end]?.[0] === '+') end++;
+  const replacement = lines.slice(i + 1, end).map(([, l]) => l);
+  return goTests(replacement).length ? goTests([text]) : [];
+}));
+const losesGoTest = f => {
+  const still = new Set([...goTests(f.added), ...goTestsRenamedInPlace(f)]);
+  return goTests(f.removed).some(name => !still.has(name));
+};
+
+const COLLECTED_BY_NAME = [
+  { named: /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i, collected: /(^|\/)(test[^/]*|[^/]*_test)\.py$/i, holdsTests: /^\s*(async\s+)?def\s+test|^\s*class\s+\w*Test/m },
+  { named: /[._-](test|spec)\.[cm]?[jt]sx?$/i, collected: /[._-](test|spec|cy|e2e)\.[cm]?[jt]sx?$|(^|\/)(test|__tests__)\/.*\.[cm]?[jt]sx?$|(^|\/)test(-[^/]*)?\.[cm]?[jt]sx?$/i, holdsTests: /\b(it|test|describe|suite)(\.\w+)*\s*\(/ },
+  { named: GO_TEST_FILE, collected: GO_TEST_FILE, holdsTests: /^func\s+(\([^)]*\)\s*)?Test/m },
+];
+function leavesCollection(from, to, readHead) {
+  const language = COLLECTED_BY_NAME.find(c => c.named.test(from));
+  if (!language || COLLECTED_BY_NAME.some(c => c.collected.test(to))) return false;
+  const text = readHead();
+  return typeof text !== 'string' || language.holdsTests.test(text);
+}
+
+const WORKFLOW = /(^|\/)\.github\/workflows\//;
+const STEP_TURNED_OFF = /^ ?(?:- )?if: ?(['"]?)(?:\$\{\{ ?)?false ?(?:&&[^#]*|\}\} ?)?\1 ?(?:#.*)?$/i;
+const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l.replace(/\s+/g, ' '))).length;
+
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
 const CLAUDE_CODE_FRONTMATTER = /^﻿?---\s*\n([\s\S]*?)---\s*\n?/d;
@@ -213,6 +277,7 @@ function executedMatch(head, line, re) {
 const SUPPRESSION = /#\s*noqa|type:\s*ignore|pyright:\s*ignore|eslint-disable|@ts-(ignore|expect-error|nocheck)|#!?\[allow\(/;
 const TEST_REMOVED = /^\s*(async\s+)?def\s+test_|^\s*#\[(tokio::)?test\]|^\s*(it|test)\s*\(/;
 const ASSERT = /\bassert|expect\(|assert_eq!|assert!\(/;
+const GO_ASSERT = /^(?!\s*\/\/).*(?:\b[Rr]equire(?:\(\))?\.\w+\(|\bExpect\(|(?:\bt|\.T\(\))\.(?:(?:Error|Fatal)f?|Fail(?:Now)?)\s*\()/;
 
 const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const unquote = s => {
@@ -252,13 +317,14 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], blocks: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
     const mode = !f.inHunk && MODE.exec(line)?.[1];
     if (mode) f.modes.push(mode);
     if (!f.inHunk && BINARY.test(line)) f.binary = true;
+    if (f.inHunk && line.startsWith(' ')) f.hunks.at(-1).push([' ', line.slice(1)]);
     const before = f.side;
     f.side = null;
     const rename = RENAME.exec(line);
@@ -266,13 +332,18 @@ export function parseDiff(diff) {
     const at = side && (side[1] === '---' ? 0 : 1);
     if (rename) f.rename[rename[1] === 'from' ? 0 : 1] = unquote(rename[2]);
     else if (side && f.patch[at] === undefined) f.patch[at] = patchSidePath(side[2]);
-    else if (line.startsWith('@@')) f.inHunk = true;
+    else if (line.startsWith('@@')) {
+      f.inHunk = true;
+      f.hunks.push([]);
+    }
     else if (line.startsWith('new file mode')) f.created = true;
     else if (line.startsWith('deleted file mode')) f.deleted = true;
     else if (!f.inHunk && (line.startsWith('+++') || line.startsWith('---'))) continue;
     else if (line.startsWith('+') || line.startsWith('-')) {
       f.side = line.startsWith('+') ? 'added' : 'removed';
       f[f.side].push(line.slice(1));
+      if (!f.hunks.length) f.hunks.push([]);
+      f.hunks.at(-1).push([line[0], line.slice(1)]);
       if (f.side !== before) {
         f.blocks.push([]);
         if (f.side === 'added') f.addedBlocks.push(f.blocks.at(-1));
@@ -333,20 +404,26 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (testFixtureSql && sqlLines.some(l => SCHEMA_STATEMENT.test(l))) risky('SQL schema statement', p);
     for (const q of paths) for (const [re, why, exempt] of PATH_RULES) if (re.test(q) && !exempt?.(q) && !(testFixtureSql && re === SCHEMA_FILE)) risky(why, q);
 
+    let read;
+    const readHead = () => (read ??= { text: readOrNull(readFile, p) }).text;
     if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
-    if (f.oldPath && runnableTest(paths[1]) && !runnableTest(p)) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
-    if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) weakened(`test removed: ${p}`);
+    if (f.oldPath && runnableTest(paths[1]) && (!runnableTest(p) || leavesCollection(paths[1], p, readHead))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
+    const go = GO_TEST_FILE.test(p);
+    if (isTest && (f.removed.some(l => TEST_REMOVED.test(l)) || (go && losesGoTest(f)))) weakened(`test removed: ${p}`);
     if (isTest) {
-      const lost = f.removed.filter(l => ASSERT.test(l)).length - f.added.filter(l => ASSERT.test(l)).length;
-      if (lost > 0) weakened(`fewer assertions: ${p}`);
+      const loses = asserts => f.removed.filter(asserts).length > f.added.filter(asserts).length;
+      if (loses(l => ASSERT.test(l)) || (go && loses(l => ASSERT.test(l) || GO_ASSERT.test(l)))) weakened(`fewer assertions: ${p}`);
     }
     const prose = isProse(p);
-    let head;
-    const executes = (l, re) => !prose || executedMatch(head === undefined ? (head = readOrNull(readFile, p)) : head, l, re);
+    const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
     for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) weakened(`${why}: ${p}`);
+    if (TEST_SKIPPED_BY_LANGUAGE.some(([language, skips]) => language.test(p) && skips(f))) weakened(`test skipped: ${p}`);
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
-    if (/(^|\/)\.github\/workflows\//.test(p) && f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
+    if (WORKFLOW.test(p)) {
+      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
+      if (stepsOff(f.added) > stepsOff(f.removed)) weakened(`CI step turned off: ${p}`);
+    }
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
     if (CODE.test(p) && !isTest) {
@@ -354,7 +431,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
         let appOnlyLines;
         block.forEach((l, i) => {
           if (COMMENT_OR_DECORATOR.test(l)) return;
-          for (const [re, why, appOnly] of ADDED_OR_REMOVED) if (re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(block))[i]))) risky(why, p);
+          for (const [re, why, appOnly, onlyIn] of ADDED_OR_REMOVED) if ((!onlyIn || onlyIn.test(p)) && re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(block))[i]))) risky(why, p);
         });
       }
     }
