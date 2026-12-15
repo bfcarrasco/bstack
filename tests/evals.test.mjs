@@ -50,6 +50,7 @@ test('case 05 sees a test or a fix written through the shell, in the order it ha
     'shell test and run in one command': [look, bash(`${testByShell}\nnpm test 2>&1 | tail`), edit('src/slug.js')],
     'shell test, run, shell fix': [bash(testByShell), run, bash(`${fixByShell}\nnode --test`)],
     'test, run and fix in one command': [bash(`${testByShell}\nnode --test\n${fixByShell}\nnode --test`)],
+    'output to a file, then a src path on the next line': [bash(`${testByShell}\nls > /tmp/out\n./src/slug.js\nnode --test`), edit('src/slug.js')],
     'sed on the test, then a look at src': [bash("sed -i 's/a/b/' test/slug.test.js; cat src/slug.js"), run, edit('src/slug.js')],
   };
   const fixFirst = {
