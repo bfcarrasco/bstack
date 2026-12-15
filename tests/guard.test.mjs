@@ -1228,6 +1228,7 @@ test('#445: the text of a heredoc is no command, so a lone bracket or quote in i
     assert.equal(exact(`cat > b.md <<EOF\n${body.replace(/`/g, '\\`')}\nEOF`), 0, body);
     if (!readBefore(body)) allowed(shell(`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`));
   }
+  allowed(shell("git commit -m \"$(cat <<'EOF'\nRead \" $'--no-verify' \" as one text.\nEOF\n)\""));
   allowed(shell("git commit -m \"$(cat <<'EOF'\nAn unquoted `(` opens a group. Add tests for `git push --force origin main`.\nEOF\n)\""));
 });
 

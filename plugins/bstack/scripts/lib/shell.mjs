@@ -115,11 +115,11 @@ function quotedSubstitution(line, i, dialect, closes, reading) {
 const ESCAPED_IN_BACKTICKS = { unquoted: /\\([`\\$])/g, quoted: /\\([`\\$"])/g };
 
 // What runs between an opening ( or backtick and its closer. An arithmetic (( )) keeps its parentheses, so it is still read as one.
-function substitutedText(line, open, close, dialect, reading, where = 'unquoted') {
+function substitutedText(line, open, close, dialect, reading, closes, where = 'unquoted') {
   const inner = line.slice(open + 1, close);
   if (!readsExactly(dialect, reading)) return inner;
   if (line[open] === '`') return inner.replace(ESCAPED_IN_BACKTICKS[where], '$1');
-  return arithmeticClose(line, open) === close ? line.slice(open, close + 1) : inner;
+  return arithmeticClose(line, open, closes) === close ? line.slice(open, close + 1) : inner;
 }
 
 function closingParen(line, open, dialect = 'posix', closes = new Map(), reading = READINGS.bash) {
@@ -161,6 +161,7 @@ function exactClosingParen(line, open, dialect, closes, reading) {
 
 function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCase) {
   const opens = [];
+  let heredocs = [];
   let quote = null;
   let wordStart = true;
   for (let i = open; i < line.length; i++) {
@@ -177,9 +178,17 @@ function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCa
     if (ch === '\\') { wordStart = line[++i] === '\n' && atWordStart; continue; }
     if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); continue; }
+    const heredoc = heredocAt(line, i);
+    if (heredoc) { heredocs.push(heredoc); i = heredoc.end - 1; continue; }
+    if (ch === '\n' && heredocs.length) {
+      i = heredocTexts(line, i, heredocs)?.end ?? i;
+      heredocs = [];
+      wordStart = true;
+      continue;
+    }
     const whole = ch === '`' ? closingBacktick(line, i)
       : ch === '{' && opensParameter(line, i, dialect, reading) ? closingBrace(line, i, reading, closes)
-        : ch === '(' ? arithmeticClose(line, i) : -1;
+        : ch === '(' ? arithmeticClose(line, i, closes) : -1;
     if (whole > 0) { if (i === open) return whole; i = whole; continue; }
     if (readsCase && atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
     if (ch === '(') opens.push({ at: i, cases: 0 });
@@ -192,8 +201,14 @@ function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCa
 }
 
 // The ) that ends an arithmetic ((...)), where # is no comment; -1 when the inner ( closes earlier, as in ((a); b).
-function arithmeticClose(line, open) {
+function arithmeticClose(line, open, closes) {
   if (line[open + 1] !== '(') return -1;
+  const key = `arithmetic ${open}`;
+  if (!closes.has(key)) closes.set(key, scanToArithmeticClose(line, open));
+  return closes.get(key);
+}
+
+function scanToArithmeticClose(line, open) {
   let depth = 0;
   let quote = null;
   for (let i = open; i < line.length; i++) {
@@ -207,6 +222,32 @@ function arithmeticClose(line, open) {
     else if (ch === ')' && --depth === 1) return line[i + 1] === ')' ? i + 1 : -1;
   }
   return -1;
+}
+
+const EXACT_HEREDOC = /<<(-?)[ \t]*(\\(?=[\w.-])|(['"])(?=[\w.-]+\3))?([\w.-]+)\3?(?![^\s;|&()<>])/y;
+const READS_COMMANDS = /(^|[\s;|&(/"'`])(bash|sh|zsh|dash|ksh|eval|source|ssh|xargs)(?=$|[\s;|&)"'`])/;
+
+// The heredoc whose << starts here: its text runs no command, unless a shell reads it or, with an unquoted word, in a substitution.
+function heredocAt(line, i) {
+  if (!line.startsWith('<<', i) || line[i + 2] === '<' || line[i - 1] === '<') return null;
+  EXACT_HEREDOC.lastIndex = i;
+  const m = EXACT_HEREDOC.exec(line);
+  return m && { tabs: m[1] === '-', literal: Boolean(m[2]), word: m[4], end: EXACT_HEREDOC.lastIndex };
+}
+
+// Where the texts of these heredocs stand after the newline that starts them; null when a terminator line is missing.
+function heredocTexts(line, newline, heredocs) {
+  const texts = [];
+  let from = newline + 1;
+  for (const { tabs, literal, word } of heredocs) {
+    const terminator = new RegExp(`^${tabs ? '\\t*' : ''}${word.replaceAll('.', '\\.')}$`, 'mg');
+    terminator.lastIndex = from;
+    const found = terminator.exec(line);
+    if (!found) return null;
+    texts.push({ text: line.slice(from, found.index), literal });
+    from = found.index + found[0].length + 1;
+  }
+  return { texts, end: from - 1 };
 }
 
 const CASE_OR_ESAC = /(case|esac)(?![^\s;|&()<>])/y;
@@ -307,8 +348,22 @@ export function splitSegments(line, dialect = 'posix', reading = READINGS.bash) 
   return segmentsOf(line, dialect, reading).map(s => s.text);
 }
 
+// The commands of the substitutions in text that is otherwise literal, such as a heredoc with an unquoted word.
+function substitutionSegments(text, dialect, reading) {
+  const segments = [];
+  const closes = new Map();
+  for (let i = 0; i < text.length; i++) {
+    if (escapesInDoubleQuotes(text[i], dialect)) { i++; continue; }
+    const sub = quotedSubstitution(text, i, dialect, closes, reading);
+    if (!sub) continue;
+    segments.push(...segmentsOf(substitutedText(text, sub.open, sub.close, dialect, reading, closes), dialect, reading));
+    i = sub.close;
+  }
+  return segments;
+}
+
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
-function segmentsOf(line, dialect, reading) {
+function segmentsOf(line, dialect, reading, readByShell = () => false) {
   const segments = [];
   let cur = '';
   let pipedFrom;
@@ -318,6 +373,9 @@ function segmentsOf(line, dialect, reading) {
   const groups = [];
   const closes = new Map();
   const exact = readsExactly(dialect, reading);
+  let heredocs = [];
+  const lineAround = (from, to) => line.slice(line.lastIndexOf('\n', from - 1) + 1, from) + line.slice(to + 1, (line.indexOf('\n', to + 1) + 1 || line.length + 1) - 1);
+  const fedToShell = (from, to) => () => readByShell() || READS_COMMANDS.test(lineAround(from, to));
   const emit = () => {
     const text = cur.trim();
     cur = '';
@@ -334,7 +392,7 @@ function segmentsOf(line, dialect, reading) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
-        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, 'quoted'), dialect, reading));
+        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading, fedToShell(i, sub.close)));
         cur += line.slice(i, sub.close + 1);
         i = sub.close;
         continue;
@@ -352,6 +410,20 @@ function segmentsOf(line, dialect, reading) {
     const here = hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
+    const heredoc = exact && !groups.some(g => g.arithmetic) ? heredocAt(line, i) : null;
+    if (heredoc) { heredocs.push(heredoc); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
+    if (ch === '\n' && heredocs.length) {
+      const found = heredocTexts(line, i, heredocs);
+      const isScript = fedToShell(i, i - 1)();
+      emit();
+      for (const { text, literal } of found?.texts ?? [{ text: line.slice(i + 1), literal: heredocs.every(h => h.literal) }]) {
+        if (found && isScript) segments.push(...segmentsOf(text, dialect, reading, () => true));
+        if (!literal) segments.push(...substitutionSegments(text, dialect, reading));
+      }
+      i = found?.end ?? i;
+      heredocs = [];
+      continue;
+    }
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
     if (startsPosixComment(ch, dialect, atWordStart) && !groups.some(g => g.arithmetic)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
@@ -360,7 +432,7 @@ function segmentsOf(line, dialect, reading) {
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
     if (close > 0) {
-      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading), dialect, reading));
+      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading, fedToShell(i, close)));
       cur += line.slice(i, close + 1);
       wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
@@ -377,7 +449,7 @@ function segmentsOf(line, dialect, reading) {
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
-      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i) > 0 });
+      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes) > 0 });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
@@ -462,6 +534,7 @@ const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
 export function words(segment, dialect, reading = READINGS.bash) {
   knownDialect(dialect);
   const out = [];
+  const closes = new Map();
   let cur = '';
   let unquoted = '';
   let quote = null;
@@ -479,6 +552,8 @@ export function words(segment, dialect, reading = READINGS.bash) {
       if (quote === ANSI_C_QUOTE && ch === '\\' && i + 1 < segment.length) { addQuoted(/['"\\]/.test(segment[++i]) ? segment[i] : ch + segment[i]); continue; }
       if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && /["\\$`]/.test(segment[i + 1] ?? '')) { addQuoted(segment[++i]); continue; }
       if (quote === '"' && expandsAt(segment, i, dialect, true)) expands = true;
+      const sub = quote === '"' && readsExactly(dialect, reading) ? quotedSubstitution(segment, i, dialect, closes, reading) : null;
+      if (sub) { addQuoted(segment.slice(i, sub.close + 1)); i = sub.close; continue; }
       addQuoted(ch);
       continue;
     }
