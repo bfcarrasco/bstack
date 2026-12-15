@@ -368,43 +368,190 @@ function expandedHeredoc(text, dialect, reading) {
   return { parts, received };
 }
 
-const READS_COMMANDS = new Set([...SHELLS, 'dash', 'ksh', 'ash', 'ssh', 'su', 'parallel']);
-const READS_COMMANDS_AS_BUILTIN = new Set(['eval', 'source', '.']);
-const KEEPS_ITS_INPUT = new Set(['gh', 'git']);
-const RUNS_ITS_ARGUMENTS = new Set([...Object.keys(WRAPPER_FLAGS), 'xargs', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'flock', 'doas', 'chroot', 'busybox', 'wsl', 'docker', 'podman', 'kubectl']);
+const STDIN = -1;
+const STDIN_FILE = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
+const OPTION = /^[-+]./;
+const SHELL_OPTION_WITH_VALUE = /^([-+][a-z]*o|--(rcfile|init-file))$/i;
+const POWERSHELL_COMMAND = /^(-c|-command|\/c|\/k)$/i;
+const POWERSHELL_FILE = /^-(f|file)$|\.(ps1|cmd|bat)$/i;
+const isProcessSubstitution = word => word?.unquoted.startsWith('<(');
+
+function firstOperand(args, valued = '', from = 0) {
+  const takesNext = valued.split(' ');
+  let i = from;
+  while (i < args.length && OPTION.test(args[i].text)) {
+    if (args[i].text === '--') return i + 1;
+    i += takesNext.includes(args[i].text) ? 2 : 1;
+  }
+  return i;
+}
+
+const worstOf = fates => (fates.includes('runs') ? 'runs' : fates.every(f => f === 'kept') ? 'kept' : 'passes on');
+
+const VARIABLE_COMMAND = /^\s*\$[\w{@*]/;
+
+// What a script does with its input. One whose command is a variable may have read it from there, as in while read -r l; do eval "$l"; done.
+function stdinOfScript(script) {
+  return script.includes('<<') || VARIABLE_COMMAND.test(script) ? 'runs' : worstOf(segmentsOf(script, 'posix', READINGS.exact).map(s => fateInCommand(words(s.text, 'posix', READINGS.exact), STDIN)));
+}
+
+const scriptOf = args => args.map(w => w.text).join(' ');
+
+function inShell(args, at) {
+  let i = 0;
+  let commandOption = false;
+  let stdinOption = false;
+  for (; i < args.length && OPTION.test(args[i].text); i++) {
+    const { text } = args[i];
+    if (text === '--') { i++; break; }
+    commandOption ||= /^-[a-z]*c/i.test(text);
+    stdinOption ||= /^-[a-z]*s/i.test(text);
+    if (SHELL_OPTION_WITH_VALUE.test(text)) i++;
+  }
+  if (commandOption) return at === i ? 'runs' : at === STDIN ? stdinOfScript(args[i]?.text ?? '') : 'passes on';
+  if (at === STDIN) return stdinOption || i >= args.length || STDIN_FILE.test(args[i].text) ? 'runs' : 'passes on';
+  return at === i && isProcessSubstitution(args[i]) ? 'runs' : 'passes on';
+}
+
+function inPowerShell(args, at) {
+  const option = args.findIndex(w => POWERSHELL_COMMAND.test(w.text));
+  if (at !== STDIN) return option >= 0 && at > option ? 'runs' : 'passes on';
+  return option >= 0 ? (args[option + 1]?.text === '-' ? 'runs' : 'passes on') : args.some(w => POWERSHELL_FILE.test(w.text)) ? 'passes on' : 'runs';
+}
+
+const inEval = (args, at) => (at === STDIN ? stdinOfScript(scriptOf(args)) : 'runs');
+
+const inSource = (args, at) => ((at === STDIN ? STDIN_FILE.test(args[0]?.text) : at === 0 && isProcessSubstitution(args[0])) ? 'runs' : 'passes on');
+
+const SSH_OPTIONS = '-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w';
+function inSsh(args, at) {
+  const command = firstOperand(args, SSH_OPTIONS) + 1;
+  if (at !== STDIN) return at >= command ? 'runs' : 'passes on';
+  return args.length > command ? stdinOfScript(scriptOf(args.slice(command))) : 'runs';
+}
+
+function inSu(args, at) {
+  const script = args.findIndex(w => /^(-c|--command)$/.test(w.text)) + 1;
+  if (at !== STDIN) return script && at === script ? 'runs' : 'passes on';
+  return script ? stdinOfScript(args[script]?.text ?? '') : 'runs';
+}
+
+// A program that starts the one after its own options and operands.
+const starts = startOf => (args, at) => {
+  const start = startOf(args);
+  if (start < 0) return 'passes on';
+  if (at !== STDIN && at < start) return 'kept';
+  return fateInCommand(args.slice(start), at === STDIN ? STDIN : at - start);
+};
+const after = (valued, operands = 0) => starts(args => firstOperand(args, valued) + operands);
+
+// xargs and parallel make arguments of their input: in place of {}, or after the last argument.
+const argumentsFromStdin = (valued, whenAlone) => (args, at) => {
+  const start = firstOperand(args, valued);
+  if (at !== STDIN) return at < start ? 'kept' : fateInCommand(args.slice(start), at - start);
+  const command = args.slice(start);
+  if (!command.length) return whenAlone;
+  const option = args.slice(0, start).findIndex(w => /^-I/.test(w.text));
+  const slot = option < 0 ? '{}' : args[option].text.slice(2) || args[option + 1].text;
+  const slots = command.flatMap((w, i) => (w.text.includes(slot) ? [i] : []));
+  return worstOf((slots.length ? slots : [command.length]).map(i => fateInCommand(command, i)));
+};
+
+const DOCKER_OPTIONS = '-H --host -c --context --config -l --log-level';
+const COMPOSE_OPTIONS = '-f --file -p --project-name --profile --env-file --project-directory';
+const CONTAINER_OPTIONS = '-e --env --env-file -u --user -w --workdir -v --volume --name --network --net -p --publish --entrypoint --mount -l --label -h --hostname --platform --pull -m --memory --cpus --add-host --index --detach-keys --tmpfs --gpus --shm-size --security-opt --cap-add --cap-drop --device --restart --ulimit --volumes-from --log-driver --log-opt --ip --dns';
+function containerCommand(args) {
+  let i = firstOperand(args, DOCKER_OPTIONS);
+  if (args[i]?.text === 'compose') i = firstOperand(args, COMPOSE_OPTIONS, i + 1);
+  if (args[i]?.text === 'container') i++;
+  return ['exec', 'run'].includes(args[i]?.text) ? firstOperand(args, CONTAINER_OPTIONS, i + 1) + 1 : -1;
+}
+
+const all = (names, reads) => names.split(' ').map(name => [name, reads]);
+// What each program does with text in its argument at, or in its input: runs it, keeps it, or passes it on (any other program).
+const RECEIVERS = new Map([
+  ...all('bash sh zsh dash ksh ash', inShell),
+  ...all('pwsh powershell cmd', inPowerShell),
+  ...all('eval', inEval),
+  ...all('source .', inSource),
+  ...all('ssh', inSsh),
+  ...all('su', inSu),
+  ...all('gh git', () => 'kept'),
+  ...all('xargs', argumentsFromStdin('-I -n -P -L -s -d -a -E --max-args --max-procs --max-lines --delimiter --arg-file', 'passes on')),
+  ...all('parallel', argumentsFromStdin('-I -j --jobs -n -N --delay --timeout --joblog', 'runs')),
+  ...all('timeout', after('-k --kill-after -s --signal', 1)),
+  ...all('nice', after('-n --adjustment')),
+  ...all('ionice', after('-c --class -n --classdata')),
+  ...all('stdbuf', after('-i --input -o --output -e --error')),
+  ...all('setsid busybox', after('')),
+  ...all('flock', after('-w --timeout -E --conflict-exit-code', 1)),
+  ...all('doas', after('-u -C')),
+  ...all('chroot', after('', 1)),
+  ...all('wsl', after('-d --distribution -u --user --cd')),
+  ...all('docker podman', starts(containerCommand)),
+  ...all('kubectl', starts(args => args.findIndex(w => w.text === '--') + 1 || -1)),
+]);
+
+const REDIRECT = /^(?<program>(?!\d+[<>]|&>)[^<>($`]+|)(?<operator>(\d*[<>](?!\()|&>).*)$/s;
+
+// The words of a command without its redirects, and where its word at went: to an index, to STDIN, or to null for an output file.
+function withoutRedirects(commandWords, at) {
+  const command = [];
+  let moved = at;
+  for (let i = 0; i < commandWords.length; i++) {
+    const word = commandWords[i];
+    const { program, operator } = REDIRECT.exec(word.unquoted)?.groups ?? { program: word.unquoted };
+    if (i === at) moved = command.length;
+    if (operator === undefined) { command.push(word); continue; }
+    if (program) command.push({ text: word.text.slice(0, program.length), unquoted: program });
+    const file = BARE_REDIRECT.test(operator) || operator === '<<-' ? i + 1 : i;
+    if (at === i || at === file) moved = /^\d*</.test(operator) ? STDIN : null;
+    i = file;
+  }
+  return { command, at: moved };
+}
+
+// What a command does with text in its word at, or in its input.
+function fateInCommand(commandWords, at) {
+  const { parsed } = withoutPrefixes(commandWords);
+  const [program, ...args] = parsed;
+  const word = at === STDIN ? STDIN : at - (commandWords.length - parsed.length);
+  if (!program || (at !== STDIN && word < 0)) return 'kept';
+  if (word === 0) return 'runs';
+  return RECEIVERS.get(programName(program.text))?.(args, at === STDIN ? STDIN : word - 1) ?? 'passes on';
+}
 
 // One stage of a pipe: a command, or a group or loop whose inner stages have it as parent. next is the stage its output goes to.
 const newStage = (parent = null) => ({ parent, next: null, commands: [], inner: [], compound: false });
 
-function receiverOf(command, dialect, reading) {
-  const [program, ...args] = withoutPrefixes(words(command, dialect, reading)).parsed.map(w => programName(w.text));
-  const run = RUNS_ITS_ARGUMENTS.has(program) ? args.find(a => READS_COMMANDS.has(a) || KEEPS_ITS_INPUT.has(a)) : program;
-  if (READS_COMMANDS.has(run) || READS_COMMANDS_AS_BUILTIN.has(run)) return 'runs';
-  return program === undefined || KEEPS_ITS_INPUT.has(run) ? 'keeps' : 'passes on';
+const exactWords = text => words(text, 'posix', READINGS.exact);
+
+function stdinFates(stage) {
+  stage.fates ??= [...stage.commands.map(c => fateInCommand(withoutRedirects(exactWords(c), STDIN).command, STDIN)), ...stage.inner.flatMap(stdinFates)];
+  return stage.fates;
 }
 
-function receiversIn(stage, dialect, reading) {
-  stage.receivers ??= [...stage.commands.map(c => receiverOf(c, dialect, reading)), ...stage.inner.flatMap(s => receiversIn(s, dialect, reading))];
-  return stage.receivers;
+const followed = (fate, stage) => (fate === 'passes on' ? fateOfOutput(stage) : fate);
+
+function fateOfOutput(stage) {
+  if (stage.next) return followed(worstOf(stdinFates(stage.next)), stage.next);
+  return stage.parent ? fateOfOutput(stage.parent) : 'leaves';
 }
 
-// Where text given to a stage ends up: a shell runs it, a program such as gh keeps it, or it leaves as output of the whole line.
-function fateOfText(stage, dialect, reading) {
-  const receivers = receiversIn(stage, dialect, reading);
-  if (receivers.includes('runs')) return 'runs';
-  return receivers.every(r => r === 'keeps') ? 'kept' : fateOfOutput(stage, dialect, reading);
-}
-
-function fateOfOutput(stage, dialect, reading) {
-  if (stage.next) return fateOfText(stage.next, dialect, reading);
-  return stage.parent ? fateOfOutput(stage.parent, dialect, reading) : 'leaves';
+// Where heredoc text ends up that is input of a stage, or stands in one of its commands after the text before: a shell runs it,
+// a program such as gh keeps it, or it leaves as output of the whole line.
+function fateOfText({ stage, command, before }) {
+  if (command === undefined) return followed(worstOf(stdinFates(stage)), stage);
+  const { command: own, at } = withoutRedirects(exactWords(stage.commands[command] ?? ''), exactWords(`${before}x`).length - 1);
+  if (at === null) return 'kept';
+  return at === STDIN ? fateOfText({ stage }) : followed(fateInCommand(own, at), stage);
 }
 
 const COMPOUND_WORD = /(?:(while|until|for|select|if|case)|done|fi|esac)(?![^\s;|&()<>])/y;
 const BEFORE_COMPOUND = /^\s*((do|then|else|elif|if|while|until|time|!)\s+)*$/;
 
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
-// A heredoc whose text leaves as output stays among them as { heredoc, stage }, for the caller that knows what receives it.
+// A heredoc whose text leaves as output stays among them as { heredoc, receiver }, for the caller that knows what receives it.
 function partsOf(line, dialect, reading) {
   const segments = [];
   let cur = '';
@@ -419,11 +566,11 @@ function partsOf(line, dialect, reading) {
   let stage = newStage();
   const enter = parent => { stage = newStage(parent); parent?.inner.push(stage); };
   const nextStage = () => { if (stage.commands.length || stage.inner.length) enter(stage.parent); };
-  const give = (parts, receiver) => segments.push(...parts.map(p => (p.heredoc === undefined ? p : { ...p, stage: receiver })));
+  const give = (parts, receiver) => segments.push(...parts.map(p => (p.heredoc === undefined ? p : { ...p, receiver })));
   const addSubstitution = (open, close, where) => {
     const parts = partsOf(substitutedText(line, open, close, dialect, reading, closes, where), dialect, reading);
-    if (line[open - 1] === '>' && line[open] === '(') stage.commands.push(...parts.flatMap(p => p.text ?? []));
-    give(parts, stage);
+    if (line[open - 1] === '>' && line[open] === '(') stage.inner.push({ ...newStage(stage), commands: parts.flatMap(p => p.text ?? []) });
+    give(parts, { stage, command: stage.commands.length, before: cur });
   };
   const emit = () => {
     const text = cur.trim();
@@ -468,17 +615,17 @@ function partsOf(line, dialect, reading) {
       }
     }
     const heredoc = exact && !groups.some(g => g.arithmetic) ? heredocAt(line, i) : null;
-    if (heredoc) { heredocs.push({ ...heredoc, stage }); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
+    if (heredoc) { heredocs.push({ ...heredoc, receiver: { stage } }); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
     if (ch === '\n' && heredocs.length) {
       const found = heredocTexts(line, i, heredocs);
       emit();
       nextStage();
-      for (const { stage: receiver, literal, text } of found?.texts ?? []) {
+      for (const { receiver, literal, text } of found?.texts ?? []) {
         const { parts, received } = literal ? { parts: [], received: text } : expandedHeredoc(text, dialect, reading);
-        segments.push({ heredoc: received, stage: receiver });
+        segments.push({ heredoc: received, receiver });
         give(parts, receiver);
       }
-      if (!found && heredocs.some(h => !h.literal)) give(expandedHeredoc(line.slice(i + 1), dialect, reading).parts, heredocs[0].stage);
+      if (!found && heredocs.some(h => !h.literal)) give(expandedHeredoc(line.slice(i + 1), dialect, reading).parts, heredocs[0].receiver);
       i = found?.end ?? i;
       heredocs = [];
       continue;
@@ -545,7 +692,7 @@ function partsOf(line, dialect, reading) {
   }
   emit();
   return segments.flatMap(part => {
-    const fate = part.heredoc === undefined ? 'leaves' : fateOfText(part.stage, dialect, reading);
+    const fate = part.heredoc === undefined ? 'leaves' : fateOfText(part.receiver);
     return fate === 'runs' ? segmentsOf(part.heredoc, dialect, reading) : fate === 'kept' ? [] : [part];
   });
 }
