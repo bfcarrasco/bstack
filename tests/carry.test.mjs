@@ -519,3 +519,76 @@ test('PR 267 N3: a judge verdict saved during an outage counts on the merge that
     assert.deepEqual(github.statuses.map(s => s.kind), [kind]);
   }
 });
+
+// #161: what the gate does with a result saved for an older head before it reads the PR's commits.
+const savedJudge = (result, at = '2026-11-25T10:00:00Z', sha = JUDGED) => ({ repo: 'o/r', pr: '5', sha, head: sha, kind: 'judge', at, body: commentBody('judge', result, sha, 'report', at) });
+const PASSED_T2 = { result: 'PASS', tier: 2 };
+const FAILED_T2 = { result: 'FAIL', tier: 2, blocking: 1 };
+const DOCS_ONLY = diffOf(changelog('- fix: older'));
+const manyCommits = [...Array.from({ length: 250 }, (_, i) => commit(i.toString(16).padStart(40, 'f'), BASE_OLD)), ...MERGED_ONCE];
+const readsCommits = github => github.calls.some(c => c.includes('/pulls/5/commits'));
+
+test('#161: a saved result for an older head is dropped without reading commits when the head has its own result', () => {
+  for (const result of [{ result: 'PASS', tier: 1 }, { result: 'FAIL', tier: 1, blocking: 1 }]) {
+    const github = fakeGitHub({ failApi: true, diffs: { [MERGE]: MERGED_CODE }, comments: [judgedAt({ result: 'PASS', tier: 1 }, MERGE)] });
+    const removed = withSaved(github, [savedJudge(result)]);
+    assert.equal(merge(github), null, result.result);
+    assert.deepEqual(removed, ['f0']);
+    assert.deepEqual(github.posted, []);
+    assert.equal(readsCommits(github), false);
+  }
+});
+
+test('#161: a docs-only PR drops a saved result for an older head without reading commits', () => {
+  const github = fakeGitHub({ failApi: true, diffs: { [MERGE]: DOCS_ONLY }, comments: [] });
+  const removed = withSaved(github, [savedJudge({ result: 'PASS', tier: 1 })]);
+  assert.equal(merge(github), null);
+  assert.deepEqual(removed, ['f0']);
+  assert.equal(readsCommits(github), false);
+});
+
+test('#161: at tier 2 a saved blocking result is dropped unread only when a later PASS on the head outranks it', () => {
+  const run = (savedWhen, own, options = {}) => {
+    const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [judgedAt(own, MERGE), okFor(MERGE)], ...options });
+    const removed = withSaved(github, [savedJudge(FAILED_T2, savedWhen)]);
+    return { answer: merge(github), github, removed };
+  };
+  const older = run('2026-11-25T10:00:00Z', PASSED_T2, { failApi: true });
+  assert.equal(older.answer, null);
+  assert.deepEqual(older.removed, ['f0']);
+
+  const newer = run('2026-11-25T13:00:00Z', PASSED_T2);
+  assert.match(newer.answer ?? '', /Interrogate found 1 blocking finding\(s\) on 2222222/);
+  assert.equal(newer.github.posted.length, 1);
+  const unproven = run('2026-11-25T10:00:00Z', { result: 'UNPROVEN', missing: 'a phone' });
+  assert.match(unproven.answer ?? '', /on 2222222 is blocking/);
+
+  const unread = run('2026-11-25T13:00:00Z', PASSED_T2, { failApi: true });
+  assert.match(unread.answer ?? '', /could not read the commits of .* Retry the merge; the gate fails closed\./);
+  assert.deepEqual(unread.removed, []);
+});
+
+test('#161: a saved result for an older head of a PR with more commits than GitHub lists is dropped with a note', () => {
+  const github = fakeGitHub({ commits: manyCommits, diffs: { [MERGE]: MERGED_CODE }, comments: [] });
+  const removed = withSaved(github, [savedJudge({ result: 'PASS', tier: 1 })]);
+  assert.match(merge(github) ?? '', /^Tier 1.*no verdict for head 5555555\./);
+  assert.deepEqual(removed, ['f0']);
+  assert.deepEqual(github.statuses, []);
+  assert.equal(github.posted.length, 1);
+  assert.match(github.posted[0].body, /dropped the judge verdict PASS it saved for 2222222: the PR has 253 commits, and GitHub lists at most 250/);
+});
+
+test('#161: the note about a dropped result is posted before the entry goes, and a note GitHub refuses stops the merge once', () => {
+  const answerWhen = message => {
+    const github = fakeGitHub({ commits: manyCommits, diffs: { [MERGE]: MERGED_CODE }, comments: [] });
+    const removed = withSaved(github, [savedJudge({ result: 'PASS', tier: 1 })]);
+    github.deps.postComment = () => { throw new Error(message); };
+    return { answer: merge(github) ?? '', removed };
+  };
+  const down = answerWhen('HTTP 502');
+  assert.match(down.answer, /could not post .*HTTP 502.*Retry the merge; the gate fails closed\./);
+  assert.deepEqual(down.removed, []);
+  const refused = answerWhen('HTTP 403: Resource not accessible');
+  assert.match(refused.answer, /dropped the judge verdict PASS it saved for 2222222.*HTTP 403.*[Rr]etry the merge/);
+  assert.deepEqual(refused.removed, ['f0']);
+});
