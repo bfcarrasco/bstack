@@ -467,6 +467,22 @@ const until = async (check, ms = 10000) => {
   throw new Error('timed out waiting');
 };
 
+const cleaned = (g, outDir) => g('worktree', 'list').split('\n').length === 1 && !fs.readdirSync(outDir).some(n => n.startsWith('tmp-'));
+
+test('the cleanup poll survives a worktree list that fails halfway through a removal, and names the last git error when the worktree stays', async () => {
+  const { root, repo, head, g } = scratchRepo();
+  const outDir = path.join(root, 'out');
+  fs.mkdirSync(outDir);
+  g('worktree', 'add', '--quiet', '--detach', path.join(root, 'work'), head);
+  const admin = path.join(repo, '.git', 'worktrees', 'work');
+  fs.writeFileSync(path.join(admin, 'commondir'), 'gone/x\n');
+  assert.throws(() => cleaned(g, outDir), /Invalid path/);
+  await assert.rejects(until(() => cleaned(g, outDir), 300), /timed out waiting.*Invalid path/s);
+  setTimeout(() => fs.rmSync(admin, { recursive: true, force: true }), 300);
+  await until(() => cleaned(g, outDir));
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
 for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false], ['SIGHUP', true], ['SIGKILL', false]]) {
   test(`a bench ended by ${signal} leaves no judge running and no worktree or temp dir behind`, { skip: noShebangSpawn }, async () => {
     const { root, repo, base, head, g } = scratchRepo();
@@ -482,8 +498,7 @@ for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false], ['SIGHUP'
     process.kill(toGroup ? -bench.pid : bench.pid, signal);
     const code = await exited;
     assert.notEqual(code, 0);
-    const cleaned = () => g('worktree', 'list').split('\n').length === 1 && !fs.readdirSync(outDir).some(n => n.startsWith('tmp-'));
-    await until(cleaned, 5000);
+    await until(() => cleaned(g, outDir), 5000);
     const stopped = fs.statSync(beats).size;
     await new Promise(r => setTimeout(r, 500));
     assert.equal(fs.statSync(beats).size, stopped, 'a judge kept running');
