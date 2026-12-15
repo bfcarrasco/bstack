@@ -134,6 +134,33 @@ const SPA_LOGIN_FORM = `<!doctype html><html lang="en"><title>Sign in</title><fo
   if (answer.ok) history.pushState({}, '', '/app');
 });</script></html>`;
 const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form method="post"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form></html>';
+function rewritesPathTo(path) {
+  return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
+}
+function fetchLogin(rejected) {
+  return `<!doctype html><html lang="en"><title>Sign in</title><form id="f"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>
+<script>document.getElementById('f').addEventListener('submit', async event => {
+  event.preventDefault();
+  const answer = await fetch('/rotating/api?rejected=${rejected}', { method: 'POST', body: new URLSearchParams(new FormData(event.target)) });
+  if (await answer.text() === 'ok') setTimeout(() => { event.target.hidden = true; }, 500);
+});</script></html>`;
+}
+const typedLogin = (type, crowded) => `<!doctype html><html lang="en"><title>Sign in</title><form method="post">${crowded ? '<label>Find <input name="q" type="search"></label>' : ''}<label>User <input name="user" type="${type}"></label><label>Password <input name="password" type="password"></label>${crowded ? '<label>Note <input name="note" type="text"></label>' : ''}<button>Sign in</button></form></html>`;
+let rotations = 0;
+function rotating(answer) {
+  return (req, res) => {
+    res.setHeader('set-cookie', `rotating=${++rotations}; Path=/`);
+    return answer(req, res);
+  };
+}
+async function answerRotating(req, res, accept) {
+  if (req.method !== 'POST' || !hasCredentials(await formOf(req))) return html(LOGIN_FORM)(req, res);
+  res.setHeader('set-cookie', 'rotating=signed-in; Path=/');
+  return accept();
+}
+const formOf = async req => new URLSearchParams(await bodyOf(req));
+const hasCredentials = form => form.get('user') === 'demo' && form.get('password') === 'secret';
+const openSession = res => res.writeHead(303, { location: '/auth/account', 'set-cookie': 'session=ok; HttpOnly; Path=/' }).end();
 async function bodyOf(req) {
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -145,6 +172,39 @@ async function signIn(req, res) {
   if (form.get('user') !== 'demo' || form.get('password') !== 'secret') return html(LOGIN_FORM)(req, res);
   res.writeHead(303, { location: '/auth/account', 'set-cookie': 'session=ok; HttpOnly; Path=/' }).end();
 }
+Object.assign(routes, {
+  '/adds-slash': html(rewritesPathTo('/adds-slash/')),
+  '/drops-slash/': html(rewritesPathTo('/drops-slash')),
+  '/moves-away': html(rewritesPathTo('/elsewhere/')),
+  '/rotating/login': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
+  '/rotating/form': rotating(html(LOGIN_FORM.replace('method="post"', 'method="post" action="/rotating/session"'))),
+  '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
+  '/rotating/same-url': rotating((req, res) => answerRotating(req, res, () => html('<!doctype html><html lang="en"><title>Home</title><h1>Home</h1></html>')(req, res))),
+  '/rotating/fetch': rotating(html(fetchLogin(401))),
+  '/rotating/fetch-200': rotating(html(fetchLogin(200))),
+  '/rotating/api': rotating(async (req, res) => {
+    const accepted = hasCredentials(await formOf(req));
+    if (accepted) res.setHeader('set-cookie', 'rotating=signed-in; Path=/');
+    res.writeHead(accepted ? 200 : Number(new URL(req.url, 'http://x').searchParams.get('rejected'))).end(accepted ? 'ok' : 'wrong');
+  }),
+  '/rotating/account': (req, res) => {
+    if (!/rotating=signed-in/.test(req.headers.cookie ?? '')) return rotating((_, r) => r.writeHead(302, { location: '/rotating/login' }).end())(req, res);
+    html(fixture('clean.html'))(req, res);
+  },
+  '/rotating/error-page': rotating(async (req, res) => (req.method === 'POST' ? html('<!doctype html><html lang="en"><title>Wrong</title><p>Wrong password</p></html>') : html(LOGIN_FORM))(req, res)),
+  '/button-login': async (req, res) => {
+    if (req.method !== 'POST') return html(LOGIN_FORM.replace('<button>Sign in</button>', '<button type="button" name="action" value="show">Show</button><button name="action" value="login">Sign in</button><button name="action" value="reset">Reset</button>'))(req, res);
+    const form = await formOf(req);
+    return form.getAll('action').join() === 'login' && hasCredentials(form) ? openSession(res) : html(LOGIN_FORM)(req, res);
+  },
+  '/typed-login': async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    const page = html(typedLogin(url.searchParams.get('type'), url.searchParams.has('crowded')));
+    if (req.method !== 'POST') return page(req, res);
+    const form = await formOf(req);
+    return form.get('user') === '4512345678' && form.get('password') === 'secret' ? openSession(res) : page(req, res);
+  },
+});
 const route = (req, res) => (routes[new URL(req.url, 'http://x').pathname] ?? ((_, r) => r.writeHead(404).end('not found')))(req, res);
 const server = http.createServer(route);
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -373,6 +433,51 @@ test('browser check runner exits 2 soon, naming the sign-in, when a fetch login 
   assert.equal(run.status, 2, run.stdout);
   assert.match(run.stderr, /sign-in at \/spa-login changed nothing within 5 s/);
   assert.ok(run.seconds < 30, `took ${run.seconds} s`);
+});
+
+const signInAt = (login, password, page, user = 'demo') => runAsync([origin, page, '--login', login, '--user', user, '--password', password]);
+
+test('browser check runner blames --user and --password for a wrong password when every response sets a new cookie (#184)', { skip: noBrowser }, async () => {
+  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/fetch', '/rotating/fetch-200']) {
+    const run = await signInAt(login, 'wrong', '/clean');
+    assert.equal(run.status, 2, `${login}: ${run.stdout}`);
+    assert.match(run.stderr, /^sign-in at \S+ .*check --user and --password/, login);
+  }
+});
+
+test('browser check runner signs in with the right password when every response sets a new cookie (#184)', { skip: noBrowser }, async () => {
+  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/fetch', '/rotating/fetch-200']) {
+    const run = await signInAt(login, 'secret', '/rotating/account');
+    assert.equal(run.status, 0, `${login}: ${run.stdout}${run.stderr}`);
+  }
+});
+
+test('browser check runner names --user and --password when a page still redirects after a sign-in that looked accepted (#184)', { skip: noBrowser }, async () => {
+  const run = await signInAt('/rotating/error-page', 'wrong', '/rotating/account');
+  assert.equal(run.status, 2, run.stdout);
+  assert.match(run.stderr, /\/rotating\/account redirected to \/rotating\/login; .*check --user and --password/);
+});
+
+test('browser check runner submits the login form with its first submit control, so the server gets the button value (#184)', { skip: noBrowser }, async () => {
+  assertSignedInReport(await signInAt('/button-login', 'secret', '/auth/account'));
+});
+
+test('browser check runner fills a username input of type tel, number or search, also beside a search box and a later text field (#184)', { skip: noBrowser }, async () => {
+  for (const query of ['type=tel', 'type=number', 'type=search', 'type=tel&crowded', 'type=text&crowded']) {
+    assertSignedInReport(await signInAt(`/typed-login?${query}`, 'secret', '/auth/account', '4512345678'));
+  }
+});
+
+test('browser check runner accepts a page that only adds or removes a trailing slash on load, first or later, and still reports another path (#184)', { skip: noBrowser }, async () => {
+  for (const pages of [['/adds-slash'], ['/drops-slash/'], ['/clean', '/adds-slash', '/drops-slash/']]) {
+    const run = await runAsync([origin, ...pages]);
+    assert.equal(run.status, 0, `${pages.join(' ')}: ${run.stdout}${run.stderr}`);
+  }
+  for (const pages of [['/moves-away'], ['/clean', '/moves-away']]) {
+    const run = await runAsync([origin, ...pages]);
+    assert.equal(run.status, 2, `${pages.join(' ')}: ${run.stdout}`);
+    assert.match(run.stderr, /\/moves-away redirected to \/elsewhere\//);
+  }
 });
 
 test('browser check runner loads each page at each width, so a layout sized from innerWidth on load or on resize is no overflow', { skip: noBrowser }, async () => {
