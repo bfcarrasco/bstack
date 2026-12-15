@@ -356,6 +356,12 @@ test("#313: PowerShell and the plain split read $'...' as a single-quoted string
   assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', READINGS.plain).map(w => w.text), ['a.txt']);
 });
 
+test('#445: a long run of unclosed arithmetic parses in seconds at most', () => {
+  const started = performance.now();
+  for (const reading of Object.values(READINGS)) commandsIn('$(('.repeat(1000), 0, 'posix', '', { n: 0 }, false, reading);
+  assert.ok(performance.now() - started < 2500, `took ${Math.round(performance.now() - started)} ms`);
+});
+
 const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
 
 function bashRunsTouch(line) {
@@ -443,6 +449,22 @@ const RUN_BY_BASH = {
     'echo $(echo \\;#) ; touch M',
     'echo $(echo \\;# ; touch M)',
     'echo $(a=(1)# ; touch M)',
+  ],
+  'a heredoc': [
+    "cat <<'EOF'\n`(` it's\nEOF\n$'touch' M",
+    "echo $(cat <<'EOF'\n) it's\nEOF\n) ; $'touch' M",
+    "cat <<EOF\nit's `echo \\`touch M\\``\nEOF",
+    'cat <<EOF\n( $(echo {# ; touch M)\nEOF',
+    "cat <<-'EOF'\n\t`(`\n\tEOF\n$'touch' M",
+    "cat <<'A' <<'B'\n(\nA\n`\nB\n$'touch' M",
+    "bash <<'EOF'\n$'touch' M\nEOF",
+    "cat <<'EOF' | bash\n$'touch' M\nEOF",
+    "bash -c \"$(cat <<'EOF'\n$'touch' M\nEOF\n)\"",
+    "echo \"<<'EOF'\"\n$'touch' M\nEOF",
+    "echo $((1<<2))\n$'touch' M\n2",
+    "cat <<<'EOF'\n$'touch' M\nEOF",
+    "echo a # <<'EOF'\n$'touch' M\nEOF",
+    "cat <<\\EOF\n(\nEOF\n$'touch' M",
   ],
   'backticks': [
     'echo `touch M`',

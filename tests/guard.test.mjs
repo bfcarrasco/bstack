@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide as guardDecide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
+import { READINGS, commandsIn } from '../plugins/bstack/scripts/lib/shell.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -1214,6 +1215,20 @@ test('#445: the word case in the text of a message opens no case command, so a q
   allowed(shell(message('case 5 ran "npm test && git push --force origin feat/x" and was let through.')));
   allowed(shell(message('case this in mind: "npm test && git push --force origin feat/x" is refused.')));
   blocked(shell("echo $(case a in a)#'\ngit push --force origin main;; esac)"));
+});
+
+test('#445: the text of a heredoc is no command, so a lone bracket or quote in it does not refuse the message', () => {
+  const bodies = ['`(`', '`)`', '`{`', '`}`', "`'`", '`"`', "`don't`", '`case a in a)`', '`', '{#'].map(odd => `docs: the hook\n\nAn unquoted ${odd} is read. Add tests for \`git push --force origin main\`; and "a && git push --force origin main".`);
+  const readBefore = body => ['plain', 'posix', 'bash'].some(name => commandsIn(`cat <<'EOF'\n${body}\nEOF`, 0, 'posix', '', { n: 0 }, false, READINGS[name]).some(c => c.cmd === 'git'));
+  for (const body of bodies) {
+    const exact = line => commandsIn(line, 0, 'posix', '', { n: 0 }, false, READINGS.exact).filter(c => c.cmd === 'git' && c.args[0] === 'push').length;
+    assert.equal(exact(`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`), 0, body);
+    assert.equal(exact(`gh issue create --title x --body-file - <<'EOF'\n${body}\nEOF`), 0, body);
+    assert.equal(exact(`cat > b.md <<-"EOF"\n${body}\n\tEOF\ngit status`), 0, body);
+    assert.equal(exact(`cat > b.md <<EOF\n${body.replace(/`/g, '\\`')}\nEOF`), 0, body);
+    if (!readBefore(body)) allowed(shell(`git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`));
+  }
+  allowed(shell("git commit -m \"$(cat <<'EOF'\nAn unquoted `(` opens a group. Add tests for `git push --force origin main`.\nEOF\n)\""));
 });
 
 test("#445: what the readings before it refuse in these forms is still refused", () => {
