@@ -4,6 +4,7 @@ import { INTERROGATE_ROUNDS, blockingRounds, orchestratorOkBody } from './verdic
 import { CAP_RISK_CONDITIONS, ciState, failedConditions, judgedResults, prRisk } from './merge-gate.mjs';
 import { postedOn } from './rounds.mjs';
 import { firstLine } from './pending.mjs';
+import { prCommits } from './carry.mjs';
 
 const FOLLOW_UP = /^(F\d+)=#?(\d+)$/;
 
@@ -33,6 +34,8 @@ const CONDITIONS = [
   { name: "the script is not running in a checkout of the PR's branch", fails: f => f.checkout },
 ];
 
+const namesUrl = (body, url) => body.split(url).slice(1).some(rest => !/^\d/.test(rest));
+
 // An open issue in the PR's repo whose body names the PR and the finding.
 function followUp(id, number, pr, repo, gh) {
   let issue;
@@ -40,17 +43,19 @@ function followUp(id, number, pr, repo, gh) {
   catch (e) { return { why: `names #${number}, which could not be read (${firstLine(e)})` }; }
   const body = String(issue.body ?? '');
   if (issue.state !== 'OPEN') return { why: `names #${number}, which is ${issue.state}` };
-  if (!body.includes(pr.url) || !new RegExp(`\\b${id}\\b`).test(body)) return { why: `names #${number}, whose body does not name ${pr.url} and ${id}` };
+  if (!namesUrl(body, pr.url) || !new RegExp(`\\b${id}\\b`).test(body)) return { why: `names #${number}, whose body does not name ${pr.url} and ${id}` };
   return { ok: true, number };
 }
 
-// Where the script runs: a reason when it is a checkout of the PR's branch or head, else null.
-function checkoutOf(pr, cwd, git) {
-  const read = args => { try { return git(cwd, args).trim(); } catch { return null; } };
+// Where the script runs: a reason when it is a checkout of the PR's branch or of any of its
+// commits, else null. Throws when the PR's commits cannot be read.
+function checkoutOf(pr, repo, cwd, deps) {
+  const read = args => { try { return deps.git(cwd, args).trim(); } catch { return null; } };
   const branch = read(['rev-parse', '--abbrev-ref', 'HEAD']);
   const head = read(['rev-parse', 'HEAD']);
   if (branch && branch === pr.headRefName) return `${cwd} has ${branch} checked out`;
   if (head && head === pr.headRefOid) return `${cwd} is at the PR head ${head.slice(0, 7)}`;
+  if (head && prCommits(args => deps.gh(cwd, ['api', ...args]), repo, pr.number).some(c => c.sha === head)) return `${cwd} is at ${head.slice(0, 7)}, a commit of the PR`;
   return null;
 }
 
@@ -63,7 +68,7 @@ export function capOk(selector, repo, cwd, deps, followUpArgs = []) {
   const results = judgedResults(pr, assessed.prRepo, gh);
   const findings = postedOn(pr, assessed.prRepo, gh, null);
   const followUps = new Map([...parseFollowUps(followUpArgs)].map(([id, n]) => [id, followUp(id, n, pr, assessed.prRepo, gh)]));
-  const facts = { pr, assessed, findings, followUps, rounds: blockingRounds(results), ci: ciState(pr.statusCheckRollup), checkout: checkoutOf(pr, cwd, deps.git) };
+  const facts = { pr, assessed, findings, followUps, rounds: blockingRounds(results), ci: ciState(pr.statusCheckRollup), checkout: checkoutOf(pr, assessed.prRepo, cwd, deps) };
   const refused = failedConditions(CONDITIONS, facts);
   if (refused.length) return { refused };
   const filed = findings.open.map(o => `${o.id} #${followUps.get(o.id).number}`);
