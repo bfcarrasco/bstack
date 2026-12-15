@@ -208,33 +208,32 @@ test('real cargo: a command outside the slots marks sources only when another wo
   assert.ok(libTime(mine) > afterFirst);
 });
 
-test('real cargo: a cargo run builds in its worktree\'s slot without the lock and marks nothing after its first run', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+test('real cargo: a cargo run builds in its worktree\'s slot and marks nothing after its first run', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
-  const [mine, other] = [crateWorktree('ok'), crateWorktree('ok')];
-  for (const [dir, says] of [[mine, 'mine'], [other, 'other']]) fs.writeFileSync(path.join(dir, 'src', 'main.rs'), `fn main() { println!("${says}"); }\n`);
-  const cargoRun = cwd => wrapped(['cargo', 'run', '--offline', '--quiet'], { cwd, targetDir: target });
-  const firstRun = await cargoRun(mine);
+  const [mine, other] = ['mine', 'other'].map(says => appWorktree(`println!("${says}");`));
+  const firstRun = await cargoRun(mine, target);
   const inSlot = libTime(mine);
-  const runs = [firstRun, await cargoRun(other), await cargoRun(mine)];
+  const runs = [firstRun, await cargoRun(other, target), await cargoRun(mine, target)];
   assert.deepEqual(runs.map(r => r.stdout.trim()), ['mine', 'other', 'mine'], runs.map(r => r.stderr).join('\n'));
   assert.equal(libTime(mine), inSlot);
   assert.equal(fs.existsSync(path.join(target, LOCK_NAME)), false);
 });
 
-test('real cargo: with a wrapper of the user\'s own, a cargo run, which builds without the lock, leaves no last builder, so the next locked run marks its sources', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+test('real cargo: with a wrapper of the user\'s own, a cargo run counts as the last builder, so the next run of its worktree marks nothing', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
   const mine = crateWorktree('ok');
   await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: target });
   const ownWrapper = path.join(target, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
   const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target, env: { RUSTC_WORKSPACE_WRAPPER: ownWrapper } });
   await cargo('test', '--offline', '--quiet');
-  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), true);
+  fs.writeFileSync(path.join(target, '.bstack-cargo.last'), 'another worktree');
+  const beforeRun = libTime(mine);
   await cargo('run', '--offline', '--quiet');
-  assert.equal(fs.existsSync(path.join(target, '.bstack-cargo.last')), false);
+  assert.ok(libTime(mine) > beforeRun);
   const afterRun = libTime(mine);
   await new Promise(r => setTimeout(r, 20));
   await cargo('test', '--offline', '--quiet');
-  assert.ok(libTime(mine) > afterRun);
+  assert.equal(libTime(mine), afterRun);
 });
 
 const hasClippy = hasCargo && spawnSync('cargo', ['clippy', '--version']).status === 0;
@@ -251,7 +250,7 @@ test('real cargo: clippy reports each worktree\'s own code, also right after ano
   assert.match(runs[1].stderr, /needless.return/);
   assert.deepEqual([libTime(clean), libTime(flagged)], inSlots);
 });
-// A program named cargo that is node: `cargo run` then runs the file `run` in its working directory.
+// A program named cargo that is node.
 // Windows runs no script without a shell, so there it is a symbolic link to node, else a stub that execs node.
 // Whoever opens the link opens node, so no handle keeps the link itself from being deleted (#346); a hard link or
 // copy stays busy while the runner's agent holds it. Where links are not allowed, a copy.
@@ -267,24 +266,106 @@ function fakeCargo() {
   return bin;
 }
 
-test('a wrapped cargo run of an app that keeps running does not hold up other wrapped commands', async () => {
-  const target = tempDir('target');
-  const worktree = tempDir('app');
-  fs.writeFileSync(path.join(worktree, 'run'), 'console.log("server listening"); setTimeout(() => {}, 30000);');
-  const server = spawn(process.execPath, [WRAPPER, fakeCargo(), 'run'], { cwd: worktree, env: envWith(target) });
+function appWorktree(main) {
+  const dir = crateWorktree('ok');
+  fs.writeFileSync(path.join(dir, 'src', 'main.rs'), `fn main() { ${main} }\n`);
+  return dir;
+}
+
+const cargoRun = (cwd, targetDir, { args = [], ...options } = {}) => wrapped(['cargo', 'run', '--offline', '--quiet', ...args], { cwd, targetDir, ...options });
+
+test('#317 real cargo: more worktrees than build slots start cargo run at once, and each runs its own app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const numbers = ['1', '2', '3', '4'];
+  const worktrees = numbers.map(n => appWorktree(`println!("${n}");`));
+  for (let round = 1; round <= 5; round++) {
+    const runs = await Promise.all(worktrees.map(cwd => cargoRun(cwd, target, { env: { BSTACK_CARGO_SLOTS: '2' } })));
+    assert.deepEqual(runs.map(r => r.stdout.trim()), numbers, `round ${round}\n${runs.map(r => r.stderr).join('\n')}`);
+  }
+});
+
+test('real cargo: a wrapped cargo run of an app that keeps running does not hold up other worktrees, nor a second run of its own', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const worktree = appWorktree('println!("server listening"); if std::env::args().len() == 1 { std::io::stdin().read_line(&mut String::new()).unwrap(); println!("server stopped"); }');
+  const other = appWorktree('println!("other");');
+  const server = spawn(process.execPath, [WRAPPER, 'cargo', 'run', '--offline', '--quiet'], { cwd: worktree, env: envWith(target) });
+  const closed = new Promise(resolve => server.on('close', resolve));
+  let serverOut = '';
   try {
-    let serverErr = '';
-    server.stderr.on('data', d => { serverErr += d; });
-    await new Promise(resolve => server.stdout.once('data', resolve));
-    const test = await wrapped([process.execPath, '-e', 'console.log("tests ran")'], { cwd: worktree, targetDir: target });
-    assert.deepEqual([test.code, test.stdout.trim(), test.stderr], [0, 'tests ran', '']);
+    await new Promise(resolve => server.stdout.on('data', d => { serverOut += d; resolve(); }));
+    const otherTest = await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: other, targetDir: target });
+    assert.equal(otherTest.code, 0, otherTest.stderr);
+    const runs = [await cargoRun(other, target), await cargoRun(worktree, target, { args: ['--', 'once'] })];
+    assert.deepEqual(runs.map(r => r.stdout.trim()), ['other', 'server listening'], runs.map(r => r.stderr).join('\n'));
+    assert.doesNotMatch(otherTest.stderr + runs.map(r => r.stderr).join(''), /waiting for/);
     assert.equal(server.exitCode, null);
-    assert.match(serverErr, /cargo run takes no lock/);
   } finally {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(server.pid), '/T', '/F']);
-    else server.kill();
-    server.stdout.destroy();
-    server.stderr.destroy();
+    server.stdin.end('stop\n');
+    await closed;
+  }
+  assert.match(serverOut, /server stopped/);
+});
+
+const noSigterm = process.platform === 'win32' && 'Windows has no SIGTERM';
+
+test('real cargo: stopping the wrapper of a cargo run stops the app', { skip: noSigterm || (!hasCargo && 'cargo is not on PATH') }, async () => {
+  const target = tempDir('cargo-target');
+  const worktree = appWorktree('println!("{}", std::process::id()); std::thread::sleep(std::time::Duration::from_secs(60));');
+  const server = spawn(process.execPath, [WRAPPER, 'cargo', 'run', '--offline', '--quiet'], { cwd: worktree, env: envWith(target) });
+  const closed = new Promise(resolve => server.on('close', resolve));
+  const appPid = Number(await new Promise(resolve => server.stdout.once('data', resolve)));
+  server.kill('SIGTERM');
+  assert.notEqual(await closed, 0);
+  assert.throws(() => process.kill(appPid, 0), { code: 'ESRCH' });
+});
+
+test('real cargo: a wrapped cargo run waits for another worktree\'s build and then runs its own app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const mine = appWorktree('println!("mine");');
+  const other = appWorktree('println!("other");');
+  fs.writeFileSync(path.join(other, 'build.rs'), 'fn main() { std::thread::sleep(std::time::Duration::from_secs(2)); }\n');
+  const building = wrapped(['cargo', 'build', '--offline', '--quiet'], { cwd: other, targetDir: target });
+  while (!fs.existsSync(path.join(target, LOCK_NAME))) await new Promise(r => setTimeout(r, 10));
+  const run = await cargoRun(mine, target);
+  assert.equal((await building).code, 0);
+  assert.match(run.stderr, /waiting for .*\.bstack-cargo\.lock, held by process/);
+  assert.equal(run.stdout.trim(), 'mine');
+});
+
+test('real cargo: the app gets its own arguments, name and exit code, and cargo the --config options before or after run', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const mine = appWorktree('println!("{} {:?}", env!("FROM_CONFIG"), std::env::args().collect::<Vec<_>>()); std::process::exit(7);');
+  const config = ['--config', 'env.FROM_CONFIG="set"'];
+  for (const args of [[...config, 'run', '--offline', '--quiet', 'a b', '--config', 'c'], ['run', '--offline', '--quiet', ...config, '--', 'a b', '--config', 'c']]) {
+    const run = await wrapped(['cargo', ...args], { cwd: mine, targetDir: target });
+    assert.equal(run.code, 7, run.stderr);
+    assert.match(run.stdout.trim(), /^set \["[^"]*debug[\\/]+branchy(\.exe)?", "a b", "--config", "c"\]$/);
+  }
+});
+
+test('real cargo: a cargo run with a runner of the user\'s own for its target is refused, one for another target is not', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const mine = appWorktree('println!("mine");');
+  const host = /^host: (.+)$/m.exec(spawnSync('cargo', ['-vV'], { encoding: 'utf8' }).stdout)[1].trim();
+  const other = host === 'wasm32-unknown-unknown' ? 'wasm32-wasip1' : 'wasm32-unknown-unknown';
+  const envRunner = triple => `CARGO_TARGET_${triple.toUpperCase().replaceAll('-', '_')}_RUNNER`;
+  fs.mkdirSync(path.join(mine, '.cargo'));
+  for (const [fileTriple, env, args, refusal, prints = ''] of [
+    [host, {}, [], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
+    [other, {}, [], null, 'mine'],
+    [other, { [envRunner(host)]: 'echo' }, [], new RegExp(`refuses this cargo run: ${envRunner(host)}`)],
+    [host, {}, ['--target', other], null],
+    [host, {}, ['serve', '--target', 'prod'], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
+    [host, {}, ['-qp', 'branchy', '--bin', 'branchy', 'serve', '--config', 'prod.toml'], new RegExp(`refuses this cargo run: target\\.${host}\\.runner`)],
+    [other, {}, ['--bin', 'branchy', 'serve', '--config', 'prod.toml', '--target', other, '--target-dir', 'elsewhere'], null, 'mine'],
+    [other, {}, ['--config', 'target."cfg(any(windows, unix))".runner="echo"'], /cargo refuses this run if target\.cfg\(any\(windows, unix\)\)\.runner applies[^]*several matching instances/],
+  ]) {
+    fs.writeFileSync(path.join(mine, '.cargo', 'config.toml'), `[target.${fileTriple}]\nrunner = "echo"\n`);
+    const run = await cargoRun(mine, target, { args, env });
+    if (refusal) assert.match(run.stderr, refusal);
+    else assert.doesNotMatch(run.stderr, /refuses|does not tell its config/);
+    if (refusal) assert.notEqual(run.code, 0);
+    assert.equal(run.stdout.trim(), prints, run.stderr);
   }
 });
 
