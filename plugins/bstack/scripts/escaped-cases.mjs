@@ -128,8 +128,11 @@ export function addCases(file, cases) {
 
 export function options(argv) {
   const opts = { dir: process.cwd() };
+  const used = new Set();
   for (let i = 0; i < argv.length; i++) {
     const [flag, value] = [argv[i], argv[i + 1]];
+    if (used.has(flag)) throw new Error(`${flag} is repeated\n${USAGE}`);
+    used.add(flag);
     if (!['--repo', '--fix', '--days', '--add'].includes(flag) || value === undefined) throw new Error(USAGE);
     opts[{ '--repo': 'dir', '--fix': 'fix', '--days': 'days', '--add': 'add' }[flag]] = value;
     i++;

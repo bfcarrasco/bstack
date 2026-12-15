@@ -9,14 +9,17 @@
 // cargo command sets that variable itself, gets the slot as a --cfg, which it records with its result. A
 // worktree that takes a slot over has its workspace sources marked as changed; so has a command that
 // cannot use a slot, when another worktree built last.
-// Without a target dir, or for a cargo command that builds nothing, it only runs the command; `cargo run` takes no lock, as its app may run for hours.
+// The app of a `cargo run` may run for hours and cargo builds every worktree's app at one path, so cargo starts this script as
+// its runner: under the lock it starts a copy of the app just built, then releases the lock.
+// Without a target dir, or for a cargo command that builds nothing, it only runs the command.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { buildsNothing, cargoSubcommand, configArgTargetDir, configFileTargetDir, holdsNoLock, isCargo, optionValues } from './lib/cargo.mjs';
+import { buildsNothing, cargoSubcommand, cfgRunners, configArgTargetDir, configFileTargetDir, isCargo, optionValues, ownRunner, runsApp, withConfig } from './lib/cargo.mjs';
 
 const LOCK_NAME = '.bstack-cargo.lock';
 const LAST_BUILDER_NAME = '.bstack-cargo.last';
@@ -32,6 +35,10 @@ fn main() {
     exit(Command::new(rustc).args(args).status().expect("rustc starts").code().unwrap_or(1));
 }
 `;
+const RUN_BUILT_APP = '--run-built-app';
+const COPY_IN_USE = /^(EBUSY|ETXTBSY|EPERM|EACCES)$/;
+const MAX_COPIES = 64;
+const CHILD_RECORD_WAIT_MS = 1000;
 const POLL_MS = 250;
 const WORKSPACE_SOURCES = ['src', 'tests', 'benches', 'examples', 'build.rs', 'Cargo.toml'];
 const say = msg => process.stderr.write(`bstack cargo-lock: ${msg}\n`);
@@ -107,8 +114,8 @@ async function acquire(file) {
   }
 }
 
-function release(file) {
-  if (ownersOf(file)?.[0] === process.pid) fs.rmSync(file, { force: true });
+function release(file, wrapperPid = process.pid) {
+  if (ownersOf(file)?.[0] === wrapperPid) fs.rmSync(file, { force: true });
 }
 
 const optionValue = (args, name) => optionValues(args, name)[0];
@@ -147,11 +154,11 @@ function touchSources(members) {
   }
 }
 
-function markSourcesChanged({ root, members }, target, { locked }) {
+function markSourcesChanged({ root, members }, target) {
   const lastBuilder = path.join(target, LAST_BUILDER_NAME);
-  if (locked && root && readOrNull(lastBuilder) === root) return;
+  if (root && readOrNull(lastBuilder) === root) return;
   touchSources(members);
-  if (locked && root) fs.writeFileSync(lastBuilder, root);
+  if (root) fs.writeFileSync(lastBuilder, root);
   else fs.rmSync(lastBuilder, { force: true });
 }
 
@@ -193,34 +200,28 @@ function slotWrapper(target, index) {
 const clippyInSlot = (args, index) => [...args, ...(args.includes('--') ? [] : ['--']), `--cfg=bstack_slot_${index}`];
 
 // What to run so that this worktree builds its own artifacts: the command in its slot, or as given with the sources marked.
-async function ownBuild(program, args, target, { locked }) {
+function ownBuild(program, args, target) {
   const subcommand = cargoSubcommand(args);
   const workspace = workspaceOf(program, args);
   const env = process.env;
   const wraps = BUILDS_WITH_RUSTC.test(subcommand ?? '') && !env.RUSTC_WORKSPACE_WRAPPER && !env.CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER;
   if (workspace.root && (wraps || subcommand === 'clippy')) {
-    const slotsLock = path.join(target, `${SLOTS_NAME}.lock`);
-    await acquire(slotsLock);
-    try {
-      const slot = slotOf(target, workspace.root);
-      const wrapper = wraps ? slotWrapper(target, slot.index) : null;
-      if (slot.taken) {
-        if (slot.from) say(`build slot ${slot.index} goes from ${slot.from} to ${workspace.root}, whose sources are marked as changed`);
-        touchSources(workspace.members);
-      }
-      if (wrapper) return { args, env: { ...env, RUSTC_WORKSPACE_WRAPPER: wrapper } };
-      if (!wraps) return { args: clippyInSlot(args, slot.index), env };
-    } finally {
-      release(slotsLock);
+    const slot = slotOf(target, workspace.root);
+    const wrapper = wraps ? slotWrapper(target, slot.index) : null;
+    if (slot.taken) {
+      if (slot.from) say(`build slot ${slot.index} goes from ${slot.from} to ${workspace.root}, whose sources are marked as changed`);
+      touchSources(workspace.members);
     }
+    if (wrapper) return { args, env: { ...env, RUSTC_WORKSPACE_WRAPPER: wrapper } };
+    if (!wraps) return { args: clippyInSlot(args, slot.index), env };
   }
-  markSourcesChanged(workspace, target, { locked });
+  markSourcesChanged(workspace, target);
   return { args, env };
 }
 
-function run(program, args, onSpawn = () => {}, env = process.env) {
+function run(program, args, onSpawn = () => {}, env = process.env, argv0 = undefined) {
   return new Promise(resolve => {
-    const child = spawn(program, args, { stdio: 'inherit', env });
+    const child = spawn(program, args, { stdio: 'inherit', env, argv0 });
     if (child.pid) onSpawn(child.pid);
     process.on('SIGINT', () => {});
     process.on('SIGTERM', () => child.kill('SIGTERM'));
@@ -229,7 +230,44 @@ function run(program, args, onSpawn = () => {}, env = process.env) {
   });
 }
 
+// external: `cargo config get` is unstable, and RUSTC_BOOTSTRAP=1 opens it on a stable cargo (checked with cargo 1.100).
+function cargoConfig(program, args) {
+  const toolchain = args.filter((a, i) => i === 0 && a.startsWith('+'));
+  const cwd = path.resolve(optionValue(args, '-C') ?? '.');
+  const given = optionValues(args, '--config').flatMap(value => ['--config', value]);
+  const got = spawnSync(program, [...toolchain, '-Zunstable-options', 'config', 'get', '--format', 'json', ...given], { cwd, encoding: 'utf8', env: { ...process.env, RUSTC_BOOTSTRAP: '1' } });
+  if (got.status === 0) return JSON.parse(got.stdout);
+  say('cargo does not tell its config, so a runner set there is not seen');
+  return {};
+}
+
+const hostTriple = program => /^host: (\S+)/m.exec(spawnSync(program, ['-vV'], { encoding: 'utf8' }).stdout ?? '')?.[1];
+
+const runnerSetting = lock => `target."cfg(not(any()))".runner=${JSON.stringify([process.execPath, fileURLToPath(import.meta.url), RUN_BUILT_APP, lock, String(process.pid)])}`;
+
+// A copy next to the app, under the first name no running app has, so it finds the files beside it and is never overwritten while it runs.
+function copyOfApp(app) {
+  for (let i = 0; ; i++) {
+    const copy = path.join(path.dirname(app), `bstack-run-${i}-${path.basename(app)}`);
+    try {
+      // external: macOS lets a running program be overwritten, Linux (ETXTBSY) and Windows (EBUSY) do not.
+      if (process.platform === 'darwin') fs.rmSync(copy, { force: true });
+      fs.copyFileSync(app, copy, fs.constants.COPYFILE_FICLONE);
+      return copy;
+    } catch (e) {
+      if (!COPY_IN_USE.test(e.code) || i + 1 === MAX_COPIES) throw e;
+    }
+  }
+}
+
+// What cargo starts as the runner of a wrapped `cargo run`, while the wrapper still holds the lock.
+async function runBuiltApp([lock, wrapperPid, app, ...args]) {
+  for (const until = Date.now() + CHILD_RECORD_WAIT_MS; ownersOf(lock)?.length === 1 && Date.now() < until;) await sleep(10);
+  return run(copyOfApp(path.resolve(app)), args, () => release(lock, Number(wrapperPid)), process.env, app);
+}
+
 async function main([program, ...args]) {
+  if (program === RUN_BUILT_APP) return runBuiltApp(args);
   if (!program) {
     say('usage: node cargo-lock.mjs cargo <subcommand> [args...]');
     return 2;
@@ -238,14 +276,17 @@ async function main([program, ...args]) {
   if (!target || (isCargo(program) && buildsNothing(cargoSubcommand(args)))) return run(program, args);
   const lock = path.join(path.resolve(target), LOCK_NAME);
   fs.mkdirSync(path.dirname(lock), { recursive: true });
-  if (isCargo(program) && holdsNoLock(cargoSubcommand(args))) {
-    say('cargo run takes no lock: the app it starts may run for hours, and cargo\'s own lock covers its build');
-    const own = await ownBuild(program, args, path.dirname(lock), { locked: false });
-    return run(program, own.args, undefined, own.env);
+  const startsApp = isCargo(program) && runsApp(cargoSubcommand(args));
+  const config = startsApp ? cargoConfig(program, args) : {};
+  const runner = startsApp && ownRunner(args, process.env, config, () => hostTriple(program));
+  if (runner) {
+    say(`refuses this cargo run: ${runner} would start the app at the path every worktree builds to, with the build lock held. Build it with cargo build, then start the runner on a copy of the app.`);
+    return 2;
   }
+  for (const name of cfgRunners(config)) say(`cargo refuses this run if ${name} applies to it, as the wrapper needs the runner to start this worktree's own app`);
   await acquire(lock);
   try {
-    const own = isCargo(program) ? await ownBuild(program, args, path.dirname(lock), { locked: true }) : { args, env: process.env };
+    const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(lock)) : args, path.dirname(lock)) : { args, env: process.env };
     return await run(program, own.args, childPid => recordChild(lock, childPid), own.env);
   } finally {
     release(lock);
