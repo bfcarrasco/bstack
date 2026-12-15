@@ -128,12 +128,13 @@ test('commands inside bash if, while, for, subshells and groups are reached', ()
   assert.deepEqual(gitCalls('{ git push origin main; }'), ['push origin main']);
 });
 
-test('#106: a {name} placeholder after / or = is part of its word, a block is still a group', () => {
+test('#106: in a gh command a {name} placeholder after / or = is part of its word, a block is still a group', () => {
   for (const dialect of ['posix', 'powershell']) {
     for (const line of ['gh api repos/{owner}/{repo}/x -X DELETE', 'gh api -F ref={branch} x', 'gh api x/{}']) assert.deepEqual(splitSegments(line, dialect), [line], dialect);
     assert.deepEqual(splitSegments('{ gh api repos/{owner}/x }', dialect), ['gh api repos/{owner}/x'], dialect);
     assert.deepEqual(splitSegments('if ($x) {foo} git push', dialect).at(-1), 'git push', dialect);
     assert.deepEqual(splitSegments('x/{ git push }', dialect).at(-1), 'git push', dialect);
+    assert.deepEqual(splitSegments('xargs --replace={} git push', dialect).at(-1), 'git push', dialect);
   }
 });
 

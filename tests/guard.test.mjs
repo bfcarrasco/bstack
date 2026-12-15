@@ -605,6 +605,20 @@ test('#106: the gate endpoints are refused with unquoted {owner}/{repo} placehol
   allowed(shell('gh api repos/{owner}/{repo}/rulesets'));
 });
 
+test('#106: a brace in the arguments of another program does not hide the gh or git command after it', () => {
+  for (const command of [
+    'echo 5 | xargs --replace={} gh pr merge {} --squash',
+    'echo 5 | xargs --replace={} gh pr merge 5 --admin --merge',
+    'echo x | xargs --replace={} git push origin main',
+    'echo x | xargs --replace={} git push --force origin {}',
+    'echo 5 | xargs --replace={} gh api -X PUT repos/o/r/pulls/5/merge',
+    'echo 5 | xargs --replace={} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
+    'ls | xargs -I{} -a /tmp/{} git push origin main',
+    'watch /{a} git push origin main',
+    'gh api x/{a}; watch /{a} git push origin main',
+  ]) for (const as of [shell, ps]) blocked(as(command));
+});
+
 test('#106: the main session and a worker cannot edit or delete a posted comment, and can still read and post one', () => {
   const STAYS = /posted comment stays as it is/i;
   for (const as of [shell, command => ({ ...shell(command), agent_type: 'bstack:worker' }), ps]) {
@@ -628,6 +642,7 @@ test('#106: the main session and a worker cannot edit or delete a posted comment
       'gh api -X PATCH repos/{owner}/{repo}/pulls/comments/5 -F body={branch}',
       'gh api -F body={branch} -X PATCH repos/{owner}/{repo}/issues/comments/5',
       'gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
+      'GH_PAGER=cat gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
       '{ gh api -X DELETE repos/{owner}/{repo}/issues/comments/5; }',
       'echo 5 | xargs -I{} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
       'gh api -X DELETE repos/o/contents/issues/comments/5',
