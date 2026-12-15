@@ -137,6 +137,15 @@ test('#400: a subagent conversation gets the rules without the answer style', ()
   assert.doesNotMatch(text, /# Answer style/);
 });
 
+test('#416: the session-start hook names the conversation\'s own id, also in a subagent, and leaves out one that is no plain id', () => {
+  const out = built('conversation');
+  const subagent = '0df473b9-222d-4433-aff9-e0fe9d670c58';
+  const named = conversationId => /conversation id: `([^`]*)`/.exec(injected(sessionStart(out, JSON.stringify({ ...SESSION_INPUT, conversationId }))))?.[1];
+  assert.equal(named(SESSION_INPUT.conversationId), SESSION_INPUT.conversationId);
+  assert.equal(named(subagent), subagent);
+  for (const odd of [undefined, 42, '', '--repo', 'a b', 'x`; rm -rf ~', 'a\nb']) assert.equal(named(odd), undefined, JSON.stringify(odd));
+});
+
 test('#400: with empty or malformed input the session-start hook still exits 0 with the rules', () => {
   const out = built('malformed');
   for (const input of ['', 'not json', 'null', '[1,2]', '{"conversationId":42}']) {
@@ -173,7 +182,7 @@ test('#403: the built plugin has a judge skill made from the judge agent, ending
   const report = path.join(temp, 'judge report.md');
   fs.writeFileSync(report, 'No result line.\n');
   const args = command.replace('node "<bstack scripts>/verdict.mjs" ', '').replace('<report-file>', '').replace('<owner/repo>', 'o/r')
-    .replace('<your model>', 'gemini-4-carbon').split(' ').filter(Boolean);
+    .replace('<your model>', 'gemini-4-carbon').replace('<your conversation id>', SESSION_INPUT.conversationId).split(' ').filter(Boolean);
   const res = run([path.join(out, 'scripts', 'verdict.mjs'), args[0], report, ...args.slice(1)], { cwd: temp });
   assert.equal(res.status, 1, res.stderr);
   assert.match(res.stderr, /bstack: nothing was posted\. Correct the report and run the command again\.\n- The bstack:judge report has no result line\./);

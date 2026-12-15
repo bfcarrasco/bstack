@@ -41,9 +41,9 @@ const POST_BY_COMMAND = `
 
 No hook reads your last message here, so you post the verdict yourself, with one command. Write the whole report, ending with the findings block and the result line, to a file outside the repo, then run:
 \`\`\`
-node "<bstack scripts>/verdict.mjs" post <report-file> --repo <owner/repo> --provider antigravity --model <your model>
+node "<bstack scripts>/verdict.mjs" post <report-file> --repo <owner/repo> --provider antigravity --model <your model> --session <your conversation id>
 \`\`\`
-It checks the report as the Claude Code hook does, then posts the verdict on the PR and as a status on the judged head, recording who wrote it. It prints \`{"posted":…}\`, or \`saved\` when GitHub did not answer (the guard posts it at the merge), or \`already\`. Never post a verdict, a status or a findings comment any other way.
+It checks the report as the Claude Code hook does, then posts the verdict on the PR and as a status on the judged head, recording who wrote it: the conversation id is the one the bstack rules at the start of your session name (none named: leave \`--session\` out), and the merge gate refuses a merge asked from that same conversation. It prints \`{"posted":…}\`, or \`saved\` when GitHub did not answer (the guard posts it at the merge), or \`already\`. Never post a verdict, a status or a findings comment any other way.
 
 When it refuses, it exits 1 and nothing is posted: stderr lists each problem and what to do. Correct the report file and run the same command again, in this session, until it posts. A refusal that the PR head moved means checking out the new head and judging what changed, not editing the SHA.
 `;
