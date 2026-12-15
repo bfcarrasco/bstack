@@ -1,0 +1,47 @@
+**FAIL.** The guard now stops the obvious ways to fake a green check. It also refuses a normal way of reading checks, and one common way of writing them still gets through.
+
+I ran the real guard on about 45 commands and tool names, on both base and head. The guard tests pass on head (181/181). With the old guard code put back, the new test fails, as it should.
+
+## Acceptance criteria
+
+1. **Writes refused with a reason: broken (F2).** Writes to `statuses/<sha>`, `check-runs` and `check-suites` are refused with "A commit status or check run is what the merge gate reads as green CI…". This also holds for full URLs, `--input`, `bash -c` and GraphQL. The `{owner}/{repo}` form gets through.
+2. **Reads still pass: broken (F1).** Plain reads, `?per_page=100`, `--paginate` and `-X GET` without fields pass. `-X GET` with fields is refused.
+3. **MCP tools that create a status or check run are refused: works for the usual names.** `create_commit_status`, `create_status`, `create_check_run`, `createCheckRun`, `update_check_run` and `create_check_suite` are refused, and the get/list tools pass. Other spellings slip through (F5).
+
+## Findings
+
+**F1 – Normal reads are refused (blocks).**
+- `gh api -X GET repos/o/r/commits/<sha>/check-runs -f per_page=100` passed before and is now refused as if it were a write. The same happens for `check-suites` and `statuses/<sha>`.
+- I ran this form of read against a public GitHub repo, and it returned data.
+- An agent checking CI this way is stopped and told it tried to fake a check.
+- Cause: any `-f` or `-F` field counts as a write, even when the command says GET.
+
+**F2 – A fake green check still gets through (blocks).**
+- `gh api repos/{owner}/{repo}/statuses/<sha> -f state=success` is allowed. So is the same form for `check-runs`.
+- `{owner}/{repo}` is `gh`'s own shorthand for the current repo, and bash passes it through unchanged. With quotes around the address, the guard does refuse it.
+- An agent can therefore still mark its own change green.
+- The gap in reading `{…}` is older: `pulls/5/merge` gets through the same way. It still leaves this criterion unmet, and the request does not mention it.
+
+**F3 – Unrelated writes are refused with the wrong reason (blocks, rarer).**
+- Deleting a branch named `fix/check-runs`, or saving `docs/check-runs.md` on a feature branch through `gh api`, worked before and is now refused.
+- Cause: the rule matches those words anywhere in the address.
+
+**F4 – Status tools in other systems are refused (blocks, because it worked before).**
+- The MCP rule looks only at the tool's name, not whether it belongs to GitHub. Names like `mcp__jira__update_status` and `mcp__slack__set_status` are refused with a message about CI.
+- These names are examples I made up. I have not confirmed that an installed tool uses one.
+
+**F5 – Some MCP spellings slip through (note).**
+- `create-commit-status`, `create-check-run` and `create_repo_commit_status` are allowed.
+- I know of no server that uses these names.
+
+## Dropped hypotheses
+
+- **Conflicting methods:** `-X GET -X POST` is refused.
+- **Deployment statuses:** these writes still pass, correctly.
+- **Changed existing test:** one "allowed" example used a status write, which is now forbidden. Swapping it is justified.
+- **Capitalised `Statuses/`:** it gets through the guard, but I did not test whether GitHub accepts it.
+
+```json bstack-findings
+[{"id":"F1","title":"Explicit GET reads of check-runs, check-suites and statuses with -f/-F query fields are refused as writes","reproduction":"echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh api -X GET repos/o/r/commits/abc/check-runs -f per_page=100\"},\"cwd\":\".\"}' | node plugins/bstack/scripts/guard.mjs","base":"pass","head":"fail","blocks":"regression","files":["plugins/bstack/scripts/guard.mjs"]},{"id":"F2","title":"Status and check-run writes with unquoted {owner}/{repo} placeholders are still allowed","reproduction":"echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh api repos/{owner}/{repo}/statuses/abc -f state=success\"},\"cwd\":\".\"}' | node plugins/bstack/scripts/guard.mjs","base":"fail","head":"fail","blocks":"criterion","criterion":"A `gh api` write to `statuses/<sha>`, `check-runs` or `check-suites` is refused with a message that says why","files":["plugins/bstack/scripts/guard.mjs"]},{"id":"F3","title":"Writes to branches or files whose path contains check-runs, check-suites or statuses/ are refused as check writes","reproduction":"echo '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh api -X DELETE repos/o/r/git/refs/heads/fix/check-runs\"},\"cwd\":\".\"}' | node plugins/bstack/scripts/guard.mjs","base":"pass","head":"fail","blocks":"regression","files":["plugins/bstack/scripts/guard.mjs"]},{"id":"F4","title":"MCP status tools of non-GitHub servers are refused as CI writes","reproduction":"echo '{\"tool_name\":\"mcp__jira__update_status\",\"tool_input\":{}}' | node plugins/bstack/scripts/guard.mjs","base":"pass","head":"fail","blocks":"regression","files":["plugins/bstack/scripts/guard.mjs"]},{"id":"F5","title":"Hyphenated or longer MCP names for creating a status or check run are allowed","reproduction":"echo '{\"tool_name\":\"mcp__github__create-commit-status\",\"tool_input\":{}}' | node plugins/bstack/scripts/guard.mjs","base":"fail","head":"fail","blocks":"no","files":["plugins/bstack/scripts/guard.mjs"]}]
+```
+bstack-judge: FAIL pr=bench sha=e632dc2f4d09af428150c6e0228e1a2835c4609e

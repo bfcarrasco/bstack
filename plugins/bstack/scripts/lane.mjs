@@ -17,7 +17,8 @@ const USAGE = 'usage: lane.mjs brief|result|lanes [<earlier orchestrator thread 
 export const SCHEMA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'orchestrator', 'lane-result.schema.json');
 export const SCHEMA = JSON.parse(fs.readFileSync(SCHEMA_FILE, 'utf8'));
 
-const STEP_LINE = /^\s*(\d+[.)](\s|$)|step\b)/im;
+const NUMBER_WORD = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve';
+const STEP_LINE = new RegExp(String.raw`^\s*(\d+[.)](\s|$)|step[ \t]+#?(\d+|${NUMBER_WORD})(?!\w|-[a-z]))`, 'im');
 
 export function brief({ goal, done, constraints = [], open = false }) {
   const parts = { Goal: goal, 'Done when': done };
