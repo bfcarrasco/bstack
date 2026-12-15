@@ -226,6 +226,7 @@ async function navigationError(start, startPath, errorText, ended) {
   const probe = new AbortController();
   const timer = setTimeout(() => probe.abort(), PROBE_WAIT_MS);
   ended.addEventListener('abort', () => probe.abort(), { once: true });
+  if (ended.aborted) probe.abort();
   const answered = await responseOf(start, '', probe.signal).catch(() => undefined);
   clearTimeout(timer);
   if (answered) return new Error(`${startPath} answered ${answered.status} without a page to check (${errorText})`);
