@@ -82,7 +82,7 @@ The context is thrown away on purpose, so the thread never wears out. Renew afte
 
 After a renewal, before anything else:
 - `t3_thread_list` with `allProjects: true`, `includeSubagents: true` and `settled: false`, every page, piped as an array to `node "<bstack scripts>/lane.mjs" lanes [<earlier orchestrator thread id>]`. It prints this thread's lanes (repo, ticket, thread, status, and `running`: `null` when the status is neither a running nor a finished one, so not a running lane), the repos, and the `-R` arguments for the board.
-- `node "<bstack scripts>/tracker.mjs" board <those -R arguments>`: claimed tickets with their PRs, open PRs with checks, verdict and rounds, and `readyForHuman`, the owner questions already asked.
+- `node "<bstack scripts>/tracker.mjs" board <those -R arguments>`: claimed tickets with their PRs, open PRs with checks, verdict and rounds, and `readyForHuman`, the owner questions already asked. `truncated` on a repo names lists cut at their limit: look the rest up with `gh`.
 - Running lanes are picked up, not restarted: they wake this thread when they finish. A finished lane whose ticket is still open and claimed: read its result once (its last message, `t3_thread_read` with `limit: 1`) and go on as when a lane wakes it.
 - An issue in `readyForHuman` has its question asked: never ask it again.
 
