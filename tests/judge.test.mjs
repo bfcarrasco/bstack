@@ -3,7 +3,9 @@
 // builder's, from one table when the agent starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { agentInput, agentPlan, decide as guardDecide, judgeMayStart } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
@@ -311,6 +313,21 @@ test('#321: an unknown kind, bad arguments or a ticket that cannot be read exit 
     assert.throws(() => ask(args), /usage: model\.mjs/, JSON.stringify(args));
   }
   assert.throws(() => ask(['build', '13', '-R', 'o/r']), /cannot read ticket o\/r#13[\s\S]*usage: model\.mjs/);
+});
+
+test('#333: a repeated flag exits 2 and the message names the flag, whatever its second value', () => {
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/model.mjs', import.meta.url));
+  for (const [flag, args] of [
+    ['--failed', ['lane', 'build', '--failed', '1', '--failed', '2']],
+    ['--failed', ['lane', 'build', '--failed', '1', '--failed', 'two']],
+    ['-R', ['lane', 'build', '12', '-R', 'o/r', '-R', 'o/r']],
+    ['-R', ['judge', '5', '-R', 'o/r', '-R', 'o/r']],
+  ]) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+    assert.equal(status, 2, args.join(' '));
+    assert.equal(stdout, '');
+    assert.ok(stderr.startsWith(`${flag} is repeated\nusage: model.mjs`), stderr);
+  }
 });
 
 test('PR 267 F1: a blocking result on a head closes the gate for that head, whatever result comes after it', () => {

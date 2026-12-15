@@ -13,8 +13,11 @@ const USAGE = 'usage: model.mjs judge <pr> -R owner/repo | model.mjs worker <iss
   + ' | model.mjs lane build|research|mechanical [<issue>] [-R owner/repo] [--failed <n>]';
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const COUNT = /^\d+$/;
+const SINGLE_USE = ['-R', '--failed'];
 
 export function modelOf(args, deps, cwd) {
+  const repeated = SINGLE_USE.find(flag => args.indexOf(flag) !== args.lastIndexOf(flag));
+  if (repeated) throw new Error(`${repeated} is repeated\n${USAGE}`);
   if (args[0] === 'lane') return JSON.stringify(laneOf(args.slice(1), deps, cwd));
   const { rest, provider } = providerArg(args);
   const [role, number, flag, repo] = rest;
@@ -55,7 +58,7 @@ function laneArgs(rest) {
   const out = { failed: 0 };
   for (let i = 0; i < rest.length; i++) {
     const [arg, value] = [rest[i], rest[i + 1]];
-    if (arg === '-R' && REPO.test(value ?? '') && !out.repo) { out.repo = value; i++; }
+    if (arg === '-R' && REPO.test(value ?? '')) { out.repo = value; i++; }
     else if (arg === '--failed' && COUNT.test(value ?? '')) { out.failed = Number(value); i++; }
     else if (COUNT.test(arg) && i === 0) out.issue = arg;
     else throw new Error(USAGE);
