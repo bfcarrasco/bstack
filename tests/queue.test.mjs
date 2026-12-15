@@ -112,6 +112,20 @@ test('parseArgs reads refs, areas, running and builders, and refuses what it can
   assert.throws(() => parseArgs(['1', '--force']), /unknown flag/);
 });
 
+test('#450: parseArgs refuses a repeated single-use flag by name, and --running still adds up', () => {
+  const repeats = [
+    ['-R', ['-R', 'o/a', '-R', 'o/b']],
+    ['--repo', ['--repo', 'o/a', '--repo', 'o/b']],
+    ['--repo', ['-R', 'o/a', '--repo', 'o/b']],
+    ['--areas', ['-R', 'o/a', '--areas', 'a.json', '--areas', 'b.json']],
+    ['--builders', ['-R', 'o/a', '--builders', '1', '--builders', '3']],
+  ];
+  for (const [flag, argv] of repeats) {
+    assert.throws(() => parseArgs(['1', ...argv]), e => e.message.startsWith(`${flag} is repeated\nusage: queue.mjs `), argv.join(' '));
+  }
+  assert.deepEqual(parseArgs(['1', '--repo', 'o/r', '--running', '#4', '--running', '#5']).running, ['o/r#4', 'o/r#5']);
+});
+
 function fakeGh(issues, parents = {}) {
   const calls = [];
   const gh = args => {

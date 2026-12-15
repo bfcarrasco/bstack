@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { caseOf, knownPattern, main, requestOf, sanitize } from '../plugins/bstack/scripts/escaped-cases.mjs';
+import { caseOf, knownPattern, main, options, requestOf, sanitize } from '../plugins/bstack/scripts/escaped-cases.mjs';
 import { SHIPPED_CASES, judgePrompt, pattern, readCases } from '../plugins/bstack/scripts/judge-bench.mjs';
 import { prRefs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
@@ -85,6 +85,19 @@ test('a commit that fixes no earlier PR is refused', () => {
   const { code, err } = cli(['--fix', fixOf('add the cart total')]);
   assert.equal(code, 2);
   assert.match(err, /is not a revert or fix naming an earlier PR/);
+});
+
+test('#450: a repeated flag is refused by name, and a single use of each still parses', () => {
+  const single = { '--repo': ['/a', '/b'], '--fix': ['abc', 'def'], '--days': ['1', '2'], '--add': ['a.json', 'b.json'] };
+  for (const [flag, [first, second]] of Object.entries(single)) {
+    assert.throws(() => options([flag, first, flag, second]), e => e.message.startsWith(`${flag} is repeated\nusage: escaped-cases.mjs `), flag);
+  }
+  const { code, out, err } = cli(['--days', '1', '--days', '3650']);
+  assert.equal(code, 2);
+  assert.equal(out, '');
+  assert.match(err, /^--days is repeated\n/);
+  assert.deepEqual(options(['--repo', '/a', '--days', '7', '--add', 'a.json']), { dir: '/a', days: 7, add: 'a.json' });
+  assert.deepEqual(options(['--repo', '/a', '--fix', 'abc']), { dir: '/a', fix: 'abc' });
 });
 
 test('running it twice adds no duplicate case', () => {
