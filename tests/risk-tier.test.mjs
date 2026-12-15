@@ -1190,7 +1190,7 @@ const CI = '.github/workflows/ci.yml';
 
 test('#202: a step whose if is always false is a weakened check', () => {
   const off = `weakened check: CI step turned off: ${CI}`;
-  for (const line of ['        if: false', '      - if: false', '        if: ${{ false }}', "        if: 'false'", '        if: false # later', '        if: ${{ false && github.ref }}']) {
+  for (const line of ['        if: false', '      - if: false', '        if: ${{ false }}', "        if: 'false'", '        if: false # later', '        if:   false   ', '        if: False', '        if: ${{ false && github.ref }}']) {
     assert.deepEqual(outcome(CI, { add: [line] }).reasons.filter(x => x.startsWith('weakened')), [off], line);
   }
   for (const opts of [{ del: ['        if: false'] }, { del: ['    if: false'], add: ['        if: false'] }, { add: ['        if: false || failure()'] }, { add: ["        if: env.SKIP == 'false'"] }, { add: ['        fail-fast: false'] }, { add: ['        # if: false'] }, { add: ['        if: ${{ !cancelled() }}'] }]) {
@@ -1231,6 +1231,13 @@ const MORE_DELETES = [
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp""/../data"'],
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" && rm -rf "$DATA_DIR"'],
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" \\'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" 2>/dev/null "$DATA_DIR"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" &>/dev/null "$DATA_DIR"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" >/dev/null 2>&1 /srv/app'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "${tmp:?}/../data"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "${tmp:-/srv/app}"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp"#data'],
+  [REMOVES_FILES, 'scripts/clean.sh', `trap 'rm -rf "$tmp" 2>/dev/null "$DATA_DIR"' EXIT`],
   [REMOVES_FILES, 'scripts/clean.mjs', 'execSync(`rm -rf ${tmp} "${dataDir}"`);'],
   [REMOVES_FILES, 'scripts/clean.mjs', 'execSync(`rm -rf ${tmp}` + " " + dataDir);'],
   [REMOVES_FILES, 'scripts/clean.mjs', "execSync('rm -rf dist');"],
@@ -1275,6 +1282,17 @@ test('#202: an ordinary .delete( or rm is not a deletion of data or files', () =
     ['scripts/run.mjs', "execSync('rm -rf \"$tmp\"', { stdio: 'inherit' });"],
     ['scripts/run.sh', "trap 'rm -rf \"$tmp\"' EXIT"],
     ['scripts/run.sh', 'rm -rf "${WORK_TMP}" && mkdir out'],
+    ['scripts/run.sh', 'rm -rf "$tmp" 2>/dev/null'],
+    ['scripts/run.sh', 'rm -rf "$tmp" > /dev/null 2>&1 || exit 1'],
+    ['scripts/run.sh', 'rm -rf "$tmp" &>/dev/null'],
+    ['scripts/run.sh', 'rm -rf "$tmp" 2>>"$log"; exit 1'],
+    ['scripts/run.sh', 'rm -rf "$tmp" # clean up'],
+    ['scripts/run.sh', 'rm -rf -- "${TMP_DIR:?}"'],
+    ['scripts/run.sh', 'rm -rf "${TMP_DIR:?not set}" 2>/dev/null # clean up'],
+    ['scripts/run.sh', 'rm -rf "${tmp:-}"'],
+    ['scripts/run.sh', `trap 'rm -rf "$tmp" 2>/dev/null' EXIT`],
+    ['scripts/run.sh', 'trap "rm -rf \\"$tmp\\"" EXIT'],
+    ['scripts/run.sh', 'cleanup() { rm -rf "$tmp" 2>/dev/null; }'],
     ['tests/test_users.py', 'Order.objects.all().delete()'],
   ]) assert.deepEqual(riskTier(file(p, { add: [line] })), { tier: 1, reasons: [] }, `${p}: ${line}`);
 });
@@ -1297,8 +1315,8 @@ test('#202: a long hostile line or block is read in linear time', () => {
     'pkg/a_test.go': ['func ('.repeat(n), `func${' '.repeat(100000)}x`, 't.Errorf'.repeat(n)],
     'src/a.ts': ['repo('.repeat(n), `repo${' '.repeat(100000)}x`, '.'.repeat(100000), 'exec('.repeat(n)],
     'src/a.py': [')'.repeat(100000), `)${' '.repeat(100000)}x`, 'qs_'.repeat(n), `${' '.repeat(100000)}x`],
-    'scripts/a.sh': ['rm -r '.repeat(n), 'rm -'.repeat(n), `rm${' '.repeat(100000)}x`, ';'.repeat(100000), 'sudo -a '.repeat(n), `rm -${'r'.repeat(100000)}-`],
-    [CI]: ['if: false && '.repeat(n), `if:${' '.repeat(100000)}x`, '- '.repeat(50000)],
+    'scripts/a.sh': ['rm -r '.repeat(n), 'rm -'.repeat(n), `rm${' '.repeat(100000)}x`, ';'.repeat(100000), 'sudo -a '.repeat(n), `rm -${'r'.repeat(100000)}-`, ...['rm -rf "$tmp"', 'rm -rf "$tmp" >', 'rm -rf "$tmp" 2>a', 'rm -rf ${tmp:?'].flatMap(start => [`${start}${' '.repeat(100000)}x`, `${start}${' >a'.repeat(n)} x`, start.repeat(5000)])],
+    [CI]: ['if: false && '.repeat(n), `if:${' '.repeat(100000)}x`, '- '.repeat(50000), ...['if: false', 'if: ${{ false', 'if: ${{ false }}', 'if: false &&', "if: 'false"].map(start => `${start}${' '.repeat(100000)}x`)],
   };
   for (const [p, add] of Object.entries(lines)) for (const line of add) {
     const began = Date.now();

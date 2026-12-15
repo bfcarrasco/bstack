@@ -87,7 +87,11 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 const PYTHON = /\.pyi?$/i;
 const SHELL = /\.sh$/i;
 const SCRIPT_THAT_CALLS_A_SHELL = /\.(py|[cm]?[jt]sx?)$/i;
-const OWN_TEMP_DIR = String.raw`(?<quote>["']?)\$\{?(?:\w+_)?te?mp(?:_?(?:dir|path|root))?\}?\k<quote>(?:\s*(?:$|[;&|)])|['"\x60](?!\s*\+)(?=$|[\s;&|),]))`;
+const TEMP_NAME = String.raw`(?:\w+_)?te?mp(?:_?(?:dir|path|root))?`;
+const TEMP_VARIABLE = String.raw`(?<quote>\\?["']|)\$(?:${TEMP_NAME}\b|\{${TEMP_NAME}(?::?\?[^{}$\x60]{0,200}|:?-)?\})\k<quote>`;
+const REDIRECTS = String.raw`(?:(?:\s*&|\s+\d|\s*)>>?\s*(?:&\d|["']?[\w./$-]+["']?)){0,3}`;
+const COMMAND_ENDS = String.raw`(?:\s*(?:$|&(?!>)|[;|)])|\s+#|['"\x60](?!\s*\+)(?=$|[\s;&|),]))`;
+const OWN_TEMP_DIR = TEMP_VARIABLE + REDIRECTS + COMMAND_ENDS;
 const RECURSIVE_RM = String.raw`(?:\/usr)?(?:\/bin\/)?rm\s+(?:-[\w-]+\s+){0,5}-(?:-recursive|(?=[a-z]*?r)[a-z]+)(?![\w-])(?!(?:\s+-[\w-]+){0,5}\s+${OWN_TEMP_DIR})`;
 const ONLY_PRINTS = String.raw`\s*(?:echo|printf)\b[^;&|]*$`;
 const SHELL_COMMAND_START = String.raw`^(?!${ONLY_PRINTS})(?:|.*[;&|(){\x60'"]|.*\b(?:sudo|then|do|else|xargs|exec)\b(?:\s+-[\w-]+){0,5}\s)`;
@@ -229,8 +233,8 @@ function leavesCollection(from, to, readHead) {
 }
 
 const WORKFLOW = /(^|\/)\.github\/workflows\//;
-const STEP_TURNED_OFF = /^\s*(?:-\s+)?if:\s*(['"]?)(?:\$\{\{\s*)?false\s*(?:&&[^#]*|\}\}\s*)?\1\s*(?:#.*)?$/;
-const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l)).length;
+const STEP_TURNED_OFF = /^ ?(?:- )?if: ?(['"]?)(?:\$\{\{ ?)?false ?(?:&&[^#]*|\}\} ?)?\1 ?(?:#.*)?$/i;
+const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l.replace(/\s+/g, ' '))).length;
 
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
