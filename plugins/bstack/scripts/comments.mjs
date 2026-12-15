@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './lib/is-main.mjs';
 import { pathMatcher, policyLines } from './lib/base-policy.mjs';
+import { jsDocPosition, rustDocPosition, tokenRecorder } from './lib/doc-position.mjs';
 
 const USAGE = `usage: comments.mjs count [paths...]   comment lines and suppressions per file and in total (JSON on stdout, summary on stderr)
        comments.mjs baseline           write .github/comment-baseline.json for the tracked files of this repo`;
@@ -30,7 +31,7 @@ export const SYNTAX = {
     line: ['//'],
     block: [['/*', '*/']],
     strings: [{ ...str('`', '\\', true), field: { open: '${' } }, unglued('"'), unglued("'")],
-    docComment: { block: /^\*(?![*/])/ },
+    docComment: { block: /^\*(?![*/])/, position: jsDocPosition },
     regex: true,
     lineNotAt: /(?<=[a-z]:)\/\/\S/iy,
     directives: [
@@ -81,7 +82,7 @@ export const SYNTAX = {
     line: ['//'],
     block: [['/*', '*/']],
     nestedBlock: true,
-    docComment: { line: /^(\/(?!\/)|!)/, block: /^(\*(?![*/])|!)/ },
+    docComment: { line: /^(\/(?!\/)|!)/, block: /^(\*(?![*/])|!)/, position: rustDocPosition },
     strings: [
       pattern(/b?r(#*)"/y, m => `"${m[1]}`),
       str('"', '\\', true),
@@ -209,7 +210,12 @@ export function countSource(file, text, published = false) {
 
 export function countText(text, syntax, published = false) {
   const src = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
-  const found = findComments(src, syntax);
+  const recorder = published && syntax.docComment ? tokenRecorder(src) : null;
+  const found = findComments(src, syntax, recorder);
+  if (recorder) {
+    const isPublished = syntax.docComment.position(recorder.tokens);
+    found.forEach(f => { f.doc &&= isPublished(f); });
+  }
   const lines = { comment: new Set(), suppression: new Set() };
   const { kinds, exempt } = classify(found, syntax, published);
   kinds.forEach((kind, k) => {
@@ -221,7 +227,7 @@ export function countText(text, syntax, published = false) {
   return { comments: lines.comment.size, suppressions: lines.suppression.size };
 }
 
-function findComments(src, syn) {
+function findComments(src, syn, recorder = null) {
   const n = src.length;
   const newlines = [];
   for (let k = 0; k < n; k++) if (src[k] === '\n') newlines.push(k);
@@ -266,7 +272,7 @@ function findComments(src, syn) {
   const found = [];
   let code = false, prev = '', word = '', lastEnd = -1, regexFailsBefore = -1, depth = 0, fieldLevel = 0;
   const push = (from, stop, body, kind, doc = Boolean(syn.docComment?.[kind]?.test(body))) =>
-    found.push({ from: lineOf(from), to: lineOf(Math.max(from, stop - 1)), body, kind, doc, header: !code });
+    found.push({ from: lineOf(from), to: lineOf(Math.max(from, stop - 1)), body, kind, doc, header: !code, next: recorder?.tokens.length });
   const operand = () => prev === 's' || prev === ')' || prev === ']' || (prev === 'w' && !REGEX_AFTER_WORD.has(word));
   const isDocstring = (token, stop) => {
     DOC_TAIL.lastIndex = stop;
@@ -286,10 +292,17 @@ function findComments(src, syn) {
       if (end >= 0) return end;
       if (src[k] === '\n' && !s.multiline) return k;
       if (field?.literal && src.startsWith(field.literal, k)) k += field.literal.length;
-      else if (field && src.startsWith(field.open, k) && fieldLevel < FIELD_LEVELS) k = skipField(k + field.open.length, field);
+      else if (field && src.startsWith(field.open, k) && fieldLevel < FIELD_LEVELS) k = readField(k, field);
       else k += src[k] === s.escape ? 2 : 1;
     }
     return n;
+  };
+
+  const readField = (k, field) => {
+    recorder?.push(k, k + field.open.length, '(');
+    const stop = skipField(k + field.open.length, field);
+    recorder?.push(stop - 1, stop, ')');
+    return stop;
   };
 
   const skipField = (k, field) => {
@@ -315,6 +328,7 @@ function findComments(src, syn) {
     } else {
       code = true;
       prev = 's';
+      recorder?.push(token, stop, '"');
     }
     return stop;
   };
@@ -389,6 +403,7 @@ function findComments(src, syn) {
       code = true;
       word = prev === '.' ? '' : w;
       prev = 'w';
+      recorder?.push(i, j);
       return j;
     }
     code = true;
@@ -398,14 +413,17 @@ function findComments(src, syn) {
     if (syn.regex && c === '/' && !selfClose && (prev === '' || REGEX_AFTER.has(prev) || (prev === 'w' && REGEX_AFTER_WORD.has(word)))) {
       const stop = readRegex(i);
       prev = stop > i + 1 ? 's' : '/';
+      recorder?.push(i, stop, stop > i + 1 ? '"' : '/');
       return stop;
     }
     const postfix = syn.regex && operand() ? POSTFIX.map(re => closesAt(re, i)).find(end => end >= 0) : undefined;
     if (postfix !== undefined) {
       prev = ')';
+      recorder?.push(i, postfix, '"');
       return postfix;
     }
     prev = c;
+    recorder?.push(i, i + 1);
     return i + 1;
   };
 
