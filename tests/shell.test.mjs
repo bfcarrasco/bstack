@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -283,8 +283,8 @@ test('#238: in PowerShell only a lone, unescaped $ before { opens a braced varia
 });
 
 test('#238: with literal parameters off, the split is the plain one the guard also checks', () => {
-  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', false), ['echo ${X:-a', 'b}', 'git status']);
-  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', false), ['echo ${a', 'b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', READINGS.plain), ['echo ${X:-a', 'b}', 'git status']);
+  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', READINGS.plain), ['echo ${a', 'b}', 'git status']);
 });
 
 const ANSI_C_QUOTES = [
@@ -342,6 +342,6 @@ test("#313: words, redirects and heredocs end a $'...' where bash does", () => {
 
 test("#313: PowerShell and the plain split read $'...' as a single-quoted string", () => {
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", "git push #'"]);
-  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', false), ["echo $'\\'", 'git push']);
-  assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', false).map(w => w.text), ['a.txt']);
+  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', READINGS.plain), ["echo $'\\'", 'git push']);
+  assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', READINGS.plain).map(w => w.text), ['a.txt']);
 });
