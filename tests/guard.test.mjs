@@ -1123,6 +1123,13 @@ test('#445: a # after a brace and a backslash inside backticks hide no command',
   allowed(shell('echo {# ; git status'));
 });
 
+test('#445: the word case in the text of a message opens no case command, so a quoted push in it is not refused', () => {
+  const message = line => `git commit -m "$(cat <<'EOF'\ntest(guard): cover a quoted push\n\n${line}\nEOF\n)"`;
+  allowed(shell(message('case 5 ran "npm test && git push --force origin feat/x" and was let through.')));
+  allowed(shell(message('case this in mind: "npm test && git push --force origin feat/x" is refused.')));
+  blocked(shell("echo $(case a in a)#'\ngit push --force origin main;; esac)"));
+});
+
 test("#445: what the readings before it refuse in these forms is still refused", () => {
   const onMain = deps({ branch: 'main' });
   blocked(shell("git push origin $'feat/x'"), onMain);
