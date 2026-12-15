@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { pathMatcher, policyLines } from '../plugins/bstack/scripts/lib/base-policy.mjs';
 import { RISK_PATHS, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 
@@ -17,6 +19,8 @@ const gateFiles = [
 ];
 const decidesNothing = ['cache.mjs', 'cargo.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
 const listed = pathMatcher(extraPaths);
+const trackedFiles = execFileSync('git', ['ls-files', '-z'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' }).split('\0').filter(Boolean);
+const staleEntries = (entries, files) => entries.filter(entry => !files.some(pathMatcher([entry])));
 
 for (const p of gateFiles) {
   test(`bstack's own risk-paths make a change to ${p} tier 2 and name it`, () => {
@@ -37,6 +41,15 @@ test(`every file in ${LIB} is either on bstack's risk-paths or named as deciding
   assert.deepEqual(unplaced, [], 'put each new lib file on .github/risk-paths.txt if it decides a merge, a verdict, the tier or a policy, else on decidesNothing');
   assert.deepEqual(both, []);
   assert.deepEqual(decidesNothing.filter(p => !libFiles.includes(p)), []);
+});
+
+test("every entry on bstack's own risk-paths matches a tracked file (#432)", () => {
+  const stale = staleEntries(extraPaths, trackedFiles);
+  assert.deepEqual(stale, [], `${RISK_PATHS} lists what matches no tracked file: ${stale.join(', ')}; correct or remove it`);
+});
+
+test('a risk-paths glob is stale only when it matches no file', () => {
+  assert.deepEqual(staleEntries(['lib/*.mjs', 'hooks/**', 'gone/*.mjs'], ['lib/a.mjs', 'hooks/deep/b.json']), ['gone/*.mjs']);
 });
 
 for (const p of decidesNothing) {
