@@ -31,8 +31,10 @@ export function quotaOf(streamJson) {
   if (!info) return { status: 'unknown' };
   const windows = Object.values(info.unifiedWindows ?? {});
   const used = Math.max(info.utilization ?? 0, ...windows.map(w => w.utilization ?? 0));
-  const blocking = windows.filter(w => w.status === 'rejected').map(w => w.resetsAt);
-  const resetsAt = blocking.length ? Math.max(...blocking) : info.resetsAt;
+  const blocking = windows.filter(w => w.status === 'rejected');
+  const resets = blocking.map(w => w.resetsAt).filter(Number.isFinite);
+  const latestReset = resets.length ? Math.max(...resets) : null;
+  const resetsAt = blocking.length ? latestReset : info.resetsAt;
   return { status: info.status, left: Math.round((1 - used) * 100) / 100, resetsAt };
 }
 
