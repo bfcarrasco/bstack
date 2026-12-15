@@ -63,8 +63,9 @@ function slotsOf({ repo, environments, quota: q = {}, now }) {
       if (provider.driverKind !== CLAUDE_DRIVER || !provider.canRunChildTask) continue;
       const id = provider.providerInstanceId;
       const account = q[id] ?? { status: 'unknown' };
-      if (account.status === 'rejected' && !(account.resetsAt <= now)) {
-        skipped.push(`${accountName(id)} at its limit until ${account.resetsAt ? utc(account.resetsAt) : 'an unknown reset'}`);
+      const reset = Number.isFinite(account.resetsAt) ? account.resetsAt : null;
+      if (account.status === 'rejected' && (reset === null || reset > now)) {
+        skipped.push(`${accountName(id)} at its limit until ${reset === null ? 'an unknown reset' : utc(reset)}`);
         continue;
       }
       const running = (env.threads ?? []).filter(t => t.providerInstanceId === id && HOLDS_A_PROCESS.has(t.status)).length;
