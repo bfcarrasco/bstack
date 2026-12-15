@@ -1,6 +1,6 @@
 // One merge at a time per repo on this machine (#349). The guard takes the lock before it checks a merge
-// and keeps it while gh merges; a refused merge gives it back. No process outlives the hook, so a lock
-// ends when its PR is no longer open or after LOCK_TTL_MS, whichever comes first.
+// and keeps it while gh merges; a refused line gives it back, and merge-ended.mjs does when the call is
+// over. A lock neither frees ends when its PR is no longer open or after LOCK_TTL_MS.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,12 +50,16 @@ function removeEnded(file, seen, now) {
 // holds it. ended(holder): whether the holder's PR is no longer open; a throw keeps the lock held.
 export function mergeLock(dir = MERGE_LOCK_DIR, clock = () => Date.now()) {
   const fileOf = repo => path.join(dir, `${slug(repo)}.lock`);
+  const release = (repo, held) => {
+    const file = fileOf(repo);
+    if (readJson(file)?.token === held.token) fs.rmSync(file, { force: true });
+  };
   return {
-    take(repo, { pr, head }, ended) {
+    take(repo, { pr, head, call }, ended) {
       fs.mkdirSync(dir, { recursive: true });
       const file = fileOf(repo);
       for (let attempt = 0; attempt < 2; attempt++) {
-        const record = { repo, pr, head, at: clock(), token: crypto.randomUUID() };
+        const record = { repo, pr, head, call, at: clock(), token: crypto.randomUUID() };
         if (claim(file, record)) return { held: record };
         const holder = readJson(file);
         if (!holder) continue;
@@ -66,9 +70,11 @@ export function mergeLock(dir = MERGE_LOCK_DIR, clock = () => Date.now()) {
       }
       return { busy: readJson(file) ?? { repo, pr: 'another merge', at: clock() } };
     },
-    release(repo, held) {
-      const file = fileOf(repo);
-      if (readJson(file)?.token === held.token) fs.rmSync(file, { force: true });
+    release,
+    releaseCall(call) {
+      if (!call || !fs.existsSync(dir)) return;
+      const locks = fs.readdirSync(dir).filter(name => name.endsWith('.lock')).map(name => readJson(path.join(dir, name)));
+      for (const held of locks) if (held?.call === call) release(held.repo, held);
     },
   };
 }

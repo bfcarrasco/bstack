@@ -91,7 +91,7 @@ export function mergeCheck({ pr: selector, repo, cwd, session }, deps) {
   try { pr.comments = commentsBy(postingAccount(args => deps.gh(cwd, args)), pr.comments); }
   catch (e) { return `No verdict or OK comment on ${pr.url} counts: bstack could not check it, because the account gh is logged in as could not be read (${firstLine(e)}). Retry the merge once gh auth status is fine; the gate fails closed.`; }
   let lock;
-  try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
+  try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid, call: deps.call }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
   catch (e) { return `bstack could not take the merge lock of ${lockRepo} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
   if (lock.busy) return mergeBusy(lockRepo, lock.busy, pr);
   let passed = false;
