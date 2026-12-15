@@ -485,8 +485,12 @@ test('the cleanup poll survives a worktree list that fails halfway through a rem
   fs.writeFileSync(path.join(admin, 'commondir'), 'gone/x\n');
   assert.throws(() => cleaned(g, outDir), /Invalid path/);
   await assert.rejects(until(() => cleaned(g, outDir), 300), /timed out waiting.*Invalid path/s);
-  setTimeout(() => fs.rmSync(admin, { recursive: true, force: true }), 300);
-  await until(() => cleaned(g, outDir));
+  let polls = 0;
+  await until(() => {
+    if (++polls === 3) fs.rmSync(admin, { recursive: true });
+    return cleaned(g, outDir);
+  });
+  assert.equal(polls, 3);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
