@@ -362,6 +362,12 @@ test('#445: a long run of unclosed arithmetic parses in seconds at most', () => 
   assert.ok(performance.now() - started < 2500, `took ${Math.round(performance.now() - started)} ms`);
 });
 
+test('#445: shells nested in unquoted heredocs are each read once', () => {
+  const depths = [...Array(40).keys()];
+  const line = `${depths.map(d => `bash <<E${d}\n$(`).join('')}touch M${depths.reverse().map(d => `\n)\nE${d}\n`).join('')}`;
+  assert.equal(commandsIn(line).filter(c => c.cmd === 'touch').length, 1);
+});
+
 const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
 
 function bashRunsTouch(line) {
@@ -470,6 +476,23 @@ const RUN_BY_BASH = {
     "echo a # <<'EOF'\n$'touch' M\nEOF",
     "cat <<\\EOF\n(\nEOF\n$'touch' M",
     "cat <<EOF\nit's `touch M`",
+    "cat <<'END X'\n(\nEND X\n$'touch' M",
+  ],
+  'a heredoc whose text reaches a shell': [
+    "cat <<'EOF' |\n$'touch' M\nEOF\nbash",
+    "cat <<'EOF' | cat | bash\n$'touch' M\nEOF",
+    "{ cat; } <<'EOF' | bash\n$'touch' M\nEOF",
+    "( cat <<'EOF'\n$'touch' M\nEOF\n) | { bash; }",
+    "for i in 1; do if true; then cat <<'EOF'\n$'touch' M\nEOF\nfi; done | bash",
+    "while read -r l; do eval \"$l\"; done <<'EOF'\n$'touch' M\nEOF",
+    "eval \"$(cat <<'EOF'\n$'touch' M\nEOF\n)\"",
+    "echo \"$(cat <<'EOF'\n$'touch' M\nEOF\n)\" | env A=1 bash",
+    "bash <(cat <<'EOF'\n$'touch' M\nEOF\n)",
+    "cat <<'EOF' > >(bash; echo a) | cat\n$'touch' M\nEOF",
+    "cat <<'EOF' | timeout 5 bash\n$'touch' M\nEOF",
+    "cat <<'EOF' | xargs -d '\\n' -I% bash -c %\n$'touch' M\nEOF",
+    "bash <<A\n$(cat <<'B'\n$'touch' M\nB\n)\nA",
+    "bash <<EOF\n\\$(echo {# ; touch M)\nEOF",
   ],
   'backticks': [
     'echo `touch M`',

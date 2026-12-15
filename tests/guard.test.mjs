@@ -1232,6 +1232,37 @@ test('#445: the text of a heredoc is no command, so a lone bracket or quote in i
   allowed(shell("git commit -m \"$(cat <<'EOF'\nAn unquoted `(` opens a group. Add tests for `git push --force origin main`.\nEOF\n)\""));
 });
 
+const ODD_TEXT = 'An unquoted `(` opens a group. Add tests for `git push --force origin main`.';
+const textTo = (command, text = ODD_TEXT) => `${command.replace('<<', "<<'EOF'")}\n${text}\nEOF`;
+
+test('#445: a shell name that does not receive the heredoc text leaves the message unread', () => {
+  const message = `"$(${textTo('cat <<')}\n)"`;
+  for (const line of [
+    textTo('gh pr create --title "read it as bash does" --body-file - <<'),
+    textTo('gh issue create --label bash --body-file - <<'),
+    textTo('timeout 60 gh issue create --label bash --body-file - <<'),
+    textTo('source env.sh && gh issue comment 5 --body-file - << 2>&1 | tail -1; bash tools/x.sh'),
+    textTo('gh issue create --title x --body-file - << | xargs bash tools/x.sh'),
+    textTo('cat << | gh issue create --label ssh --body-file - | bash tools/x.sh'),
+    `${textTo('for shell in bash zsh; do gh issue create --title "$shell" --body-file - <<')}\ndone`,
+    `${textTo('if bash -n x.sh; then cat > b.md <<')}\nfi\nbash tools/post.sh b.md`,
+    `git commit -m "fix: read source files" -m ${message} && bash tools/x.sh`,
+    `gh issue create --title "eval" --body ${message} | bash tools/x.sh`,
+    `BODY=${message}; bash tools/x.sh "$BODY"`,
+    `git commit -F - <<'END MSG'\n${ODD_TEXT}\nEND MSG`,
+  ]) allowed(shell(line));
+});
+
+test('#445: the text of a heredoc that a shell does receive is checked', () => {
+  const push = "$'git' push --force origin main";
+  for (const line of [
+    textTo('bash <<', push),
+    textTo('cat << | tee x | sudo -E bash -s', push),
+    `bash -c "$(${textTo('cat <<', push)}\n)"`,
+    `{ ${textTo('cat <<', push)}\n} | bash`,
+  ]) blocked(shell(line));
+});
+
 test("#445: what the readings before it refuse in these forms is still refused", () => {
   const onMain = deps({ branch: 'main' });
   blocked(shell("git push origin $'feat/x'"), onMain);
