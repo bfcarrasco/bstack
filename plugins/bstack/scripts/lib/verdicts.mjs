@@ -231,14 +231,16 @@ export const commentOf = (prUrl, url) => (String(url ?? '').startsWith(`${prUrl}
 // judgedAt: the time a result saved during an outage was judged, written first as `at=<time> `, so a
 // late post does not outrank a result judged after it.
 // by: who wrote the result, { provider, model, session }, written last as ` by=<provider>/<model>/<session>`
-// with ? for a part not known. It gives way when the result would have fewer than RESULT_ROOM characters.
+// with ? for a part not known. When the result needs the room (RESULT_ROOM characters at most), the model gives way
+// first, then the provider; the session, which the merge gate compares, only when it does not fit alone.
 export function statusArgs(prUrl, sha, kind, latest, carriedFrom, commentUrl, lead = '', judgedAt = null, by = null) {
   const [, repo, number] = PR_URL.exec(prUrl);
   const passed = lead || (kind === 'interrogate' ? latest.blocking === 0 : /^PASS/.test(latest.result));
   const stamp = judgedAt && Date.parse(judgedAt) ? `at=${new Date(judgedAt).toISOString()} ` : '';
   const suffix = `${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}`;
   const room = STATUS_DESCRIPTION - suffix.length - lead.length - stamp.length;
-  const author = room - authorText(by).length >= RESULT_ROOM ? authorText(by) : '';
+  const needed = latest ? Math.min(RESULT_ROOM, resultText(kind, latest).length) : 0;
+  const author = [by, { ...by, model: null }, { session: by?.session }].map(authorText).find(text => room - text.length >= needed) ?? '';
   const text = latest ? resultText(kind, latest, room - author.length) : '';
   return ['api', `repos/${repo}/statuses/${sha}`, '-f', `state=${passed ? 'success' : 'failure'}`,
     '-f', `context=${STATUS_CONTEXTS[kind]}`, '-f', `description=${stamp}${lead}${text}${suffix}${author}`, '-f', `target_url=${commentOf(prUrl, commentUrl) ? commentUrl : prUrl}`];
@@ -267,6 +269,9 @@ export function authorOf(description) {
   if (!m) return { text, by: null };
   return { text: text.slice(0, m.index), by: { provider: unknown(m[1]), model: unknown(m[2]), session: unknown(m[3]) } };
 }
+
+// An author as a status records it, for a result that is read before its status is.
+export const recordedAuthor = by => authorOf(authorText(by)).by;
 
 const STAMP = /^at=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z) /;
 
@@ -308,12 +313,13 @@ export const statusRecords = (statuses, prUrl) => (statuses ?? []).flatMap(({ sh
   const okd = kind === 'judge' ? OK_STATUS.exec(text)?.[0] : null;
   const result = text.slice(okd?.length ?? 0, -suffix.length);
   const body = !(okd && /^PASS/.test(result)) && resultBody(kind, result, sha, '', createdAt);
-  const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt).map((r, i) => ({ ...r, ...(i ? {} : { comment: commentOf(prUrl, targetUrl) }), ...(author ? { author } : {}) })) : [];
+  const records = body && shaOf(kind, body) === sha ? recordsOf(kind, sha, body, createdAt, author).map((r, i) => ({ ...r, ...(i ? {} : { comment: commentOf(prUrl, targetUrl) }) })) : [];
   return okd ? [...records, { body: '', okOn: sha, createdAt }] : records;
 });
 
 // The records one result stands for: itself, and for a judge also its verdict and interrogate result.
-export const recordsOf = (kind, sha, body, createdAt) => [{ body, createdAt }, ...(kind === 'judge' ? servedByJudge(sha, body, createdAt) : [])];
+export const recordsOf = (kind, sha, body, createdAt, author) => [{ body, createdAt }, ...(kind === 'judge' ? servedByJudge(sha, body, createdAt) : [])]
+  .map(r => (author ? { ...r, author } : r));
 
 export const timeOf = c => Date.parse(JUDGED_AT.exec(String(c.body ?? '').split('\n')[2] ?? '')?.[1] ?? c.createdAt ?? 0) || 0;
 
