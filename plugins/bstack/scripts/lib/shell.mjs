@@ -224,27 +224,27 @@ function scanToArithmeticClose(line, open) {
   return -1;
 }
 
-const EXACT_HEREDOC = /<<(-?)[ \t]*(\\(?=[\w.-])|(['"])(?=[\w.-]+\3))?([\w.-]+)\3?(?![^\s;|&()<>])/y;
-const READS_COMMANDS = /(^|[\s;|&(/"'`])(bash|sh|zsh|dash|ksh|eval|source|ssh|xargs)(?=$|[\s;|&)"'`])/;
+const EXACT_HEREDOC = /<<(-?)[ \t]*(?:(['"])([^'"\\$`\n]+)\2|(\\?)([\w.-]+))(?![^\s;|&()<>])/y;
 
-// The heredoc whose << starts here: its text runs no command, unless a shell reads it or, with an unquoted word, in a substitution.
+// The heredoc whose << starts here: its text runs no command, unless a shell receives it or, with an unquoted word, in a substitution.
 function heredocAt(line, i) {
   if (!line.startsWith('<<', i) || line[i + 2] === '<' || line[i - 1] === '<') return null;
   EXACT_HEREDOC.lastIndex = i;
   const m = EXACT_HEREDOC.exec(line);
-  return m && { tabs: m[1] === '-', literal: Boolean(m[2]), word: m[4], end: EXACT_HEREDOC.lastIndex };
+  return m && { tabs: m[1] === '-', literal: Boolean(m[2] || m[4]), word: m[3] ?? m[5], end: EXACT_HEREDOC.lastIndex };
 }
 
 // Where the texts of these heredocs stand after the newline that starts them; null when a terminator line is missing.
 function heredocTexts(line, newline, heredocs) {
   const texts = [];
   let from = newline + 1;
-  for (const { tabs, literal, word } of heredocs) {
-    const terminator = new RegExp(`^${tabs ? '\\t*' : ''}${word.replaceAll('.', '\\.')}$`, 'mg');
+  for (const heredoc of heredocs) {
+    const { tabs, word } = heredoc;
+    const terminator = new RegExp(`^${tabs ? '\\t*' : ''}${word.replace(/[^\w\s]/g, '\\$&')}$`, 'mg');
     terminator.lastIndex = from;
     const found = terminator.exec(line);
     if (!found) return null;
-    texts.push({ text: line.slice(from, found.index), literal });
+    texts.push({ ...heredoc, text: line.slice(from, found.index) });
     from = found.index + found[0].length + 1;
   }
   return { texts, end: from - 1 };
@@ -348,22 +348,64 @@ export function splitSegments(line, dialect = 'posix', reading = READINGS.bash) 
   return segmentsOf(line, dialect, reading).map(s => s.text);
 }
 
-// The commands of the substitutions in text that is otherwise literal, such as a heredoc with an unquoted word.
-function substitutionSegments(text, dialect, reading) {
-  const segments = [];
+const segmentsOf = (line, dialect, reading) => partsOf(line, dialect, reading).filter(part => part.heredoc === undefined);
+
+const SUBSTITUTED = '$_';
+
+// What bash makes of the text of a heredoc with an unquoted word: the parts its substitutions run, and the text the command receives.
+function expandedHeredoc(text, dialect, reading) {
+  const parts = [];
   const closes = new Map();
+  let received = '';
   for (let i = 0; i < text.length; i++) {
-    if (escapesInDoubleQuotes(text[i], dialect)) { i++; continue; }
+    if (text[i] === '\\') { received += text.slice(i, i + 2).replace(ESCAPED_IN_BACKTICKS.unquoted, '$1'); i++; continue; }
     const sub = quotedSubstitution(text, i, dialect, closes, reading);
-    if (!sub) continue;
-    segments.push(...segmentsOf(substitutedText(text, sub.open, sub.close, dialect, reading, closes), dialect, reading));
+    if (!sub) { received += text[i]; continue; }
+    parts.push(...partsOf(substitutedText(text, sub.open, sub.close, dialect, reading, closes), dialect, reading));
+    received += SUBSTITUTED;
     i = sub.close;
   }
-  return segments;
+  return { parts, received };
 }
 
+const READS_COMMANDS = new Set([...SHELLS, 'dash', 'ksh', 'ash', 'ssh', 'su', 'parallel']);
+const READS_COMMANDS_AS_BUILTIN = new Set(['eval', 'source', '.']);
+const KEEPS_ITS_INPUT = new Set(['gh', 'git']);
+const RUNS_ITS_ARGUMENTS = new Set([...Object.keys(WRAPPER_FLAGS), 'xargs', 'timeout', 'nice', 'ionice', 'stdbuf', 'setsid', 'flock', 'doas', 'chroot', 'busybox', 'wsl', 'docker', 'podman', 'kubectl']);
+
+// One stage of a pipe: a command, or a group or loop whose inner stages have it as parent. next is the stage its output goes to.
+const newStage = (parent = null) => ({ parent, next: null, commands: [], inner: [], compound: false });
+
+function receiverOf(command, dialect, reading) {
+  const [program, ...args] = withoutPrefixes(words(command, dialect, reading)).parsed.map(w => programName(w.text));
+  const run = RUNS_ITS_ARGUMENTS.has(program) ? args.find(a => READS_COMMANDS.has(a) || KEEPS_ITS_INPUT.has(a)) : program;
+  if (READS_COMMANDS.has(run) || READS_COMMANDS_AS_BUILTIN.has(run)) return 'runs';
+  return program === undefined || KEEPS_ITS_INPUT.has(run) ? 'keeps' : 'passes on';
+}
+
+function receiversIn(stage, dialect, reading) {
+  stage.receivers ??= [...stage.commands.map(c => receiverOf(c, dialect, reading)), ...stage.inner.flatMap(s => receiversIn(s, dialect, reading))];
+  return stage.receivers;
+}
+
+// Where text given to a stage ends up: a shell runs it, a program such as gh keeps it, or it leaves as output of the whole line.
+function fateOfText(stage, dialect, reading) {
+  const receivers = receiversIn(stage, dialect, reading);
+  if (receivers.includes('runs')) return 'runs';
+  return receivers.every(r => r === 'keeps') ? 'kept' : fateOfOutput(stage, dialect, reading);
+}
+
+function fateOfOutput(stage, dialect, reading) {
+  if (stage.next) return fateOfText(stage.next, dialect, reading);
+  return stage.parent ? fateOfOutput(stage.parent, dialect, reading) : 'leaves';
+}
+
+const COMPOUND_WORD = /(?:(while|until|for|select|if|case)|done|fi|esac)(?![^\s;|&()<>])/y;
+const BEFORE_COMPOUND = /^\s*((do|then|else|elif|if|while|until|time|!)\s+)*$/;
+
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
-function segmentsOf(line, dialect, reading, readByShell = () => false) {
+// A heredoc whose text leaves as output stays among them as { heredoc, stage }, for the caller that knows what receives it.
+function partsOf(line, dialect, reading) {
   const segments = [];
   let cur = '';
   let pipedFrom;
@@ -374,8 +416,15 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
   const closes = new Map();
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
-  const lineAround = (from, to) => line.slice(line.lastIndexOf('\n', from - 1) + 1, from) + line.slice(to + 1, (line.indexOf('\n', to + 1) + 1 || line.length + 1) - 1);
-  const fedToShell = (from, to) => () => readByShell() || READS_COMMANDS.test(lineAround(from, to));
+  let stage = newStage();
+  const enter = parent => { stage = newStage(parent); parent?.inner.push(stage); };
+  const nextStage = () => { if (stage.commands.length || stage.inner.length) enter(stage.parent); };
+  const give = (parts, receiver) => segments.push(...parts.map(p => (p.heredoc === undefined ? p : { ...p, stage: receiver })));
+  const addSubstitution = (open, close, where) => {
+    const parts = partsOf(substitutedText(line, open, close, dialect, reading, closes, where), dialect, reading);
+    if (line[open - 1] === '>' && line[open] === '(') stage.commands.push(...parts.flatMap(p => p.text ?? []));
+    give(parts, stage);
+  };
   const emit = () => {
     const text = cur.trim();
     cur = '';
@@ -385,6 +434,7 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
     const segment = { text, pipedFrom };
     pipedFrom = undefined;
     segments.push(segment);
+    stage.commands.push(text);
     return segment;
   };
   for (let i = 0; i < line.length; i++) {
@@ -392,7 +442,7 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
-        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading, fedToShell(i, sub.close)));
+        addSubstitution(sub.open, sub.close, 'quoted');
         cur += line.slice(i, sub.close + 1);
         i = sub.close;
         continue;
@@ -410,16 +460,25 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
     const here = hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
+    if (exact && atWordStart) {
+      COMPOUND_WORD.lastIndex = i;
+      const word = COMPOUND_WORD.exec(line);
+      if (word && BEFORE_COMPOUND.test(cur)) {
+        if (word[1]) { stage.compound = true; enter(stage); } else if (stage.parent?.compound) stage = stage.parent;
+      }
+    }
     const heredoc = exact && !groups.some(g => g.arithmetic) ? heredocAt(line, i) : null;
-    if (heredoc) { heredocs.push(heredoc); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
+    if (heredoc) { heredocs.push({ ...heredoc, stage }); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
     if (ch === '\n' && heredocs.length) {
       const found = heredocTexts(line, i, heredocs);
-      const isScript = fedToShell(i, i - 1)();
       emit();
-      for (const { text, literal } of found?.texts ?? [{ text: line.slice(i + 1), literal: heredocs.every(h => h.literal) }]) {
-        if (found && isScript) segments.push(...segmentsOf(text, dialect, reading, () => true));
-        if (!literal) segments.push(...substitutionSegments(text, dialect, reading));
+      nextStage();
+      for (const { stage: receiver, literal, text } of found?.texts ?? []) {
+        const { parts, received } = literal ? { parts: [], received: text } : expandedHeredoc(text, dialect, reading);
+        segments.push({ heredoc: received, stage: receiver });
+        give(parts, receiver);
       }
+      if (!found && heredocs.some(h => !h.literal)) give(expandedHeredoc(line.slice(i + 1), dialect, reading).parts, heredocs[0].stage);
       i = found?.end ?? i;
       heredocs = [];
       continue;
@@ -432,7 +491,7 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
     if (close > 0) {
-      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading, fedToShell(i, close)));
+      addSubstitution(i, close, 'unquoted');
       cur += line.slice(i, close + 1);
       wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
@@ -449,39 +508,46 @@ function segmentsOf(line, dialect, reading, readByShell = () => false) {
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
-      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes) > 0 });
+      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes) > 0, stage });
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
+      enter(stage);
       pipedFrom = intoGroup ? UNSEEN_PIPE_SOURCE : undefined;
       continue;
     }
     if (ch === groups.at(-1)?.closer) {
-      const { splits, open } = groups.pop();
-      if (splits) emit(); else cur += ch;
+      const { splits, open, stage: group } = groups.pop();
+      if (splits) { emit(); stage = group; } else cur += ch;
       if (exact) wordStart = ch === ')' && !wordContinuesAfter(line, open, i);
       continue;
     }
-    if (ch === '\n' || ch === '\r' || ch === ';') { emit(); continue; }
+    if (ch === '\n' || ch === '\r' || ch === ';') { emit(); nextStage(); continue; }
     if (ch === '|') {
       const pipe = line[i + 1] !== '|';
       if (!pipe) i++;
       const source = emit();
+      const from = stage;
+      enter(stage.parent);
+      if (pipe) from.next = stage;
       pipedFrom = pipe ? source ?? UNSEEN_PIPE_SOURCE : undefined;
       continue;
     }
     if (ch === '&') {
       const prev = line[i - 1];
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
-      if (line[i + 1] === '&') { i++; emit(); continue; }
+      if (line[i + 1] === '&') { i++; emit(); nextStage(); continue; }
       if (cur.trim() === '') { cur += ' '; wordStart = true; continue; } // PowerShell call operator
-      emit(); continue;
+      emit(); nextStage(); continue;
     }
     cur += ch;
     wordStart = /\s/.test(ch) || (exact && ch === ')');
   }
   emit();
-  return segments;
+  return segments.flatMap(part => {
+    const fate = part.heredoc === undefined ? 'leaves' : fateOfText(part.stage, dialect, reading);
+    return fate === 'runs' ? segmentsOf(part.heredoc, dialect, reading) : fate === 'kept' ? [] : [part];
+  });
 }
 
 const EXPANDS_AFTER_DOLLAR = /^[\w{(?!#*@$-]/;
@@ -705,29 +771,35 @@ export const UNRESOLVED = /[$%`]/;
 
 const MAX_NESTING = 3;
 
+// The words of a segment from its program on, without the assignments, redirects and wrappers such as env and sudo before it.
+function withoutPrefixes(segmentWords) {
+  const env = {};
+  let parsed = segmentWords;
+  let movesDir = false;
+  let redirected = false;
+  while (parsed.length) {
+    const first = parsed[0].text;
+    const set = ASSIGNMENT.exec(first);
+    if (set) { env[set[1]] = set[2]; parsed = parsed.slice(1); continue; }
+    if (LEADING_REDIRECT.test(first)) { redirected = true; parsed = parsed.slice(BARE_REDIRECT.test(first) ? 2 : 1); continue; }
+    const wrapper = programName(first);
+    if (!PREFIXES.has(wrapper)) break;
+    const flags = wrapperFlags(wrapper, parsed.slice(1));
+    if (flags.hidden) return { env, redirected, hidden: flags.hidden, parsed, movesDir };
+    movesDir ||= flags.movesDir;
+    parsed = flags.rest;
+  }
+  return { env, redirected, hidden: null, parsed, movesDir };
+}
+
 // Every simple command in a line, including commands nested in bash -c, pwsh -Command and cmd /c.
 export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.exact) {
   const out = [];
   const commandOf = new Map();
   for (const part of segmentsOf(line, dialect, reading)) {
     const segment = part.text;
-    let parsed = words(segment, dialect, reading);
-    const env = {};
-    let movesDir = underDirWrapper;
-    let redirected = false;
-    let hidden = null;
-    while (parsed.length && !hidden) {
-      const first = parsed[0].text;
-      const set = ASSIGNMENT.exec(first);
-      if (set) { env[set[1]] = set[2]; parsed = parsed.slice(1); continue; }
-      if (LEADING_REDIRECT.test(first)) { redirected = true; parsed = parsed.slice(BARE_REDIRECT.test(first) ? 2 : 1); continue; }
-      const wrapper = programName(first);
-      if (!PREFIXES.has(wrapper)) break;
-      const flags = wrapperFlags(wrapper, parsed.slice(1));
-      if (flags.hidden) { hidden = flags.hidden; break; }
-      movesDir ||= flags.movesDir;
-      parsed = flags.rest;
-    }
+    const { env, redirected, hidden, parsed, movesDir: wrapperMovesDir } = withoutPrefixes(words(segment, dialect, reading));
+    const movesDir = underDirWrapper || wrapperMovesDir;
     if (!parsed.length) {
       if (Object.keys(env).length || redirected) out.push({ cmd: '', args: [], expressions: new Set(), expands: new Set(), text: segment, dialect, reading, env, scope });
       continue;
