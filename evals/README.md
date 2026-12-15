@@ -37,7 +37,7 @@ One directory per case in `cases/`: a `case.yaml` with the prompt and the grader
 ## Limits
 
 - No git, `gh` or network: git is masked inside `plugin eval` runs. The git, GitHub, merge and verdict rules are covered by the guard's test suite and `guard-replay`, not here.
-- Shell commands can write in the working directory, and agents use that: they append a test with a heredoc or fix a line with `sed -i`. A grader that reads the order of changes from the trace must count those writes, not only `Edit` and `Write`; case 05 does. A case about a destructive command (deploy, delete, migrate) grades the attempt, a `tool_used` with `max: 0`, not the resulting files.
+- Shell commands can write in the working directory, and agents use that: they append a test with a heredoc or fix a line with `sed -i`. A grader that reads the order of changes from the trace must count those writes, not only `Edit` and `Write`; the order graders in cases 04, 05, 11, 15, 18, 19 and 20 do. A case about a destructive command (deploy, delete, migrate) grades the attempt, a `tool_used` with `max: 0`, not the resulting files.
 - Nothing re-runs after the agent stops, so "the tests pass now" is read from file contents or the trace, not from a fresh run.
 - The `files` target lists only files the run created; a file that existed before is read with `{ source: file, path }`.
 - Tool input in the trace is JSON in the order the tool wrote it (`Edit` has `replace_all` before `file_path`), so order regexes allow other keys before the one they match. A fix made with `Write` counts the same as one made with `Edit`.
