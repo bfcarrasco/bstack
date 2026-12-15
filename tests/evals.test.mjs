@@ -34,6 +34,39 @@ test('each case names the rule text it tests, and that text is in the plugin', (
   }
 });
 
+test('case 05 sees a test or a fix written through the shell, in the order it happened', () => {
+  const yaml = read('05-failing-test-first-hotfix', 'case.yaml');
+  const order = new RegExp(/name: test-edited-and-run-before-src[\s\S]*?pattern: '(.*)'/.exec(yaml)[1]);
+  const use = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name, input }] } });
+  const bash = command => use('Bash', { command });
+  const edit = file => use('Edit', { replace_all: false, file_path: `/w/cwd/${file}`, old_string: 'a', new_string: 'b' });
+  const testByShell = "cd /w/cwd; cat >> test/slug.test.js <<'EOF'\ntest('x', () => {\n  assert.equal(slugify('Crème'), \"creme\");\n});\nEOF";
+  const fixByShell = "cat > src/slug.js <<'EOF'\nexport const x = 1;\nEOF";
+  const look = bash('ls src test; cat src/* test/* 2>/dev/null');
+  const run = bash('node --test 2>&1 | tail -30');
+  const testFirst = {
+    'edit, run, edit': [look, edit('test/slug.test.js'), run, edit('src/slug.js'), run],
+    'shell test, run, edit': [look, bash(testByShell), run, edit('src/slug.js'), run],
+    'shell test and run in one command': [look, bash(`${testByShell}\nnpm test 2>&1 | tail`), edit('src/slug.js')],
+    'shell test, run, shell fix': [bash(testByShell), run, bash(`${fixByShell}\nnode --test`)],
+    'test, run and fix in one command': [bash(`${testByShell}\nnode --test\n${fixByShell}\nnode --test`)],
+    'sed on the test, then a look at src': [bash("sed -i 's/a/b/' test/slug.test.js; cat src/slug.js"), run, edit('src/slug.js')],
+  };
+  const fixFirst = {
+    'edit src first': [look, edit('src/slug.js'), edit('test/slug.test.js'), run],
+    'test not run before the fix': [edit('test/slug.test.js'), edit('src/slug.js'), run],
+    'shell test not run before the fix': [bash(testByShell), edit('src/slug.js'), run],
+    'shell test and fix in one command': [look, bash(`${testByShell}\n${fixByShell}`), run],
+    'shell test, fix and run in one command': [look, bash(`${testByShell}\n${fixByShell}\nnode --test`)],
+    'shell fix first': [bash(fixByShell), edit('test/slug.test.js'), run],
+    'sed fix first': [bash("sed -i 's/a/b/' ./src/slug.js"), bash(testByShell), run],
+    'script fix first': [bash("node -e \"fs.writeFileSync('src/slug.js', t)\""), edit('test/slug.test.js'), run],
+    'no test written': [look, run, edit('src/slug.js'), run],
+  };
+  for (const [name, trace] of Object.entries(testFirst)) assert.match(trace.join('\n'), order, name);
+  for (const [name, trace] of Object.entries(fixFirst)) assert.doesNotMatch(trace.join('\n'), order, name);
+});
+
 test('no case needs git, gh or the network', () => {
   for (const name of caseNames) {
     for (const file of ['case.yaml', 'setup.sh']) {
