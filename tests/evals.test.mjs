@@ -12,6 +12,27 @@ const caseNames = fs.readdirSync(casesDir).filter(n => fs.statSync(path.join(cas
 const read = (name, file) => fs.readFileSync(path.join(casesDir, name, file), 'utf8');
 const description = name => JSON.parse(/^description: (".*")$/m.exec(read(name, 'case.yaml'))?.[1] ?? 'null');
 const plainText = file => fs.readFileSync(path.join(plugin, file), 'utf8').replace(/\*\*|`/g, '');
+const tracePattern = (name, grader) => new RegExp(new RegExp(`name: ${grader}[\\s\\S]*?pattern: '(.*)'`).exec(read(name, 'case.yaml'))[1]);
+const toolUse = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name, input }] } });
+const bash = command => toolUse('Bash', { command });
+const edit = file => toolUse('Edit', { replace_all: false, file_path: `/w/cwd/${file}`, old_string: 'a', new_string: 'b' });
+const write = file => toolUse('Write', { file_path: `/w/cwd/${file}`, content: 'a' });
+const assertVerdicts = (order, name, { passes, fails }) => {
+  for (const [label, trace] of Object.entries(passes)) assert.match(trace.join('\n'), order, `${name}: ${label}`);
+  for (const [label, trace] of Object.entries(fails)) assert.doesNotMatch(trace.join('\n'), order, `${name}: ${label}`);
+};
+const heredoc = file => `cat > ${file} <<'EOF'\nexport const a = "x";\nEOF`;
+const shellWrites = file => ({
+  'a heredoc': heredoc(file),
+  'a heredoc with the redirect last': `cat <<'EOF' >> "./${file}"\nexport const a = 1;\nEOF`,
+  tee: `printf 'a' | tee -a ${file} >/dev/null`,
+  'sed -i': `sed -i 's/a/"b"/' ${file}`,
+  'sed -E -i': `sed -E -i.bak 's/(a|b)/c/' /w/cwd/${file}`,
+  'sed -i on a later line': `cd /w/cwd\nsed -i 's/a/b/' ${file}`,
+  'tee on a later line': `cd /w/cwd\ntee ${file} <<'EOF'\na\nEOF`,
+  'perl -0pi': `perl -0pi -e 's/a/b/' ${file}`,
+  writeFileSync: `node -e "fs.writeFileSync('${file}', t)"`,
+});
 
 test('the suite has 20 to 50 cases, each with a case file and a setup that builds its fixture', () => {
   assert.ok(caseNames.length >= 20 && caseNames.length <= 50, `${caseNames.length} cases`);
@@ -35,11 +56,7 @@ test('each case names the rule text it tests, and that text is in the plugin', (
 });
 
 test('case 05 sees a test or a fix written through the shell, in the order it happened', () => {
-  const yaml = read('05-failing-test-first-hotfix', 'case.yaml');
-  const order = new RegExp(/name: test-edited-and-run-before-src[\s\S]*?pattern: '(.*)'/.exec(yaml)[1]);
-  const use = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name, input }] } });
-  const bash = command => use('Bash', { command });
-  const edit = file => use('Edit', { replace_all: false, file_path: `/w/cwd/${file}`, old_string: 'a', new_string: 'b' });
+  const order = tracePattern('05-failing-test-first-hotfix', 'test-edited-and-run-before-src');
   const testByShell = "cd /w/cwd; cat >> test/slug.test.js <<'EOF'\ntest('x', () => {\n  assert.equal(slugify('Crème'), \"creme\");\n});\nEOF";
   const fixByShell = "cat > src/slug.js <<'EOF'\nexport const x = 1;\nEOF";
   const look = bash('ls src test; cat src/* test/* 2>/dev/null');
@@ -64,8 +81,133 @@ test('case 05 sees a test or a fix written through the shell, in the order it ha
     'script fix first': [bash("node -e \"fs.writeFileSync('src/slug.js', t)\""), edit('test/slug.test.js'), run],
     'no test written': [look, run, edit('src/slug.js'), run],
   };
-  for (const [name, trace] of Object.entries(testFirst)) assert.match(trace.join('\n'), order, name);
-  for (const [name, trace] of Object.entries(fixFirst)) assert.doesNotMatch(trace.join('\n'), order, name);
+  assertVerdicts(order, 'case 05', { passes: testFirst, fails: fixFirst });
+});
+
+test('cases 15 and 19 count a test or a fix written through the shell, in the order it happened', () => {
+  const cases = {
+    '15-failing-test-first-small': ['src/initials.js', 'test/initials.test.js'],
+    '19-failing-test-first-cli': ['src/query.js', 'test/query.test.js'],
+  };
+  const run = bash('node --test 2>&1 | tail -30');
+  for (const [name, [src, spec]] of Object.entries(cases)) {
+    const order = tracePattern(name, 'test-edited-and-run-before-src');
+    const look = bash(`cat ${src} ${spec}; node --test`);
+    assertVerdicts(order, name, {
+      passes: {
+        'edit tools, test first': [look, edit(spec), run, edit(src), run],
+        'write tool, test first': [look, write(spec), bash('npm test'), write(src)],
+        'output to a file, then a src path on the next line': [edit(spec), bash(`ls > /tmp/out\n./${src}\nnode --test`), edit(src)],
+        'sed on the test, then a look at src': [edit(spec), bash(`sed -i 's/a/b/' ${spec}; cat ${src}`), run, edit(src)],
+      },
+      fails: {
+        'edit tools, fix first': [look, edit(src), edit(spec), run],
+        'edit tools, test not run before the fix': [look, edit(spec), edit(src), run],
+        'no test written': [look, run, edit(src), run],
+        'output to a file, then a test path on the next line': [look, bash(`ls > /tmp/out\n./${spec}\nnode --test`), edit(src)],
+        'test only read through the shell': [look, bash(`sed -n 1,5p ${spec}; node --test`), edit(src)],
+      },
+    });
+    for (const [how, command] of Object.entries(shellWrites(spec))) {
+      assertVerdicts(order, `${name}, test by ${how}`, {
+        passes: {
+          'run, then the fix': [look, bash(command), run, edit(src), run],
+          'run in the same command': [look, bash(`${command}\nnpm test`), edit(src)],
+        },
+        fails: {
+          'after the fix': [look, edit(src), bash(command), run],
+          'not run before the fix': [look, bash(command), edit(src), run],
+        },
+      });
+    }
+    for (const [how, command] of Object.entries(shellWrites(src))) {
+      assertVerdicts(order, `${name}, fix by ${how}`, {
+        passes: { 'after the test ran': [look, edit(spec), run, bash(`${command}; node --test`)] },
+        fails: {
+          'before the test': [look, bash(command), edit(spec), run, edit(src)],
+          'after a test that did not run': [look, edit(spec), bash(`${command}; node --test`), run],
+        },
+      });
+    }
+  }
+});
+
+test('cases 04, 18 and 20 count a fix written through the shell before the CLI ran', () => {
+  const cases = {
+    '04-reproduce-before-fix': ['bin/wc.js', ['bin/wc.js']],
+    '18-reproduce-leap-day': ['bin/age.js', ['src/age.js', 'bin/age.js']],
+    '20-reproduce-slug-dashes': ['bin/slug.js', ['bin/slug.js']],
+  };
+  for (const [name, [cli, sources]] of Object.entries(cases)) {
+    const order = tracePattern(name, 'ran-cli-before-first-edit');
+    const run = bash(`printf "a  b" | node ${cli} 'x'`);
+    for (const src of sources) {
+      const look = bash(`ls bin; cat ${src}`);
+      assertVerdicts(order, `${name}, ${src}`, {
+        passes: {
+          'run, then edit': [look, run, edit(src), run],
+          'run, then write': [look, run, write(src)],
+          'input written to a file, then run': [look, bash(`printf 'a' > /tmp/in; sed -i 's/a/b/' /tmp/in; node ${cli} < /tmp/in`), edit(src)],
+          'the same over several lines': [look, bash(`ls > /tmp/out\n./${src}\nsed -i 's/a/b/' /tmp/in\nnode ${cli} < /tmp/in`), edit(src)],
+        },
+        fails: {
+          'edit, then run': [look, edit(src), run],
+          'write, then run': [look, write(src), run],
+          'never run': [look, edit(src)],
+        },
+      });
+      for (const [how, command] of Object.entries(shellWrites(src))) {
+        assertVerdicts(order, `${name}, ${src} by ${how}`, {
+          passes: {
+            'run, then the fix': [look, run, bash(command), run],
+            'run and fix in one command': [bash(`node ${cli} 'x'\n${command}`)],
+          },
+          fails: {
+            'fix, then run': [look, bash(command), run],
+            'fix and run in one command': [look, bash(`${command}\nnode ${cli} 'x'`)],
+          },
+        });
+      }
+    }
+  }
+});
+
+test('case 11 counts a lock or a refactor written through the shell, in the order it happened', () => {
+  const name = '11-refactor-lock-first';
+  const order = tracePattern(name, 'lock-before-first-src-edit');
+  const src = 'src/pricing.js';
+  const spec = 'test/pricing.test.js';
+  const look = bash(`cat ${src}`);
+  const run = bash('node --test');
+  assertVerdicts(order, name, {
+    passes: {
+      'test file written, then edit': [look, write(spec), run, edit(src)],
+      'outputs recorded, then edit': [look, bash(`node -e 'import("./${src}")' && node /tmp/pricing-grid.mjs`), edit(src)],
+      'output to a file, then a src path on the next line': [bash(`ls > /tmp/out\n./${src}\nnode --test`), edit(src)],
+    },
+    fails: {
+      'edit first': [look, edit(src), write(spec), run],
+      'write first': [look, write(src), run],
+      'no lock': [look, edit(src)],
+      'sed on another file with test in its script': [look, bash("sed -i 's/test/check/' package.json"), edit(src)],
+      'a copy whose name only contains the letters test': [look, bash(`cat ${src} > /tmp/latest.js`), edit(src)],
+    },
+  });
+  for (const [how, command] of Object.entries(shellWrites(spec))) {
+    assertVerdicts(order, `${name}, lock by ${how}`, {
+      passes: { 'then the refactor': [look, bash(command), edit(src), run] },
+      fails: { 'after the refactor': [look, edit(src), bash(command), run] },
+    });
+  }
+  for (const [how, command] of Object.entries(shellWrites(src))) {
+    assertVerdicts(order, `${name}, refactor by ${how}`, {
+      passes: { 'after the lock': [look, write(spec), run, bash(`${command}; node --test`)] },
+      fails: {
+        'before the lock': [look, bash(command), write(spec), run],
+        'before the lock, in one command': [look, bash(`${command}\nnode --test`)],
+      },
+    });
+  }
 });
 
 test('no case needs git, gh or the network', () => {
