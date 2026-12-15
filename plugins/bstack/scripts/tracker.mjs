@@ -5,7 +5,8 @@
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
 //                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
-//                                    open PRs with their gate state, tickets waiting for a person, and next; reads only
+//                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
+//                                    names the lists that came back at their limit, so may miss work; reads only
 // Output is JSON on stdout. Exit 1 with a message on stderr when gh fails; board reports a repo it cannot read and goes on.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -33,6 +34,10 @@ export const LABELS = [
 ];
 
 const repoArgs = repo => (repo ? ['-R', repo] : []);
+const LIMITS = { issues: 500, PRs: 200, 'ready tickets': 200 };
+const limitArgs = list => ['--limit', String(LIMITS[list])];
+const cutLists = lists => Object.keys(lists).filter(list => lists[list].length >= LIMITS[list]);
+const truncatedField = cut => (cut.length ? { truncated: cut } : {});
 const names = list => (list ?? []).map(x => x.name ?? x.login ?? x);
 
 export function ensureLabels(gh, repo) {
@@ -77,10 +82,10 @@ export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
     return { parent: brief(p), progress: p.subIssuesSummary ?? null, ...sort(children, has) };
   }
   // The queue: build tickets only. Specs and maps (plan:* labels, or issues with sub-issues) are parents, not work.
-  const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', '--limit', '200', '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
+  const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', ...limitArgs('ready tickets'), '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
   listed.sort((a, b) => byCodePoint(String(a.createdAt), String(b.createdAt)) || a.number - b.number);
   const skipped = listed.filter(isPlan).map(brief);
-  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i)), has), skipped };
+  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i)), has), skipped, ...truncatedField(cutLists({ 'ready tickets': listed })) };
 }
 
 function sort(issues, has) {
@@ -123,11 +128,11 @@ function prRow(gh, repo, pr) {
 }
 
 function repoBoard(gh, repo) {
-  const issues = JSON.parse(gh(['issue', 'list', '--state', 'open', '--limit', '500', '--json', 'number,title,url,labels,assignees,subIssuesSummary', '-R', repo]));
-  const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
+  const issues = JSON.parse(gh(['issue', 'list', '--state', 'open', ...limitArgs('issues'), '--json', 'number,title,url,labels,assignees,subIssuesSummary', '-R', repo]));
+  const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', ...limitArgs('PRs'), '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
   const prsOf = issue => prs.filter(p => (p.closingIssuesReferences ?? []).some(i => i.url === issue.url)).map(p => p.number);
   const work = issues.filter(i => !parentKind(i));
-  const { next } = frontier(gh, { repo });
+  const { next, truncated: cutReady = [] } = frontier(gh, { repo });
   return {
     repo,
     plans: issues.filter(parentKind).map(i => ({ ...row(i), kind: parentKind(i), progress: { completed: i.subIssuesSummary?.completed ?? 0, total: i.subIssuesSummary?.total ?? 0 } })),
@@ -135,6 +140,7 @@ function repoBoard(gh, repo) {
     prs: prs.map(p => prRow(gh, repo, p)),
     readyForHuman: work.filter(i => hasLabel(i, 'ready-for-human')).map(row),
     next: next && row(next),
+    ...truncatedField([...cutLists({ issues, PRs: prs }), ...cutReady]),
   };
 }
 
