@@ -139,11 +139,12 @@ function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
 const askingSessions = (session, host) => [session, host?.env?.T3CODE_THREAD_ID, host?.env?.CLAUDE_CODE_SESSION_ID].map(sessionKey).filter(Boolean);
 
 // A verdict recorded as written by the session asking to merge. Mistake-proof, not forgery-proof (#391):
-// a verdict without a recorded session, or an asker that names none, passes.
+// a verdict without a recorded session, or an asker that names none, passes. It comes before the branches
+// that honour the owner's OK: that OK covers what a judge found, never a missing independent judge.
 function selfJudged(verdict, asking, url) {
   const recorded = verdict.result.author?.session;
   if (!recorded || !asking.includes(recorded)) return null;
-  return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one.`;
+  return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one. An OK comment does not lift this.`;
 }
 
 function gate(pr, repo, cwd, deps) {
