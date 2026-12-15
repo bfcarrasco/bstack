@@ -28,7 +28,7 @@ The report is accepted only when every check holds:
 - Every line has proof, and the file and line hold a comment in scope as step 1 defines it. Run every command a proof names that only reads; its output must match. One that writes, installs, changes git state or reaches a host other than localhost is not run, and its line fails.
 - No comment in scope is missing: compare against a search for the comment markers in the scope's files.
 - Every `keep` is external, and its proof holds when you check it again: run the command, or open the link and find the pinned version in the repo. A `published docs: <glob>` proof holds when that line is in the base branch's `.github/bstack-published-docs.txt` (`git show origin/<base>:.github/bstack-published-docs.txt`) and matches the file.
-- Every docstring in a file that file's globs match is `external`, `keep`.
+- Every docstring in a file that file's globs match is `external`, `keep`, where the critic's position rule for JS/TS and Rust holds.
 - Every `adr` meets all three parts of the ADR bar in `bstack:plan` (hard to reverse, surprising without context, a real trade-off). A decision that fails one is deleted.
 
 A rejected report gets **one** rerun: a fresh critic with the same input and the failed lines, each with the check it failed. If the rerun is rejected too, the skill fails: act on nothing and report every comment in scope as open.

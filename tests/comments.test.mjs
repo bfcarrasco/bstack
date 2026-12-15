@@ -767,6 +767,7 @@ test('#377: in a published-docs JS/TS file, a doc comment is exempt before a dec
     ['class A<T = {}> extends mix(B)<{ a: 1 }> {\n  f(): () => void { return g; }\n  /** Doc. */\n  *g() {}\n}\n', 0],
     ['class A {\n  constructor(/** Doc. */ private a: string) {}\n}\n', 0],
     ['export const f = (/** Doc. */ a: number): number => a;\n', 0],
+    ['declare class A {\n  a: () => void\n  /** Doc. */\n  [Symbol.iterator]: () => void\n}\ninterface B {\n  new <T>(/** Doc. */ a: T): A;\n}\n', 0],
     ['interface A {\n  /** Doc. */\n  a: () => void\n  /** Doc. */\n  [key: string]: unknown\n  /** Doc. */\n  (b: string): { /** Doc. */ c: string }\n}\n', 0],
     ['type F = () => {\n  /** Doc. */\n  a: string;\n};\n', 0],
     ['export const api: Record<string, (a: A) => void> = {\n  /** Doc. */\n  get() {},\n  /** Doc. */\n  a: 1,\n};\n', 0],
@@ -806,6 +807,7 @@ test('#377: in a published-docs Rust file, an outer doc comment is exempt before
     ['struct A {\n    /// Doc.\n    #[serde(default)]\n    pub a: u8,\n    /// Doc.\n    b: Vec<u8>,\n}\nstruct B(/** Doc. */ pub u8);\n', 0],
     ['enum A {\n    /// Doc.\n    B = 1,\n    /// Doc.\n    C {\n        /// Doc.\n        d: u8,\n    },\n    /// Doc.\n    E(\n        /// Doc.\n        u8,\n    ),\n}\n', 0],
     ['extern "C" {\n    /// Doc.\n    fn a();\n}\nlazy_static! {\n    /// Doc.\n    static ref A: u8 = 1;\n}\nmacro_rules! m {\n    ($a:ident) => {\n        /// Doc.\n        pub struct $a;\n    };\n}\n', 0],
+    ['status_codes! {\n    /// Doc.\n    (200, OK, "OK");\n}\ncfg_if! {\n    if #[cfg(unix)] {\n        /// Doc.\n        pub fn a() {}\n    }\n}\nmacro_rules! m {\n    ($($a:ident),*) => {\n        $(\n            /// Doc.\n            $a! {}\n        )*\n    };\n}\n', 0],
   ]);
 });
 
@@ -817,6 +819,8 @@ test('#377: in a published-docs Rust file, an outer doc comment in a body or bef
     ['impl A {\n    fn a(&self) -> B<{ N }> where C: Fn(u8) -> u8 {\n        /// explain hack\n        const C: u8 = 1;\n    }\n}\n', 1],
     ['static A: B = B {\n    /// explain hack\n    c: 1,\n};\n', 1],
     ['struct A;\n/// The end.\n', 1],
+    ['lazy_static! {\n    static ref A: u8 = {\n        /// explain hack\n        let b = 1;\n        b\n    };\n}\nproptest! {\n    fn a() {\n        /// explain hack\n        b();\n    }\n}\n', 2],
+    ['macro_rules! m {\n    ($a:expr) => {{\n        /// explain hack\n        let b = $a;\n        b\n    }};\n}\n', 1],
   ]);
 });
 
