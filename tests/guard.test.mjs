@@ -1089,6 +1089,18 @@ test('an escaped quote in a POSIX shell opens no quote, so the commands after it
   blocked(shell("echo \\' > ~/.claude/bstack/pending-verdicts/o_r__5.json"));
 });
 
+test("#313: a \\' inside $'...' does not end the quote, so what follows the quote is checked", () => {
+  blocked(shell("echo $'\\'' ; git push --force origin main #'"));
+  blocked(shell("git commit -m $'it\\'s' --no-verify"));
+  blocked(shell("echo $'\\'' > ~/.claude/bstack/pending-verdicts/o_r__5.json"));
+  allowed(shell("echo $'it\\'s fine'; git status"));
+});
+
+test("#313: sh may be a shell without $'...', so the plain reading of it is still checked", () => {
+  blocked(shell("sh -c \"echo $'\\\\' ; git push --force origin main #'\""));
+  blocked(shell("sh -c \"echo $'\\\\' > ~/.claude/bstack/pending-verdicts/o_r__5.json\""));
+});
+
 test('a # starts a comment only at the start of a word, as bash reads it', () => {
   blocked(shell('echo a\\ #; git push --force origin main'));
   blocked(shell('echo a\\\n#; git push --force origin main'));

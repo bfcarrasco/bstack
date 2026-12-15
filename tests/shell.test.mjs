@@ -286,3 +286,62 @@ test('#238: with literal parameters off, the split is the plain one the guard al
   assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', false), ['echo ${X:-a', 'b}', 'git status']);
   assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', false), ['echo ${a', 'b}', 'git status']);
 });
+
+const ANSI_C_QUOTES = [
+  ["echo $'\\'' ; touch M #'", true],
+  ["echo $'\\\\' ; touch M #'", true],
+  ["echo $'\\\\\\'' ; touch M #'", true],
+  ["echo $'\\\\'' ; touch M #'", false],
+  ["echo $'\\n' ; touch M #'", true],
+  ["echo $'\\n'' ; touch M #'", false],
+  ["echo $'\\c'; touch M #'", true],
+  ["echo $'' ; touch M #'", true],
+  ["echo $''' ; touch M #'", false],
+  ["echo $'\\' ; touch M #'", false],
+  ["echo $'a ; touch M", false],
+  ["echo $'\\' ; touch M", false],
+  ["echo a$'\\'' ; touch M #'", true],
+  ["echo $'a'$'\\'' ; touch M #'", true],
+  ["echo $\\\n'\\'' ; touch M #'", true],
+  ["echo $$'\\' ; touch M #'", true],
+  ["echo $$$'\\'' ; touch M #'", true],
+  ["echo \\$'\\' ; touch M #'", true],
+  ["echo \\\\$'\\'' ; touch M #'", true],
+  ["echo '$'\\'' ; touch M #'", false],
+  ["echo \"$'\\\" ; touch M #\"", false],
+  ["echo \"$'\\\\\" ; touch M #\"", true],
+  ["echo $(echo $'\\'') ; touch M #'", true],
+  ["echo $(echo $'\\'' ; touch M #'\n)", true],
+  ["echo \"$(echo $'\\'' ; touch M #'\n)\"", true],
+  ["echo `echo $'\\'' ; touch M #'`", true],
+  ["echo ${X:-$'\\'} ; touch M #'}", false],
+  ["echo ${X:-$'\\'' ; }; touch M #'}", true],
+  ["bash -c $'echo \\'a\\' ; touch M'", true],
+];
+
+test("#313: a backslash in $'...' escapes the next character, as in bash; the splitter never hides a command bash runs", () => {
+  const bash = spawnSync('bash', ['-c', 'true']).status === 0;
+  for (const [line, runs] of ANSI_C_QUOTES) {
+    if (bash) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ansi-c-'));
+      spawnSync('bash', [], { cwd: dir, input: line });
+      const ran = fs.existsSync(path.join(dir, 'M'));
+      fs.rmSync(dir, { recursive: true, force: true });
+      assert.equal(ran, runs, `bash: ${line}`);
+    }
+    assert.equal(commandsIn(line).some(c => c.cmd === 'touch'), runs, `splitter: ${line}`);
+  }
+});
+
+test("#313: words, redirects and heredocs end a $'...' where bash does", () => {
+  assert.deepEqual(splitSegments("echo $'\\'' ; git push --force origin main #'"), ["echo $'\\''", 'git push --force origin main']);
+  assert.deepEqual(tokenize("git commit -m $'it\\'s \\\\ a\\n' --no-verify"), ['git', 'commit', '-m', "$it's \\ a\\n", '--no-verify']);
+  assert.deepEqual(redirectTargets("echo $'\\'' > a.txt", 'posix').map(w => w.text), ['a.txt']);
+  assert.equal(withoutHeredocBodies("echo $'\\' <<E'\ntouch M\nE"), "echo $'\\' <<E'\ntouch M\nE");
+});
+
+test("#313: PowerShell and the plain split read $'...' as a single-quoted string", () => {
+  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", 'git push']);
+  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', false), ["echo $'\\'", 'git push']);
+  assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', false).map(w => w.text), ['a.txt']);
+});
