@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, postingAccount, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -139,11 +139,12 @@ function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
 const askingSessions = (session, host) => [session, host?.env?.T3CODE_THREAD_ID, host?.env?.CLAUDE_CODE_SESSION_ID].map(sessionKey).filter(Boolean);
 
 // A verdict recorded as written by the session asking to merge. Mistake-proof, not forgery-proof (#391):
-// a verdict without a recorded session, or an asker that names none, passes.
+// a verdict without a recorded session, or an asker that names none, passes. It comes before the branches
+// that honour the owner's OK: that OK covers what a judge found, never a missing independent judge.
 function selfJudged(verdict, asking, url) {
   const recorded = verdict.result.author?.session;
   if (!recorded || !asking.includes(recorded)) return null;
-  return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one.`;
+  return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one. An OK comment does not lift this.`;
 }
 
 function gate(pr, repo, cwd, deps) {
@@ -491,7 +492,7 @@ function postSaved(pr, cwd, deps, assess) {
       deps.pending.remove(file);
       return commentRefused(pr, entry, e, refused);
     }
-    pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
+    pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString(), recordedAuthor(entry.by)));
     deps.pending.remove(file);
   }
   return null;

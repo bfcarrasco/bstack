@@ -458,7 +458,7 @@ function commandMain(argv) {
 
 async function main() {
   if (process.argv[2] === 'handback') return handbackMain();
-  if (['check', 'post'].includes(process.argv[2])) return commandMain(process.argv.slice(2));
+  if (process.argv.length > 2) return commandMain(process.argv.slice(2));
   const input = await readInput();
   const gh = retrying(ghCli(25000));
   const out = deliver(input, { gh });
@@ -466,5 +466,6 @@ async function main() {
 }
 
 if (isMain(import.meta.url)) {
-  main().catch(e => { process.stderr.write(`bstack verdict hook failed: ${e.message ?? e}\n`); process.exit(1); });
+  const source = process.argv.length > 2 ? 'bstack verdict' : 'bstack verdict hook failed';
+  main().catch(e => { process.stderr.write(`${source}: ${e.message ?? e}\n`); process.exit(1); });
 }
