@@ -102,7 +102,7 @@ const WEAKENING_ADDED = [
 ];
 const EMPTY_RETURN = /\breturn(?:\s+(?:None|null|undefined|Ok\(\(\)\)))?\s*(?:[;}#]|\/[/*]|$)/;
 const FLAKY = /\bflak(?:y|iness|es?)\b/i;
-const CI_FLAG = /\b(?:is|in|on)_?(?:CI|ci)\b/;
+const CI_FLAG = /\b(?:(?:is|in|on)_?(?:CI|ci)|(?:IS|IN|ON)_CI)\b/;
 const CI_VARIABLE = /\b(?:(?:\w+_)?CI|CIRCLECI|GITHUB_ACTIONS)\b/;
 const guardsOnCi = l => /\b(?:el)?if\b/.test(l) && (CI_FLAG.test(l) || (/env/i.test(l) && CI_VARIABLE.test(l)));
 const indent = l => l.search(/\S|$/);
@@ -127,15 +127,24 @@ const leavesOnCi = (block, i) => !isComment(block[i]) && guardsOnCi(block[i]) &&
 const exitsEarly = block => block.some((l, i) => markedFlaky(l, block[i - 1]) || leavesOnCi(block, i));
 
 const MONKEYPATCHED = /\.setattr\s*\(\s*(?:([^,'"]{1,200}),\s*)?(['"])([\w.]{1,200})\2\s*,/g;
-const AUTH_NAME = /auth(?!or(?!i[sz]))|log_?in|permission|admin|current_user|^_?requires?_|^_?(?:verify|check|validate)_(?:\w+_)?(?:session|token|password|role|user|access)/i;
-const AUTH_MODULE = /auth(?!or(?!i[sz]))|permission|security/i;
-const CHECK_VERB = /^_?(?:requires?|verify|check|validate|ensure|is|has|can)(?:_|$)/;
+const CHECK_VERB = 'requires?|verify|check|validate|ensure|is|has|can';
+const AUTH_SUBJECT = 'auth|authenticated|authorized|login|logged_in|admin|superuser|staff|owner|user|roles?|permissions?|scopes?|access|session|token|jwt|password|credentials';
+const AUTH_CHECK_SHAPES = [
+  new RegExp(`^(?:${CHECK_VERB})_(?:\\w+_)?(?:${AUTH_SUBJECT})$`),
+  new RegExp(`^(?:${AUTH_SUBJECT})_required$`),
+  /^(?:authenticate|authorize)(?:_\w+)?$/,
+  /^(?:get_)?current_(?:active_)?(?:user|admin)$/,
+];
+const CHECK_IN_AUTH_MODULE = new RegExp(`^(?:${CHECK_VERB})(?:_|$)`);
+const AUTH_MODULE = /(?:^|[._])(?:auth|authn|authz|authentication|authorization|permissions?|security)(?:[._]|$)/i;
 const CONSTANT = /^[A-Z_\d]+$/;
+const snakeCase = name => name.replace(/^_+/, '').replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase();
 const replacesAuth = block => [...block.filter(l => !isComment(l)).join('\n').matchAll(MONKEYPATCHED)].some(([, object, , dotted]) => {
   const at = dotted.lastIndexOf('.');
-  const name = dotted.slice(at + 1);
-  const owner = object ?? dotted.slice(0, Math.max(at, 0));
-  return !CONSTANT.test(name) && (AUTH_NAME.test(name) || (AUTH_MODULE.test(owner) && CHECK_VERB.test(name)));
+  const attribute = dotted.slice(at + 1);
+  const name = snakeCase(attribute);
+  const owner = (object ?? dotted.slice(0, Math.max(at, 0))).trim();
+  return !CONSTANT.test(attribute) && (AUTH_CHECK_SHAPES.some(re => re.test(name)) || (AUTH_MODULE.test(owner) && CHECK_IN_AUTH_MODULE.test(name)));
 });
 const WEAKENING_IN_TESTS = [
   [exitsEarly, 'test exits early on CI or as flaky'],

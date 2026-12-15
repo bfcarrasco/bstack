@@ -617,6 +617,7 @@ const GAINS_A_WEAKENED_CHECK = [
   [EARLY_EXIT, 'web/api.test.ts', '  if (process.env.CI) {', "    console.log('not here');", '    return;', '  }'],
   [EARLY_EXIT, 'web/api.test.ts', '  if (isCI) return;'],
   [EARLY_EXIT, 'web/api.test.ts', '  if (slow) return; // flaky'],
+  [EARLY_EXIT, 'tests/test_api.py', '    if IS_CI:', '        return'],
   [EARLY_EXIT, 'tests/test_api.py', '    return  # flaky on CI'],
   [EARLY_EXIT, 'tests/test_api.py', '    return None  # flaky'],
   [EARLY_EXIT, 'tests/test_api.py', '    # flaky on CI', '    return'],
@@ -637,6 +638,20 @@ for (const [why, p, ...add] of GAINS_A_WEAKENED_CHECK) {
     assert.deepEqual(r, { tier: 1, reasons: [`weakened check: ${why}: ${p}`] });
   });
 }
+
+const replaced = name => weakenedReasons('tests/test_api.py', [`    monkeypatch.setattr(app, "${name}", x)`]);
+
+test('#169: a replaced name is an auth check when it is shaped like one', () => {
+  for (const name of ['require_admin', '_require_login', 'requires_auth', 'login_required', 'is_admin', 'is_logged_in', 'is_authenticated', 'has_role', 'has_permission', 'verify_jwt', 'verify_session', 'check_password', 'validate_access_token', 'checkAuth', 'authenticate', 'authorize_request', 'current_user', 'get_current_user', 'get_current_active_user']) {
+    assert.deepEqual(replaced(name), [`weakened check: ${AUTH_REPLACED}: tests/test_api.py`], name);
+  }
+});
+
+test('PR 438 F1: a replaced name that only contains an auth word is not an auth check', () => {
+  for (const name of ['log_info', 'catalog_index', 'admin_email', 'login_url', 'auth_token', 'send_admin_mail', 'login', 'get_author', 'author', 'authority', 'is_admin_url', 'check_user_input', 'require_env', 'get_user', 'session', 'count_tokens', 'validate_order', 'REQUIRE_LOGIN']) {
+    assert.deepEqual(replaced(name), [], name);
+  }
+});
 
 test('#169: ordinary additions to a test file are not a weakened check', () => {
   const ordinary = [
