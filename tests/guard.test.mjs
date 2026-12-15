@@ -1253,9 +1253,23 @@ test('#445: a shell name that does not receive the heredoc text leaves the messa
   ]) allowed(shell(line));
 });
 
+test('#445: an argument named after a shell, or text given to a script file, is not read as commands', () => {
+  const body = `"$(${textTo('cat <<')}\n)"`;
+  for (const line of [
+    'timeout 600 claude -p --allowedTools Bash <<', 'timeout 60 node tools/post.mjs --label bash <<', 'timeout 60 cat << > bash', 'stdbuf -oL tee bash <<',
+    'docker exec -i bash psql <<', 'docker compose exec -T sh psql <<', 'docker build -t bash - <<', 'kubectl exec -i pod -c bash -- cat <<',
+    'xargs -I{} gh issue create --label bash --body {} <<', 'cat << | xargs bash tools/x.sh', 'ssh host gh issue create --body-file - <<',
+    'bash tools/post.sh <<', 'nice -n 5 bash -e tools/post.sh <<', "bash -c 'gh issue create --body-file -' <<", '. ./env.sh <<', 'pwsh -File x.ps1 <<',
+  ]) allowed(shell(textTo(line)));
+  for (const line of [`bash tools/x.sh --body ${body}`, `bash -c 'gh issue create --body "$1"' _ ${body}`, `timeout 9 node x.mjs --shell bash --body ${body}`]) allowed(shell(line));
+});
+
 test('#445: the text of a heredoc that a shell does receive is checked', () => {
   const push = "$'git' push --force origin main";
   for (const line of [
+    ...['bash << > out.log 2>&1', 'bash -euo pipefail <<', 'bash -s -- a <<', 'timeout -k 5 60 bash <<', 'nice -n 5 bash - <<', 'flock lock bash <<', 'docker run --rm -i -e A=1 debian bash <<',
+      'kubectl exec -i pod -c x -- bash <<', 'xargs timeout 5 bash -c <<', "bash -c 'cat | bash' <<", "ssh -p 22 host 'bash -s' <<", 'ssh host <<', 'su - user <<', 'pwsh -Command - <<', 'eval bash <<'].map(line => textTo(line, push)),
+    `timeout 5 bash -c "$(${textTo('cat <<', push)}\n)"`,
     textTo('bash <<', push),
     textTo('cat << | tee x | sudo -E bash -s', push),
     `bash -c "$(${textTo('cat <<', push)}\n)"`,
