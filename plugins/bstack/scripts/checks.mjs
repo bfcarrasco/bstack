@@ -37,12 +37,15 @@ export const underTargetLock = command => /^cargo\s/.test(command) ? `"${process
 
 function parseArgs(argv) {
   const opts = { pr: null, repo: null, full: false };
+  const used = new Set();
   for (let i = 0; i < argv.length; i += 2) {
-    const value = argv[i + 1];
-    if (argv[i] === '--full') { opts.full = true; i--; }
-    else if (argv[i] === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
-    else if (argv[i] === '-R' && /^[\w.-]+\/[\w.-]+$/.test(value ?? '')) opts.repo = value;
-    else return null;
+    const [flag, value] = [argv[i], argv[i + 1]];
+    if (flag === '--full') { opts.full = true; i--; continue; }
+    if (used.has(flag)) throw new Error(`${flag} is repeated\n${USAGE}`);
+    used.add(flag);
+    if (flag === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
+    else if (flag === '-R' && /^[\w.-]+\/[\w.-]+$/.test(value ?? '')) opts.repo = value;
+    else throw new Error(USAGE);
   }
   return opts;
 }
@@ -61,8 +64,8 @@ export function withBaseNote(description, { base, tip, failing, failed }) {
 }
 
 export function checks(argv, { git, gh, run, readFile, env, log }) {
-  const opts = parseArgs(argv);
-  if (!opts) { log(USAGE); return 2; }
+  let opts;
+  try { opts = parseArgs(argv); } catch (err) { log(err.message); return 2; }
 
   let root;
   try { root = git(['rev-parse', '--show-toplevel']).trim(); } catch (err) { log(`not a git repository: ${firstLine(err)}`); return 2; }

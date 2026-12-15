@@ -4,21 +4,35 @@ const VALUED_GLOBALS = new Set(['--color', '--config', '--manifest-path', '--exp
 
 export const isCargo = program => /^cargo(\.exe)?$/i.test(path.basename(String(program ?? '').replace(/\\/g, '/')));
 
-export function cargoSubcommand(args) {
+function subcommandIndex(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (VALUED_GLOBALS.has(a)) i++;
-    else if (!a.startsWith('-') && !a.startsWith('+')) return a;
+    else if (!a.startsWith('-') && !a.startsWith('+')) return i;
   }
-  return undefined;
+  return args.length;
 }
 
-export const holdsNoLock = subcommand => /^(run|r)$/.test(subcommand ?? '');
+export const cargoSubcommand = args => args[subcommandIndex(args)];
+
+export const runsApp = subcommand => /^(run|r)$/.test(subcommand ?? '');
 
 export const buildsNothing = subcommand => /^(fmt|machete|metadata|tree|fetch|update|audit|deny)$/.test(subcommand ?? '');
 
+const OPTION = /^-(?!-?$)/;
+const VALUED_RUN_OPTION = /^(-[qvr]*[CFZjmp]|--(bin|color|config|example|features|jobs|lockfile-path|manifest-path|message-format|package|profile|target|target-dir))$/;
+
+// external: `cargo run` gives its first word that is no option, and all that follows, to the app (cargo run --help: [OPTIONS] [ARGS]...).
+function withoutAppArgs(args) {
+  let end = subcommandIndex(args) + 1;
+  if (!runsApp(args[end - 1])) return args;
+  while (OPTION.test(args[end] ?? '')) end += VALUED_RUN_OPTION.test(args[end]) && !OPTION.test(args[end + 1] ?? '-x') ? 2 : 1;
+  return args.slice(0, end);
+}
+
 // Cargo's own options end at `--`; what follows goes to the test binary or the app.
-export function optionValues(args, name) {
+export function optionValues(allArgs, name) {
+  const args = withoutAppArgs(allArgs);
   const values = [];
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     if (args[i] === name) values.push(args[++i]);
@@ -27,6 +41,31 @@ export function optionValues(args, name) {
   }
   return values.filter(v => v !== undefined);
 }
+
+// external: cargo ignores every --config before the subcommand when one follows it (cargo 1.100), so those are repeated after it.
+export function withConfig(args, setting) {
+  const at = subcommandIndex(args) + 1;
+  const before = optionValues(args.slice(0, at), '--config');
+  return [...args.slice(0, at), ...[...before, setting].flatMap(value => ['--config', value]), ...args.slice(at)];
+}
+
+const runnerVariable = triple => `CARGO_TARGET_${triple.toUpperCase().replace(/[-.]/g, '_')}_RUNNER`;
+
+// Where a runner is set that cargo would use instead of a cfg(...) one, or undefined. `config` is cargo's merged config.
+export function ownRunner(args, env, config, hostTriple) {
+  const targets = config.target ?? {};
+  const set = Object.keys(targets).some(key => !key.startsWith('cfg(') && targets[key].runner) || Object.keys(env).some(key => /^CARGO_TARGET_.+_RUNNER$/.test(key));
+  if (!set) return undefined;
+  const given = optionValues(args, '--target');
+  const triples = given.length ? given : [env.CARGO_BUILD_TARGET || config.build?.target || 'host-tuple'].flat();
+  for (const triple of triples.map(given => (given === 'host-tuple' ? hostTriple() : given)).filter(Boolean)) {
+    if (targets[triple]?.runner) return `target.${triple}.runner`;
+    if (env[runnerVariable(triple)]) return runnerVariable(triple);
+  }
+  return undefined;
+}
+
+export const cfgRunners = config => Object.entries(config.target ?? {}).filter(([key, value]) => key.startsWith('cfg(') && value.runner).map(([key]) => `target.${key}.runner`);
 
 const TOML_STRING = String.raw`"((?:[^"\\]|\\.)*)"|'([^']*)'`;
 const TABLE = /^\[\s*([^\]]*?)\s*\]\s*(?:#.*)?$/;

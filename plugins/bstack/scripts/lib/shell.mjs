@@ -74,6 +74,8 @@ function hereString(text, i) {
 
 const CLOSER = { '(': ')', '{': '}' };
 const BRACKETS = new Set(['(', ')', '{', '}']);
+// gh's {owner} inside a path or value. Only a gh command keeps it: another program's line is still cut there, which shows the command xargs runs.
+const PLACEHOLDER = /(?<=[/=])\{\w*\}/y;
 const GLUED_TO_WORD = /[\w$@]$/;
 const POWERSHELL_OPERATOR = /(^|\s)-[a-z]+$/i;
 
@@ -220,12 +222,14 @@ function segmentsOf(line, dialect, reading) {
   let pipedFrom;
   let quote = null;
   let wordStart = true;
+  let inGh = false;
   const groups = [];
   const closes = new Map();
   const emit = () => {
     const text = cur.trim();
     cur = '';
     wordStart = true;
+    inGh = false;
     if (!text) return undefined;
     const segment = { text, pipedFrom };
     pipedFrom = undefined;
@@ -271,6 +275,10 @@ function segmentsOf(line, dialect, reading) {
     const variableName = reading.parameters && ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
+    PLACEHOLDER.lastIndex = i;
+    const placeholder = PLACEHOLDER.exec(line)?.[0];
+    if (placeholder) inGh ||= runsGh(cur, dialect, reading);
+    if (placeholder && inGh) { cur += placeholder; i += placeholder.length - 1; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
@@ -480,6 +488,8 @@ const DIALECT_OF_SHELL = { pwsh: 'powershell', powershell: 'powershell', cmd: 'c
 export const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 export const UNRESOLVED = /[$%`]/;
 
+const MAX_NESTING = 3;
+
 // Every simple command in a line, including commands nested in bash -c, pwsh -Command and cmd /c.
 export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.bash) {
   const out = [];
@@ -514,7 +524,7 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     if (hidden) { out.push({ cmd, args, expressions, expands, text: segment, dialect, reading, env, scope, hidden }); continue; }
     const command = { cmd, program: parsed[0].text, args, expressions, expands, text: segment, dialect, reading, env, scope, movesDir, pipedFrom: part.pipedFrom && (commandOf.get(part.pipedFrom) ?? UNSEEN_PIPE_SOURCE) };
     const unreadableFrom = at => args.some((a, i) => i >= at && (expressions.has(i) || UNRESOLVED.test(a)));
-    if (depth < 3 && SHELLS.has(cmd)) {
+    if (depth < MAX_NESTING && SHELLS.has(cmd)) {
       const at = args.findIndex(a => /^(-c|-command|\/c|-encodedcommand)$/i.test(a));
       if (at >= 0) {
         if (unreadableFrom(at + 1)) out.push(command);
@@ -522,7 +532,7 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
         continue;
       }
     }
-    if (depth < 3 && /^(invoke-expression|iex)$/.test(cmd) && args.length) {
+    if (depth < MAX_NESTING && /^(invoke-expression|iex)$/.test(cmd) && args.length) {
       if (unreadableFrom(0)) out.push(command);
       out.push(...commandsIn(args.join(' '), depth + 1, dialect, scope, shellCount, movesDir, reading));
       continue;
@@ -532,6 +542,8 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
   }
   return out;
 }
+
+const runsGh = (segment, dialect, reading) => commandsIn(segment, MAX_NESTING, dialect, '', { n: 0 }, false, reading).at(-1)?.cmd === 'gh';
 
 const ABSOLUTE = /^([a-z]:)?[\\/]/i;
 const ALIAS_KEY = /^alias\./i;
