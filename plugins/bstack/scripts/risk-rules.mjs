@@ -11,7 +11,7 @@ import path from 'node:path';
 import { followUps, mainBranch, repoLog } from './escaped-defects.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { blockingRounds } from './lib/verdicts.mjs';
+import { blockingRounds, commentsBy } from './lib/verdicts.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, riskTier } from './risk-tier.mjs';
 
 const DAY = 86400000;
@@ -47,11 +47,15 @@ function prDiff(git, dir, hash) {
 
 function blockedPrs(gh, dir, prs) {
   let repo;
-  try { repo = gh(dir, ['repo', 'view', '--json', 'nameWithOwner']).nameWithOwner; } catch (e) { return { error: firstLine(e) }; }
+  let login;
+  try {
+    repo = gh(dir, ['repo', 'view', '--json', 'nameWithOwner']).nameWithOwner;
+    login = gh(dir, ['api', 'user']).login;
+  } catch (e) { return { error: firstLine(e) }; }
   const blocked = new Set();
   for (const pr of prs) {
     try {
-      if (blockingRounds(gh(dir, ['pr', 'view', String(pr), '-R', repo, '--json', 'comments']).comments) > 0) blocked.add(pr);
+      if (blockingRounds(commentsBy(login, gh(dir, ['pr', 'view', String(pr), '-R', repo, '--json', 'comments']).comments)) > 0) blocked.add(pr);
     } catch (e) { return { error: `#${pr}: ${firstLine(e)}` }; }
   }
   return { repo, blocked };

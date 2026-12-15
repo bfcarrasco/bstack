@@ -10,7 +10,7 @@ const decide = (input, d) => guardDecide(input, freshBase(d));
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
 import { commentBody, latestFor, orchestratorOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
 const PR5 = 'https://github.com/o/r/pull/5';
@@ -51,7 +51,8 @@ function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = COD
     if (isStatusRead(args)) return resultStatuses(judgements, PR5);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     if (args[0] === 'issue' && args[1] === 'view') return issues[args[2]] ? JSON.stringify(issues[args[2]]) : (() => { throw NOT_FOUND(); })();
-    if (args[0] === 'api' && /\/issues\/comments\/\d+$/.test(args[1])) return judgements.find(c => args[1].endsWith(`/${c.id}`))?.body ?? '';
+    if (args[0] === 'api' && /\/issues\/comments\/\d+$/.test(args[1])) { const found = judgements.find(c => args[1].endsWith(`/${c.id}`)); return found ? commentRead(found) : ''; }
+    if (isAccountRead(args)) return ACCOUNT;
     const contents = /\/contents\/\.github\/([\w.-]+)\?ref=main$/.exec(end);
     if (contents) { if (policy[contents[1]] == null) throw NOT_FOUND(); return policy[contents[1]]; }
     if (/^repos\/o\/r$/.test(end)) return 'o/r';
