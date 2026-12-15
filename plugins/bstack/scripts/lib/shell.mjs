@@ -251,7 +251,7 @@ function heredocTexts(line, newline, heredocs) {
 }
 
 const CASE_OR_ESAC = /(case|esac)(?![^\s;|&()<>])/y;
-const COMMAND_POSITION = /(^|[;&|(`\n]|(^|[\s;&|(`])(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
+const COMMAND_POSITION = /(^|[;&|`\n]|(?<!=)\(|(^|[\s;&|(`])(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
 
 // How a word that starts here changes the number of open case commands, whose patterns end in a ) that closes nothing.
 function caseChange(line, i, openCases) {
@@ -324,7 +324,7 @@ function closingBrace(line, open, reading = READINGS.bash, closes = new Map()) {
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', reading);
     else if (ch === '{' && opensParameter(line, i, 'posix', reading)) depth++;
-    else if (reading.exact && ch === '(' && followsLiveDollar(line, i)) i = Math.max(i, closingParen(line, i, 'posix', closes, reading));
+    else if (reading.exact && ch === '(' && (/[<>]/.test(line[i - 1]) || followsLiveDollar(line, i))) i = Math.max(i, closingParen(line, i, 'posix', closes, reading));
     else if (ch === '}' && --depth === 0) return i;
   }
   return -1;
