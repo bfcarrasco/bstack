@@ -97,8 +97,67 @@ const ADDED_OR_REMOVED = [
 ];
 
 const WEAKENING_ADDED = [
-  [/pytest\.mark\.(skip|xfail)|pytest\.skip\(|@unittest\.skip|#\[ignore\b|\bt\.Skip(Now|f)?\(|\b(it|test|describe)\.skip\(|\bx(it|describe)\(/, 'test skipped'],
+  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped'],
   [/continue-on-error:\s*true|\|\|\s*true\b/, 'CI step allowed to fail'],
+];
+const EMPTY_RETURN = /\breturn(?:\s+(?:None|null|undefined|Ok\(\(\)\)))?\s*(?:[;}#]|\/[/*]|$)/;
+const FLAKY = /\bflak(?:y|iness|es?)\b/i;
+const CI_FLAG = /\b(?:(?:is|in|on)_?(?:CI|ci)|(?:IS|IN|ON)_CI)\b/;
+const CI_VARIABLE = /\b(?:(?:\w+_)?CI|CIRCLECI|GITHUB_ACTIONS)\b/;
+const guardsOnCi = l => /\b(?:el)?if\b/.test(l) && (CI_FLAG.test(l) || (/env/i.test(l) && CI_VARIABLE.test(l)));
+const indent = l => l.search(/\S|$/);
+
+function guardedBody(block, guard) {
+  const body = [];
+  let depth = null;
+  for (let i = guard + 1; i < block.length; i++) {
+    if (!block[i].trim()) continue;
+    const at = indent(block[i]);
+    depth ??= at;
+    if (at < depth || depth <= indent(block[guard])) break;
+    if (at === depth) body.push(block[i]);
+  }
+  return body;
+}
+
+const isComment = l => COMMENT_OR_DECORATOR.test(l ?? '');
+const returnsEmpty = l => !isComment(l) && EMPTY_RETURN.test(l);
+const markedFlaky = (l, above) => returnsEmpty(l) && (FLAKY.test(l.slice(l.search(EMPTY_RETURN))) || (isComment(above) && FLAKY.test(above)));
+const leavesOnCi = (block, i) => !isComment(block[i]) && guardsOnCi(block[i]) && [block[i], ...guardedBody(block, i)].some(returnsEmpty);
+const exitsEarly = block => block.some((l, i) => markedFlaky(l, block[i - 1]) || leavesOnCi(block, i));
+
+const MONKEYPATCHED = /\.setattr\s*\(\s*(?:([^,'"]{1,200}),\s*)?(['"])([\w.]{1,200})\2\s*,/g;
+const CHECK_VERB = 'requires?|verify|check|validate|ensure|is|has|can';
+const AUTH_SUBJECTS_BY_VERB = [
+  ['requires?', 'auth|authentication|authorization|login|admin|superuser|staff|owner|user|roles?|permissions?|scopes?|access|session|token|jwt|credentials'],
+  ['verify|check', 'auth|login|admin|roles?|permissions?|access|session|token|jwt|password|credentials'],
+  ['validate', 'auth|login|permissions?|session|token|jwt|credentials'],
+  ['ensure', 'auth|authenticated|authorized|login|logged_in|permissions?|access'],
+  ['is', 'authenticated|authorized|logged_in|admin|superuser|staff'],
+  ['has', 'roles?|permissions?|access'],
+  ['can', 'access'],
+];
+const AUTH_QUALIFIER = 'access|active|admin|api|auth|bearer|current|session|staff|user';
+const AUTH_CHECK_SHAPES = [
+  ...AUTH_SUBJECTS_BY_VERB.map(([verb, subject]) => new RegExp(`^(?:${verb})_(?:(?:${AUTH_QUALIFIER})_){0,2}(?:${subject})$`)),
+  /^(?:auth|login|admin|superuser|staff|role|permission|session|token|jwt)_required$/,
+  /^(?:authenticate|authorize)(?:_(?:user|admin|request|session|token))?$/,
+  /^(?:get_)?current_(?:active_)?(?:user|admin)$/,
+];
+const CHECK_IN_AUTH_MODULE = new RegExp(`^(?:${CHECK_VERB})(?:_|$)`);
+const AUTH_MODULE = /(?:^|[._])(?:auth|authn|authz|authentication|authorization|permissions?|security)(?:[._]|$)/i;
+const CONSTANT = /^[A-Z_\d]+$/;
+const snakeCase = name => name.replace(/^_+/, '').replace(/([a-z\d])([A-Z])/g, '$1_$2').toLowerCase();
+const replacesAuth = block => [...block.filter(l => !isComment(l)).join('\n').matchAll(MONKEYPATCHED)].some(([, object, , dotted]) => {
+  const at = dotted.lastIndexOf('.');
+  const attribute = dotted.slice(at + 1);
+  const name = snakeCase(attribute);
+  const owner = (object ?? dotted.slice(0, Math.max(at, 0))).trim();
+  return !CONSTANT.test(attribute) && (AUTH_CHECK_SHAPES.some(re => re.test(name)) || (AUTH_MODULE.test(owner) && CHECK_IN_AUTH_MODULE.test(name)));
+});
+const WEAKENING_IN_TESTS = [
+  [exitsEarly, 'test exits early on CI or as flaky'],
+  [replacesAuth, 'auth check replaced in a test'],
 ];
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
@@ -193,7 +252,7 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], blocks: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
@@ -214,7 +273,10 @@ export function parseDiff(diff) {
     else if (line.startsWith('+') || line.startsWith('-')) {
       f.side = line.startsWith('+') ? 'added' : 'removed';
       f[f.side].push(line.slice(1));
-      if (f.side !== before) f.blocks.push([]);
+      if (f.side !== before) {
+        f.blocks.push([]);
+        if (f.side === 'added') f.addedBlocks.push(f.blocks.at(-1));
+      }
       f.blocks.at(-1).push(line.slice(1));
     }
   }
@@ -282,6 +344,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     let head;
     const executes = (l, re) => !prose || executedMatch(head === undefined ? (head = readOrNull(readFile, p)) : head, l, re);
     for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) weakened(`${why}: ${p}`);
+    if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
     if (/(^|\/)\.github\/workflows\//.test(p) && f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
