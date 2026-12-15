@@ -81,6 +81,9 @@ function isArgument(textBefore, dialect, literal) {
 
 const DOUBLE_QUOTE_ESCAPE = { posix: '\\', powershell: '`' };
 const escapesInDoubleQuotes = (ch, dialect) => ch === DOUBLE_QUOTE_ESCAPE[dialect];
+const ANSI_C_QUOTE = "$'";
+const escapesInQuote = (ch, quote, dialect) => (quote === '"' ? escapesInDoubleQuotes(ch, dialect) : quote === ANSI_C_QUOTE && ch === '\\');
+const closesQuote = (ch, quote) => ch === quote.at(-1);
 const escapesUnquoted = (ch, dialect) => ch === '\\' && dialect === 'posix';
 const startsPosixComment = (ch, dialect, atWordStart) => ch === '#' && dialect === 'posix' && atWordStart;
 function knownDialect(dialect) {
@@ -112,15 +115,15 @@ function scanToClosingParen(line, open, dialect, closes, literal) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, literal) : null;
       if (sub) i = sub.close;
-      else if (ch === quote) quote = null;
-      else if (quote === '"' && escapesInDoubleQuotes(ch, dialect)) i++;
+      else if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
     const here = hereString(line, i);
     if (here) { i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect)) i++;
     else if (literal && startsPosixComment(ch, dialect, WORD_BREAK.test(line[i - 1]))) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol; }
-    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '"' || ch === "'") quote = quoteAt(line, i, dialect, literal);
     else if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) i++;
     else if (ch === '(') depth++;
     else if (ch === ')' && --depth === 0) return i;
@@ -142,6 +145,25 @@ function runBefore(line, end, ch) {
   return n;
 }
 
+function continuesLine(line, newline) {
+  return line[newline] === '\n' && runBefore(line, newline, '\\') % 2 === 1;
+}
+
+function followsLiveDollar(line, end) {
+  let at = end;
+  let dollars = 0;
+  for (;;) {
+    if (line[at - 1] === '$') { dollars++; at--; }
+    else if (continuesLine(line, at - 1)) at -= 2;
+    else return (dollars - runBefore(line, at, '\\') % 2) % 2 === 1;
+  }
+}
+
+function quoteAt(line, i, dialect, literal) {
+  const ansiC = line[i] === "'" && dialect === 'posix' && literal && followsLiveDollar(line, i);
+  return ansiC ? ANSI_C_QUOTE : line[i];
+}
+
 // Bash pairs $$ as the PID and lets an odd run of \ escape the first $; PowerShell's $$ is a variable too and ` escapes.
 function opensParameter(line, brace, dialect = 'posix', literal = true) {
   if (!literal) return line[brace - 1] === '$' && line[brace - 2] !== '\\';
@@ -156,10 +178,10 @@ function closingBrace(line, open, literal = true) {
   for (let i = open; i < line.length; i++) {
     const ch = line[i];
     if (quote) {
-      if (ch === quote) quote = null;
-      else if (quote === '"' && ch === '\\') i++;
+      if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, 'posix')) i++;
     } else if (ch === '\\') i++;
-    else if (ch === '"' || ch === "'") quote = ch;
+    else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', literal);
     else if (ch === '{' && opensParameter(line, i, 'posix', literal)) depth++;
     else if (ch === '}' && --depth === 0) return i;
   }
@@ -167,7 +189,7 @@ function closingBrace(line, open, literal = true) {
 }
 
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
-// Bash reads a closed ${...} as one word, so these do not end a command there; an unclosed one is a syntax error.
+// `literal` is bash's reading: $'...' takes escapes, and a closed ${...} is one word, so these do not end a command there; an unclosed one is a syntax error.
 const LITERAL_IN_PARAMETER = new Set([';', '|', '&', '(', '\n', '\r', '#']);
 const SUBSTITUTION_BEFORE_PAREN = new Set(['$', '<', '>']);
 
@@ -214,8 +236,8 @@ function segmentsOf(line, dialect, literal) {
         continue;
       }
       cur += ch;
-      if (ch === quote) quote = null;
-      else if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && i + 1 < line.length) cur += line[++i];
+      if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, dialect) && i + 1 < line.length) cur += line[++i];
       continue;
     }
     if (literal && groups.some(g => g.literal) && LITERAL_IN_PARAMETER.has(ch) && !(ch === '(' && SUBSTITUTION_BEFORE_PAREN.has(line[i - 1]))) {
@@ -229,7 +251,7 @@ function segmentsOf(line, dialect, literal) {
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
     if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, literal); cur += ch; continue; }
     if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, literal)) ? closingParen(line, i, dialect, closes, literal)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
@@ -309,7 +331,8 @@ export function words(segment, dialect, literal = true) {
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) {
-      if (ch === quote) { quote = null; continue; }
+      if (closesQuote(ch, quote)) { quote = null; continue; }
+      if (quote === ANSI_C_QUOTE && ch === '\\' && i + 1 < segment.length) { addQuoted(/['"\\]/.test(segment[++i]) ? segment[i] : ch + segment[i]); continue; }
       if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && /["\\$`]/.test(segment[i + 1] ?? '')) { addQuoted(segment[++i]); continue; }
       if (quote === '"' && expandsAt(segment, i, dialect, true)) expands = true;
       addQuoted(ch);
@@ -322,7 +345,7 @@ export function words(segment, dialect, literal = true) {
       continue;
     }
     if (expandsAt(segment, i, dialect, false)) expands = true;
-    if (ch === '"' || ch === "'") { quote = ch; started = true; continue; }
+    if (ch === '"' || ch === "'") { quote = quoteAt(segment, i, dialect, literal); started = true; continue; }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
     const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1, 'posix', literal) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1, literal) : -1;
     const verbatimEnd = Math.max(backtick, brace);
@@ -344,27 +367,27 @@ export function tokenize(segment, dialect = 'posix') {
 
 const DESCRIPTOR = /^(\d+|-)$/;
 
-export function redirectTargets(segment, dialect) {
+export function redirectTargets(segment, dialect, literal = true) {
   knownDialect(dialect);
   const targets = [];
   let quote = null;
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) {
-      if (ch === quote) quote = null;
-      else if (quote === '"' && escapesInDoubleQuotes(ch, dialect)) i++;
+      if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
     const here = hereString(segment, i);
     if (here) { i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect)) { i++; continue; }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '"' || ch === "'") { quote = quoteAt(segment, i, dialect, literal); continue; }
     if (ch !== '>') continue;
     if (segment[i + 1] === '>') i++;
     const duplicates = segment[i + 1] === '&';
     if (duplicates) i++;
     if (segment[i + 1] === '|') i++;
-    const [word] = words(segment.slice(i + 1), dialect);
+    const [word] = words(segment.slice(i + 1), dialect, literal);
     if (word?.text && !(duplicates && DESCRIPTOR.test(word.text))) targets.push(word);
   }
   return targets;
@@ -378,12 +401,12 @@ function heredocWords(text, state) {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (state.quote) {
-      if (ch === state.quote) state.quote = null;
-      else if (ch === '\\' && state.quote === '"') i++;
+      if (closesQuote(ch, state.quote)) state.quote = null;
+      else if (escapesInQuote(ch, state.quote, 'posix')) i++;
       continue;
     }
     if (ch === '\\') { i++; continue; }
-    if (ch === '"' || ch === "'") { state.quote = ch; continue; }
+    if (ch === '"' || ch === "'") { state.quote = quoteAt(text, i, 'posix', true); continue; }
     if (state.parens) {
       if (ch === '(') state.parens++;
       else if (ch === ')') state.parens--;
@@ -474,15 +497,15 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
       parsed = flags.rest;
     }
     if (!parsed.length) {
-      if (Object.keys(env).length || redirected) out.push({ cmd: '', args: [], expressions: new Set(), expands: new Set(), text: segment, dialect, env, scope });
+      if (Object.keys(env).length || redirected) out.push({ cmd: '', args: [], expressions: new Set(), expands: new Set(), text: segment, dialect, literal, env, scope });
       continue;
     }
     const cmd = programName(parsed[0].text);
     const args = parsed.slice(1).map(w => w.text);
     const expressions = new Set(parsed.slice(1).flatMap((w, i) => (w.expression ? [i] : [])));
     const expands = new Set(parsed.slice(1).flatMap((w, i) => (w.expands ? [i] : [])));
-    if (hidden) { out.push({ cmd, args, expressions, expands, text: segment, dialect, env, scope, hidden }); continue; }
-    const command = { cmd, program: parsed[0].text, args, expressions, expands, text: segment, dialect, env, scope, movesDir, pipedFrom: part.pipedFrom && (commandOf.get(part.pipedFrom) ?? UNSEEN_PIPE_SOURCE) };
+    if (hidden) { out.push({ cmd, args, expressions, expands, text: segment, dialect, literal, env, scope, hidden }); continue; }
+    const command = { cmd, program: parsed[0].text, args, expressions, expands, text: segment, dialect, literal, env, scope, movesDir, pipedFrom: part.pipedFrom && (commandOf.get(part.pipedFrom) ?? UNSEEN_PIPE_SOURCE) };
     const unreadableFrom = at => args.some((a, i) => i >= at && (expressions.has(i) || UNRESOLVED.test(a)));
     if (depth < 3 && SHELLS.has(cmd)) {
       const at = args.findIndex(a => /^(-c|-command|\/c|-encodedcommand)$/i.test(a));

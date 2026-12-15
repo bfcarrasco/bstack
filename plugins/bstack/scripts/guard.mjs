@@ -102,10 +102,10 @@ function shellRule({ command, dialect, cwd: start, timeoutMs, background, backgr
   const line = String(command ?? '');
   const hostDeps = { ...deps, host, session };
   const checked = new Set();
-  for (const literalParameters of READINGS) {
-    const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, literalParameters), cwd, host);
+  for (const literal of READINGS) {
+    const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, literal), cwd, host);
     for (const [i, c] of commands.entries()) {
-      const key = JSON.stringify([c.scope, c.text, c.cwd, c.cwdKnown]);
+      const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
       const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
@@ -115,7 +115,7 @@ function shellRule({ command, dialect, cwd: start, timeoutMs, background, backgr
   return null;
 }
 
-// The ${...}-as-one-word reading can only add refusals: the plain split is always checked too, and a command both read alike runs its rules once.
+// Bash's reading (a closed ${...} is one word, $'...' takes escapes) can only add refusals: the plain split is always checked too, and a command both read alike runs its rules once.
 const READINGS = [false, true];
 
 const singlePr = prompt => {
@@ -411,7 +411,7 @@ const HOOK_PATHS = [[hookPath(PENDING_NAME), SAVED_VERDICTS], [hookPath(MERGE_LO
 
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
-  const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect).map(w => w.text)];
+  const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect, c.literal).map(w => w.text)];
   return HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 

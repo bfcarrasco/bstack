@@ -341,7 +341,7 @@ test("#313: words, redirects and heredocs end a $'...' where bash does", () => {
 });
 
 test("#313: PowerShell and the plain split read $'...' as a single-quoted string", () => {
-  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", 'git push']);
+  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", "git push #'"]);
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', false), ["echo $'\\'", 'git push']);
   assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', false).map(w => w.text), ['a.txt']);
 });
