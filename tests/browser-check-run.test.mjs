@@ -60,6 +60,55 @@ test('browser check runner removes the profiles of dead runs and keeps those of 
   assert.deepEqual(left, [...live, ...foreign].sort());
 });
 
+async function keepBusy(dir) {
+  if (process.platform !== 'win32') {
+    fs.chmodSync(dir, 0o555);
+    return () => fs.chmodSync(dir, 0o755);
+  }
+  const holder = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: dir });
+  await once(holder.stdout, 'data');
+  return async () => {
+    const exited = once(holder, 'exit');
+    holder.kill();
+    await exited;
+  };
+}
+
+test('browser check runner removes the profile an earlier sweep left half deleted behind a busy folder (#171)', { skip: process.getuid?.() === 0 && 'root deletes from a read-only folder' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const sweep = () => spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const profile = path.join(tmp, `browser-check-${deadPid}-abc123`);
+  const busy = path.join(profile, 'zzz');
+  const markers = ['Local State', 'DevToolsActivePort'].map(name => path.join(profile, name));
+  fs.mkdirSync(busy, { recursive: true });
+  for (const file of [...markers, path.join(busy, 'held.txt')]) fs.writeFileSync(file, '{}');
+  const release = await keepBusy(busy);
+  const first = sweep();
+  const keptWhileBusy = fs.existsSync(busy);
+  for (const marker of markers) fs.rmSync(marker, { force: true });
+  await release();
+  const second = sweep();
+  const left = fs.readdirSync(tmp);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(first.status, 2, first.stderr);
+  assert.equal(second.status, 2, second.stderr);
+  assert.equal(keptWhileBusy, true);
+  assert.deepEqual(left, []);
+});
+
+test('browser check runner never sweeps a folder without browser files whose pid is alive or whose name is not the runner\'s (#171)', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const untouched = [`browser-check-${process.pid}-abc123`, `browser-check-${deadPid}-results`, `browser-check-${deadPid}`, `my-browser-check-${deadPid}-abc123`].sort();
+  for (const name of untouched) fs.mkdirSync(path.join(tmp, name));
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+  const left = fs.readdirSync(tmp).sort();
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(left, untouched);
+});
+
 test('browser check runner with an unknown browser path exits 2 and names the problem', () => {
   const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8' });
   assert.equal(run.status, 2);
