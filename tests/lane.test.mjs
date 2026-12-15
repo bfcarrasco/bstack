@@ -115,11 +115,22 @@ const PAGE = {
 test('lanes are the threads this orchestrator started, named <owner/repo>#<n>', () => {
   const out = lanes(PAGE);
   assert.deepEqual(out.lanes.map(l => [l.repo, l.ticket, l.status, l.running]), [
-    ['o/r', 7, 'running', true], ['o/r', 8, 'completed', false], ['a.b/c-d', 12, 'waiting', true],
+    ['o/r', 7, 'running', true], ['o/r', 8, 'completed', false], ['a.b/c-d', 12, 'waiting', null],
   ]);
   assert.deepEqual(out.repos, ['a.b/c-d', 'o/r']);
   assert.equal(out.board, '-R a.b/c-d -R o/r');
   assert.equal(out.lanes[0].thread, 't-o/r#7 Build the board');
+});
+
+test('#338: running is true or false only for statuses known to be so; any other is null and shown as it is', () => {
+  const runningOf = status => {
+    const [lane] = lanes({ currentThreadId: ME, threads: [thread('o/r#5 x', status)] }).lanes;
+    assert.equal(lane.status, status);
+    return lane.running;
+  };
+  for (const status of ['running', 'starting', 'preparing', 'queued']) assert.equal(runningOf(status), true, status);
+  for (const status of ['idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back']) assert.equal(runningOf(status), false, status);
+  for (const status of ['waiting', 'brand_new']) assert.equal(runningOf(status), null, status);
 });
 
 test('a successor also picks up the lanes of the thread it replaced, over several pages', () => {
