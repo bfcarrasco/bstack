@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { commentBody, sessionKey } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { ACCOUNT, FREE_LOCK, isAccountRead, statusOf } from './github-statuses.mjs';
+import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-self-judged-'));
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -24,11 +24,16 @@ const BUILDER = '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b';
 const JUDGE = '9a8b7c6d-5e4f-4321-8765-0fedcba98765';
 const T3_THREAD = `t3-${'c9f77779-1e2d-4cb9-8b19-41024c6f6beb'.repeat(3)}`;
 
+const FAILED = { result: 'FAIL', blocking: 1, tier: 1 };
+
 // GitHub for PR 5 in o/r: a tier 1 head with green checks, fresh against main, and one judge PASS status
 // whose description ends with the author part the verdict command writes (`by` null writes none).
-function github(by, env = {}) {
-  const status = statusOf({ body: commentBody('judge', { result: 'PASS', blocking: 0, tier: 1 }, HEAD, 'report'), createdAt: '2026-12-10T10:00:00Z' }, PR);
+// result: what the judge found instead; earlier: judged commits before the head; comments: those on the PR.
+function github(by, env = {}, { result = { result: 'PASS', blocking: 0, tier: 1 }, earlier = [], comments = [] } = {}) {
+  const judged = (found, sha, createdAt) => statusOf({ body: commentBody('judge', found, sha, 'report'), createdAt }, PR);
+  const status = judged(result, HEAD, '2026-12-10T10:00:00Z');
   if (by) status.description += ` by=${by}`;
+  const statuses = [...earlier.map((sha, i) => judged(FAILED, sha, `2026-12-10T0${i + 1}:00:00Z`)), status];
   return {
     mergeLock: FREE_LOCK,
     host: { platform: 'linux', env, tmpdir: () => os.tmpdir() },
@@ -38,10 +43,11 @@ function github(by, env = {}) {
     postComment: () => {},
     postStatus: () => {},
     gh: (_cwd, args) => {
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: [] });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: comments.map(body => ({ author: { login: ACCOUNT }, body })) });
       if (args[0] === 'pr' && args[1] === 'diff') return DIFF;
       if (isAccountRead(args)) return ACCOUNT;
-      if (args[0] === 'api' && args[1] === 'graphql') return JSON.stringify(status);
+      if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${HEAD}`) return '';
+      if (args[0] === 'api' && args[1] === 'graphql') return statusLines(statuses);
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       if (endpoint === 'repos/o/r') return 'o/r';
       if (/\/contents\/\.github\//.test(endpoint)) throw new Error('gh: Not Found (HTTP 404)');
@@ -89,3 +95,21 @@ test('#403: the Claude Code and Antigravity hooks pass their session to the merg
       .then(out => assert.deepEqual(out, { decision: 'allow' })),
   ]);
 });
+
+const OWNER_OK = `bstack-user-ok sha=${HEAD}`;
+const OK_CASES = [
+  ['an UNPROVEN verdict', { result: { result: 'UNPROVEN', blocking: 0, tier: 1, missing: 'a phone' } }],
+  ['a FAIL at the round cap', { result: FAILED, earlier: ['3'.repeat(40), '4'.repeat(40)] }],
+];
+for (const [what, judged] of OK_CASES) {
+  test(`#416: the owner's OK merges ${what} of another session, but not one the merging session posted itself`, () => {
+    const gate = (session, comments) => ask(github(`antigravity/gemini-4-carbon/${session}`, {}, { ...judged, comments }), BUILDER);
+    assert.deepEqual(gate(JUDGE, [OWNER_OK]), { decision: 'allow' });
+    assert.match(gate(JUDGE, []).reason, /bstack-user-ok sha=/, 'without the OK the gate asks for it');
+    const denied = gate(BUILDER, [OWNER_OK]);
+    assert.equal(denied.decision, 'deny');
+    assert.match(denied.reason, SELF);
+    assert.match(denied.reason, /Start bstack:judge as a fresh session given only the PR/);
+    assert.match(denied.reason, /An OK comment does not lift this/);
+  });
+}
