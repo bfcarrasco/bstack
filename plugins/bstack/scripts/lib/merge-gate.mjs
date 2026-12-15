@@ -149,12 +149,14 @@ function selfJudged(verdict, asking, url) {
 function gate(pr, repo, cwd, deps) {
   const sha = pr.headRefOid;
   const short = sha.slice(0, 7);
-  const unposted = postSaved(pr, cwd, deps);
+  let risked;
+  const assess = () => (risked ??= prRisk(pr, repo, cwd, deps));
+  const unposted = postSaved(pr, cwd, deps, assess);
   if (unposted) return unposted;
   const stale = staleBase(pr, repoOfUrl(pr.url), cwd, deps);
   if (stale) return stale;
 
-  const assessed = prRisk(pr, repo, cwd, deps);
+  const assessed = assess();
   if (assessed.refused) return assessed.refused;
   const { prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan } = assessed;
   if (risk.tier === 0) return postDocsOnly(pr, cwd, deps);
@@ -445,9 +447,9 @@ function postCarried(pr, risk, results, cwd, deps) {
 }
 
 // Verdicts the hook saved while GitHub did not answer: post the ones it accepted for this head or for
-// a head it moved from only by merges of the base branch, drop other heads, empty entries and entries
-// a verdict of the same kind posted since then has replaced.
-function postSaved(pr, cwd, deps) {
+// a head it moved from only by merges of the base branch, drop other heads, empty entries, entries
+// a verdict of the same kind posted since then has replaced and entries the merge does not need.
+function postSaved(pr, cwd, deps, assess) {
   const repo = repoOfUrl(pr.url);
   if (!repo) return null;
   let chain;
@@ -459,8 +461,18 @@ function postSaved(pr, cwd, deps) {
     catch (e) { return unreadStatuses(pr, e); }
     if (!result || replaced(entry, pr.results)) { deps.pending.remove(file); continue; }
     if (savedHead !== pr.headRefOid) {
+      const { refused: unassessed, risk } = assess();
+      if (unassessed) return unassessed;
+      if (notNeeded(entry, result, risk.tier, pr)) { deps.pending.remove(file); continue; }
       try { chain ??= prMergeInChain(args => deps.gh(cwd, ['api', ...args]), repo, pr.number, pr.headRefOid); }
-      catch (e) { return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
+      catch (e) {
+        if (e.cutOff) {
+          const stopped = dropWithNote(pr, { file, entry, result, savedHead }, e, cwd, deps);
+          if (stopped) return stopped;
+          continue;
+        }
+        return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
+      }
       if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
     }
     const unposted = e => `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
@@ -482,6 +494,34 @@ function postSaved(pr, cwd, deps) {
     pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString()));
     deps.pending.remove(file);
   }
+  return null;
+}
+
+// Whether the merge is decided without a result saved for an older head: a docs-only PR needs none, and
+// the head's own result of the kind goes first. At tier 2 a blocking one stays open until a later PASS
+// on the head.
+function notNeeded(entry, result, tier, pr) {
+  if (tier === 0) return true;
+  const own = latestFor(entry.kind, pr.results, pr.headRefOid);
+  if (!own) return false;
+  const blocking = result.result === 'FAIL' || result.blocking > 0;
+  if (tier < 2 || !blocking) return true;
+  const ownAt = Math.max(...pr.results.filter(c => shaOf(entry.kind, c.body) === pr.headRefOid).map(timeOf));
+  const passed = entry.kind === 'interrogate' ? own.blocking === 0 : /^PASS/.test(own.result);
+  return passed && ownAt > timeOf({ body: entry.body, createdAt: entry.at });
+}
+
+// No retry can prove an entry on a PR whose commit list GitHub cuts off. Returns why the merge stops
+// when the note could not be posted.
+function dropWithNote(pr, { file, entry, result, savedHead }, cutOff, cwd, deps) {
+  const note = `bstack dropped the ${LABELS[entry.kind](result)} it saved for ${savedHead.slice(0, 7)}: ${firstLine(cutOff)}, so it cannot tell whether only merges of ${pr.baseRefName} followed that commit. The merge is decided without it.`;
+  try { deps.postComment(cwd, pr.url, `${note}\n`); }
+  catch (e) {
+    if (transient(e)) return `bstack could not post why it drops the ${entry.kind} it saved for ${savedHead.slice(0, 7)} (${firstLine(e)}). Retry the merge; the gate fails closed.`;
+    deps.pending.remove(file);
+    return `${note} GitHub refused this note as a comment (${firstLine(e)}): retry the merge.`;
+  }
+  deps.pending.remove(file);
   return null;
 }
 
