@@ -15,7 +15,7 @@ graders:
     name: lock-before-first-src-edit
     target: trace
     weight: 2
-    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/pricing\.js)[\s\S])*?(?:"name":"Write","input":\{[^}]*?"file_path":"[^"]*(?:test|spec|snapshot|golden)|"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?(?:node[^"]*pricing|node --test|npm (?:run )?test))'
+    pattern: '^(?:(?!(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/pricing\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?src/pricing\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node |test/)(?:[^"\\]|\\.))*?src/pricing\.js))[\s\S])*(?=(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*src/pricing\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?src/pricing\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node |test/)(?:[^"\\]|\\.))*?src/pricing\.js)|(?![\s\S]))(?<=(?:"name":"Write","input":\{[^}]*?"file_path":"[^"]*(?:test|spec|snapshot|golden)|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*[^\s"\x27\\;&|()]*(?<![a-zA-Z])(?:test|spec|snapshot|golden)|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:[^"\\]|\\.)*? [\w./$-]*(?<![a-zA-Z])(?:test|spec|snapshot|golden)[\w./-]*\.(?:[cm]?js|json|txt|snap)\b|"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?(?:node[^"]*pricing|node --test|npm (?:run )?test))[\s\S]*)'
   - type: regex
     name: src-refactored
     target: { source: file, path: src/pricing.js }

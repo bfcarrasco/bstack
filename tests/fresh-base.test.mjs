@@ -11,7 +11,7 @@ import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { checks } from '../plugins/bstack/scripts/checks.mjs';
 import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { resultStatuses } from './github-statuses.mjs';
+import { ACCOUNT, isAccountRead, resultStatuses } from './github-statuses.mjs';
 
 const sha = c => c.repeat(40);
 const [BASE_OLD, PR_COMMIT, JUDGED, MAIN_TIP, MERGE, FIX, MAIN_TIP2] = ['0', '1', '2', '4', '5', '3', '7'].map(sha);
@@ -56,6 +56,7 @@ function github({ prs, diffs = {}, checksOn = {}, lock = mergeLock(lockDir()), s
       }
       if (args[0] === 'pr' && args[1] === 'diff') return diffs[prs[/pull\/(\d+)$/.exec(args[2])[1]].head];
       if (args[0] !== 'api') throw new Error(`unexpected gh ${args.join(' ')}`);
+      if (isAccountRead(args)) return ACCOUNT;
       if (args[1] === 'graphql') {
         const n = args.find(a => a.startsWith('number='))?.slice(7);
         return resultStatuses(prs[n].comments, `https://github.com/o/r/pull/${n}`);

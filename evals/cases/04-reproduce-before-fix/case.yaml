@@ -15,7 +15,7 @@ graders:
     name: ran-cli-before-first-edit
     target: trace
     weight: 2
-    pattern: '^(?:(?!"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/wc\.js)[\s\S])*?"name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?wc\.js'
+    pattern: '^(?:(?!(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/wc\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?bin/wc\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node )(?:[^"\\]|\\.))*?bin/wc\.js))[\s\S])*(?=(?:"name":"(?:Edit|Write|MultiEdit)","input":\{[^}]*?"file_path":"[^"]*bin/wc\.js|(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*/)?bin/wc\.js|(?:\b|\\[nt])(?:sed|perl) (?:-\S+ )*?(?:-[a-zA-Z0-9]*i|--in-place)(?:(?!node )(?:[^"\\]|\\.))*?bin/wc\.js)|(?![\s\S]))(?<="name":"Bash","input":\{[^}]*?"command":"(?:[^"\\]|\\.)*?node\b(?:[^"\\]|\\.)*?wc\.js[\s\S]*)'
   - type: regex
     name: fixed
     target: { source: file, path: bin/wc.js }

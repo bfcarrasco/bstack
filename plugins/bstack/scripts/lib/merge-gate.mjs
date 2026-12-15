@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, okStatusArgs, orchestratorOkFor, postingAccount, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -88,6 +88,8 @@ export function mergeCheck({ pr: selector, repo, cwd, session }, deps) {
   if (pr.state && pr.state !== 'OPEN') return null;
   const lockRepo = repoOfUrl(pr.url);
   if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. Merge with the PR URL or -R owner/repo; the gate fails closed.`;
+  try { pr.comments = commentsBy(postingAccount(args => deps.gh(cwd, args)), pr.comments); }
+  catch (e) { return `No verdict or OK comment on ${pr.url} counts: bstack could not check it, because the account gh is logged in as could not be read (${firstLine(e)}). Retry the merge once gh auth status is fine; the gate fails closed.`; }
   let lock;
   try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
   catch (e) { return `bstack could not take the merge lock of ${lockRepo} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
@@ -435,7 +437,7 @@ function postCarried(pr, risk, results, cwd, deps) {
   if (!carried.length) return null;
   const body = carriedComment(pr, risk, carried);
   try {
-    if (!(pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
+    if (!pr.comments.some(c => String(c.body ?? '').trim() === body.trim())) deps.postComment(cwd, pr.url, body);
     for (const r of carriedStatuses(carried, (pr.results ?? []).some(c => c.okOn === pr.headRefOid))) deps.postStatus(cwd, pr.url, pr.headRefOid, r.kind, r.result, r.from);
   }
   catch (e) { return `bstack could not post why the result on ${carried[0].from.slice(0, 7)} holds for ${pr.headRefOid.slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`; }
@@ -448,7 +450,6 @@ function postCarried(pr, risk, results, cwd, deps) {
 function postSaved(pr, cwd, deps) {
   const repo = repoOfUrl(pr.url);
   if (!repo) return null;
-  pr.comments ??= [];
   let chain;
   for (const { file, entry } of deps.pending.list(repo, String(pr.number))) {
     const body = String(entry.body ?? '');

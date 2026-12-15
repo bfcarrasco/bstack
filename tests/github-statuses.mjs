@@ -17,9 +17,28 @@ export const resultStatuses = (comments, prUrl) => statusLines((comments ?? []).
 
 export const isStatusRead = args => args[0] === 'api' && args[1] === 'graphql' && args.includes('--paginate');
 
+// The account gh is logged in as, which the merge gate asks for. A fake comment that names no author is
+// that account's own (GitHub always names one).
+export const ACCOUNT = 'poster';
+export const isAccountRead = args => args[0] === 'api' && args[1] === 'user';
+const withAuthors = out => {
+  const pr = JSON.parse(out);
+  return pr.comments ? JSON.stringify({ ...pr, comments: pr.comments.map(c => ({ author: { login: ACCOUNT }, ...c })) }) : out;
+};
+export const commentRead = comment => JSON.stringify({ author: comment.author?.login ?? ACCOUNT, body: comment.body });
+
 // The merge gate's read of whether the head contains the base tip, and its merge lock (#349). A fake
 // GitHub that serves neither answers as a head with a fresh base and no other merge running.
 export const BASE_TIP = 'f'.repeat(40);
 export const isBaseRead = args => args[0] === 'api' && /\/compare\/.+\.\.\.[0-9a-f]{40}$/.test(args[1] ?? '') && String(args.at(-1)).includes('behind_by');
 export const FREE_LOCK = { take: () => ({ held: { token: 'test' } }), release: () => {} };
-export const freshBase = deps => ({ mergeLock: FREE_LOCK, ...deps, gh: (cwd, args) => (isBaseRead(args) ? `0\t${BASE_TIP}\n` : deps.gh(cwd, args)) });
+export const freshBase = deps => ({
+  mergeLock: FREE_LOCK,
+  ...deps,
+  gh: (cwd, args) => {
+    if (isBaseRead(args)) return `0\t${BASE_TIP}\n`;
+    if (isAccountRead(args)) return `${ACCOUNT}\n`;
+    const out = deps.gh(cwd, args);
+    return args[0] === 'pr' && args[1] === 'view' ? withAuthors(out) : out;
+  },
+});
