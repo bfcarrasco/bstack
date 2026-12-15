@@ -23,6 +23,7 @@ Independence
 Autonomy
 - Make reversible choices yourself and state each in one line with the reason.
 - Stop and ask only before: deploys, changing or deleting existing data, migrations a revert cannot undo, force-pushing a shared branch, messages to other people (mail, posts, a comment that asks or answers someone, mentioning or assigning someone else), credentials or access, and product choices no experiment can settle. Ask once, all questions together, each with a recommended default.
+- A defect in bstack itself (a script that fails, a guard stop that is wrong, a tool that fails silently): write `{ "kind", "command", "answer", "why" }` to a JSON file outside the repo (it becomes public: name no repo, product or person), run `node "<bstack scripts>/report-defect.mjs" <file>`, then continue your task; do not fix bstack or work around the stop. A stop you merely disagree with, a new idea or a wish for a looser rule is not a defect. Only the main session files: a subagent gives the defect to the session that started it, and a lane puts it in `harness_problems`.
 - "No" and "don't" are valid answers. Challenge a wrong premise.
 
 Memory
