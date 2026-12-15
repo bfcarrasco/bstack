@@ -330,11 +330,14 @@ const BROWSER_MARKERS = ['Local State', 'DevToolsActivePort'];
 
 function isStale(dir, name) {
   const match = RUNNER_PROFILE.exec(name);
-  if (!match || !BROWSER_MARKERS.some(marker => fs.existsSync(path.join(dir, marker)))) return false;
+  if (!match) return false;
   const ownerPid = match[1];
   if (ownerPid && !isRunning(Number(ownerPid))) return true;
+  if (!BROWSER_MARKERS.some(marker => fs.existsSync(path.join(dir, marker)))) return false;
   return Date.now() - fs.statSync(dir).mtimeMs > LONGEST_RUN_MS;
 }
+
+const removeProfile = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 
 function removeStaleProfiles() {
   const tmp = os.tmpdir();
@@ -342,7 +345,7 @@ function removeStaleProfiles() {
     if (!entry.isDirectory()) continue;
     const dir = path.join(tmp, entry.name);
     try {
-      if (isStale(dir, entry.name)) fs.rmSync(dir, { recursive: true, force: true });
+      if (isStale(dir, entry.name)) removeProfile(dir);
     } catch {}
   }
 }
@@ -364,7 +367,7 @@ async function main() {
   } finally {
     run.end();
     await closeBrowser(child, cdp);
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    removeProfile(profile);
   }
   process.exitCode = report.findings.length ? 1 : 0;
   process.stdout.on('error', error => {
