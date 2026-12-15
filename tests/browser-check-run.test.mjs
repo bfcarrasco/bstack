@@ -90,6 +90,8 @@ const routes = {
   '/delay': (req, res) => setTimeout(() => html(fixture('defects.html'))(req, res), Number(new URL(req.url, 'http://x').searchParams.get('ms'))),
   '/hanging-image': html('<!doctype html><html lang="en"><title>Hanging image</title><img src="/never" alt=""></html>'),
   '/never': () => server.emit('never-requested'),
+  '/unanswered-after-drop': req => req.headers['user-agent'] && req.socket.destroy(),
+  '/endless-download': (_, res) => res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-disposition': 'attachment' }).write('x'.repeat(5000)),
   '/held': async (req, res) => {
     server.emit('held-requested');
     await held;
@@ -360,6 +362,41 @@ test('browser check runner gives up at --timeout on a page that never finishes l
   assert.match(run.stderr, /no result within 5 s/);
   assert.ok(run.seconds < 15, `took ${run.seconds} s`);
   assert.deepEqual(left, []);
+});
+
+test('browser check runner exits 2 in time and says the start page did not answer when the server accepts connections and stays silent (#165)', { skip: noBrowser }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const [silent, dropped, droppedByDefault] = await Promise.all([
+    runAsync([origin, '/never', '--timeout', '5'], env),
+    runAsync([origin, '/unanswered-after-drop', '--timeout', '5'], env),
+    runAsync([origin, '/unanswered-after-drop'], env),
+  ]);
+  const left = fs.readdirSync(tmp);
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  for (const [run, page] of [[silent, '/never'], [dropped, '/unanswered-after-drop']]) {
+    assert.equal(run.status, 2, `${page}: ${run.stderr}`);
+    assert.ok(run.stderr.includes(`no result within 5 s; ${origin}${page} did not answer`), run.stderr);
+    assert.ok(run.seconds < 15, `${page} took ${run.seconds} s`);
+  }
+  assert.equal(droppedByDefault.status, 2, droppedByDefault.stderr);
+  assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
+  assert.ok(droppedByDefault.seconds < 50, `took ${droppedByDefault.seconds} s`);
+  assert.deepEqual(left, []);
+});
+
+test('browser check runner exits at --timeout when a later page never answers its status request', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/clean', '/never', '--timeout', '5']);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /no result within 5 s/);
+  assert.ok(run.seconds < 15, `took ${run.seconds} s`);
+});
+
+test('browser check runner names the status of a start page that answers with a download that never ends', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/endless-download', '--timeout', '20']);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /\/endless-download answered 200 without a page to check/);
+  assert.ok(run.seconds < 15, `took ${run.seconds} s`);
 });
 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
