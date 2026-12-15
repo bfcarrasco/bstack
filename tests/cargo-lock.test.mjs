@@ -246,9 +246,6 @@ test('#176 real cargo: marking sources follows no link, looping or not, and stil
   }
   const run = await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: target });
   assert.equal(run.code, 0, run.stderr);
-  const links = ['src', 'tests'].flatMap(dir => ['loop', 'outside'].map(name => path.join(path.basename(mine), dir, name)));
-  const [, named] = /does not mark files behind links as changed: (.*?)\. A target/.exec(run.stderr) ?? [];
-  assert.deepEqual(named?.split(', ').map((link, i) => link.endsWith(links[i])), [true, true, true, true], run.stderr);
   assert.equal(fs.statSync(behindLink).mtimeMs, old.getTime());
   for (const file of own) assert.ok(fs.statSync(file).mtimeMs > old.getTime(), file);
 });
@@ -309,6 +306,41 @@ test('real cargo: clippy reports each worktree\'s own code, also right after ano
   assert.match(runs[1].stderr, /needless.return/);
   assert.deepEqual([libTime(clean), libTime(flagged)], inSlots);
 });
+
+function linkedWorktree(name, linkedDir) {
+  const dir = appWorktree(`println!("${name}");`);
+  fs.writeFileSync(path.join(dir, 'tests', 'own.rs'), `#[test]\nfn prints() { println!("${name}"); }\n`);
+  fs.renameSync(path.join(dir, linkedDir), path.join(dir, 'real'));
+  fs.symlinkSync(path.join(dir, 'real'), path.join(dir, linkedDir), 'junction');
+  return dir;
+}
+
+test('#176 real cargo: a worktree whose targets are behind a link runs its own code, not that of the worktree that built before it', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const appArgs = ['run', '--offline', '--quiet'];
+  const testArgs = ['test', '--offline', '--quiet', '--test', 'own', '--', '--nocapture'];
+  for (const [linkedDir, args, ownWrapper] of [['src', appArgs], ['tests', testArgs], ['tests', testArgs, true]]) {
+    const target = tempDir('cargo-target');
+    const [first, second] = ['first', 'second'].map(name => linkedWorktree(name, linkedDir));
+    const env = { BSTACK_CARGO_SLOTS: '1' };
+    if (ownWrapper) {
+      await wrapped(['cargo', 'build', '--offline', '--quiet'], { cwd: crateWorktree('ok'), targetDir: target, env });
+      env.RUSTC_WORKSPACE_WRAPPER = path.join(target, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
+    }
+    const runs = [];
+    for (const cwd of [first, second, second, first]) runs.push(await wrapped(['cargo', ...args], { cwd, targetDir: target, env }));
+    assert.deepEqual(runs.map(r => /first|second/.exec(r.stdout)?.[0]), ['first', 'second', 'second', 'first'], `${linkedDir} ${args[0]} ${ownWrapper}\n${runs.map(r => r.stderr).join('\n')}`);
+  }
+});
+
+test('#176 real cargo: clippy of a worktree whose sources are behind a link reports its own code', { skip: !hasClippy && 'cargo clippy is not installed' }, async () => {
+  const target = tempDir('cargo-target');
+  const [clean, flagged] = ['clean', 'flagged'].map(name => linkedWorktree(name, 'src'));
+  fs.writeFileSync(path.join(flagged, 'real', 'lib.rs'), "pub fn status() -> &'static str { return \"ok\"; }\n");
+  const runs = [];
+  for (const cwd of [clean, flagged, flagged, clean]) runs.push(await wrapped(['cargo', 'clippy', '--offline', '--', '-D', 'warnings'], { cwd, targetDir: target, env: { BSTACK_CARGO_SLOTS: '1' } }));
+  assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], runs.map(r => r.stderr).join('\n'));
+});
+
 // A program named cargo that is node.
 // Windows runs no script without a shell, so there it is a symbolic link to node, else a stub that execs node.
 // Whoever opens the link opens node, so no handle keeps the link itself from being deleted (#346); a hard link or
