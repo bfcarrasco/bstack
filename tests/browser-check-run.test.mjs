@@ -181,6 +181,9 @@ Object.assign(routes, {
   '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
   '/rotating/same-url': rotating((req, res) => answerRotating(req, res, () => html('<!doctype html><html lang="en"><title>Home</title><h1>Home</h1></html>')(req, res))),
   '/rotating/fetch': rotating(html(fetchLogin(401))),
+  '/rotating/hidden': rotating((req, res) => (req.method === 'POST' ? routes['/rotating/login'] : html(LOGIN_FORM.replace('<form', '<form hidden')))(req, res)),
+  '/static-fetch': html(fetchLogin(401)),
+  '/telemetry-fetch': html(fetchLogin(401).replace('event.preventDefault();', "event.preventDefault();\n  await fetch('/missing', { method: 'POST', body: 'clicked' });")),
   '/rotating/fetch-200': rotating(html(fetchLogin(200))),
   '/rotating/api': rotating(async (req, res) => {
     const accepted = hasCredentials(await formOf(req));
@@ -438,7 +441,7 @@ test('browser check runner exits 2 soon, naming the sign-in, when a fetch login 
 const signInAt = (login, password, page, user = 'demo') => runAsync([origin, page, '--login', login, '--user', user, '--password', password]);
 
 test('browser check runner blames --user and --password for a wrong password when every response sets a new cookie (#184)', { skip: noBrowser }, async () => {
-  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/fetch', '/rotating/fetch-200']) {
+  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/hidden', '/rotating/fetch', '/rotating/fetch-200', '/static-fetch', '/telemetry-fetch']) {
     const run = await signInAt(login, 'wrong', '/clean');
     assert.equal(run.status, 2, `${login}: ${run.stdout}`);
     assert.match(run.stderr, /^sign-in at \S+ .*check --user and --password/, login);
@@ -446,7 +449,7 @@ test('browser check runner blames --user and --password for a wrong password whe
 });
 
 test('browser check runner signs in with the right password when every response sets a new cookie (#184)', { skip: noBrowser }, async () => {
-  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/fetch', '/rotating/fetch-200']) {
+  for (const login of ['/rotating/login', '/rotating/form', '/rotating/same-url', '/rotating/hidden', '/rotating/fetch', '/rotating/fetch-200', '/static-fetch', '/telemetry-fetch']) {
     const run = await signInAt(login, 'secret', '/rotating/account');
     assert.equal(run.status, 0, `${login}: ${run.stdout}${run.stderr}`);
   }
