@@ -10,7 +10,7 @@ import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
-import { isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -29,7 +29,7 @@ const judgedWith = (findings, { sha = OLD, at = '2026-11-20T10:00:00Z', result =
   return { id: commentIds++, body: commentBody('judge', { result, tier, ...(blocking ? { blocking } : {}) }, sha, `Breaks.\n\n${block(findings)}`), createdAt: at };
 };
 // GitHub's REST read of one issue comment, by the id a status's target_url names.
-const commentById = (comments, args) => comments.find(c => `repos/o/r/issues/comments/${c.id}` === args[1])?.body;
+const commentById = (comments, args) => comments.filter(c => `repos/o/r/issues/comments/${c.id}` === args[1]).map(commentRead)[0];
 
 function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } = {}) {
   const calls = [];
@@ -38,6 +38,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
     const end = String(args.at(-1));
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
+    if (isAccountRead(args)) return ACCOUNT;
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
@@ -163,6 +164,7 @@ function hookComment(comments, findings) {
     if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? '';
+    if (isAccountRead(args)) return ACCOUNT;
     if (args[1] === 'comment') body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
     if (args[1] === 'diff' || /\/contents\//.test(String(args.at(-1)))) throw NOT_FOUND();
     return '';
