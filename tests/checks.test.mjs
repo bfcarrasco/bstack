@@ -188,6 +188,17 @@ test('an unknown option is a setup error and nothing runs', () => {
   }
 });
 
+test('#450: a repeated --pr or -R is a usage error that names the flag, and a repeated --full is not', () => {
+  for (const [flag, first, second] of [['--pr', '12', '13'], ['-R', 'acme/widgets', 'acme/gadgets']]) {
+    const w = world();
+    assert.equal(checks([flag, first, '--full', flag, second], w.deps), 2, flag);
+    assert.ok(w.seen.log.join('\n').startsWith(`${flag} is repeated\nusage: checks.mjs `), w.seen.log.join('\n'));
+    assert.deepEqual(w.seen.run, []);
+    assert.deepEqual(w.seen.gh, []);
+  }
+  assert.equal(checks(['--full', '--pr', '12', '--full'], world().deps), 0);
+});
+
 test('a status GitHub refuses is a setup error with its message', () => {
   const w = world({ postError: 'HTTP 403: Resource not accessible' });
   assert.equal(checks([], w.deps), 2);

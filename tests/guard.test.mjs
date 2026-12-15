@@ -595,6 +595,92 @@ test('#294: an agent cannot create, change or delete the repo rulesets, and can 
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
+test('#106: the gate endpoints are refused with unquoted {owner}/{repo} placeholders too', () => {
+  for (const command of [
+    'gh api -X DELETE repos/{owner}/{repo}/rulesets/5',
+    'gh api repos/{owner}/{repo}/statuses/abc -f state=success',
+    'gh api -X PUT repos/{owner}/{repo}/pulls/5/merge',
+    'gh api -X DELETE repos/{owner}/{repo}/branches/{branch}/protection',
+  ]) blocked(shell(command));
+  allowed(shell('gh api repos/{owner}/{repo}/rulesets'));
+});
+
+test('#106: a brace in the arguments of another program does not hide the gh or git command after it', () => {
+  for (const command of [
+    'echo 5 | xargs --replace={} gh pr merge {} --squash',
+    'echo 5 | xargs --replace={} gh pr merge 5 --admin --merge',
+    'echo x | xargs --replace={} git push origin main',
+    'echo x | xargs --replace={} git push --force origin {}',
+    'echo 5 | xargs --replace={} gh api -X PUT repos/o/r/pulls/5/merge',
+    'echo 5 | xargs --replace={} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
+    'ls | xargs -I{} -a /tmp/{} git push origin main',
+    'watch /{a} git push origin main',
+    'gh api x/{a}; watch /{a} git push origin main',
+  ]) for (const as of [shell, ps]) blocked(as(command));
+});
+
+test('#106: the main session and a worker cannot edit or delete a posted comment, and can still read and post one', () => {
+  const STAYS = /posted comment stays as it is/i;
+  for (const as of [shell, command => ({ ...shell(command), agent_type: 'bstack:worker' }), ps]) {
+    for (const command of [
+      'gh api -X DELETE repos/o/r/issues/comments/5',
+      'gh api --method DELETE repos/o/r/issues/comments/5',
+      'gh api --method=DELETE repos/o/r/pulls/comments/5',
+      'gh api -X PATCH repos/o/r/issues/comments/5 -f body=x',
+      'gh api -X patch /repos/o/r/pulls/comments/5 -f body=x',
+      'gh api -XDELETE repos/o/r/issues/comments/5',
+      'gh api -iXDELETE repos/o/r/issues/comments/5',
+      'gh api -iX DELETE repos/o/r/pulls/comments/5',
+      'gh api repos/o/r/issues/comments/5 -f body=x',
+      'gh api -X PUT repos/o/r/issues/comments/5 --input w106.json',
+      'gh api -X POST repos/o/r/issues/comments/5 -f body=x',
+      'gh api -X DELETE https://api.github.com/repos/o/r/issues/comments/5',
+      'gh api -X DELETE repos/o/r/issues/%63omments/5',
+      'gh api -X DELETE "repos/o/r/issues/comments/5?x=/reactions"',
+      'gh api -X DELETE "repos/o/r/issues/comments/$ID"',
+      'gh api -X DELETE repos/{owner}/{repo}/issues/comments/5',
+      'gh api -X PATCH repos/{owner}/{repo}/pulls/comments/5 -F body={branch}',
+      'gh api -F body={branch} -X PATCH repos/{owner}/{repo}/issues/comments/5',
+      'gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
+      'GH_PAGER=cat gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
+      '{ gh api -X DELETE repos/{owner}/{repo}/issues/comments/5; }',
+      'echo 5 | xargs -I{} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
+      'gh api -X DELETE repos/o/contents/issues/comments/5',
+      'gh api -X DELETE repos/contents/r/issues/comments/5',
+      `gh api graphql -f query='mutation{deleteIssueComment(input:{id:"IC_1"}){clientMutationId}}'`,
+      `gh api graphql -f query='mutation{updateIssueComment(input:{id:"IC_1",body:"x"}){clientMutationId}}'`,
+      `gh api graphql -f query='mutation{deletePullRequestReviewComment(input:{id:"PRRC_1"}){clientMutationId}}'`,
+      `gh api graphql -f query='mutation{updatePullRequestReviewComment(input:{pullRequestReviewCommentId:"PRRC_1",body:"x"}){clientMutationId}}'`,
+      'gh pr comment 5 --delete-last --yes',
+      'gh pr comment 5 --edit-last',
+      'gh pr comment 5 --edit-last=true -b x',
+      'gh pr comment --delete-last 5 --yes',
+      'gh pr -R o/r comment 5 --edit-last -b x',
+      'gh issue comment 5 --delete-last --yes',
+      'gh issue comment 5 --edit-last --create-if-none -b x',
+    ]) assert.match(decide(as(command), deps()) ?? '', STAYS, command);
+    for (const command of [
+      'gh api repos/o/r/issues/comments/5',
+      'gh api -X GET repos/o/r/issues/comments/5',
+      'gh api -i repos/o/r/pulls/comments/5 --jq .body',
+      'gh api -X GET repos/o/r/issues/comments -f since=2026-01-01',
+      'gh api repos/o/r/issues/5/comments -f body=x',
+      'gh api repos/o/r/pulls/5/comments/7/replies -f body=x',
+      'gh api repos/o/r/issues/comments/5/reactions -f content=eyes',
+      'gh api -X DELETE repos/o/r/issues/comments/5/reactions/7',
+      'gh api repos/{owner}/{repo}/issues/comments/5',
+      'gh api repos/{owner}/{repo}/issues/5/comments -f body=x',
+      'gh api -X PUT repos/o/r/contents/app/api/issues/comments/route.ts -f branch=feat/x -f message=m',
+      'gh api -X PUT repos/o/r/contents/issues/comments/a.md -f branch=feat/x -f message=m',
+      'gh api -X PUT repos/{owner}/{repo}/contents/pulls/comments/a.md -f branch=feat/x -f message=m',
+      'gh api -X PUT "repos/$R/contents/issues/comments/a.md" -f branch=feat/x -f message=m',
+      `gh api graphql -f query='mutation{addComment(input:{subjectId:"PR_1",body:"x"}){clientMutationId}}'`,
+      'gh pr comment 5 -b x',
+      'gh issue comment 5 --body "why --edit-last is refused"',
+    ]) assert.equal(decide(as(command), deps()), null, command);
+  }
+});
+
 test('#303: GraphQL ruleset mutations are refused like the REST writes, a ruleset query is not', () => {
   for (const name of ['createRepositoryRuleset', 'updateRepositoryRuleset', 'deleteRepositoryRuleset']) {
     const command = `gh api graphql -f query='mutation{${name}(input:{repositoryRulesetId:"RRS_1"}){clientMutationId}}'`;
