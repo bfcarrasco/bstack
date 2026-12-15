@@ -11,8 +11,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, '..', 'plugins', 'bstack', 'scripts', 'risk-rules.mjs');
 const daysAgo = n => new Date(Date.now() - n * 86400000).toISOString();
 const SHA = 'a'.repeat(40);
-const BLOCKING = { body: `<!-- bstack-judge v1 -->\nbstack-judge: FAIL tier=2 blocking=1 sha=${SHA}\n` };
-const PASSING = { body: `<!-- bstack-judge v1 -->\nbstack-judge: PASS tier=2 blocking=0 sha=${SHA}\n` };
+const BLOCKING = { body: `<!-- bstack-judge v1 -->\nbstack-judge: FAIL tier=2 blocking=1 sha=${SHA}\n`, author: { login: 'poster' } };
+const PASSING = { body: `<!-- bstack-judge v1 -->\nbstack-judge: PASS tier=2 blocking=0 sha=${SHA}\n`, author: { login: 'poster' } };
 
 let home;
 let repo;
@@ -48,6 +48,7 @@ after(() => fs.rmSync(home, { recursive: true, force: true }));
 
 const fakeGh = (cwd, args) => {
   if (args[0] === 'repo') return { nameWithOwner: 'o/shop' };
+  if (args[0] === 'api') return { login: 'poster' };
   return { comments: args[2] === '2' ? [PASSING, BLOCKING] : [PASSING] };
 };
 
@@ -69,6 +70,14 @@ test('per rule: PRs raised, raised alone, and of each the ones with a blocking j
       { rule: BASELINE, raised: { prs: 2, blocking: 0, followUp: 0, either: 0 }, alone: null },
     ],
   });
+});
+
+test('#109: a blocking result another account wrote counts for no rule', () => {
+  const strangers = (cwd, args) => {
+    const answer = fakeGh(cwd, args);
+    return answer.comments ? { comments: answer.comments.map(c => ({ ...c, author: { login: 'stranger' } })) } : answer;
+  };
+  assert.deepEqual(replayRepo({ dir: repo, days: 60, gh: strangers }).prs.filter(p => p.blocking), []);
 });
 
 test('a PR raised by two rules counts for each, but alone for neither', () => {
