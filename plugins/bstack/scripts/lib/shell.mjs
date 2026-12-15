@@ -305,8 +305,11 @@ function segmentsOf(line, dialect, reading) {
       const prev = line[i - 1];
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
-      if (cur.trim() === '') { cur += ' '; wordStart = true; continue; } // PowerShell call operator
-      emit(); continue;
+      const callOperator = cur.trim() === ''; // PowerShell
+      const detached = callOperator ? /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
+      if (detached && dialect !== 'cmd') detached.detached = true;
+      if (callOperator) { cur += ' '; wordStart = true; }
+      continue;
     }
     cur += ch;
     wordStart = /\s/.test(ch);
@@ -496,6 +499,7 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
   const commandOf = new Map();
   for (const part of segmentsOf(line, dialect, reading)) {
     const segment = part.text;
+    shellCount.detaches ||= Boolean(part.detached);
     let parsed = words(segment, dialect, reading);
     const env = {};
     let movesDir = underDirWrapper;
@@ -541,6 +545,17 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     out.push(command);
   }
   return out;
+}
+
+const STARTS_JOB = new Set(['start-job', 'start-threadjob', 'sajb', 'coproc']);
+const startsJob = c => STARTS_JOB.has(c.cmd) || [c.cmd, ...c.args].some(word => /^-asjob$/i.test(word));
+
+// Whether a command of the line can outlive it: a single & after it, or a PowerShell or bash job.
+export function detaches(line, dialect = 'posix') {
+  return Object.values(READINGS).some(reading => {
+    const shells = { n: 0 };
+    return commandsIn(withoutHeredocBodies(line), 0, dialect, '', shells, false, reading).some(startsJob) || Boolean(shells.detaches);
+  });
 }
 
 const runsGh = (segment, dialect, reading) => commandsIn(segment, MAX_NESTING, dialect, '', { n: 0 }, false, reading).at(-1)?.cmd === 'gh';

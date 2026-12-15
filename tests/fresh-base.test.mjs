@@ -237,7 +237,7 @@ test('#351: a merge call that failed or ended frees the lock through the post ho
   for (const tool of ['Bash', 'PowerShell']) {
     for (const payload of [FAILED, ENDED]) assert.equal(merge(shellCall(MERGE_5, payload, tool), 7), null, `${tool} ${payload.hook_event_name}`);
   }
-  assert.equal(merge(shellCall(`& ${MERGE_5} 2>&1`, FAILED, 'PowerShell'), 7), null, 'the call operator and a redirect run in the foreground');
+  for (const command of [`& ${MERGE_5} 2>&1`, `if ($true) { echo ready }\n& ${MERGE_5}`]) assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, 'the call operator and a redirect run in the foreground');
 });
 
 test('#351: the lock stays while the merge may still run: another call ended, or this one runs in the background', () => {
@@ -274,15 +274,14 @@ test('#351: calls on one lock at the same moment each leave it, and none is lost
   const dir = lockDir();
   const script = `import { mergeLock } from ${JSON.stringify(new URL('../plugins/bstack/scripts/lib/merge-lock.mjs', import.meta.url).href)};
     const lock = mergeLock(${JSON.stringify(dir)});
-    for (let i = 0; i < 15; i++) {
+    for (let i = 0; i < 150; i++) {
       const call = process.pid + '-' + i;
-      const { held } = lock.take('o/r', { pr: 'p5', head: 'h', call }, () => false);
-      if (!held) throw new Error('not held');
+      while (!lock.take('o/r', { pr: 'p5', head: 'h', call }, () => false).held);
       if (lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).held) throw new Error('another PR got in');
       lock.releaseCall(call);
     }`;
   const results = await Promise.all(Array.from({ length: 4 }, () => new Promise(done => {
-    execFile(process.execPath, ['--input-type=module', '-e', script], (error, _out, stderr) => done(error ? stderr : ''));
+    execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 60000 }, (error, _out, stderr) => done(error ? stderr || String(error) : ''));
   })));
   assert.deepEqual(results, ['', '', '', '']);
   assert.deepEqual(fs.readdirSync(dir), []);
@@ -292,6 +291,7 @@ test('#351: text that only looks like a background merge does not keep a failed 
   for (const command of [
     `${MERGE_5} --subject "feat: search & filter"`,
     `${MERGE_5} --body 'Q & A, setsid and Start-Job'`,
+    `cmd /c "${MERGE_5} & echo done"`,
     `${MERGE_5} --body-file - <<'EOF'\nQ & A\nEOF`,
   ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
   for (const command of [`${MERGE_5} \\\n&`, `{ ${MERGE_5}; } &`, `bash -c '${MERGE_5} &'`, `bash -c '${MERGE_5}' &`, `coproc { ${MERGE_5}; }`]) {

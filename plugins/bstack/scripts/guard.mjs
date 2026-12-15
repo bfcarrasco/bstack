@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, READINGS, UNRESOLVED, commandsIn, parseGit, redirectTargets } from './lib/shell.mjs';
+import { ASSIGNMENT, READINGS, UNRESOLVED, commandsIn, detaches, parseGit, redirectTargets } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
@@ -115,15 +115,12 @@ function shellRule(request, deps) {
   }
 }
 
-// A merge one of these starts can outlive its call, so the end of the call says nothing about its lock.
-// A & with a command before it detaches that command; && and >& do not, nor does PowerShell's call operator.
-const DETACHES = /[^\s;|&({=<>][ \t]*&(?![&>])|\b(start-(thread)?job|sajb|coproc|setsid)\b|-asjob\b/i;
-
 function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
-  const hostDeps = { ...deps, host, session, call: DETACHES.test(line) ? undefined : call };
+  // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
+  const hostDeps = { ...deps, host, session, call: detaches(line, dialect ?? 'posix') ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
   for (const reading of Object.values(READINGS)) {
