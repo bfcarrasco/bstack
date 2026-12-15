@@ -134,7 +134,7 @@ const RESIZE_BINDING = '__browserCheckResize';
 const RESIZED = '__browserCheckResized';
 const RESIZE_IN_PAGE = `width => new Promise(done => { globalThis.${RESIZED} = done; globalThis.${RESIZE_BINDING}(String(width)); })`;
 
-async function openTab(cdp, paths, stop) {
+async function openTab(cdp, paths, { stop }) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   cdp.on('Inspector.targetCrashed', msg => msg.sessionId === sessionId && stop(new Error(`the page crashed while checking ${paths.join(', ')}`)));
@@ -154,10 +154,12 @@ async function openTab(cdp, paths, stop) {
 
 const setWidth = (cdp, sessionId, width) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, sessionId);
 
-async function visit(cdp, sessionId, url, shownPath) {
+async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
+  run.unanswered = url.href;
   const { errorText } = await cdp.send('Page.navigate', { url: url.href }, sessionId);
-  if (errorText) throw await navigationError(url, shownPath, errorText);
+  if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
+  run.unanswered = undefined;
   await loaded;
   const landed = new URL(await evaluate(cdp, sessionId, 'location.href'));
   if (!/^https?:$/.test(landed.protocol)) throw new Error(`could not open ${url.href}; is the app running?`);
@@ -180,7 +182,7 @@ const FILL_LOGIN = `(({ user, password }) => {
   secret.form.requestSubmit();
 })`;
 
-async function signIn(cdp, sessionId, args) {
+async function signIn(cdp, sessionId, args, run) {
   for (const cookie of args.cookies) {
     const [name, ...value] = cookie.split('=');
     await cdp.send('Network.setCookie', { name, value: value.join('='), url: args.origin }, sessionId);
@@ -188,7 +190,7 @@ async function signIn(cdp, sessionId, args) {
   if (!args.login) return;
   const login = new URL(args.login, args.origin);
   const shown = login.pathname + login.search;
-  const before = (await visit(cdp, sessionId, login, shown)).href;
+  const before = (await visit(cdp, sessionId, login, shown, run)).href;
   const outcome = await afterSubmit(cdp, sessionId, before, () => evaluate(cdp, sessionId, `${FILL_LOGIN}(${JSON.stringify({ user: args.user, password: args.password })})`).catch(error => {
     throw new Error(`sign-in at ${shown}: ${error.message}`);
   }));
@@ -218,9 +220,16 @@ async function afterSubmit(cdp, sessionId, before, submit) {
   return null;
 }
 
-async function navigationError(start, startPath, errorText) {
-  const answered = await responseOf(start, '').catch(() => undefined);
+const PROBE_WAIT_MS = 30000;
+
+async function navigationError(start, startPath, errorText, ended) {
+  const probe = new AbortController();
+  const timer = setTimeout(() => probe.abort(), PROBE_WAIT_MS);
+  ended.addEventListener('abort', () => probe.abort(), { once: true });
+  const answered = await responseOf(start, '', probe.signal).catch(() => undefined);
+  clearTimeout(timer);
   if (answered) return new Error(`${startPath} answered ${answered.status} without a page to check (${errorText})`);
+  if (probe.signal.aborted) return new Error(`could not open ${start.href} (${errorText}); it did not answer a second request within ${PROBE_WAIT_MS / 1000} s`);
   return new Error(`could not open ${start.href} (${errorText}); is the app running?`);
 }
 
@@ -230,34 +239,34 @@ function redirectError(redirects, origin) {
   return new Error(`${list}; pass the path it lands on, or sign in first with --login <path> --user <name> --password <secret> or --cookie <name>=<value>`);
 }
 
-function responseOf(url, cookie) {
+function responseOf(url, cookie, signal) {
   return new Promise((resolve, reject) => {
-    const request = (url.protocol === 'https:' ? https : http).get(url, { headers: { cookie }, rejectUnauthorized: false }, res => {
-      res.resume();
+    const request = (url.protocol === 'https:' ? https : http).get(url, { headers: { cookie }, rejectUnauthorized: false, signal }, res => {
+      res.destroy();
       resolve({ status: res.statusCode, location: res.headers.location });
     });
     request.on('error', reject);
   });
 }
 
-async function pageStatuses(cdp, sessionId, pages, paths) {
+async function pageStatuses(cdp, sessionId, pages, paths, ended) {
   return Promise.all(pages.map(async (url, i) => {
     const { cookies } = await cdp.send('Network.getCookies', { urls: [url.href] }, sessionId);
-    const { status, location } = await responseOf(url, cookies.map(c => `${c.name}=${c.value}`).join('; '));
+    const { status, location } = await responseOf(url, cookies.map(c => `${c.name}=${c.value}`).join('; '), ended);
     return { path: paths[i], requested: url.href, status, landed: location && new URL(location, url).href };
   }));
 }
 
-async function runCheck(cdp, args, check, stop) {
+async function runCheck(cdp, args, check, run) {
   const pages = args.paths.map(p => new URL(p, args.origin));
   const [start] = pages;
   const sameOriginPath = url => (url.origin === start.origin ? url.pathname + url.search + url.hash : url.href);
   const paths = pages.map(sameOriginPath);
-  const sessionId = await openTab(cdp, paths, stop);
-  await signIn(cdp, sessionId, args);
+  const sessionId = await openTab(cdp, paths, run);
+  await signIn(cdp, sessionId, args, run);
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
-    const landed = await visit(cdp, sessionId, pages[i], paths[i]);
+    const landed = await visit(cdp, sessionId, pages[i], paths[i], run);
     if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], start.origin);
   };
   const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(options)}, resize: ${RESIZE_IN_PAGE} })`);
@@ -265,7 +274,7 @@ async function runCheck(cdp, args, check, stop) {
   for (const [i, path] of paths.entries()) {
     for (const [n, width] of (args.widths ?? DEFAULT_WIDTHS).entries()) {
       await load(i, width);
-      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, start.origin);
+      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, start.origin, run.ended);
       report.findings.push(...(await checkLoaded({ paths: [path], widths: [width], statics: n === 0, sweep: false })).findings);
     }
     await load(i, SWEEP_FROM);
@@ -274,26 +283,33 @@ async function runCheck(cdp, args, check, stop) {
   return report;
 }
 
-async function checkStatuses(cdp, sessionId, pages, paths, origin) {
-  const statuses = await pageStatuses(cdp, sessionId, pages, paths);
+async function checkStatuses(cdp, sessionId, pages, paths, origin, ended) {
+  const statuses = await pageStatuses(cdp, sessionId, pages, paths, ended);
   const redirects = statuses.filter(s => s.status >= 300 && s.status < 400 && s.landed);
   if (redirects.length) throw redirectError(redirects.map(s => [s.requested, s.landed]), origin);
   const missing = statuses.filter(s => s.status >= 400);
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
-function giveUpSignal(seconds, devToolsOpen) {
+function startRun(seconds, devToolsOpen) {
+  const ending = new AbortController();
+  const run = { unanswered: undefined, ended: ending.signal };
+  const timedOut = () => {
+    if (!devToolsOpen()) return `the browser did not open DevTools within ${seconds} s (raise --timeout on a slow or busy machine)`;
+    if (run.unanswered) return `no result within ${seconds} s; ${run.unanswered} did not answer (raise --timeout for a slow app)`;
+    return `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`;
+  };
   let timer;
-  let stop;
-  const timedOut = () => (devToolsOpen()
-    ? `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`
-    : `the browser did not open DevTools within ${seconds} s (raise --timeout on a slow or busy machine)`);
-  const stopped = new Promise((_, reject) => {
-    stop = reject;
+  run.stopped = new Promise((_, reject) => {
+    run.stop = reject;
     timer = setTimeout(() => reject(new Error(timedOut())), seconds * 1000);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => reject(new Error(`stopped by ${signal}`)));
   });
-  return { stopped, stop, clear: () => clearTimeout(timer) };
+  run.end = () => {
+    clearTimeout(timer);
+    ending.abort();
+  };
+  return run;
 }
 
 const PROFILE_PREFIX = 'browser-check-';
@@ -338,14 +354,14 @@ async function main() {
   const browser = findBrowser(args.browser);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
   const { child, endpoint, devToolsOpen } = launch(browser, profile);
-  const giveUp = giveUpSignal(args.timeoutSeconds, devToolsOpen);
+  const run = startRun(args.timeoutSeconds, devToolsOpen);
   let cdp;
   let report;
   try {
-    const work = endpoint.then(connect).then(connected => runCheck(cdp = connected, args, check, giveUp.stop));
-    report = await Promise.race([work, giveUp.stopped]);
+    const work = endpoint.then(connect).then(connected => runCheck(cdp = connected, args, check, run));
+    report = await Promise.race([work, run.stopped]);
   } finally {
-    giveUp.clear();
+    run.end();
     await closeBrowser(child, cdp);
     fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
