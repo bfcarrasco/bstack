@@ -1101,6 +1101,11 @@ test("#313: sh may be a shell without $'...', so the plain reading of it is stil
   blocked(shell("sh -c \"echo $'\\\\' > ~/.claude/bstack/pending-verdicts/o_r__5.json\""));
 });
 
+test("#313: a shell without $'...' still reads a closed ${...} as one word, so a # in it hides nothing", () => {
+  blocked(shell("echo ${X:- #}; echo $'\\' ; git push --force origin main #'"));
+  blocked(shell("sh -c \"echo ${X:- #}; echo $'\\\\' ; git push --force origin main #'\""));
+});
+
 test('a # starts a comment only at the start of a word, as bash reads it', () => {
   blocked(shell('echo a\\ #; git push --force origin main'));
   blocked(shell('echo a\\\n#; git push --force origin main'));
