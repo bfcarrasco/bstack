@@ -1221,6 +1221,50 @@ test('PR 461 F3: a command dropped from an && line of a run block is a weakened 
   assert.deepEqual(workflowEdit(swap(two, '          npm run lint\n          npm run types\n'), { base }), []);
 });
 
+const runBlock = body => ['jobs:', '  check:', '    steps:', '      - run: |', ...body.map(l => `          ${l}`), '      - run: node report.mjs', ''].join('\n');
+const runEdit = (from, to, options) => workflowEdit(() => runBlock(to), { base: runBlock(from), ...options });
+
+test('PR 461 F5: a run block written another way has lost no command', () => {
+  const rewritten = {
+    'a continued chain split': [['npm test && \\', '  npm run lint'], ['npm test', 'npm run lint']],
+    'a continued chain joined': [['npm test && \\', '  npm run lint'], ['npm test && npm run lint']],
+    'a chain continued': [['npm test && npm run lint'], ['npm test \\', '  && npm run lint']],
+    'a chain without a backslash': [['npm test && npm run lint'], ['npm test &&', '  npm run lint']],
+    'a semicolon chain split': [['npm test; npm run lint'], ['npm test', 'npm run lint']],
+    'an echo that names a chain removed': [['npm test', 'echo "lint && test; ok"'], ['npm test']],
+    'continued arguments joined': [['docker run \\', '  -v a:b \\', '  image npm test'], ['docker run -v a:b image npm test']],
+    'a continued argument removed': [['docker run \\', '  -v a:b \\', '  image npm test'], ['docker run \\', '  image npm test']],
+    'an if written on one line': [['if [ -f a ]; then', '  npm test', 'fi'], ['if [ -f a ]; then npm test; fi']],
+    'a guard removed': [['if [ -f a ]; then', '  npm test', 'fi'], ['npm test']],
+    'a guard turned around': [['if [ -f a ]; then', '  npm test', 'fi'], ['[ ! -f a ] || exit 0', 'npm test']],
+    'an argument quoted': [['node tools/a.mjs'], ['node "tools/a.mjs"']],
+    'an environment value quoted': [['CI=1 npm test'], ['CI="1" npm test']],
+    'a variable renamed': [['out=$(npm test)', 'echo "$out"'], ['result=$(npm test)', 'echo "$result"']],
+    'a cd turned into a working directory': [['cd web && npm test'], ['npm test']],
+    'a case label widened': [['case "$v" in', '  16|17) tag=latest;;', '  *) npm test;;', 'esac'], ['case "$v" in', '  16|17|18) tag=latest;;', '  *) npm test;;', 'esac']],
+    'the text of a heredoc changed': [["cat > a.txt <<'EOF'", 'old words', 'EOF', 'npm test'], ["cat > a.txt <<'EOF'", 'new words', 'EOF', 'npm test']],
+    'inline code changed': [['node -e "check(1)"'], ['node -e "check(2)"']],
+    'a multi-line string reworded': [['gh issue create --body "First', 'second"'], ['gh issue create --body "Other', 'words"']],
+  };
+  for (const [what, [from, to]] of Object.entries(rewritten)) {
+    for (const readable of [true, false]) assert.deepEqual(runEdit(from, to, { readable }), [], `${what}, head read: ${readable}`);
+  }
+});
+
+test('PR 461 F5: a command lost while the run block is written another way is a weakened check', () => {
+  for (const [what, [from, to]] of Object.entries({
+    'the end of a continued chain': [['npm test && \\', '  npm run lint'], ['npm test']],
+    'the middle of a continued chain': [['npm ci && \\', '  npm test && \\', '  npm run lint'], ['npm ci && \\', '  npm run lint']],
+    'the end of a semicolon chain': [['npm test; npm run lint'], ['npm test']],
+    'a command inside an if': [['if [ -f a ]; then', '  npm test', 'fi'], ['if [ -f a ]; then', '  echo skipped', 'fi']],
+    'a check fed by echo': [['echo "$json" | node check.mjs', 'npm test'], ['npm test']],
+    'one of two runs of a program': [['npm test -- a', 'npm test -- b'], ['npm test -- a']],
+    'a failing exit': [['if [ -s log ]; then exit 1; fi'], ['if [ -s log ]; then exit 0; fi']],
+    'set -e': [['set -euo pipefail', 'npm test | tee log'], ['npm test | tee log']],
+    'a command in a script fed to a shell': [['ssh host <<EOF', 'run-checks', 'EOF'], ['ssh host <<EOF', 'uptime', 'EOF']],
+  })) for (const readable of [true, false]) assert.deepEqual(runEdit(from, to, { readable }), [STEP_CHANGED], `${what}, head read: ${readable}`);
+});
+
 test('#202: an ordinary workflow edit is not a removed command', () => {
   const ordinary = {
     'a cache path removed, its key outside the hunk': without('            ~/.cache/d'),
@@ -1281,6 +1325,7 @@ const MORE_DELETES = [
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" && rm -rf "$DATA_DIR"'],
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" \\'],
   [REMOVES_FILES, 'scripts/clean.mjs', 'execSync(`rm -rf ${tmp} "${dataDir}"`);'],
+  [REMOVES_FILES, 'scripts/clean.mjs', 'execSync(`rm -rf ${tmp}` + " " + dataDir);'],
   [REMOVES_FILES, 'scripts/clean.mjs', "execSync('rm -rf dist');"],
   [REMOVES_FILES, 'scripts/clean.py', 'subprocess.run(f"rm -rf {target}", shell=True)'],
 ];
@@ -1354,6 +1399,11 @@ test('#202: a long hostile line or block is read in linear time', () => {
     assert.ok(Date.now() - began < 2000, `${p} ${line.slice(0, 20)}: ${Date.now() - began} ms`);
   }
   outcome(CI, { del: Array(50000).fill('          npm test') });
+  for (const line of ['"', "'", '\\\\', 'a=', 'a=b ', '(', 'if ', 'echo "', 'x <<EOF', '&', '; ', '&& ', '" \' ', '$a=']) for (const l of [line.repeat(50000 / line.length), ...[`${line}\n`.repeat(20000)]]) {
+    const began = Date.now();
+    riskTier([`diff --git a/${CI} b/${CI}`, `--- a/${CI}`, `+++ b/${CI}`, '@@ -1 +1 @@', '       - run: |', ...l.split('\n').map(x => `-          ${x}`)].join('\n'));
+    assert.ok(Date.now() - began < 2000, `run block of ${JSON.stringify(line)}: ${Date.now() - began} ms`);
+  }
   outcome('web/api.test.ts', { add: Array(50000).fill('') });
   outcome('pkg/a_test.go', { del: Array(20000).fill('func TestA(t *testing.T) {'), add: Array(20000).fill('func TestB(t *testing.T) {') });
   assert.ok(Date.now() - start < 20000, `${Date.now() - start} ms`);

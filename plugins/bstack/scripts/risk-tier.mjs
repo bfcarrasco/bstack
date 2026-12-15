@@ -87,7 +87,7 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 const PYTHON = /\.pyi?$/i;
 const SHELL = /\.sh$/i;
 const SCRIPT_THAT_CALLS_A_SHELL = /\.(py|[cm]?[jt]sx?)$/i;
-const OWN_TEMP_DIR = String.raw`(?<quote>["']?)\$\{?(?:\w+_)?te?mp(?:_?(?:dir|path|root))?\}?\k<quote>(?:\s*(?:$|[;&|)])|['"\x60](?=$|[\s;&|),]))`;
+const OWN_TEMP_DIR = String.raw`(?<quote>["']?)\$\{?(?:\w+_)?te?mp(?:_?(?:dir|path|root))?\}?\k<quote>(?:\s*(?:$|[;&|)])|['"\x60](?!\s*\+)(?=$|[\s;&|),]))`;
 const RECURSIVE_RM = String.raw`(?:\/usr)?(?:\/bin\/)?rm\s+(?:-[\w-]+\s+){0,5}-(?:-recursive|(?=[a-z]*?r)[a-z]+)(?![\w-])(?!(?:\s+-[\w-]+){0,5}\s+${OWN_TEMP_DIR})`;
 const ONLY_PRINTS = String.raw`\s*(?:echo|printf)\b[^;&|]*$`;
 const SHELL_COMMAND_START = String.raw`^(?!${ONLY_PRINTS})(?:|.*[;&|(){\x60'"]|.*\b(?:sudo|then|do|else|xargs|exec)\b(?:\s+-[\w-]+){0,5}\s)`;
@@ -230,9 +230,8 @@ function leavesCollection(from, to, readHead) {
 const WORKFLOW = /(^|\/)\.github\/workflows\//;
 const STEP_TURNED_OFF = /^\s*(?:-\s+)?if:\s*(['"]?)(?:\$\{\{\s*)?false\s*(?:&&[^#]*|\}\}\s*)?\1\s*(?:#.*)?$/;
 const YAML_LINE = /^\s*(?:#|- |-$|[\w.-]+:(?:\s|$))/;
-const BLOCK_SCALAR = /^(\s*(?:-\s+)*)["']?([\w.-]+)["']?\s*:\s*[|>][-+\d]*\s*(?:#.*)?$/;
-const SHELL_SYNTAX_OR_NOTE = /^(?:$|#|-|(?:fi|done|then|else|do|esac|;;|[{}()])$|(?:echo|printf)\b[^|&;`]*$|(?:case|for)\b.*$|(?:export\s+)?\w+=[^\s$`;]*\s*(?:;;)?$)/;
-const CASE_LABEL = /^[^()\s]+\)\s*/;
+const BLOCK_SCALAR = /^(\s*(?:-\s+)*)["']?([\w.-]+)["']?\s*:\s*([|>])[-+\d]*\s*(?:#.*)?$/;
+const ONE_LINE_RUN = /^\s*(?:-\s+)?run:\s+(?![|>])(.+)$/;
 
 function linesLost(removed, added) {
   const left = new Map();
@@ -244,51 +243,89 @@ function linesLost(removed, added) {
   });
 }
 
-function baseLines(hunks, head) {
-  const before = hunk => hunk.lines.filter(([sign]) => sign !== '+');
-  if (typeof head !== 'string' || hunks.some(h => Number.isNaN(h.start))) return hunks.flatMap(h => [null, ...before(h)]);
-  const text = head.split(/\r?\n/).map(l => [' ', l]);
-  const lines = [];
+function workflowBeforeAndAfter(hunks, head) {
+  const without = sign => h => h.lines.filter(([s]) => s !== sign).map(([, text]) => text);
+  if (typeof head !== 'string' || hunks.some(h => Number.isNaN(h.start))) return ['+', '-'].map(sign => hunks.flatMap(h => [null, ...without(sign)(h)]));
+  const after = head.split(/\r?\n/);
+  const before = [];
   let next = 0;
   for (const h of hunks) {
-    const kept = h.lines.filter(([sign]) => sign !== '-').length;
+    const kept = without('-')(h).length;
     const at = kept ? h.start - 1 : h.start;
-    lines.push(...text.slice(next, at), ...before(h));
+    before.push(...after.slice(next, at), ...without('+')(h));
     next = at + kept;
   }
-  return [...lines, ...text.slice(next)];
+  return [[...before, ...after.slice(next)], after];
 }
 
-function removedRunLines(hunks, head) {
-  const removed = [];
+function runScripts(lines) {
+  const scripts = [];
   let scalar = null;
-  for (const line of baseLines(hunks, head)) {
-    if (!line) { scalar = { key: null }; continue; }
-    const [sign, text] = line;
+  for (const text of lines) {
+    if (text === null) {
+      scalar = { key: null, script: { folded: false, lines: [] } };
+      scripts.push(scalar.script);
+      continue;
+    }
     if (!text.trim()) continue;
     if (scalar?.key && indent(text) <= scalar.indent) scalar = null;
     const opens = !scalar?.key && BLOCK_SCALAR.exec(text);
-    if (opens) scalar = { key: opens[2], indent: opens[1].length };
-    else if (sign === '-' && (scalar?.key === 'run' || (scalar?.key === null && !YAML_LINE.test(text)))) removed.push(text);
+    const oneLine = !scalar?.key && ONE_LINE_RUN.exec(text);
+    if (opens) {
+      scalar = { key: opens[2], indent: opens[1].length, script: { folded: opens[3] === '>', lines: [] } };
+      if (scalar.key === 'run') scripts.push(scalar.script);
+    } else if (oneLine) scripts.push({ folded: false, lines: [oneLine[1].replace(/^(["'])(.*)\1$/, '$2')] });
+    else if (scalar?.key === 'run' || (scalar?.key === null && !YAML_LINE.test(text))) scalar.script.lines.push(text);
   }
-  return removed;
+  return scripts;
 }
 
-const RUNS_ANOTHER_PROGRAM = /^(?:npm|npx|pnpm|yarn|bun|bunx|deno|node|python3?|py|uv|uvx|poetry|pipx|cargo|go|git|gh|docker|make|just|dotnet|bash|sh|pwsh)$/;
-const RUNS_THE_NEXT_WORD = /^(?:run|exec|tool)$/;
-function program(line) {
-  const text = line.trim().replace(/^(?:-\s+)?run:\s*/, '').replace(/^(?:&&|\|\|?|!)\s*/, '').replace(/^(?:[A-Za-z_]\w*=[^\s"'$`]*\s+)+/, '');
-  const assigned = /^[A-Za-z_]\w*=/.exec(text);
-  if (assigned) return assigned[0];
-  const [name, ...args] = text.split(/\s+/);
-  return RUNS_ANOTHER_PROGRAM.test(name) ? `${name} ${args.find(w => !w.startsWith('-') && !RUNS_THE_NEXT_WORD.test(w)) ?? ''}` : name;
+const HEREDOC = /(?<!<)<<-?\s*(["']?)([A-Za-z_]\w*)\1/;
+const FEEDS_A_SHELL = /\b(?:bash|sh|ssh)\b/;
+function withoutHeredocs(lines) {
+  let tag = null;
+  return lines.filter(l => {
+    if (tag) {
+      if (l.trim() === tag) tag = null;
+      return false;
+    }
+    tag = FEEDS_A_SHELL.test(l) ? null : HEREDOC.exec(l)?.[2] ?? null;
+    return true;
+  });
 }
-const withoutPlainStrings = l => l.trim().replace(CASE_LABEL, '').replace(/'[^']*'|"[^"$`]*"/g, '');
+
+const QUOTED_TEXT = String.raw`'[^']*'|"(?:[^"\\]|\\[^])*"`;
+const SHELL_COMMAND = new RegExp(String.raw`(?:${QUOTED_TEXT}|[^'"&;\n]|&(?!&)|['"])+`, 'g');
+const BEFORE_THE_PROGRAM = [
+  /^[&|\s]+/,
+  /^[^()\s'"]+\)\s*/,
+  /^(?:(?:then|do|else|if|elif|while|until|sudo|time|exec|command|[!{(])\s+|\(+)+/,
+  /^(?:echo|printf)\b(?:'[^']*'|"[^"]*"|[^|'"])*\|(?!\|)\s*/,
+  /^(?:export\s+)?[A-Za-z_]\w*=["']?\$\(\s*/,
+  /^\$[\w.:]+\s*=\s*/,
+  new RegExp(String.raw`^(?:[A-Za-z_]\w*=(?:${QUOTED_TEXT}|[^\s'"])*\s+)+`),
+];
+const CHECKS_NOTHING = /^(?:$|#|(?:fi|done|then|else|do|esac|case|for|in|echo|printf|cd|pushd|popd|mkdir|export|test)(?:\s|$)|[[\]{}()]|[A-Za-z_]\w*=)/;
+const TOLD_APART_BY_ARGUMENT = /^(?:npm|npx|pnpm|yarn|bun|bunx|deno|node|python3?|py|uv|uvx|poetry|pipx|cargo|go|git|gh|docker|make|just|dotnet|bash|sh|pwsh|exit)$/;
+const RUNS_A_TOOL = /^(?:npm|pnpm|yarn|bun|deno|uv|poetry|pipx) (?:run|exec|tool)$/;
+const INLINE_CODE = /^(?:-[ce]|--eval|-)$/;
+
+function program(command) {
+  const text = BEFORE_THE_PROGRAM.reduce((rest, prefix) => rest.replace(prefix, ''), command.trim());
+  if (CHECKS_NOTHING.test(text)) return [];
+  const [name, ...args] = text.replace(/['"]/g, '').split(/\s+/);
+  if (!TOLD_APART_BY_ARGUMENT.test(name)) return [name];
+  return [`${name} ${args.find(w => INLINE_CODE.test(w) || (!/^[-+]/.test(w) && !RUNS_A_TOOL.test(`${name} ${w}`))) ?? ''}`];
+}
+
+const programsRun = lines => runScripts(lines).flatMap(script => {
+  const code = withoutHeredocs(script.lines).filter(l => !/^\s*#/.test(l));
+  return (code.join(script.folded ? ' ' : '\n').replace(/\\\n\s*/g, ' ').match(SHELL_COMMAND) ?? []).flatMap(program);
+});
 const losesRunCommand = (f, readHead) => {
   if (!f.removed.length) return false;
-  const chained = lines => lines.flatMap(l => l.split(/\s&&\s/));
-  const commands = chained(removedRunLines(f.hunks, readHead())).filter(l => !SHELL_SYNTAX_OR_NOTE.test(withoutPlainStrings(l)));
-  return linesLost(commands.map(program), chained(f.added).map(program)).length > 0;
+  const [before, after] = workflowBeforeAndAfter(f.hunks, readHead()).map(programsRun);
+  return linesLost(before, after).length > 0;
 };
 const turnsStepOff = f => linesLost(f.added.map(l => l.trim()), f.removed.map(l => l.trim())).some(l => STEP_TURNED_OFF.test(l));
 
