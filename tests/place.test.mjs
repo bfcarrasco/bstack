@@ -91,6 +91,22 @@ test('the quota probe reads the rate limit event of a headless call', () => {
   assert.deepEqual(quotaOf('not json\n{"type":"result"}'), { status: 'unknown' });
 });
 
+const rejectedStream = (...resets) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: {
+  status: 'rejected', resetsAt: null,
+  unifiedWindows: Object.fromEntries(resets.map((resetsAt, i) => [`w${i}`, { status: 'rejected', resetsAt, utilization: 1 }])),
+} });
+
+test('a rejected window without a numeric reset gives no reset, and its account gets no lanes', () => {
+  for (const unusable of [null, undefined, 'soon', String(NOW - 1), true]) {
+    const limited = quotaOf(rejectedStream(unusable));
+    assert.deepEqual(limited, { status: 'rejected', left: 0, resetsAt: null }, String(unusable));
+    assert.equal(quotaOf(rejectedStream(unusable, RESET)).resetsAt, RESET, String(unusable));
+    const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [env('mach1')], quota: { ...OPEN, acctB: limited }, now: NOW });
+    assert.deepEqual(placed.map(p => p.providerInstanceId), ['acctA', 'acctA'], String(unusable));
+    assert.match(placed[0].line, /skipped: account 2 at its limit until an unknown reset\.$/);
+  }
+});
+
 test('each enabled Claude account in T3 settings is probed with its own config dir', () => {
   const settings = { providerInstances: {
     main: { driver: 'claudeAgent', enabled: true, config: {} },
