@@ -63,6 +63,14 @@ test('an account at its limit gets no lanes until its reset', () => {
   assert.throws(() => pick({ repo: 'o/r', tickets: [1], environments: [env('mach1')], quota: allOut, now: NOW }), /account 1 at its limit until .*; account 2 at its limit until an unknown reset/);
 });
 
+test('a rejected account without a numeric reset gets no lanes', () => {
+  for (const reset of [{ resetsAt: null }, {}, { resetsAt: 'soon' }, { resetsAt: String(NOW - 1) }]) {
+    const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [env('mach1')], quota: { acctA: { status: 'rejected', ...reset }, acctB: { status: 'allowed', left: 0.5 } }, now: NOW });
+    assert.deepEqual(placed.map(p => p.providerInstanceId), ['acctB', 'acctB'], JSON.stringify(reset));
+    assert.match(placed[0].line, /skipped: account 1 at its limit until an unknown reset\.$/);
+  }
+});
+
 test('only Claude accounts that can run a child task are slots', () => {
   const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [env('mach1', { providers: [claude('acctA', false), claude('acctB')] })], quota: OPEN, now: NOW });
   assert.deepEqual(placed.map(p => p.providerInstanceId), ['acctB', 'acctB']);
