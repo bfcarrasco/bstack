@@ -16,12 +16,13 @@ export function mergeInChain(commits, head) {
   return chain;
 }
 
-// The PR's commits, read from GitHub. Throws when the list cannot be read or may be cut off.
+// The PR's commits, read from GitHub. Throws when the list cannot be read, or may be cut off (cutOff on
+// the error: no retry helps).
 export function prCommits(api, repo, number) {
   if (!repo) throw new Error('the repository of the PR is unknown');
   const rows = api(['--paginate', `repos/${repo}/pulls/${number}/commits?per_page=100`, '--jq', '.[] | [.sha] + [.parents[].sha] | join(" ")'])
     .split(/\r?\n/).filter(Boolean).map(line => line.trim().split(/\s+/));
-  if (rows.length >= GITHUB_COMMIT_LIST_LIMIT) throw new Error(`the PR has ${rows.length} commits, and GitHub lists at most ${GITHUB_COMMIT_LIST_LIMIT}`);
+  if (rows.length >= GITHUB_COMMIT_LIST_LIMIT) throw Object.assign(new Error(`the PR has ${rows.length} commits, and GitHub lists at most ${GITHUB_COMMIT_LIST_LIMIT}`), { cutOff: true });
   return rows.map(([sha, ...parents]) => ({ sha, parents }));
 }
 
