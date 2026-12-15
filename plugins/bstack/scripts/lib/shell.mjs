@@ -74,6 +74,8 @@ function hereString(text, i) {
 
 const CLOSER = { '(': ')', '{': '}' };
 const BRACKETS = new Set(['(', ')', '{', '}']);
+// gh's {owner} or xargs' {} inside a path or value; a group there would hold one word without arguments, so no git or gh command hides in it.
+const PLACEHOLDER = /(?<=[/=])\{\w*\}/y;
 const GLUED_TO_WORD = /[\w$@]$/;
 const POWERSHELL_OPERATOR = /(^|\s)-[a-z]+$/i;
 
@@ -271,6 +273,9 @@ function segmentsOf(line, dialect, reading) {
     const variableName = reading.parameters && ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
+    PLACEHOLDER.lastIndex = i;
+    const placeholder = PLACEHOLDER.exec(line)?.[0];
+    if (placeholder) { cur += placeholder; i += placeholder.length - 1; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);

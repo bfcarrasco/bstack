@@ -627,7 +627,7 @@ const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-
 const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
 const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
-const POSTED_COMMENT = /(?<!\/contents\/.+)(^|\/)(issues|pulls)\/comments(?![^?#]*\/reactions(\/|$|[?#]))(\/|$|[?#])/i;
+const POSTED_COMMENT = /(?<!repos\/([^/]+\/[^/]+|[^/]*\$[^/]*)\/contents(\/.*)?)(^|\/)(issues|pulls)\/comments(?![^?#]*\/reactions(\/|$|[?#]))(\/|$|[?#])/i;
 const CHANGES_LAST_COMMENT = /^--(delete|edit)-last(=|$)/;
 const POSTED_COMMENT_STAYS = 'A posted comment stays as it is: judge reports, findings and OK lines are comments, so editing or deleting one can lift a FAIL or reset the round count. Post a new comment that corrects it (gh pr comment <n> --body-file <file>), or ask the user to remove it.';
 const GRAPHQL_REFUSALS = [
