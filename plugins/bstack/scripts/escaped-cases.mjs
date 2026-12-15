@@ -45,19 +45,19 @@ export function requestOf(body = '') {
   return rest.slice(0, rest.search(/(?:^|\s)##\s|$/)).trim();
 }
 
-const REPO_NAME = String.raw`[\w.-]+\/[\w.-]+`;
+const REPO_NAME = String.raw`[\w.-]{1,100}\/[\w.-]{1,100}`;
 
 const PATH_TAIL = String.raw`[^\s\x60'")]*`;
 const NOT_IN_A_LONGER_PATH = String.raw`(?<![\p{L}\p{N}.\/@#%)\]}…]|[\p{L}\p{N}]_)`;
 const NOT_AFTER_A_PLACEHOLDER = String.raw`(?<!<(?!(?:code|pre|td)>)[^<>\n]*>)`;
-const NOT_AFTER_A_GLOB_STAR = String.raw`(?<!\*(?!\S*[^\s*\/]\*+(?![\w.\/*])))`;
+const NOT_AFTER_A_GLOB_STAR = String.raw`(?<!\*(?!\/[^\s*]{1,300}(?<!\/)\*{1,3}(?![\w.\/*])))`;
 const OUTSIDE_PATHS = new RegExp([
   String.raw`\bfile:\/\/${PATH_TAIL}`,
-  String.raw`(?:[\w.$%{}~-]+[\\\/])*(?<![\p{L}\p{N}.])\.\.[\\\/](?=[^\s\x60'")])${PATH_TAIL}`,
+  String.raw`(?:(?<![\w.$%{}~\\\/-])(?:[\w.$%{}~-]+[\\\/])+)?(?<![\p{L}\p{N}.])\.\.[\\\/](?=[^\s\x60'")])${PATH_TAIL}`,
   String.raw`(?<![\p{L}\p{N}])(?:~|[A-Za-z]:)[\\\/]${PATH_TAIL}`,
   String.raw`${NOT_IN_A_LONGER_PATH}${NOT_AFTER_A_PLACEHOLDER}${NOT_AFTER_A_GLOB_STAR}\/[^\s\/\x60'"()<>\\^*]+\/+[.,;:!?]*[^\s\/\x60'").,;:!?]${PATH_TAIL}`,
 ].join('|'), 'giu');
-const EMAILS = /[\p{L}\p{N}_][\p{L}\p{N}._%+'&-]*@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}[\p{L}\p{N}-]+/gu;
+const EMAILS = /[\p{L}\p{N}_][\p{L}\p{N}._%+'&-]{0,63}@(?:[\p{L}\p{N}-]{1,63}\.){1,10}\p{L}[\p{L}\p{N}-]{1,62}/gu;
 
 export function sanitize(text, { repo, pr }) {
   const issue = (name, n) => (name.toLowerCase() === repo.toLowerCase() ? (Number(n) === pr ? 'this change' : `issue ${n}`) : 'an issue in another repo');
