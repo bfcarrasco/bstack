@@ -1130,6 +1130,12 @@ test('#202: a removed Go test or Go assertion is a weakened check', () => {
   assert.deepEqual(reasonsOf(p, { del: ['\t\tt.Errorf("no")'], add: ['\t\t// t.Errorf("no")'] }), [fewer]);
 });
 
+test('PR 461 F1: a removed Go spec or expect helper keeps its weakened-check reasons', () => {
+  const p = 'pkg/api_test.go';
+  assert.deepEqual(outcome(p, { del: ['\tit("rejects", func() {', '\t\texpect(t, code, 403)', '\t})'] }), { tier: 1, reasons: [`weakened check: test removed: ${p}`, `weakened check: fewer assertions: ${p}`] });
+  assert.deepEqual(reasonsOf(p, { del: ['\ttest("rejects", func() {'] }), [`weakened check: test removed: ${p}`]);
+});
+
 test('#202: an ordinary edit to a Go test is quiet', () => {
   const p = 'pkg/api_test.go';
   for (const [del, add] of [
@@ -1176,17 +1182,17 @@ const STEP_CHANGED = `weakened check: CI step removed or changed: ${CI}`;
 const WORKFLOW_TEXT = ['on: push', 'jobs:', '  check:', '    steps:', '      - uses: actions/cache@v4', '        with:', '          path: |', '            ~/.npm', '            ~/.cache/a', '            ~/.cache/b', '            ~/.cache/c', '            ~/.cache/d', '          key: npm',
   '      - name: Checks', '        run: |', '          npm ci', '          npm run build', '          echo "built"', '          # the slow part', '          npm test', '          npm run lint', '      - name: Report', '        if: failure()', '        run: node report.mjs', ''];
 
-function workflowEdit(edit, { readable = true } = {}) {
+function workflowEdit(edit, { readable = true, base = WORKFLOW_TEXT.join('\n') } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-risk-workflow-'));
   try {
     const at = path.join(dir, CI);
     const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.autocrlf=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     fs.mkdirSync(path.dirname(at), { recursive: true });
-    fs.writeFileSync(at, WORKFLOW_TEXT.join('\n'));
+    fs.writeFileSync(at, base);
     git('init', '-q');
     git('add', '.');
     git('commit', '-qm', 'base');
-    const head = edit(WORKFLOW_TEXT.join('\n'));
+    const head = edit(base);
     fs.writeFileSync(at, head);
     const r = riskTier(git('diff', '--no-color', 'HEAD'), { readFile: () => { if (!readable) throw new Error('404'); return head; } });
     assert.equal(r.tier, 1);
@@ -1206,6 +1212,13 @@ test('#202: a command removed from a run block is a weakened check, wherever in 
   assert.deepEqual(workflowEdit(swap('          npm test\n', '          # npm test\n')), [STEP_CHANGED]);
   assert.deepEqual(workflowEdit(swap('          npm test\n', '          npm run smoke\n')), [STEP_CHANGED]);
   assert.deepEqual(workflowEdit(swap('          npm test\n', '          true\n')), [STEP_CHANGED]);
+});
+
+test('PR 461 F3: a command dropped from an && line of a run block is a weakened check', () => {
+  const two = '          npm run lint && npm run types\n';
+  const base = swap('          npm run lint\n', two)(WORKFLOW_TEXT.join('\n'));
+  assert.deepEqual(workflowEdit(swap(two, '          npm run lint\n'), { base }), [STEP_CHANGED]);
+  assert.deepEqual(workflowEdit(swap(two, '          npm run lint\n          npm run types\n'), { base }), []);
 });
 
 test('#202: an ordinary workflow edit is not a removed command', () => {
@@ -1261,6 +1274,13 @@ const MORE_DELETES = [
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$TEMPLATES_DIR"'],
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" /srv/app'],
   [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp/../data"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" "$DATA_DIR"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'sudo rm -rf "$TMP_DIR" "/srv/app/uploads"'],
+  [REMOVES_FILES, 'scripts/clean.sh', "rm -rf $tmp '/srv/app'"],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp""/../data"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" && rm -rf "$DATA_DIR"'],
+  [REMOVES_FILES, 'scripts/clean.sh', 'rm -rf "$tmp" \\'],
+  [REMOVES_FILES, 'scripts/clean.mjs', 'execSync(`rm -rf ${tmp} "${dataDir}"`);'],
   [REMOVES_FILES, 'scripts/clean.mjs', "execSync('rm -rf dist');"],
   [REMOVES_FILES, 'scripts/clean.py', 'subprocess.run(f"rm -rf {target}", shell=True)'],
 ];
@@ -1296,6 +1316,11 @@ test('#202: an ordinary .delete( or rm is not a deletion of data or files', () =
     ['scripts/run.sh', 'echo "never run rm -rf here"'],
     ['scripts/run.sh', "echo 'rm -rf build'"],
     ['scripts/run.sh', 'rm -rf "$tmpdir"'],
+    ['scripts/run.sh', 'rm -rf "$tmp" || exit 1'],
+    ['scripts/run.sh', '(rm -rf "$tmp")'],
+    ['scripts/run.sh', 'ssh "$HOST" "rm -rf $tmp"'],
+    ['scripts/run.mjs', 'execSync(`rm -rf ${tmp}`);'],
+    ['scripts/run.mjs', "execSync('rm -rf \"$tmp\"', { stdio: 'inherit' });"],
     ['scripts/run.sh', "trap 'rm -rf \"$tmp\"' EXIT"],
     ['scripts/run.sh', 'rm -rf "${WORK_TMP}" && mkdir out'],
     ['tests/test_users.py', 'Order.objects.all().delete()'],

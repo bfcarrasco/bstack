@@ -87,7 +87,7 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 const PYTHON = /\.pyi?$/i;
 const SHELL = /\.sh$/i;
 const SCRIPT_THAT_CALLS_A_SHELL = /\.(py|[cm]?[jt]sx?)$/i;
-const OWN_TEMP_DIR = String.raw`(?<quote>["']?)\$\{?(?:\w+_)?te?mp(?:_?(?:dir|path|root))?\}?\k<quote>\s*(?:$|[;&|)'"\x60])`;
+const OWN_TEMP_DIR = String.raw`(?<quote>["']?)\$\{?(?:\w+_)?te?mp(?:_?(?:dir|path|root))?\}?\k<quote>(?:\s*(?:$|[;&|)])|['"\x60](?=$|[\s;&|),]))`;
 const RECURSIVE_RM = String.raw`(?:\/usr)?(?:\/bin\/)?rm\s+(?:-[\w-]+\s+){0,5}-(?:-recursive|(?=[a-z]*?r)[a-z]+)(?![\w-])(?!(?:\s+-[\w-]+){0,5}\s+${OWN_TEMP_DIR})`;
 const ONLY_PRINTS = String.raw`\s*(?:echo|printf)\b[^;&|]*$`;
 const SHELL_COMMAND_START = String.raw`^(?!${ONLY_PRINTS})(?:|.*[;&|(){\x60'"]|.*\b(?:sudo|then|do|else|xargs|exec)\b(?:\s+-[\w-]+){0,5}\s)`;
@@ -286,8 +286,9 @@ function program(line) {
 const withoutPlainStrings = l => l.trim().replace(CASE_LABEL, '').replace(/'[^']*'|"[^"$`]*"/g, '');
 const losesRunCommand = (f, readHead) => {
   if (!f.removed.length) return false;
-  const commands = removedRunLines(f.hunks, readHead()).filter(l => !SHELL_SYNTAX_OR_NOTE.test(withoutPlainStrings(l)));
-  return linesLost(commands.map(program), f.added.map(program)).length > 0;
+  const chained = lines => lines.flatMap(l => l.split(/\s&&\s/));
+  const commands = chained(removedRunLines(f.hunks, readHead())).filter(l => !SHELL_SYNTAX_OR_NOTE.test(withoutPlainStrings(l)));
+  return linesLost(commands.map(program), chained(f.added).map(program)).length > 0;
 };
 const turnsStepOff = f => linesLost(f.added.map(l => l.trim()), f.removed.map(l => l.trim())).some(l => STEP_TURNED_OFF.test(l));
 
@@ -345,7 +346,7 @@ function executedMatch(head, line, re) {
 const SUPPRESSION = /#\s*noqa|type:\s*ignore|pyright:\s*ignore|eslint-disable|@ts-(ignore|expect-error|nocheck)|#!?\[allow\(/;
 const TEST_REMOVED = /^\s*(async\s+)?def\s+test_|^\s*#\[(tokio::)?test\]|^\s*(it|test)\s*\(/;
 const ASSERT = /\bassert|expect\(|assert_eq!|assert!\(/;
-const GO_ASSERT = /^(?!\s*\/\/).*(?:\bassert|\b[Rr]equire(?:\(\))?\.\w+\(|\bExpect\(|(?:\bt|\.T\(\))\.(?:(?:Error|Fatal)f?|Fail(?:Now)?)\s*\()/;
+const GO_ASSERT = /^(?!\s*\/\/).*(?:\b[Rr]equire(?:\(\))?\.\w+\(|\bExpect\(|(?:\bt|\.T\(\))\.(?:(?:Error|Fatal)f?|Fail(?:Now)?)\s*\()/;
 
 const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const unquote = s => {
@@ -478,9 +479,9 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
     if (f.oldPath && runnableTest(paths[1]) && (!runnableTest(p) || leavesCollection(paths[1], p, readHead))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
     const go = GO_TEST_FILE.test(p);
-    if (isTest && (go ? losesGoTest(f) : f.removed.some(l => TEST_REMOVED.test(l)))) weakened(`test removed: ${p}`);
+    if (isTest && (f.removed.some(l => TEST_REMOVED.test(l)) || (go && losesGoTest(f)))) weakened(`test removed: ${p}`);
     if (isTest) {
-      const asserts = lines => lines.filter(l => (go ? GO_ASSERT : ASSERT).test(l)).length;
+      const asserts = lines => lines.filter(l => ASSERT.test(l) || (go && GO_ASSERT.test(l))).length;
       const lost = asserts(f.removed) - asserts(f.added);
       if (lost > 0) weakened(`fewer assertions: ${p}`);
     }
