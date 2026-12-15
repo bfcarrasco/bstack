@@ -1,11 +1,12 @@
 // #398: a judge that is not a Claude Code subagent checks and posts its verdict by command.
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { deliver, envAuthor, verdictCheck, verdictPost } from '../plugins/bstack/scripts/verdict.mjs';
 import { authorOf, sessionKey, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
@@ -114,6 +115,22 @@ test('#398: the description stays within 140 characters, and the result gives wa
   assert.deepEqual(authorOf('PASS pr=7 by=claude-code/?/?').by, { provider: 'claude-code', model: null, session: null });
 });
 
+test('#416: a late post of a saved verdict keeps the session, giving up the model and then the provider before it', () => {
+  const missing = 'a device lab with an iPhone 15, an Android tablet and a Windows laptop with a touch screen and a pen';
+  const at = '2026-12-10T09:00:00.000Z';
+  const longest = { provider: 'p'.repeat(16), model: 'm'.repeat(32), session: 's'.repeat(40) };
+  const author = (result, by, pr = 12345) => {
+    const description = field(statusArgs(`https://github.com/o/r/pull/${pr}`, SHA, 'judge', result, null, null, '', at, by), 'description');
+    assert.ok(description.length <= 140, `${description.length}: ${description}`);
+    return authorOf(description).by;
+  };
+  assert.deepEqual(author({ result: 'PASS+NOTES', tier: 2 }, AUTHOR), AUTHOR);
+  assert.deepEqual(author({ result: 'FAIL', tier: 2, blocking: 12 }, AUTHOR), AUTHOR);
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, AUTHOR), { ...AUTHOR, model: null });
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, longest), { ...longest, model: null });
+  assert.deepEqual(author({ result: 'UNPROVEN', tier: 2, missing }, longest, 1234567), { provider: null, model: null, session: longest.session });
+});
+
 test('#398: a long session id, such as a T3 Code thread id, is recorded as a hash that tells threads apart', () => {
   const thread = n => `thread:delegated-task:command%3Amcp%3A${'1'.repeat(36)}%3Adelegate-task%3A${String(n).repeat(36)}`;
   assert.match(sessionKey(thread(2)), /^sha256:[0-9a-f]{24}$/);
@@ -176,6 +193,24 @@ test('#398: verdict.mjs post with a report file posts the comment and the status
   assert.deepEqual(JSON.parse(run.stdout), { posted: PR7 });
   assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file /m);
   assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=antigravity/gemini-4-carbon/thread-1 `, 'm'));
+});
+
+const PLUGIN = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-antigravity-'));
+after(() => fs.rmSync(PLUGIN, { recursive: true, force: true }));
+
+test('#416: an Antigravity judge that runs its skill\'s command with the id the session-start hook gave it is recorded by that id', () => {
+  const { out } = build(path.join(PLUGIN, 'plugin'), fileURLToPath(new URL('../plugins/bstack', import.meta.url)));
+  const { work, env, reportFile, calls } = fakeGh();
+  const conversationId = AUTHOR.session;
+  const hook = spawnSync(process.execPath, ['./hooks/session-start.mjs'], { cwd: out, env, encoding: 'utf8', input: JSON.stringify({ conversationId, rootConversationId: conversationId }) });
+  const context = JSON.parse(hook.stdout).injectSteps[0].systemMessage.systemMessage;
+  const given = /conversation id: `([^`]+)`/.exec(context)?.[1];
+  const skill = fs.readFileSync(path.join(out, 'skills', 'judge', 'SKILL.md'), 'utf8');
+  const filled = { '<report-file>': reportFile(PASSING), '<owner/repo>': 'o/r', '<your model>': AUTHOR.model, '<your conversation id>': given };
+  const args = /verdict\.mjs" (post .*)$/m.exec(skill)[1].match(/<[^>]+>|\S+/g).map(a => filled[a] ?? a);
+  const run = spawnSync(process.execPath, [path.join(out, 'scripts', 'verdict.mjs'), ...args], { cwd: work, env: { ...env, T3CODE_THREAD_ID: 't3-thread' }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(calls(), new RegExp(` -f description=PASS pr=7 by=antigravity/${AUTHOR.model}/${conversationId} `));
 });
 
 test('#398: verdict.mjs post with a malformed report posts nothing, exits 1 and prints each problem', () => {
