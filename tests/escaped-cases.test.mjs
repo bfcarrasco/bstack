@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { knownPattern, main, requestOf, sanitize } from '../plugins/bstack/scripts/escaped-cases.mjs';
+import { caseOf, knownPattern, main, requestOf, sanitize } from '../plugins/bstack/scripts/escaped-cases.mjs';
 import { SHIPPED_CASES, judgePrompt, pattern, readCases } from '../plugins/bstack/scripts/judge-bench.mjs';
 import { prRefs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
@@ -62,7 +62,9 @@ test('a fixing commit prints one case with the introducing PR base, head, reques
   assert.equal(c.repo, REPO);
   assert.equal(c.base, sha('c'), 'merge base of the head and main before the squash commit');
   assert.equal(c.head, sha('a'));
-  assert.deepEqual(c.known, ['/\\b(?:total|ignore|discount)/i']);
+  assert.equal(c.known.length, 1);
+  assert.ok(pattern(c.known[0]).test('The total keeps the discount out.'));
+  assert.ok(!pattern(c.known[0]).test('The total is printed twice.'));
   assert.match(c.request, /^Ticket 9\./);
   assert.doesNotMatch(c.request, /What changed/);
 });
@@ -107,14 +109,100 @@ test('a request section on one line ends at the next heading', () => {
   assert.equal(requestOf('no headings'), 'no headings');
 });
 
-test('the known pattern takes the content words of the fix subject', () => {
-  const known = pattern(knownPattern('fix(verdict): wait for the hand-back to reach the transcript (#18)'));
-  assert.ok(known.test('The hand back payload is never read'));
-  assert.ok(known.test('the transcripts are not found'));
-  assert.ok(!known.test('the risk tier is wrong'));
-  assert.equal(knownPattern('fix: the one (#3)'), null);
+const sanitized = text => sanitize(text, { repo: REPO, pr: 1 });
+const PATH = '<a path outside the repo>';
+const EMAIL = '<an email address>';
+
+test('#427: a file URL, a relative ../ path, an absolute path and an email address leave the request', () => {
+  assert.equal(sanitized('see file:///home/u/x and ../../etc/passwd and /srv/app/data and a.b@example.com'), `see ${PATH} and ${PATH} and ${PATH} and ${EMAIL}`);
+  for (const [text, expected] of [
+    ['FILE:///C:/Users/u/x.txt', PATH],
+    ['[log](../logs/x.txt)', `[log](${PATH})`],
+    ['..\\..\\secret\\x', PATH],
+    ['plugins/../../other/x', PATH],
+    ['$HOME/../other/x', PATH],
+    ['path:/srv/app/data', `path:${PATH}`],
+    ['host:/srv/app', `host:${PATH}`],
+    ['--out=/srv/app', `--out=${PATH}`],
+    ['[/srv/app/data, "/data/x"]', `[${PATH} "${PATH}"]`],
+    ['cat </srv/app/data', `cat <${PATH}`],
+    ['echo x >/srv/app/data', `echo x >${PATH}`],
+    ['<code>/srv/app/data', `<code>${PATH}`],
+    ['**/srv/app/data**', `**${PATH}`],
+    ['_/srv/app/data_', `_${PATH}`],
+    ['/srv/.env', PATH],
+    ['mail <first.last+tag@mail.example.co.uk>, please', `mail <${EMAIL}>, please`],
+    ['[x](mailto:a@example.com)', `[x](mailto:${EMAIL})`],
+  ]) assert.equal(sanitized(text), expected, text);
 });
 
+test('#427: prose with slashes, repo-relative paths, URLs and placeholders stay in the request', () => {
+  for (const text of [
+    'a/b in prose, and/or, 1/2/3, blå/grøn/rød',
+    'plugins/bstack/scripts/guard.mjs and ./plugins/bstack/x.mjs and .github/risk-paths.txt',
+    '.../scripts/x.mjs and \u2026/scripts/x.mjs',
+    'https://example.com/a/b and http://localhost:3000/a/b',
+    'the /settings page and /bstack:setup',
+    'a write to `statuses/<sha>/x/y` or repos/{owner}/{repo}/pulls',
+    '**/fixtures/*.json and **/fixtures/**',
+    '</td></tr> and `#/definitions/x`',
+    'a `../` path and main...HEAD',
+    'actions/checkout@v4.1.2 and pkg@1.2.3',
+  ]) assert.equal(sanitized(text), text);
+});
+
+test('#427: the known pattern needs two distinct content words of the fix subject', () => {
+  const known = pattern(knownPattern('fix(verdict): wait for the hand-back to reach the transcript (#18)'));
+  for (const one of ['The hand back payload is never read, and the handback is hand-back', 'the transcripts are not in the transcript', 'the risk tier is wrong']) assert.ok(!known.test(one), one);
+  for (const two of ['the hand-back never reaches the hook', 'the transcript\nis read before the handback lands', 'Waits for the TRANSCRIPT']) assert.ok(known.test(two), two);
+});
+
+test('#427: a word inside another word of the subject is not a second word', () => {
+  for (const [subject, one] of [
+    ['fix: lockfile takes the lock too late', 'the lockfile'],
+    ['fix: platform and cross-platform paths', 'cross-platform'],
+    ['fix: handback and hand-back', 'handback hand-back'],
+  ]) assert.ok(!new RegExp(pattern(knownPattern(`${subject} with a gap in the rounding`))).test(one), subject);
+  assert.equal(knownPattern('fix: handback and hand-back'), null);
+});
+
+test('#427: a subject with fewer than two usable words gives no pattern, and its case is skipped with the reason', () => {
+  assert.equal(knownPattern('fix: the one (#3)'), null);
+  assert.equal(knownPattern('fix: round the rounds (#3)'), null);
+  const defect = { introduced: 1, fix: { pr: 4, hash: 'abc1234', subject: 'fix(cart): totals (#4)' } };
+  assert.deepEqual(caseOf(defect, { dir, repo: REPO, gh: fakeGh() }), {
+    skipped: { id: 'pr1-escaped-4', reason: 'the fix subject has fewer than two words to match: fix(cart): totals (#4)' },
+  });
+});
+
+const lettersIn = text => text.match(/[a-z]+/gi) ?? [];
+const shortWordsIn = text => new Set(lettersIn(text).flatMap(run => [...run].flatMap((_, i) => [1, 2, 3, 4].map(n => run.slice(i, i + n)))));
+
+test('#427: no word of four letters or fewer satisfies a pattern of a shipped case', () => {
+  for (const c of readCases(SHIPPED_CASES, { local: false })) {
+    for (const known of c.known ?? []) {
+      const re = pattern(known);
+      const loose = [...shortWordsIn(known)].flatMap(w => [w, w.toLowerCase(), w.toUpperCase(), `-${w}`, `${w}?`]).filter(w => re.test(w));
+      assert.deepEqual(loose, [], `${c.id}: ${known}`);
+    }
+  }
+});
+
+test('#427: each shipped escaped-defect case has the pattern of its fix subject and a request sanitize leaves as it is', () => {
+  const subjects = {
+    18: 'fix(verdict): wait for the hand-back to reach the transcript (#18)',
+    166: 'fix(risk-tier): close the auth-test and app-form exemption gaps (#166)',
+    271: 'fix(guard): the lock hint puts the wrapper right before cargo; an escaped space no longer hides cargo (#271)',
+    289: 'fix(gate-catches): sort catches rows by code point, not the machine locale (#289)',
+    291: 'fix(rounds): judge notes after #273: omitted findings, quoted paths, judge rounds (#291)',
+    310: "fix(verdict): cap judge comments at GitHub's limit and drop saved comments GitHub refuses for good (#310)",
+  };
+  for (const c of readCases(SHIPPED_CASES, { local: false }).filter(each => each.id.includes('-escaped-'))) {
+    const [, pr, fix] = /^pr(\d+)-escaped-(\d+)$/.exec(c.id);
+    assert.deepEqual(c.known, [knownPattern(subjects[fix])], c.id);
+    assert.equal(sanitize(c.request, { repo: c.repo, pr: Number(pr) }), c.request, c.id);
+  }
+});
 test('every shipped escaped-defect case keeps its prompt free of pull request references', () => {
   const escaped = readCases(SHIPPED_CASES, { local: false }).filter(c => c.id.includes('-escaped-'));
   assert.ok(escaped.length >= 7, String(escaped.length));
