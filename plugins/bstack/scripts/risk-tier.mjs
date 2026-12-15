@@ -128,11 +128,20 @@ const exitsEarly = block => block.some((l, i) => markedFlaky(l, block[i - 1]) ||
 
 const MONKEYPATCHED = /\.setattr\s*\(\s*(?:([^,'"]{1,200}),\s*)?(['"])([\w.]{1,200})\2\s*,/g;
 const CHECK_VERB = 'requires?|verify|check|validate|ensure|is|has|can';
-const AUTH_SUBJECT = 'auth|authenticated|authorized|login|logged_in|admin|superuser|staff|owner|user|roles?|permissions?|scopes?|access|session|token|jwt|password|credentials';
+const AUTH_SUBJECTS_BY_VERB = [
+  ['requires?', 'auth|authentication|authorization|login|admin|superuser|staff|owner|user|roles?|permissions?|scopes?|access|session|token|jwt|credentials'],
+  ['verify|check', 'auth|login|admin|roles?|permissions?|access|session|token|jwt|password|credentials'],
+  ['validate', 'auth|login|permissions?|session|token|jwt|credentials'],
+  ['ensure', 'auth|authenticated|authorized|login|logged_in|permissions?|access'],
+  ['is', 'authenticated|authorized|logged_in|admin|superuser|staff'],
+  ['has', 'roles?|permissions?|access'],
+  ['can', 'access'],
+];
+const AUTH_QUALIFIER = 'access|active|admin|api|auth|bearer|current|session|staff|user';
 const AUTH_CHECK_SHAPES = [
-  new RegExp(`^(?:${CHECK_VERB})_(?:\\w+_)?(?:${AUTH_SUBJECT})$`),
-  new RegExp(`^(?:${AUTH_SUBJECT})_required$`),
-  /^(?:authenticate|authorize)(?:_\w+)?$/,
+  ...AUTH_SUBJECTS_BY_VERB.map(([verb, subject]) => new RegExp(`^(?:${verb})_(?:(?:${AUTH_QUALIFIER})_){0,2}(?:${subject})$`)),
+  /^(?:auth|login|admin|superuser|staff|role|permission|session|token|jwt)_required$/,
+  /^(?:authenticate|authorize)(?:_(?:user|admin|request|session|token))?$/,
   /^(?:get_)?current_(?:active_)?(?:user|admin)$/,
 ];
 const CHECK_IN_AUTH_MODULE = new RegExp(`^(?:${CHECK_VERB})(?:_|$)`);

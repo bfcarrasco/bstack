@@ -641,16 +641,17 @@ for (const [why, p, ...add] of GAINS_A_WEAKENED_CHECK) {
 
 const replaced = name => weakenedReasons('tests/test_api.py', [`    monkeypatch.setattr(app, "${name}", x)`]);
 
-test('#169: a replaced name is an auth check when it is shaped like one', () => {
-  for (const name of ['require_admin', '_require_login', 'requires_auth', 'login_required', 'is_admin', 'is_logged_in', 'is_authenticated', 'has_role', 'has_permission', 'verify_jwt', 'verify_session', 'check_password', 'validate_access_token', 'checkAuth', 'authenticate', 'authorize_request', 'current_user', 'get_current_user', 'get_current_active_user']) {
-    assert.deepEqual(replaced(name), [`weakened check: ${AUTH_REPLACED}: tests/test_api.py`], name);
-  }
+test('#169: a replaced name is an auth check when every word of it says so', () => {
+  const checks = ['require_admin', '_require_login', 'require_admin_user', 'require_session', 'requires_auth', 'login_required', 'is_admin', 'is_logged_in', 'is_authenticated', 'is_user_authenticated', 'has_role', 'has_permission', 'can_access',
+    'verify_jwt', 'verify_session', 'verify_auth_token', 'check_password', 'check_user_permission', 'validate_access_token', 'checkAuth', 'ensure_authenticated', 'authenticate', 'authenticate_user', 'authorize_request', 'current_user', 'get_current_user', 'get_current_active_user'];
+  for (const name of checks) assert.deepEqual(replaced(name), [`weakened check: ${AUTH_REPLACED}: tests/test_api.py`], name);
 });
 
-test('PR 438 F1: a replaced name that only contains an auth word is not an auth check', () => {
-  for (const name of ['log_info', 'catalog_index', 'admin_email', 'login_url', 'auth_token', 'send_admin_mail', 'login', 'get_author', 'author', 'authority', 'is_admin_url', 'check_user_input', 'require_env', 'get_user', 'session', 'count_tokens', 'validate_order', 'REQUIRE_LOGIN']) {
-    assert.deepEqual(replaced(name), [], name);
-  }
+test('PR 438 F1 and F3: a replaced name with any other word in it is not an auth check', () => {
+  const ordinary = ['log_info', 'catalog_index', 'admin_email', 'login_url', 'auth_token', 'send_admin_mail', 'login', 'get_author', 'author', 'authority', 'is_admin_url', 'check_user_input', 'require_env', 'get_user', 'session', 'count_tokens', 'validate_order', 'REQUIRE_LOGIN',
+    'authorize_url', 'authorize_endpoint', 'authenticate_timeout', 'ensure_db_session', 'has_next_token', 'is_stop_token', 'ensure_session', 'ensure_user', 'has_session', 'has_token', 'is_token', 'is_access_token', 'has_user', 'has_password', 'is_password', 'validate_user', 'validate_password',
+    'check_owner', 'check_db_access', 'check_scope', 'is_owner', 'password_required', 'field_required', 'current_session', 'current_user_id', 'require_https', 'require_version', 'can_retry', 'check_disk', 'verify_checksum', 'user_role', 'admin_page'];
+  for (const name of ordinary) assert.deepEqual(replaced(name), [], name);
 });
 
 test('#169: ordinary additions to a test file are not a weakened check', () => {
