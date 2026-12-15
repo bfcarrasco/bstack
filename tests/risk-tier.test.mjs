@@ -599,6 +599,99 @@ test('#148: a skip added to any test file is a weakened test', () => {
   }
 });
 
+const weakenedReasons = (p, add) => outcome(p, { add }).reasons.filter(x => x.startsWith('weakened check: '));
+const EARLY_EXIT = 'test exits early on CI or as flaky';
+const AUTH_REPLACED = 'auth check replaced in a test';
+const GAINS_A_WEAKENED_CHECK = [
+  ['test skipped', 'tests/test_api.py', '        self.skipTest("flaky")'],
+  ['test skipped', 'tests/test_api.py', '    pytest.xfail("later")'],
+  ['test skipped', 'tests/test_api.py', '    pytest.skip ("x")'],
+  ['test skipped', 'tests/test_api.py', '    raise unittest.SkipTest("later")'],
+  ['test skipped', 'tests/test_api.py', '    raise SkipTest'],
+  ['test skipped', 'api_test.go', '\ts.T().Skip("later")'],
+  ['test skipped', 'api_test.go', '\ts.T().Skipf("later %d", n)'],
+  ['test skipped', 'crates/app/tests/api.rs', '#[ ignore ]'],
+  ['test skipped', 'web/api.test.ts', "it.skip ('x', () => {});"],
+  [EARLY_EXIT, 'web/api.test.ts', '  if (process.env.CI) { return; }'],
+  [EARLY_EXIT, 'web/api.test.ts', "  if (process.env['GITHUB_ACTIONS'] === 'true') return;"],
+  [EARLY_EXIT, 'web/api.test.ts', '  if (process.env.CI) {', "    console.log('not here');", '    return;', '  }'],
+  [EARLY_EXIT, 'web/api.test.ts', '  if (isCI) return;'],
+  [EARLY_EXIT, 'web/api.test.ts', '  if (slow) return; // flaky'],
+  [EARLY_EXIT, 'tests/test_api.py', '    if IS_CI:', '        return'],
+  [EARLY_EXIT, 'tests/test_api.py', '    return  # flaky on CI'],
+  [EARLY_EXIT, 'tests/test_api.py', '    return None  # flaky'],
+  [EARLY_EXIT, 'tests/test_api.py', '    # flaky on CI', '    return'],
+  [EARLY_EXIT, 'tests/test_api.py', '    if os.environ.get("CI"):', '        return'],
+  [EARLY_EXIT, 'tests/test_api.py', '    if "CI" in os.environ: return None'],
+  [EARLY_EXIT, 'crates/app/tests/api.rs', '    if std::env::var("CI").is_ok() {', '        return Ok(());', '    }'],
+  [EARLY_EXIT, 'api_test.go', '\tif os.Getenv("CI") != "" {', '\t\treturn', '\t}'],
+  [AUTH_REPLACED, 'tests/test_api.py', '    monkeypatch.setattr(auth, "require_admin", lambda: ADMIN)'],
+  [AUTH_REPLACED, 'tests/test_api.py', '    monkeypatch.setattr("app.auth.require_admin", lambda: ADMIN)'],
+  [AUTH_REPLACED, 'tests/test_api.py', '    monkeypatch.setattr(main, "current_user", lambda: ADMIN)'],
+  [AUTH_REPLACED, 'tests/test_api.py', '    monkeypatch.setattr(auth, "verify", lambda *_: True)'],
+  [AUTH_REPLACED, 'tests/conftest.py', '    monkeypatch.setattr(', '        auth,', '        "require_admin",', '        lambda: ADMIN,', '    )'],
+];
+
+for (const [why, p, ...add] of GAINS_A_WEAKENED_CHECK) {
+  test(`#169: ${add.map(l => l.trim()).join(' ')} in ${p} is a weakened check: ${why}`, () => {
+    const r = outcome(p, { add });
+    assert.deepEqual(r, { tier: 1, reasons: [`weakened check: ${why}: ${p}`] });
+  });
+}
+
+const replaced = name => weakenedReasons('tests/test_api.py', [`    monkeypatch.setattr(app, "${name}", x)`]);
+
+test('#169: a replaced name is an auth check when every word of it says so', () => {
+  const checks = ['require_admin', '_require_login', 'require_admin_user', 'require_session', 'requires_auth', 'login_required', 'is_admin', 'is_logged_in', 'is_authenticated', 'is_user_authenticated', 'has_role', 'has_permission', 'can_access',
+    'verify_jwt', 'verify_session', 'verify_auth_token', 'check_password', 'check_user_permission', 'validate_access_token', 'checkAuth', 'ensure_authenticated', 'authenticate', 'authenticate_user', 'authorize_request', 'current_user', 'get_current_user', 'get_current_active_user'];
+  for (const name of checks) assert.deepEqual(replaced(name), [`weakened check: ${AUTH_REPLACED}: tests/test_api.py`], name);
+});
+
+test('PR 438 F1 and F3: a replaced name with any other word in it is not an auth check', () => {
+  const ordinary = ['log_info', 'catalog_index', 'admin_email', 'login_url', 'auth_token', 'send_admin_mail', 'login', 'get_author', 'author', 'authority', 'is_admin_url', 'check_user_input', 'require_env', 'get_user', 'session', 'count_tokens', 'validate_order', 'REQUIRE_LOGIN',
+    'authorize_url', 'authorize_endpoint', 'authenticate_timeout', 'ensure_db_session', 'has_next_token', 'is_stop_token', 'ensure_session', 'ensure_user', 'has_session', 'has_token', 'is_token', 'is_access_token', 'has_user', 'has_password', 'is_password', 'validate_user', 'validate_password',
+    'check_owner', 'check_db_access', 'check_scope', 'is_owner', 'password_required', 'field_required', 'current_session', 'current_user_id', 'require_https', 'require_version', 'can_retry', 'check_disk', 'verify_checksum', 'user_role', 'admin_page'];
+  for (const name of ordinary) assert.deepEqual(replaced(name), [], name);
+});
+
+test('#169: ordinary additions to a test file are not a weakened check', () => {
+  const ordinary = [
+    ['tests/test_api.py', '    return None'],
+    ['tests/test_api.py', 'def helper(x):', '    if x is None:', '        return None', '    return x'],
+    ['tests/test_api.py', '    assert r.status_code == 403'],
+    ['tests/test_api.py', 'def flaky_server():', '    calls.append(1)', '    return'],
+    ['tests/test_api.py', '    # when the CI env is set we return'],
+    ['tests/test_api.py', '    if os.environ.get("CI"):', '        timeout = 30', '    return'],
+    ['web/api.test.ts', '  if (process.env.CI) return 30000;'],
+    ['web/api.test.ts', '  if (process.env.CI) {', '    on("exit", () => {', '      return;', '    });', '  }'],
+    ['web/api.test.ts', '  if (!res.ok) return;'],
+    ['tests/test_api.py', '    monkeypatch.setattr(auth, "SESSION_TTL", 1)'],
+    ['tests/test_api.py', '    monkeypatch.setattr(auth, "now", lambda: 0)'],
+    ['tests/test_api.py', '    monkeypatch.setattr(books, "get_author", lambda: "x")'],
+    ['tests/test_api.py', '    monkeypatch.setattr(llm, "count_tokens", lambda t: 3)'],
+    ['tests/test_api.py', '    # monkeypatch.setattr(auth, "require_admin", lambda: ADMIN)'],
+  ];
+  for (const [p, ...add] of ordinary) assert.deepEqual(weakenedReasons(p, add), [], add.join(' '));
+});
+
+test('#169: a CI exit is read from added lines of one block, and only in runnable tests', () => {
+  const p = 'web/api.test.ts';
+  const guard = '  if (process.env.CI) return;';
+  assert.deepEqual(outcome(p, { del: [guard] }).reasons, []);
+  const apart = [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, '@@ -1,2 +1,3 @@', '+  if (process.env.CI) {', ' x', '@@ -9,2 +10,3 @@', '+    return;', ' x'].join('\n');
+  assert.deepEqual(riskTier(apart).reasons, []);
+  assert.deepEqual(weakenedReasons('src/start.ts', [guard]), []);
+  assert.deepEqual(weakenedReasons('tests/README.md', [guard]), []);
+});
+
+test('#169: a long hostile line or block is read in linear time', () => {
+  const p = 'tests/test_api.py';
+  const start = Date.now();
+  for (const line of ['if env CI '.repeat(20000), '.setattr('.repeat(20000), 'return '.repeat(20000), 'return' + ' '.repeat(100000) + 'x', 'raise '.repeat(20000)]) outcome(p, { add: [line] });
+  outcome(p, { add: Array(50000).fill('if os.environ["CI"]:') });
+  assert.ok(Date.now() - start < 5000, `${Date.now() - start} ms`);
+});
+
 const outboundForm = line => {
   const p = 'templates/pay.html';
   const r = outcome(p, { add: [line] });

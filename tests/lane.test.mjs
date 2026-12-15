@@ -43,6 +43,21 @@ test('a brief refuses steps and missing parts', () => {
   assert.throws(() => brief({ ...BUILD, constraints: 'No deploys.' }), /list of strings/);
 });
 
+test('a brief refuses a step list in every part, not prose that starts with the word Step', () => {
+  const steps = ['Step 1: open the file', 'Step one: run the tests', 'step 2 - edit', 'Step #3: push', 'Fix it:\n  Step 12. merge', '1. open the file\n2. edit', 'Fix it:\n2) edit'];
+  for (const text of steps) {
+    assert.throws(() => brief({ ...BUILD, goal: text }), /no numbered steps/, `goal: ${text}`);
+    assert.throws(() => brief({ ...BUILD, done: text }), /no numbered steps/, `done: ${text}`);
+    assert.throws(() => brief({ ...BUILD, constraints: ['No deploys.', text] }), /no numbered steps/, `constraint: ${text}`);
+  }
+  const prose = ['Step counter shows the right total', 'Stepper buttons keep their focus ring', 'Step two-factor login down to one prompt', 'Step tenants through the upgrade', 'Show the wizard.\nStep titles stay visible'];
+  for (const text of prose) {
+    assert.ok(brief({ ...BUILD, goal: text }).startsWith(`Goal: ${text}\n`), text);
+    assert.ok(brief({ ...BUILD, done: text }).includes(`Done when: ${text}\n`), text);
+    assert.ok(brief({ ...BUILD, constraints: [text] }).includes(`- ${text}\n`), text);
+  }
+});
+
 test('a result is read from the last message, bare or fenced', () => {
   assert.equal(result(JSON.stringify(MERGED)), JSON.stringify(MERGED));
   assert.equal(result(`Merged.\n\n\`\`\`json\n${JSON.stringify(MERGED, null, 2)}\n\`\`\``), JSON.stringify(MERGED));
