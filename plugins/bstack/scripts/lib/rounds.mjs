@@ -1,5 +1,8 @@
 // Fix rounds after the first judgement (#253): the findings judges posted on earlier heads, which of a
 // new report's findings repeat them, and whether the next judge looks only at the diff since then.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 
@@ -76,4 +79,31 @@ export function repeatNote(findings, open) {
   const posted = findings.filter(f => !fresh.includes(f));
   const line = (lead, list) => (list.length ? `${lead}: ${list.map(f => f.id).join(', ')}.` : '');
   return [line('Posted before and still open, not new', posted.filter(f => !fixed(f))), line('Fixed', posted.filter(fixed)), line('New', fresh)].filter(Boolean).join('\n');
+}
+
+// The briefs the guard saved for the judges a session starts, one file per session and PR. Agents may not
+// write here; the guard blocks paths matching BRIEFS_NAME.
+export const BRIEFS_NAME = /judge-briefs/i;
+const BRIEFS_DIR = path.join(os.homedir(), '.claude', 'bstack', 'judge-briefs');
+const BRIEF_KEPT_MS = 7 * 24 * 60 * 60 * 1000;
+const slug = s => String(s).toLowerCase().replace(/[^\w.-]+/g, '_');
+
+export function briefStore(dir = BRIEFS_DIR) {
+  const names = prefix => (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter(n => n.startsWith(prefix)).sort();
+  const prefixOf = session => `${slug(session)}__`;
+  return {
+    save(session, { pr, repo }, text) {
+      const file = path.join(dir, `${prefixOf(session)}${slug(repo)}__${pr}.json`);
+      if (!text) return fs.rmSync(file, { force: true });
+      fs.mkdirSync(dir, { recursive: true });
+      const written = path.join(dir, `.${process.pid}.${path.basename(file)}`);
+      fs.writeFileSync(written, JSON.stringify({ pr, repo, text }), 'utf8');
+      fs.renameSync(written, file);
+      for (const old of names('').map(n => path.join(dir, n))) {
+        const stat = fs.statSync(old, { throwIfNoEntry: false });
+        if (stat && Date.now() - stat.mtimeMs > BRIEF_KEPT_MS) fs.rmSync(old, { force: true });
+      }
+    },
+    list: session => names(prefixOf(session)).map(n => JSON.parse(fs.readFileSync(path.join(dir, n), 'utf8'))),
+  };
 }

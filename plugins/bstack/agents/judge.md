@@ -1,6 +1,6 @@
 ---
 name: judge
-description: Judges a pull request before merge: breaks the change with reproductions and proves or breaks every acceptance criterion on the real surface. Fixes nothing; a hook posts its verdict. Give it only `PR <n> in owner/repo`; the guard picks its model.
+description: Judges a pull request before merge: breaks the change with reproductions and proves or breaks every acceptance criterion on the real surface. Fixes nothing; a hook posts its verdict. Give it only `PR <n> in owner/repo`, and name the model `model.mjs judge <n> -R owner/repo` prints.
 model: opus
 effort: medium
 isolation: worktree
