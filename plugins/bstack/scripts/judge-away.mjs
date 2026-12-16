@@ -148,6 +148,8 @@ function removeJudge(checkout, dir) {
   try { remove(dir); } catch (e) { return { dir, stopped, left: e.message }; }
   git(checkout, 'worktree', 'prune');
   if (worktreesOf(checkout).includes(dir)) git(checkout, 'worktree', 'remove', '--force', '--force', dir);
+  const branch = `worktree-${path.basename(dir)}`;
+  if (git(checkout, 'branch', '--list', branch)) git(checkout, 'branch', '-D', branch);
   return { dir, stopped };
 }
 

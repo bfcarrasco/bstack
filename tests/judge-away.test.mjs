@@ -103,7 +103,8 @@ function judgedThread(name, { prompt = taskFor(7, 'o/r') } = {}) {
   git(checkout, 'remote', 'add', 'origin', path.join(base, 'origin.git'));
   git(checkout, 'push', '-q', 'origin', 'main');
   git(checkout, 'worktree', 'add', '-q', '-b', 't3-branch', own);
-  for (const id of ['agent-judge', 'agent-other', 'agent-stranger']) git(checkout, 'worktree', 'add', '-q', '--detach', path.join(agents, id));
+  for (const id of ['agent-judge', 'agent-other', 'agent-stranger']) git(checkout, 'worktree', 'add', '-q', '-b', `worktree-${id}`, path.join(agents, id));
+  git(path.join(agents, 'agent-judge'), 'checkout', '-q', '--detach');
   git(checkout, 'worktree', 'lock', path.join(agents, 'agent-judge'));
   fs.writeFileSync(path.join(agents, 'agent-judge', 'left.txt'), 'by the judge');
   const project = path.join(base, 'config', 'projects', 'p');
@@ -133,7 +134,7 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   assert.doesNotMatch(git(checkout, 'worktree', 'list'), /agent-judge/);
   assert.deepEqual(out.own, { removed: own });
   assert.equal(fs.existsSync(own), false);
-  assert.equal(git(checkout, 'branch', '--format=%(refname:short)'), 'main');
+  assert.deepEqual(git(checkout, 'branch', '--format=%(refname:short)').split('\n'), ['main', 'worktree-agent-other', 'worktree-agent-stranger']);
   assert.deepEqual(clean({ ...where, cwd: checkout }), { judges: [], own: { kept: checkout, why: 'it is the repo\'s main checkout' } });
 });
 
@@ -144,7 +145,7 @@ test('clean removes the thread\'s worktree under an agent that stands in it', as
   try {
     assert.deepEqual(clean(where).own, { removed: own });
     assert.deepEqual(fs.existsSync(own) ? fs.readdirSync(own) : [], []);
-    assert.equal(git(checkout, 'branch', '--format=%(refname:short)'), 'main');
+    assert.equal(git(checkout, 'branch', '--list', 't3-branch'), '');
     assert.doesNotMatch(git(checkout, 'worktree', 'list'), /thread/);
   } finally {
     const ended = new Promise(resolve => agent.once('exit', resolve));
