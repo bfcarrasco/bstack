@@ -132,16 +132,19 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   assert.deepEqual(fs.readdirSync(agents).sort(), ['agent-other', 'agent-stranger']);
   assert.doesNotMatch(git(checkout, 'worktree', 'list'), /agent-judge/);
   assert.equal(removals.length, 1);
-  await removeOwn([removals[0].own, removals[0].checkout, removals[0].branch], { sleep: async () => {} });
+  git(own, 'branch', '-m', 'renamed-by-t3');
+  await removeOwn([removals[0].own, removals[0].checkout], { sleep: async () => {} });
   assert.equal(fs.existsSync(own), false);
-  assert.equal(git(checkout, 'branch', '--list', 't3-branch'), '');
+  assert.equal(git(checkout, 'branch', '--format=%(refname:short)'), 'main');
   assert.deepEqual(clean({ ...where, cwd: checkout }, () => assert.fail('the main checkout must stay')).judges, [], 'a second run finds nothing');
 });
 
-test('clean keeps a thread worktree with work in it', () => {
+test('clean keeps a thread worktree with work in it, also work that came after it ran', async () => {
   const dirty = judgedThread('dirty');
   fs.writeFileSync(path.join(dirty.own, 'work.txt'), 'x');
   assert.match(clean(dirty.where, () => assert.fail('removed')).own, /uncommitted changes/);
+  await removeOwn([dirty.own, dirty.checkout], { sleep: async () => {} });
+  assert.ok(fs.existsSync(path.join(dirty.own, 'work.txt')));
   const unpushed = judgedThread('unpushed');
   git(unpushed.own, 'commit', '-q', '--allow-empty', '-m', 'work');
   assert.match(clean(unpushed.where, () => assert.fail('removed')).own, /no remote branch has/);

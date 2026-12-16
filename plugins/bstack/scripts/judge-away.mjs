@@ -34,7 +34,8 @@ const POLL_MS = 60000;
 export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post nothing yourself.
 
 1. Start the Agent tool once, in the foreground (run_in_background: false), with subagent_type "${JUDGE}" and exactly this prompt: PR ${pr} in ${repo}
-   Name no model. Never start a second judge, whatever the first one answers.
+   Name no model: the guard adds it from its table. When the call is refused because a hook changed its input, make it once more with exactly the input that message quotes.
+   Once a judge has run, never start a second one, whatever it answered.
 2. When it has ended, with or without a verdict, run: node "<bstack scripts>/judge-away.mjs" clean
    <bstack scripts> is the folder your session rules name.
 3. Your last message is only the judge's last line (bstack-judge: ...), and for UNPROVEN also what it says is missing. Without a verdict it is: no verdict: <why>`;
@@ -168,12 +169,12 @@ export function clean({ cwd, session, configDir }, startRemoval = removeAfterExi
   const judges = linked.filter(dir => folders.has(path.basename(dir))).map(dir => removeJudge(checkout, dir));
   const own = path.resolve(git(cwd, 'rev-parse', '--show-toplevel'));
   const keep = keepReason(own, checkout);
-  if (!keep) startRemoval({ own, checkout, branch: git(own, 'branch', '--show-current') });
+  if (!keep) startRemoval({ own, checkout });
   return { judges, own: keep ? `kept ${own}: ${keep}` : `${own} goes when this thread has ended` };
 }
 
-function removeAfterExit({ own, checkout, branch }) {
-  const child = spawn(process.execPath, [SCRIPT, 'remove-own', own, checkout, branch], { cwd: checkout, detached: true, stdio: 'ignore', windowsHide: true });
+function removeAfterExit({ own, checkout }) {
+  const child = spawn(process.execPath, [SCRIPT, 'remove-own', own, checkout], { cwd: checkout, detached: true, stdio: 'ignore', windowsHide: true });
   child.unref();
 }
 
@@ -182,8 +183,11 @@ const RETRY_MS = 10000;
 const RETRIES = 180;
 
 // Windows holds the folder for as long as the thread's agent process lives, so the removal is tried again.
-export async function removeOwn([own, checkout, branch], { sleep, first = LAST_MESSAGE_MS, retries = RETRIES }) {
+// T3 may rename the thread's branch after the first turn, so it is read when the folder goes.
+export async function removeOwn([own, checkout], { sleep, first = LAST_MESSAGE_MS, retries = RETRIES }) {
   await sleep(first);
+  if (keepReason(own, checkout)) return;
+  const branch = git(own, 'branch', '--show-current');
   for (let i = 0; i < retries && fs.existsSync(own); i++) {
     try { remove(own); } catch { await sleep(RETRY_MS); }
   }
