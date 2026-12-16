@@ -284,6 +284,24 @@ test('#351: calls on one lock at the same moment each leave it, and none is lost
     execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 60000 }, (error, _out, stderr) => done(error ? stderr || String(error) : ''));
   })));
   assert.deepEqual(results, ['', '', '', '']);
+  assert.deepEqual(fs.readdirSync(dir), ['repos']);
+});
+
+test('#495: a call frees its lock when the folder listing misses it, as it can while another call replaces the record', t => {
+  const lock = mergeLock(lockDir());
+  for (const call of ['A', 'B']) assert.ok(lock.take('o/r', { pr: 'p5', head: 'h', call }, () => false).held);
+  const list = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (...args) => list(...args).filter(name => name !== 'o_r.lock'));
+  lock.releaseCall('A');
+  assert.equal(lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).busy?.pr, 'p5', 'B still merges');
+  lock.releaseCall('B');
+  assert.ok(lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).held);
+});
+
+test('#495: a call frees a lock that a version without repos/ took', () => {
+  const dir = lockDir();
+  fs.writeFileSync(path.join(dir, 'o_r.lock'), JSON.stringify({ repo: 'o/r', pr: 'p5', head: 'h', call: 'A', at: Date.now(), token: 't' }));
+  mergeLock(dir).releaseCall('A');
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
