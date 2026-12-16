@@ -76,8 +76,8 @@ const sharedBy = ([newest, ...others]) => (newest ? { ...newest, others: others.
 
 // take gives { held } or { busy: holder } when another PR holds it. ended(holder): whether the holder's PR
 // is no longer open; a throw keeps the lock held. release and releaseCall take one call off the lock, which
-// is free when no call is left. releaseCall finds the locks through repos/, which keeps one entry per repo
-// forever: a folder listing can miss a lock whose record is being replaced at that moment (#495).
+// is free when no call is left. releaseCall also finds the locks through repos/, which keeps one entry per
+// repo forever: a folder listing can miss a lock whose record is being replaced at that moment (#495).
 export function mergeLock(dir = MERGE_LOCK_DIR, clock = () => Date.now()) {
   const repos = path.join(dir, 'repos');
   const fileOf = repo => path.join(dir, `${slug(repo)}.lock`);
@@ -110,9 +110,9 @@ export function mergeLock(dir = MERGE_LOCK_DIR, clock = () => Date.now()) {
     },
     release: (repo, held) => leave(fileOf(repo), record => record.token === held.token),
     releaseCall(call) {
-      if (!call || !fs.existsSync(repos)) return;
-      for (const repo of fs.readdirSync(repos)) {
-        const file = fileOf(repo);
+      if (!call) return;
+      const listed = folder => (fs.existsSync(folder) ? fs.readdirSync(folder) : []);
+      for (const file of new Set([...listed(repos).map(fileOf), ...listed(dir).filter(n => n.endsWith('.lock')).map(n => path.join(dir, n))])) {
         const lock = readJson(file);
         if (lock && sharers(lock).some(record => record.call === call)) leave(file, record => record.call === call);
       }
