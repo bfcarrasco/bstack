@@ -433,9 +433,12 @@ test('cargo: two worktrees that share a target dir each serve their own code, an
   await again.ended();
 });
 
-test('cargo: package, binary, profile, program arguments and what cargo run sets are kept, with a target dir or without', noCargo, async () => {
+test('cargo: package, binary, profile, program arguments and what cargo run sets are kept, with a target dir or without, and with a bstack too old to hand the app over', noCargo, async () => {
+  const old = path.join(temp, 'old bstack');
+  fs.mkdirSync(path.join(old, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(old, 'scripts', 'cargo-lock.mjs'), 'process.exit(9);\n');
   const runtimeArgs = ['--config', 'profile.quick.opt-level=1', 'run', '--offline', '-p', 'web', '--bin', 'other', '--profile', 'quick', '--', '--port=8765', '--', 'a b'];
-  for (const [name, options] of [['kept-8765', {}], ['kept-own-target', { target: null }], ['kept-no-bstack', { bstack: null }]]) {
+  for (const [name, options] of [['kept-8765', {}], ['kept-own-target', { target: null }], ['kept-old-bstack', { bstack: old }]]) {
     const root = cargoRepo(name, { ...options, runtimeArgs });
     const started = start(root);
     const { url, port } = await started.server();
@@ -443,8 +446,8 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
     assert.deepEqual([says, bin, debug, pkg, fromCargo, args], [name, 'other', 'false', 'web', 'set', `--port=${port}|--|a b`]);
     assert.equal(path.dirname(exe), path.join(root, '.preview', 'app'));
     assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')), [path.basename(exe)]);
-    assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-no-bstack');
-    if (name === 'kept-no-bstack') {
+    assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-old-bstack');
+    if (name === 'kept-old-bstack') {
       fs.appendFileSync(path.join(root, 'web', 'src', 'bin', 'other.rs'), '// changed\n');
       assert.equal(buildIn(root, 'cargo').status, 0);
     }
@@ -453,24 +456,13 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
   }
 });
 
-test('cargo: a bstack from before the hand-over counts as none', noCargo, async () => {
-  const old = path.join(temp, 'old bstack');
-  fs.mkdirSync(path.join(old, 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(old, 'scripts', 'cargo-lock.mjs'), 'process.exit(9);\n');
-  const root = cargoRepo('old-bstack', { bstack: old });
-  const started = start(root);
-  assert.equal((await page((await started.server()).url))[0], 'old-bstack');
-  assert.match(started.output, /no bstack with a build lock/);
-  run(root, 'stop');
-  await started.ended();
-});
-
 test('cargo: a failed build prints cargo\'s error, frees the lock and exits non-zero', noCargo, () => {
   for (const bstack of [PLUGIN, null]) {
     const root = cargoRepo(`broken ${Boolean(bstack)}`, { bstack });
     fs.writeFileSync(path.join(root, 'web', 'src', 'main.rs'), 'fn main() { missing(); }\n');
     const failed = run(root, 'start');
     assert.equal(failed.status, 1);
+    assert.equal(/no bstack with a build lock/.test(failed.stdout), !bstack);
     assert.match(failed.stderr, /cannot find function `missing`[^]*preview: the build exited with code 101/);
     assert.equal(isLocked(root), false);
     assert.equal(fs.existsSync(serverFile(root)), false);
