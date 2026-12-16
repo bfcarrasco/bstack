@@ -700,9 +700,10 @@ export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   return { flow, policyChange, steps };
 }
 
-const readOrNull =(readFile, p) => { try { return readFile?.(p) ?? null; } catch { return null; } };
+const readText = (readFile, p, onFailedRead) => { try { return readFile?.(p) ?? null; } catch (e) { return onFailedRead(e); } };
 
-export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external' } = {}) {
+// A file that cannot be read counts as executed, which raises the tier; onFailedRead throws where a tier too high opens the gate.
+export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () => null, exposure = 'external' } = {}) {
   const files = parseDiff(diff);
   const reasons = new Set();
   let tier = 0;
@@ -727,7 +728,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     for (const q of paths) for (const [re, why, exempt] of PATH_RULES) if (re.test(q) && !exempt?.(q) && !(testFixtureSql && re === SCHEMA_FILE)) risky(why, q);
 
     let read;
-    const readHead = () => (read ??= { text: readOrNull(readFile, p) }).text;
+    const readHead = () => (read ??= { text: readText(readFile, p, onFailedRead) }).text;
     if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
     if (f.oldPath && (leavesSuite(paths[1], p) || (runnableTest(paths[1]) && leavesCollection(paths[1], p, readHead)))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
     const go = GO_TEST_FILE.test(p);
