@@ -287,6 +287,17 @@ test('#351: calls on one lock at the same moment each leave it, and none is lost
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
+test('#495: a call frees its lock when the folder listing misses it, as it can while another call replaces the record', t => {
+  const lock = mergeLock(lockDir());
+  for (const call of ['A', 'B']) assert.ok(lock.take('o/r', { pr: 'p5', head: 'h', call }, () => false).held);
+  const list = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (...args) => list(...args).filter(name => name !== 'o_r.lock'));
+  lock.releaseCall('A');
+  assert.equal(lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).busy?.pr, 'p5', 'B still merges');
+  lock.releaseCall('B');
+  assert.ok(lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).held);
+});
+
 test('#351: text that only looks like a background merge does not keep a failed one locked, and a real one after a line break does', () => {
   for (const command of [
     `${MERGE_5} --subject "feat: search & filter"`,
