@@ -27,6 +27,7 @@ const SEED_MARK = '.preview-seeded';
 const DEFAULT_DATA_DIR = '.preview/data';
 const KEEP_APP = 'keep-built-app';
 const APP_RUNNER = 'BSTACK_APP_RUNNER';
+const BUILD_BEGAN = 'BSTACK_BUILD_BEGAN';
 const CARGO_VALUED_OPTIONS = new Set(['--color', '--config', '--manifest-path', '-Z', '-C']);
 
 const sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); });
@@ -157,13 +158,42 @@ function withRunner(command, at, runner) {
   return [...command.slice(0, at + 1), ...before, '--config', `target."cfg(not(any()))".runner=${JSON.stringify(runner)}`, ...command.slice(at + 1)];
 }
 
-const NOT_THE_APPS = /^(deps|build|incremental|examples|\.fingerprint|\.cargo-.*|bstack-run-.*)$|\.(d|rlib|rmeta|pdb)$|\.exe\./i;
+const CARGO_FOLDERS = /^(deps|build|incremental|examples|\.fingerprint)$/;
+const CARGO_FILES = /^(\.cargo-.*|bstack-run-.*)$|\.(d|rlib|rmeta|pdb)$/;
+
+const PROGRAM_STARTS = ['4d5a', '7f454c46', 'cffaedfe'];
+
+function startsAsProgram(file) {
+  const start = Buffer.alloc(4);
+  const open = fs.openSync(file, 'r');
+  try { fs.readSync(open, start); } finally { fs.closeSync(open); }
+  return PROGRAM_STARTS.some(hex => start.toString('hex').startsWith(hex));
+}
 
 // What a build script or a library put beside the app, where the app may look for it; not cargo's own files and the other programs it built.
 function besideApp(built) {
-  const names = fs.readdirSync(path.dirname(built));
-  const isProgram = name => path.extname(name) === path.extname(built) && names.includes(`${path.basename(name, path.extname(built))}.d`);
-  return names.filter(name => name !== path.basename(built) && !NOT_THE_APPS.test(name) && !isProgram(name));
+  const entries = fs.readdirSync(path.dirname(built), { withFileTypes: true });
+  const programs = entries.filter(e => e.isFile() && e.name.endsWith('.d')).map(e => e.name.slice(0, -2));
+  // Also one that was renamed because it was running, such as web.exe.old.
+  const isProgram = name => programs.some(program => name === program + path.extname(built)
+    || (name.startsWith(`${program}.`) && !/\.(dll|so|dylib)$/.test(name) && startsAsProgram(path.join(path.dirname(built), name))));
+  return entries.filter(e => (e.isFile() ? e.name !== path.basename(built) && !CARGO_FILES.test(e.name) && !isProgram(e.name) : !CARGO_FOLDERS.test(e.name))).map(e => e.name);
+}
+
+// Links become what they lead to: Windows lets only some users create one.
+function copyTree(from, to, above = []) {
+  if (!fs.statSync(from).isDirectory()) return fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+  const real = fs.realpathSync(from);
+  if (above.includes(real)) return undefined;
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name), [...above, real]);
+  return undefined;
+}
+
+// ctime, as a copied file can keep the modification time of its source.
+function isOlder(file, time) {
+  const stat = fs.lstatSync(file);
+  return stat.isDirectory() ? fs.readdirSync(file).some(name => isOlder(path.join(file, name), time)) : stat.ctimeMs < time;
 }
 
 const handoverOf = dir => `${dir}.json`;
@@ -173,13 +203,27 @@ function keepBuiltApp([dir, given, ...args]) {
   const built = path.resolve(given);
   const file = path.join(dir, path.basename(built));
   fs.copyFileSync(built, file, fs.constants.COPYFILE_FICLONE);
+  const older = [];
   for (const name of besideApp(built)) {
+    const source = path.join(path.dirname(built), name);
     try {
-      fs.cpSync(path.join(path.dirname(built), name), path.join(dir, name), { recursive: true });
+      copyTree(source, path.join(dir, name));
+      if (isOlder(source, Number(process.env[BUILD_BEGAN]))) older.push(name);
     } catch (e) { say(`${name} beside the app was not copied: ${e.message}`); }
   }
-  fs.writeFileSync(handoverOf(dir), JSON.stringify({ file, args: args.length, env: process.env }), { mode: 0o600 });
+  fs.writeFileSync(handoverOf(dir), JSON.stringify({ file, built, older, args: args.length, env: process.env }), { mode: 0o600 });
   return 0;
+}
+
+const isInside = (dir, file) => !/^\.\.([\\/]|$)/.test(path.relative(dir, file)) && !path.isAbsolute(path.relative(dir, file));
+
+// Cargo runs a build script again when its source is newer. Returns whether the workspace has any.
+function markBuildScripts({ CARGO, CARGO_MANIFEST_DIR }) {
+  const got = spawnSync(CARGO, ['metadata', '--no-deps', '--format-version', '1', '--manifest-path', path.join(CARGO_MANIFEST_DIR, 'Cargo.toml')], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
+  if (got.status !== 0) return false;
+  const scripts = JSON.parse(got.stdout).packages.flatMap(p => p.targets).filter(target => target.kind.includes('custom-build')).map(target => target.src_path);
+  for (const script of scripts) fs.utimesSync(script, new Date(), new Date());
+  return scripts.length > 0;
 }
 
 // The command and environment that build the app into `dir`, and what then starts it as `cargo run` would.
@@ -192,17 +236,24 @@ function cargoBuild(config, at, dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   remove(handover);
   fs.mkdirSync(dir, { recursive: true });
-  const buildEnv = { ...env, [APP_RUNNER]: JSON.stringify(runner) };
+  const buildEnv = { ...env, [APP_RUNNER]: JSON.stringify(runner), [BUILD_BEGAN]: String(Date.now()) };
   return {
     command: lock ? [process.execPath, lock, ...command] : withRunner(command, at, runner),
     env: buildEnv,
     isKept: () => fs.existsSync(handover),
+    // Cargo runs no build script when nothing changed, so in a shared target dir files it did not write now may be another worktree's.
+    needsItsFiles() {
+      const { built, older, env: cargoEnv } = readJson(handover);
+      if (!older.length || isInside(config.root, built) || !markBuildScripts(cargoEnv)) return false;
+      say(`building again, as another worktree may have written what is beside the app: ${older.join(', ')}`);
+      return true;
+    },
     appOnPort(port) {
       const kept = readJson(handover);
       remove(handover);
       const nameOf = key => (WINDOWS ? key.toUpperCase() : key);
       const given = new Map(Object.entries(mergedEnv(buildEnv)).map(([key, value]) => [nameOf(key), value]));
-      const fromCargo = Object.fromEntries(Object.entries(kept.env).filter(([key, value]) => value !== given.get(nameOf(key))));
+      const fromCargo = Object.fromEntries(Object.entries(kept.env).filter(([key, value]) => key !== BUILD_BEGAN && value !== given.get(nameOf(key))));
       const app = onPort({ ...config, command: config.command.slice(config.command.length - kept.args) }, port);
       return { ...app, command: [kept.file, ...app.command], env: mergedEnv(fromCargo, app.env) };
     },
@@ -402,8 +453,9 @@ async function start(root, seconds) {
     remove(files.server);
     fs.mkdirSync(config.dataDir, { recursive: true });
     const runAt = cargoRunAt(config.command);
-    const build = runAt < 0 ? null : cargoBuild(config, runAt, path.join(files.dir, 'app'));
-    if (build) {
+    let build = null;
+    for (let round = 1; runAt >= 0 && round <= 2; round++) {
+      build = cargoBuild(config, runAt, path.join(files.dir, 'app'));
       const cargo = begin(build.command, build.env, config.cwd);
       const built = await Promise.race([asked, cargo.ended]);
       if (built.asked) return built;
@@ -411,6 +463,7 @@ async function start(root, seconds) {
       if (!build.isKept()) return { why: 'cargo did not hand over the app it built; a runner in the cargo configuration may have taken it' };
       run.roots = [];
       record();
+      if (round === 1 && !build.needsItsFiles()) break;
     }
     const port = await freePort(root);
     const app = build ? build.appOnPort(port) : onPort(config, port);

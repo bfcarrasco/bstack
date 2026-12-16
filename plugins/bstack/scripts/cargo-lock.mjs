@@ -11,7 +11,8 @@
 // cannot use a slot, when another worktree built last.
 // The app of a `cargo run` may run for hours and cargo builds every worktree's app at one path, so cargo starts this script as
 // its runner: under the lock it starts a copy of the app just built, then releases the lock.
-// With BSTACK_APP_RUNNER, a command as a JSON list, cargo hands the app to that command under the lock instead (the preview launcher, #528).
+// With BSTACK_APP_RUNNER, a command as a JSON list, cargo hands the app to that command under the lock instead (the preview launcher, #528),
+// and BSTACK_BUILD_BEGAN tells it when this command got the lock.
 // Without a target dir, or for a cargo command that builds nothing, it only runs the command.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
@@ -334,7 +335,7 @@ async function main([program, ...args]) {
   await acquire(lock);
   try {
     const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(givenRunner || ownAppRunner(lock))) : args, path.dirname(lock)) : { args, env: process.env };
-    return await run(program, own.args, childPid => recordChild(lock, childPid), own.env);
+    return await run(program, own.args, childPid => recordChild(lock, childPid), givenRunner ? { ...own.env, BSTACK_BUILD_BEGAN: String(Date.now()) } : own.env);
   } finally {
     release(lock);
   }

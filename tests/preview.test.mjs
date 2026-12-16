@@ -470,6 +470,43 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
   }
 });
 
+function besideRepo(name, folder, buildLine = '') {
+  const root = cargoRepo(name);
+  const put = source => source.replaceAll('"assets"', JSON.stringify(folder));
+  fs.mkdirSync(path.join(root, 'linked'));
+  fs.writeFileSync(path.join(root, 'linked', 'app.json'), name);
+  fs.writeFileSync(path.join(root, 'web', 'src', 'main.rs'), put(rustApp(name)));
+  fs.writeFileSync(path.join(root, 'web', 'build.rs'), buildLine || put(BUILD_SCRIPT).replace('"quick"', '"debug"').replace('"beside"', JSON.stringify(name)).replace('fn main() {', 'fn main() { println!("cargo:rerun-if-changed=build.rs");'));
+  return root;
+}
+
+async function besideTexts(roots) {
+  const runs = roots.map(root => start(root));
+  const texts = await Promise.all(runs.map(async r => (await page((await r.server()).url))[8]));
+  for (const root of roots) run(root, 'stop');
+  await Promise.all(runs.map(r => r.ended()));
+  return texts;
+}
+
+test('cargo: worktrees that share a target dir get their own files beside the app, also when nothing changed', noCargo, async () => {
+  const roots = ['beside one', 'beside two'].map(name => besideRepo(name, 'conf.d'));
+  for (let round = 1; round <= 2; round++) assert.deepEqual(await besideTexts(roots), ['beside one', 'beside two'], `round ${round}`);
+});
+
+test('cargo: a linked folder beside the app is copied as a folder, and a renamed program is left out', noCargo, async () => {
+  const root = besideRepo('beside link', 'linked', 'fn main() {}\n');
+  const debug = path.join(envs.get(root).CARGO_TARGET_DIR, 'debug');
+  fs.mkdirSync(debug, { recursive: true });
+  fs.symlinkSync(path.join(root, 'linked'), path.join(debug, 'linked'), 'junction');
+  fs.writeFileSync(path.join(debug, 'web.running-1.exe'), 'MZ old program');
+  fs.writeFileSync(path.join(debug, 'web.exe.config'), '<settings/>');
+  assert.deepEqual(await besideTexts([root]), ['beside link']);
+  assert.equal(fs.lstatSync(path.join(root, '.preview', 'app', 'linked')).isSymbolicLink(), false);
+  const beside = fs.readdirSync(path.join(root, '.preview', 'app'));
+  assert.deepEqual([beside.includes('web.exe.config'), beside.includes('web.running-1.exe')], [true, false]);
+  for (const name of ['linked', 'web.running-1.exe', 'web.exe.config']) fs.rmSync(path.join(debug, name));
+});
+
 test('cargo: a home folder that is not there, or a bstack entry without a path, counts as no bstack', noCargo, () => {
   for (const name of ['no home', 'no path']) {
     const root = cargoRepo(name, { bstack: null });
