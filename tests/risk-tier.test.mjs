@@ -358,6 +358,37 @@ test('a test renamed between runnable test paths is not tier 2 by itself', () =>
   }
 });
 
+test('#75: a Java, Kotlin, C#, Ruby or PHP test renamed out of the suite is a weakened check', () => {
+  const FROM_TO = [
+    ...['java', 'kt', 'cs', 'rb', 'php'].map(ext => [`tests/FooTest.${ext}`, `tests/FooTest.${ext}.md`]),
+    ['src/test/java/a/FooTest.java', 'src/main/java/a/FooTest.java'],
+    ['spec/foo_spec.rb', 'spec/foo_spec.rb.bak'],
+    ['tests/FooTest.php', 'tests/FooTest.html'],
+    ['tests/x.test.mjs', 'tests/x.java'],
+  ];
+  for (const headers of [false, true]) {
+    for (const [from, to] of FROM_TO) {
+      for (const lines of [[], [' x', '+y']]) {
+        assert.deepEqual(riskTier(renamed(from, to, lines, { headers })), { tier: 1, reasons: [`weakened check: test file renamed out of the suite: ${from} -> ${to}`] });
+      }
+    }
+  }
+});
+
+test('#75: a Java, Kotlin, C#, Ruby or PHP test renamed within the suite adds no reason', () => {
+  for (const [from, to] of [['tests/FooTest.java', 'tests/BarTest.java'], ['tests/FooTest.java', 'tests/FooTest.kt'], ['spec/foo_spec.rb', 'spec/models/foo_spec.rb'], ['src/Foo.java', 'src/Foo.java.md']]) {
+    assert.deepEqual(riskTier(renamed(from, to, [], { headers: true })), { tier: 1, reasons: [] }, `${from} -> ${to}`);
+  }
+});
+
+test('#75: the code rules still do not scan Java, Kotlin, C#, Ruby or PHP', () => {
+  for (const ext of ['java', 'kt', 'cs', 'rb', 'php']) {
+    const p = `src/users.${ext}`;
+    assert.deepEqual(riskTier(quoted(`a/${p}`, `b/${p}`, ['+db.execute("DELETE FROM users")'])), { tier: 1, reasons: [] }, p);
+  }
+  assert.ok(riskTier(quoted('a/src/users.py', 'b/src/users.py', ['+db.execute("DELETE FROM users")'])).reasons.includes('SQL that deletes data: src/users.py'));
+});
+
 const quoted = (a, b, lines) => [`diff --git ${a} ${b}`, `--- ${a}`, `+++ ${b}`, '@@ -1 +1,2 @@', ...lines].join('\n');
 
 test('a quoted path with a space is parsed with its real path', () => {
