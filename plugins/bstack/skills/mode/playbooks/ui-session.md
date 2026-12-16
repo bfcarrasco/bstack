@@ -11,7 +11,7 @@ Not a UI session: a request that changes stored data, an API or who may do what.
 **Each tweak**
 1. Make it, per `bstack:frontend`.
 2. Prove it as `bstack:verify` says for a UI change, in the preview where its tools are loaded: show the changed page and run the browser check on it. A failing check is fixed before the owner sees the result.
-3. Commit with the tweak as the subject and the time from request to visible result in the body. Answer in one or two lines. No PR, no judge, no question whether to go on.
+3. Read the clock when the request arrives and when the result is shown (the thread's first tool call and the last). Commit with the tweak as the subject and the measured seconds from request to visible result in the body, never an estimate. Answer in one or two lines. No PR, no judge, no question whether to go on.
 
 **Every turn ends with the branch pushed.** Nothing is shipped because time passed.
 
