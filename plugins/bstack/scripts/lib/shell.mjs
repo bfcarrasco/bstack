@@ -224,14 +224,16 @@ function scanToArithmeticClose(line, open) {
   return -1;
 }
 
-const EXACT_HEREDOC = /<<(-?)[ \t]*(?:(['"])([^'"\\$`\n]+)\2|(\\?)([\w.-]+))(?![^\s;|&()<>])/y;
+const EXACT_HEREDOC = /<<(?<tabs>-?)[ \t]*(?<word>(?:'[^'\n]*'|"[^"\\$`\n]*"|\\[^\n]|[^\s;|&()<>'"\\`])+)/y;
 
 // The heredoc whose << starts here: its text runs no command, unless a shell receives it or, with an unquoted word, in a substitution.
 function heredocAt(line, i) {
   if (!line.startsWith('<<', i) || line[i + 2] === '<' || line[i - 1] === '<') return null;
   EXACT_HEREDOC.lastIndex = i;
   const m = EXACT_HEREDOC.exec(line);
-  return m && { tabs: m[1] === '-', literal: Boolean(m[2] || m[4]), word: m[3] ?? m[5], end: EXACT_HEREDOC.lastIndex };
+  if (!m) return null;
+  const { tabs, word } = m.groups;
+  return { tabs: tabs === '-', literal: /['"\\]/.test(word), word: word.replace(/'([^']*)'|"([^"]*)"|\\(.)/g, '$1$2$3'), end: EXACT_HEREDOC.lastIndex };
 }
 
 // Where the texts of these heredocs stand after the newline that starts them; null when a terminator line is missing.
@@ -371,10 +373,10 @@ function expandedHeredoc(text, dialect, reading) {
 const STDIN = -1;
 const STDIN_FILE = /^(-|\/dev\/stdin|\/dev\/fd\/0|\/proc\/self\/fd\/0)$/;
 const OPTION = /^[-+]./;
-const SHELL_OPTION_WITH_VALUE = /^([-+][a-z]*o|--(rcfile|init-file))$/i;
+const SHELL_OPTION_WITH_VALUE = /^([-+][a-zA-Z]*[oO]|--(rcfile|init-file))$/;
 const POWERSHELL_COMMAND = /^(-c|-command|\/c|\/k)$/i;
-const POWERSHELL_FILE = /^-(f|file)$|\.(ps1|cmd|bat)$/i;
-const isProcessSubstitution = word => word?.unquoted.startsWith('<(');
+const POWERSHELL_FILE = /^-(f|file)$/i;
+const isProcessSubstitution = word => Boolean(word?.unquoted.startsWith('<('));
 
 function firstOperand(args, valued = '', from = 0) {
   const takesNext = valued.split(' ');
@@ -386,13 +388,16 @@ function firstOperand(args, valued = '', from = 0) {
   return i;
 }
 
-const worstOf = fates => (fates.includes('runs') ? 'runs' : fates.every(f => f === 'kept') ? 'kept' : 'passes on');
+const worstOf = fates => ['runs', 'passes on'].find(f => fates.includes(f)) ?? 'kept';
 
-const VARIABLE_COMMAND = /^\s*\$[\w{@*]/;
+const OPENS_HEREDOC = /(^|[^<])<<(?!<)/;
 
-// What a script does with its input. One whose command is a variable may have read it from there, as in while read -r l; do eval "$l"; done.
+// What a script does with its input. One that holds heredocs of its own is not followed: each level would double the work.
 function stdinOfScript(script) {
-  return script.includes('<<') || VARIABLE_COMMAND.test(script) ? 'runs' : worstOf(segmentsOf(script, 'posix', READINGS.exact).map(s => fateInCommand(words(s.text, 'posix', READINGS.exact), STDIN)));
+  if (OPENS_HEREDOC.test(script)) return 'kept';
+  const root = newStage();
+  partsOf(script, 'posix', READINGS.exact, root);
+  return fateOfInput(root);
 }
 
 const scriptOf = args => args.map(w => w.text).join(' ');
@@ -404,43 +409,48 @@ function inShell(args, at) {
   for (; i < args.length && OPTION.test(args[i].text); i++) {
     const { text } = args[i];
     if (text === '--') { i++; break; }
-    commandOption ||= /^-[a-z]*c/i.test(text);
-    stdinOption ||= /^-[a-z]*s/i.test(text);
+    commandOption ||= /^-[a-zA-Z]*c/.test(text);
+    stdinOption ||= /^-[a-zA-Z]*s/.test(text);
     if (SHELL_OPTION_WITH_VALUE.test(text)) i++;
   }
-  if (commandOption) return at === i ? 'runs' : at === STDIN ? stdinOfScript(args[i]?.text ?? '') : 'passes on';
-  if (at === STDIN) return stdinOption || i >= args.length || STDIN_FILE.test(args[i].text) ? 'runs' : 'passes on';
-  return at === i && isProcessSubstitution(args[i]) ? 'runs' : 'passes on';
+  if (commandOption) return at === i ? 'runs' : at === STDIN ? stdinOfScript(args[i]?.text ?? '') : 'kept';
+  if (at === STDIN) return stdinOption || i >= args.length || STDIN_FILE.test(args[i].text) ? 'runs' : 'kept';
+  return at === i && isProcessSubstitution(args[i]) ? 'runs' : 'kept';
 }
 
 function inPowerShell(args, at) {
   const option = args.findIndex(w => POWERSHELL_COMMAND.test(w.text));
-  if (at !== STDIN) return option >= 0 && at > option ? 'runs' : 'passes on';
-  return option >= 0 ? (args[option + 1]?.text === '-' ? 'runs' : 'passes on') : args.some(w => POWERSHELL_FILE.test(w.text)) ? 'passes on' : 'runs';
+  if (at !== STDIN) return option >= 0 && at > option ? 'runs' : 'kept';
+  if (option >= 0) return args[option + 1]?.text === '-' ? 'runs' : 'kept';
+  const onlyOptions = args.every((w, i) => !POWERSHELL_FILE.test(w.text) && (OPTION.test(w.text) || OPTION.test(args[i - 1]?.text ?? '')));
+  return onlyOptions ? 'runs' : 'kept';
 }
 
 const inEval = (args, at) => (at === STDIN ? stdinOfScript(scriptOf(args)) : 'runs');
 
-const inSource = (args, at) => ((at === STDIN ? STDIN_FILE.test(args[0]?.text) : at === 0 && isProcessSubstitution(args[0])) ? 'runs' : 'passes on');
+const inSource = (args, at) => ((at === STDIN ? STDIN_FILE.test(args[0]?.text) : at === 0 && isProcessSubstitution(args[0])) ? 'runs' : 'kept');
+
+const inEcho = (_args, at) => (at === STDIN ? 'kept' : 'passes on');
+const inFilter = (args, at) => (at === STDIN || isProcessSubstitution(args[at]) ? 'passes on' : 'kept');
 
 const SSH_OPTIONS = '-B -b -c -D -E -e -F -I -i -J -L -l -m -O -o -p -Q -R -S -W -w';
 function inSsh(args, at) {
   const command = firstOperand(args, SSH_OPTIONS) + 1;
-  if (at !== STDIN) return at >= command ? 'runs' : 'passes on';
+  if (at !== STDIN) return at >= command ? 'runs' : 'kept';
   return args.length > command ? stdinOfScript(scriptOf(args.slice(command))) : 'runs';
 }
 
 function inSu(args, at) {
   const script = args.findIndex(w => /^(-c|--command)$/.test(w.text)) + 1;
-  if (at !== STDIN) return script && at === script ? 'runs' : 'passes on';
-  return script ? stdinOfScript(args[script]?.text ?? '') : 'runs';
+  if (at !== STDIN) return script && at === script ? 'runs' : 'kept';
+  if (script) return stdinOfScript(args[script]?.text ?? '');
+  return args.filter(w => !w.text.startsWith('-')).length > 1 ? 'kept' : 'runs';
 }
 
 // A program that starts the one after its own options and operands.
 const starts = startOf => (args, at) => {
   const start = startOf(args);
-  if (start < 0) return 'passes on';
-  if (at !== STDIN && at < start) return 'kept';
+  if (start < 0 || (at !== STDIN && at < start)) return 'kept';
   return fateInCommand(args.slice(start), at === STDIN ? STDIN : at - start);
 };
 const after = (valued, operands = 0) => starts(args => firstOperand(args, valued) + operands);
@@ -467,8 +477,11 @@ function containerCommand(args) {
   return ['exec', 'run'].includes(args[i]?.text) ? firstOperand(args, CONTAINER_OPTIONS, i + 1) + 1 : -1;
 }
 
+// The first word after the image may be an argument of the image's own program, so text there is not known to run.
+const inContainer = (args, at) => (at === containerCommand(args) ? 'kept' : starts(containerCommand)(args, at));
+
 const all = (names, reads) => names.split(' ').map(name => [name, reads]);
-// What each program does with text in its argument at, or in its input: runs it, keeps it, or passes it on (any other program).
+// What each program does with text in its argument at, or in its input: runs it or passes it on. Any other program, such as gh, keeps it.
 const RECEIVERS = new Map([
   ...all('bash sh zsh dash ksh ash', inShell),
   ...all('pwsh powershell cmd', inPowerShell),
@@ -476,7 +489,8 @@ const RECEIVERS = new Map([
   ...all('source .', inSource),
   ...all('ssh', inSsh),
   ...all('su', inSu),
-  ...all('gh git', () => 'kept'),
+  ...all('echo printf', inEcho),
+  ...all('cat tee sed awk tr grep head tail sort uniq cut tac envsubst', inFilter),
   ...all('xargs', argumentsFromStdin('-I -n -P -L -s -d -a -E --max-args --max-procs --max-lines --delimiter --arg-file', 'passes on')),
   ...all('parallel', argumentsFromStdin('-I -j --jobs -n -N --delay --timeout --joblog', 'runs')),
   ...all('timeout', after('-k --kill-after -s --signal', 1)),
@@ -488,16 +502,18 @@ const RECEIVERS = new Map([
   ...all('doas', after('-u -C')),
   ...all('chroot', after('', 1)),
   ...all('wsl', after('-d --distribution -u --user --cd')),
-  ...all('docker podman', starts(containerCommand)),
+  ...all('docker podman', inContainer),
   ...all('kubectl', starts(args => args.findIndex(w => w.text === '--') + 1 || -1)),
 ]);
 
 const REDIRECT = /^(?<program>(?!\d+[<>]|&>)[^<>($`]+|)(?<operator>(\d*[<>](?!\()|&>).*)$/s;
 
-// The words of a command without its redirects, and where its word at went: to an index, to STDIN, or to null for an output file.
+// The words of a command without its redirects, whether it has input of its own, and where its word at went: to an index,
+// to STDIN, or to null for an output file.
 function withoutRedirects(commandWords, at) {
   const command = [];
   let moved = at;
+  let hasInput = false;
   for (let i = 0; i < commandWords.length; i++) {
     const word = commandWords[i];
     const { program, operator } = REDIRECT.exec(word.unquoted)?.groups ?? { program: word.unquoted };
@@ -505,10 +521,12 @@ function withoutRedirects(commandWords, at) {
     if (operator === undefined) { command.push(word); continue; }
     if (program) command.push({ text: word.text.slice(0, program.length), unquoted: program });
     const file = BARE_REDIRECT.test(operator) || operator === '<<-' ? i + 1 : i;
-    if (at === i || at === file) moved = /^\d*</.test(operator) ? STDIN : null;
+    const isInput = /^0?</.test(operator);
+    hasInput ||= isInput;
+    if (at === i || at === file) moved = isInput ? STDIN : null;
     i = file;
   }
-  return { command, at: moved };
+  return { command, hasInput, at: moved };
 }
 
 // What a command does with text in its word at, or in its input.
@@ -518,30 +536,62 @@ function fateInCommand(commandWords, at) {
   const word = at === STDIN ? STDIN : at - (commandWords.length - parsed.length);
   if (!program || (at !== STDIN && word < 0)) return 'kept';
   if (word === 0) return 'runs';
-  return RECEIVERS.get(programName(program.text))?.(args, at === STDIN ? STDIN : word - 1) ?? 'passes on';
+  return RECEIVERS.get(programName(program.text))?.(args, at === STDIN ? STDIN : word - 1) ?? 'kept';
 }
 
-// One stage of a pipe: a command, or a group or loop whose inner stages have it as parent. next is the stage its output goes to.
-const newStage = (parent = null) => ({ parent, next: null, commands: [], inner: [], compound: false });
+// One stage of a pipe: a command, or a group or loop whose inner stages have it as parent. Its output goes to the stage next,
+// and to the commands sinks of its >( ).
+const newStage = (parent = null) => ({ parent, next: null, piped: false, commands: [], inner: [], sinks: [], compound: false });
 
 const exactWords = text => words(text, 'posix', READINGS.exact);
+const stagesIn = stage => [stage, ...stage.inner.flatMap(stagesIn)];
 
-function stdinFates(stage) {
-  stage.fates ??= [...stage.commands.map(c => fateInCommand(withoutRedirects(exactWords(c), STDIN).command, STDIN)), ...stage.inner.flatMap(stdinFates)];
-  return stage.fates;
+function namesReadBy(commandWords) {
+  const [program, ...args] = withoutPrefixes(commandWords).parsed.map(w => w.text);
+  if (program !== 'read') return [];
+  const names = args.filter(a => /^\w+$/.test(a));
+  return names.length ? names : ['REPLY'];
 }
 
-const followed = (fate, stage) => (fate === 'passes on' ? fateOfOutput(stage) : fate);
+// What happens to the input that read puts in a variable, as in while read -r line; do eval "$line"; done.
+function fatesOfReadInput(stage) {
+  const commands = stagesIn(stage).flatMap(s => s.commands.map(text => ({ stage: s, ...withoutRedirects(exactWords(text), STDIN) })));
+  const names = commands.flatMap(c => (c.hasInput ? [] : namesReadBy(c.command)));
+  if (!names.length) return [];
+  const reads = new RegExp(`\\$\\{?(${names.join('|')})\\b`);
+  return commands.flatMap(c => c.command.flatMap((w, i) => (reads.test(w.text) ? [followed(fateInCommand(c.command, i), c.stage, stage)] : [])));
+}
 
-function fateOfOutput(stage) {
-  if (stage.next) return followed(worstOf(stdinFates(stage.next)), stage.next);
-  return stage.parent ? fateOfOutput(stage.parent) : 'leaves';
+// What a stage does with its input: its own commands and the first stage of each pipe in it get it, unless they have input of their own.
+function fateOfInput(stage, inherited = true) {
+  const known = inherited ? 'inheritedFate' : 'ownFate';
+  stage[known] ??= worstOf([
+    ...stage.commands.map(text => {
+      const { command, hasInput } = withoutRedirects(exactWords(text), STDIN);
+      return inherited && hasInput ? 'kept' : fateInCommand(command, STDIN);
+    }),
+    ...stage.inner.filter(s => !s.piped).map(s => followed(fateOfInput(s), s, stage)),
+    ...fatesOfReadInput(stage),
+  ]);
+  return stage[known];
+}
+
+const followed = (fate, stage, limit) => (fate === 'passes on' ? fateOfOutput(stage, limit) : fate);
+
+const sinksRun = stage => stage.sinks.some(text => fateInCommand(withoutRedirects(exactWords(text), STDIN).command, STDIN) === 'runs');
+
+// Where the output of a stage ends up; 'passes on' when it becomes the output of the stage limit around it.
+function fateOfOutput(stage, limit) {
+  if (sinksRun(stage)) return 'runs';
+  if (stage === limit) return 'passes on';
+  if (stage.next) return followed(fateOfInput(stage.next), stage.next, limit);
+  return stage.parent ? fateOfOutput(stage.parent, limit) : 'leaves';
 }
 
 // Where heredoc text ends up that is input of a stage, or stands in one of its commands after the text before: a shell runs it,
 // a program such as gh keeps it, or it leaves as output of the whole line.
 function fateOfText({ stage, command, before }) {
-  if (command === undefined) return followed(worstOf(stdinFates(stage)), stage);
+  if (command === undefined) return followed(fateOfInput(stage, false), stage);
   const { command: own, at } = withoutRedirects(exactWords(stage.commands[command] ?? ''), exactWords(`${before}x`).length - 1);
   if (at === null) return 'kept';
   return at === STDIN ? fateOfText({ stage }) : followed(fateInCommand(own, at), stage);
@@ -552,7 +602,7 @@ const BEFORE_COMPOUND = /^\s*((do|then|else|elif|if|while|until|time|!)\s+)*$/;
 
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
 // A heredoc whose text leaves as output stays among them as { heredoc, receiver }, for the caller that knows what receives it.
-function partsOf(line, dialect, reading) {
+function partsOf(line, dialect, reading, root = newStage()) {
   const segments = [];
   let cur = '';
   let pipedFrom;
@@ -563,13 +613,14 @@ function partsOf(line, dialect, reading) {
   const closes = new Map();
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
-  let stage = newStage();
-  const enter = parent => { stage = newStage(parent); parent?.inner.push(stage); };
+  let stage = root;
+  const enter = parent => { stage = newStage(parent); parent.inner.push(stage); };
+  enter(root);
   const nextStage = () => { if (stage.commands.length || stage.inner.length) enter(stage.parent); };
   const give = (parts, receiver) => segments.push(...parts.map(p => (p.heredoc === undefined ? p : { ...p, receiver })));
   const addSubstitution = (open, close, where) => {
     const parts = partsOf(substitutedText(line, open, close, dialect, reading, closes, where), dialect, reading);
-    if (line[open - 1] === '>' && line[open] === '(') stage.inner.push({ ...newStage(stage), commands: parts.flatMap(p => p.text ?? []) });
+    if (line[open - 1] === '>' && line[open] === '(') stage.sinks.push(...parts.flatMap(p => p.text ?? []));
     give(parts, { stage, command: stage.commands.length, before: cur });
   };
   const emit = () => {
@@ -676,7 +727,7 @@ function partsOf(line, dialect, reading) {
       const source = emit();
       const from = stage;
       enter(stage.parent);
-      if (pipe) from.next = stage;
+      if (pipe) { from.next = stage; stage.piped = true; }
       pipedFrom = pipe ? source ?? UNSEEN_PIPE_SOURCE : undefined;
       continue;
     }
