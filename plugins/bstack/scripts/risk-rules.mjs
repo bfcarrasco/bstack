@@ -12,7 +12,7 @@ import { followUps, mainBranch, repoLog } from './escaped-defects.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { blockingRounds, commentsBy } from './lib/verdicts.mjs';
-import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, riskTier } from './risk-tier.mjs';
+import { DIFF_PREFIXES, EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, riskTier } from './risk-tier.mjs';
 
 const DAY = 86400000;
 const TIER_1_REASONS = /^(config or CI|weakened check): /;
@@ -42,7 +42,7 @@ const atCommit = (git, dir, rev, file) => {
 };
 
 function prDiff(git, dir, hash) {
-  return git(dir, ['-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', 'diff', '--no-color', '--no-ext-diff', `${hash}^1`, hash]);
+  return git(dir, ['diff', ...DIFF_PREFIXES, '--no-color', '--no-ext-diff', `${hash}^1`, hash]);
 }
 
 function blockedPrs(gh, dir, prs) {

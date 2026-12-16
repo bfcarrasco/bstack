@@ -99,6 +99,15 @@ test('tier 1 reasons are no tier 2 rule, and an internal repo keeps only the rul
   assert.deepEqual(tierTwoRules(edit('src/c.py', 'x = 1'), { extraPaths: ['src/**'] }), ['listed in .github/risk-paths.txt']);
 });
 
+test('#167: the rules are the same whatever the user sets for diff prefixes in git config', () => {
+  const git = config => (cwd, args) => execFileSync('git', ['-C', cwd, ...config.flatMap(c => ['-c', c]), ...args], { encoding: 'utf8' });
+  const replay = config => replayRepo({ dir: repo, days: 60, gh: fakeGh, git: git(config) });
+  const plain = replay([]);
+  for (const config of [['diff.mnemonicPrefix=true'], ['diff.noprefix=true'], ['diff.srcPrefix=X/', 'diff.dstPrefix=Y/']]) {
+    assert.deepEqual(replay(config), plain, String(config));
+  }
+});
+
 test('the CLI prints the table and --json the same as data, and changes nothing in the repo', () => {
   const state = () => execFileSync('git', ['-C', repo, 'for-each-ref', '--format=%(refname) %(objectname)'], { encoding: 'utf8' })
     + execFileSync('git', ['-C', repo, 'status', '--porcelain', '--ignored'], { encoding: 'utf8' });
