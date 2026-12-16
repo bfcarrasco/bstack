@@ -18,15 +18,10 @@
 
   const oneLine = text => text?.replace(/\s+/g, ' ').trim();
 
-  const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
-  const REACT_COUNTER = '(?:[a-v]|[a-v]?\\d[0-9a-v]*)';
-  const GENERATED_PART = new RegExp(`${UUID}|:r${REACT_COUNTER}:|«r${REACT_COUNTER}»|_r_${REACT_COUNTER}_|\\d+`, 'gi');
-  const writtenId = el => el.getAttribute('id')?.replace(GENERATED_PART, '#');
-
   const FINDING_KEYS = {
     'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
-    'unlabeled-input': ({ el }) => [[el.tagName, writtenId(el), ...['name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[text, writtenId(el), ...['title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, ...['title', 'aria-label'].map(name => el.getAttribute(name))]],
     'template-placeholder': ({ text }) => [[text]],
   };
 
