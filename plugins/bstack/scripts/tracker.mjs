@@ -54,6 +54,7 @@ export function ensureLabels(gh, repo) {
 const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary,body';
 
 const openBlockers = issue => (issue.blockedBy?.nodes ?? issue.blockedBy ?? []).filter(b => (b.state ?? 'OPEN') === 'OPEN');
+const blockerRefs = issue => openBlockers(issue).map(b => b.url ?? b.number);
 
 function classify(issue) {
   if (issue.state && issue.state !== 'OPEN') return 'closed';
@@ -94,8 +95,8 @@ function sort(issues, has) {
     const kind = classify(i);
     const missing = kind === 'ready' ? proofSurface(i.body).filter(c => !has(c)) : [];
     if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
-    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees) });
-    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: openBlockers(i).map(b => b.url ?? b.number) });
+    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
+    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
     else if (kind !== 'closed') out[kind].push(brief(i));
   }
   return { next: out.ready[0] ?? null, ...out };
