@@ -778,10 +778,11 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
 // Presentation only: an allow-list over the whole file before and after the change. What a changed line touches must be recognised, and
 // everything else must read the same on both sides, so a change cannot give an unchanged line another meaning.
 const IMAGE_OR_FONT = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot)$/i;
-const CSS_FILE = /\.(css|scss|less)$/i;
+const CSS_FILE = /\.css$/i;
 const MARKUP_FILE = /\.html?(\.(jinja2?|j2))?$/i;
 const SVG_FILE = /\.svg$/i;
 const LONGEST_FILE = 1000000;
+const MOST_LINES = 50000;
 const DEEPEST_NESTING = 500;
 const LONGEST_TEMPLATE_CODE = 20000;
 
@@ -798,33 +799,90 @@ const SVG_FILE_ATTRIBUTES = new Set([...SVG_ATTRIBUTES, 'id', 'version', 'xmlns:
 const SVG_NAMESPACES = { xmlns: 'http://www.w3.org/2000/svg', 'xmlns:xlink': 'http://www.w3.org/1999/xlink' };
 const XML_DECLARATION = /^<\?xml\s+version="1\.[01]"(?:\s+encoding="utf-8")?(?:\s+standalone="(?:yes|no)")?\s*\?>$/i;
 
-const CSS_STRING = String.raw`"(?:[^"\\\n\r\f]|\\(?:\r\n|[^]))*"?|'(?:[^'\\\n\r\f]|\\(?:\r\n|[^]))*'?`;
-const CSS_URL = String.raw`(?<![\w\x80-\uffff-])url\([ \t\n\r\f]*(?:${CSS_STRING}|(?:[^)\\]|\\[^])*)`;
-const CSS_ESCAPE = String.raw`\\(?:[\da-f]{1,6}[ \t\n\r\f]?|[^])`;
-const cssTokens = lineComments => new RegExp(String.raw`(\/\*[^]*?(?:\*\/|$)${lineComments ? String.raw`|\/\/[^\n\r\f]*` : ''})|(${CSS_URL})|(${CSS_STRING})|${CSS_ESCAPE}`, 'gi');
-const CSS_AT_RULES = words('@media @supports @keyframes @-webkit-keyframes @font-face @container @layer @page @property @starting-style @scope @counter-style @include @mixin @extend @apply @theme @tailwind @utility @variant');
-const AT_VARIABLE = /^@(?!import\b|plugin\b)[\w-]+\s*:/i;
-const CSS_RUNS = /\bexpression\s*\(|(?<![\w-])behavior\s*:|-moz-binding|\burl\s*\(|`/i;
-const ADDRESS_OUTSIDE = /^(?:(?!data:(?:image|font)\/)[a-z][a-z\d+.-]*:|[/\\]{2})/i;
-const COMPUTED_ADDRESS = /^@|[$@#]\{|\$|\{\{|\{%|<%/;
-const cssUnescaped = text => text.replace(/\\(?:([\da-f]{1,6})[ \t\n\r\f]?|(\r\n|[\n\r\f])|([^]))/gi, (_, hex, newline, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : newline ? '' : char));
-const bareAddress = text => text.replace(/[\t\n\r]/g, '').replace(/^[\0-\x20]+/, '');
+class UnreadableMarkup extends Error {}
+const unreadable = () => { throw new UnreadableMarkup(); };
+const at = (pattern, text, index) => { pattern.lastIndex = index; return pattern.exec(text); };
 
-// The parts of a stylesheet that load, run or cannot be read, in order. Equal before and after means a change touched none of them.
-function cssRisks(css, { lineComments = false, atVariables = false, fragmentsOnly = false } = {}) {
+const CSS_AT_RULES = words('@media @supports @keyframes @-webkit-keyframes @font-face @container @layer @page @property @starting-style @scope @counter-style @apply @theme @utility @variant');
+const CSS_ESCAPE = String.raw`\\(?:[\da-f]{1,6}(?:\r\n|[ \t\n\r\f])?|[^\n\r\f\da-f])`;
+const CSS_SPACE = /[ \t\n\r\f]*/y;
+const CSS_NAME = new RegExp(String.raw`[#@]?(?:[\w\x80-\uffff-]|${CSS_ESCAPE})+`, 'iy');
+const CSS_STRING = /"(?:[^"\\\n\r\f]|\\(?:\r\n|[^]))*"|'(?:[^'\\\n\r\f]|\\(?:\r\n|[^]))*'/y;
+const CSS_BARE_URL = new RegExp(String.raw`((?:[^\\)"'(\0-\x20\x7f]|${CSS_ESCAPE})*)[ \t\n\r\f]*\)`, 'iy');
+const CSS_READ_DIFFERENTLY_ELSEWHERE = /\0|<!--|-->/;
+const NAME_THAT_MAY_END_IN_URL = /[^\0-\x7f]url$/i;
+const CSS_RUNS = words('behavior -moz-binding');
+const CSS_LOADS = words('expression src');
+const ADDRESS_OUTSIDE = /^(?:(?!data:(?:image|font)\/)[a-z][a-z\d+.-]*:|[/\\]{2})/i;
+const cssUnescaped = text => text.replace(/\\(?:([\da-f]{1,6})(?:\r\n|[ \t\n\r\f])?|(\r\n|[\n\r\f])|([^]))/gi, (_, hex, newline, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : newline ? '' : char));
+const bareAddress = text => cssUnescaped(text).replace(/[\t\n\r]/g, '').replace(/^[\0-\x20]+/, '');
+
+// The tokens of plain CSS as a browser reads them, spaces and comments left out. What a browser would repair is unreadable.
+function cssTokens(css) {
+  if (CSS_READ_DIFFERENTLY_ELSEWHERE.test(css)) unreadable();
+  const tokens = [];
+  const skipSpace = from => from + at(CSS_SPACE, css, from)[0].length;
+  for (let i = skipSpace(0); i < css.length; i = skipSpace(i)) {
+    const start = i;
+    if (css.startsWith('/*', i)) {
+      const end = css.indexOf('*/', i + 2);
+      if (end < 0) unreadable();
+      i = end + 2;
+      continue;
+    }
+    if (css[i] === '"' || css[i] === "'") {
+      const string = at(CSS_STRING, css, i)?.[0] ?? unreadable();
+      i += string.length;
+      tokens.push({ kind: 'string', start, end: i, value: bareAddress(string.slice(1, -1)), inUrl: tokens.at(-1)?.value === 'url(' });
+      continue;
+    }
+    const name = at(CSS_NAME, css, i)?.[0];
+    if (!name) {
+      if (css[i] === '\\' || css[i] === '`' || (css[i] === '$' && css[i + 1] !== '=')) unreadable();
+      tokens.push({ kind: css[i], start, end: ++i });
+      continue;
+    }
+    i += name.length;
+    const value = cssUnescaped(name).toLowerCase();
+    const calls = css[i] === '(' && !/^[#@]/.test(name);
+    if (calls && NAME_THAT_MAY_END_IN_URL.test(value)) unreadable();
+    if (!calls) { tokens.push({ kind: name[0] === '@' ? 'at-rule' : 'name', start, end: i, value }); continue; }
+    i++;
+    const inside = skipSpace(i);
+    if (value !== 'url' || /["']/.test(css[inside] ?? '')) { tokens.push({ kind: 'function', start, end: i, value: `${value}(` }); continue; }
+    const url = at(CSS_BARE_URL, css, inside) ?? unreadable();
+    i = inside + url[0].length;
+    tokens.push({ kind: 'url', start, end: i, value: bareAddress(url[1]), inUrl: true });
+  }
+  return tokens;
+}
+
+// The parts of a stylesheet that load or run something, in order. Equal before and after means a change touched none of them.
+function cssRisks(css, { fragmentsOnly = false } = {}) {
+  const tokens = cssTokens(css);
   const risks = [];
-  const code = css.replace(cssTokens(lineComments), (token, comment, url, string) => {
-    if (comment) return ' ';
-    if (!url && !string) return token;
-    const address = bareAddress(cssUnescaped((url ? url.replace(/^url\(\s*/i, '') : token).replace(/^["']|["']$/g, '')));
-    if (ADDRESS_OUTSIDE.test(address) || (url && (COMPUTED_ADDRESS.test(address) || (fragmentsOnly && !address.startsWith('#'))))) risks.push(token);
-    return url ? ' u(' : ' "" ';
+  const statement = i => {
+    let end = i;
+    while (end + 1 < tokens.length && !/^[;{}]$/.test(tokens[end + 1].kind)) end++;
+    return css.slice(tokens[i].start, tokens[end].end);
+  };
+  let afterBlock = false;
+  tokens.forEach((t, i) => {
+    if (t.kind === '{') afterBlock = true;
+    const isAddress = t.kind === 'string' || t.kind === 'url';
+    if (isAddress && (ADDRESS_OUTSIDE.test(t.value) || (fragmentsOnly && t.inUrl && !t.value.startsWith('#')))) risks.push(css.slice(t.start, t.end));
+    if (t.kind === 'function' && CSS_LOADS.has(t.value.slice(0, -1))) risks.push(t.value);
+    if (t.kind === 'name' && CSS_RUNS.has(t.value) && tokens[i + 1]?.kind === ':') risks.push(statement(i));
+    if (t.kind !== 'at-rule' || CSS_AT_RULES.has(t.value)) return;
+    const takesEffect = !afterBlock && (i === 0 || tokens[i - 1].kind === ';');
+    risks.push(`${takesEffect ? 'first' : 'later'} ${statement(i)}`);
   });
-  const plain = cssUnescaped(code);
-  if (CSS_RUNS.test(plain)) risks.push(CSS_RUNS.exec(plain)[0], plain.split('\n').filter(l => CSS_RUNS.test(l)).join('\n'));
-  for (const [rule] of plain.matchAll(/@[\w-]+[^;{]*/g)) if (!CSS_AT_RULES.has(/^@[\w-]+/.exec(rule)[0].toLowerCase()) && !(atVariables && AT_VARIABLE.test(rule))) risks.push(rule);
   return risks;
 }
+
+const loadsNothing = (css, options) => {
+  try { return cssRisks(css, options).length === 0; } catch (e) { if (!(e instanceof UnreadableMarkup)) throw e; return false; }
+};
 
 const TEMPLATE_CLOSINGS = { '{{': '}}', '{%': '%}', '{#': '#}', '<%': '%>' };
 const CHANGES_HOW_HTML_READS = new RegExp(String.raw`<!--|-->|<\/?(?:${[...RAW_ELEMENTS].join('|')})\b`, 'i');
@@ -833,10 +891,7 @@ const TEMPLATE_STRINGS = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'/g;
 const TEMPLATE_OUTPUT = /^\{\{[-+~]?\s*(?!(?:if|else|end|range|with|template|block|define|break|continue|each|unless|partial)\b)[\w(]/;
 const PASSES_TEXT_ON = /^\{%[-+~]?\s*(?:if|elif|else|endif|for|endfor|let\b[^%]*=|trans|endtrans)(?!\w)|^\{\{[-+~]?\s*(?!(?:block|define|template)\b)[\w(]|^\{#/;
 const SCRIPT_THAT_OUTLIVES_ITS_END = /<!--[^]*<script/i;
-const UNREADABLE = 'markup or template code that cannot be read';
-
-class UnreadableMarkup extends Error {}
-const unreadable = () => { throw new UnreadableMarkup(); };
+const UNREADABLE = 'markup, CSS or template code that cannot be read';
 
 function templateEnd(text, at) {
   const opening = text.slice(at, at + 2);
@@ -866,7 +921,6 @@ const TEMPLATE_AT = /\{\{|\{%|\{#|<%/y;
 const TAG_NAME = /<(\/?)([a-z](?:(?!\{\{|\{%|\{#|<%)[^\t\n\f\r />])*)/iy;
 const ATTRIBUTE_NAME = /=?(?:(?!\{\{|\{%|\{#|<%)[^\t\n\f\r />=])+|=/y;
 const HTML_SPACE = /[\t\n\f\r ]*/y;
-const at = (pattern, text, index) => { pattern.lastIndex = index; return pattern.exec(text); };
 const skipSpace = (text, index) => index + at(HTML_SPACE, text, index)[0].length;
 
 function readTag(text, start) {
@@ -925,6 +979,7 @@ function markupTokens(text, { xml = false } = {}) {
       const raw = scanTo(text, i, String.raw`(?=<\/${tag.name}[\t\n\f\r />])`);
       if (SCRIPT_THAT_OUTLIVES_ITS_END.test(text.slice(i, raw.from))) unreadable();
       const kind = tag.name === 'style' ? 'style' : 'raw';
+      if (kind === 'style') tag.css = raw.templates.reduceRight((css, [from, to]) => `${css.slice(0, from - i)}template${css.slice(to - i)}`, text.slice(i, raw.from));
       addText(kind, i, raw.from);
       if (kind === 'style') for (const [from, to] of raw.templates) tokens.push({ kind: 'style template', start: from, end: to });
       i = raw.from;
@@ -934,8 +989,9 @@ function markupTokens(text, { xml = false } = {}) {
   return tokens.map(t => ({ ...t, raw: text.slice(t.start, t.end) }));
 }
 
-const svgValue = ({ name, value }) => !/[&{<]/.test(value) && (SVG_NAMESPACES[name] === undefined || SVG_NAMESPACES[name] === value) && (!/^(?:xlink:)?href$/.test(name) || /^#[\w.-]+$/.test(value)) && (name in SVG_NAMESPACES || !cssRisks(value, { fragmentsOnly: true }).length);
-const htmlValue = ({ name, value }) => !/[{}`]|\[\[/.test(value) && (name !== 'style' || (!value.includes('&') && !cssRisks(value).length));
+const classIsPlain = value => !/\burl\(|\/\//i.test(value);
+const svgValue = ({ name, value }) => !/[&{<]/.test(value) && (SVG_NAMESPACES[name] === undefined || SVG_NAMESPACES[name] === value) && (!/^(?:xlink:)?href$/.test(name) || /^#[\w.-]+$/.test(value)) && (name in SVG_NAMESPACES || (name === 'class' ? classIsPlain(value) : loadsNothing(value, { fragmentsOnly: true })));
+const htmlValue = ({ name, value }) => !/[{}`]|\[\[/.test(value) && (name !== 'class' || classIsPlain(value)) && (name !== 'style' || (!value.includes('&') && loadsNothing(value)));
 const unknownAttribute = (tag, names, valueIsPlain) => tag.attributes.find(a => !names.has(a.name) || !valueIsPlain(a));
 const shapesSvg = tag => !tag.hasTemplate && SVG_SHAPES.has(tag.name) && !unknownAttribute(tag, SVG_ATTRIBUTES, svgValue);
 const TEXT_THAT_MAY_RUN = /[<{}`]|\[\[|\$\{|(?:^|\s)@\w/;
@@ -998,13 +1054,12 @@ function changedIn(text, changedLines) {
 
 const doesMoreThanShape = t => t.kind === 'template' || (t.kind === 'tag' && tagReason(t) !== null && !shapesSvg(t));
 const joined = items => JSON.stringify(items);
-const styleOf = tokens => tokens.filter(t => t.kind === 'style').map(t => t.raw).join('');
 
 function markupChangeReason(before, after) {
   const sides = [before, after].map(({ text, changedLines }) => {
     const tokens = markupTokens(text);
     const isChanged = changedIn(text, changedLines);
-    return { reason: markupReason(text, tokens, isChanged), unchanged: tokens.filter(t => !isChanged(t)).map(t => [t.kind, t.raw]), behaviour: tokens.filter(doesMoreThanShape).map(t => t.raw), style: cssRisks(styleOf(tokens)) };
+    return { reason: markupReason(text, tokens, isChanged), unchanged: tokens.filter(t => !isChanged(t)).map(t => [t.kind, t.raw]), behaviour: tokens.filter(doesMoreThanShape).map(t => t.raw), style: tokens.filter(t => t.css !== undefined).map(t => cssRisks(t.css)) };
   });
   const reason = sides.find(s => s.reason)?.reason;
   if (reason) return reason;
@@ -1029,14 +1084,10 @@ function svgFileReason({ text }) {
     if (t.name === 'style') inStyle = !t.closes && !t.selfClosing;
   }
   const css = styles.join('');
-  return css.includes('&') || cssRisks(css, { fragmentsOnly: true }).length ? 'SVG style that loads something' : null;
+  return css.includes('&') || !loadsNothing(css, { fragmentsOnly: true }) ? 'SVG style that loads something' : null;
 }
 
-function stylesheetReason(before, after, p) {
-  const options = { lineComments: !/\.css$/i.test(p), atVariables: /\.less$/i.test(p) };
-  const [old, now] = [before, after].map(({ text }) => cssRisks(text, options));
-  return joined(old) === joined(now) ? null : 'stylesheet import or address outside the app';
-}
+const stylesheetReason = (before, after) => (joined(cssRisks(before.text)) === joined(cssRisks(after.text)) ? null : 'stylesheet import or address outside the app');
 
 function changedLineNumbers(f) {
   const sides = { '-': new Set(), '+': new Set() };
@@ -1065,15 +1116,16 @@ function filePresentationReason(f, p, readFile) {
   if (f.created && MARKUP_FILE.test(p)) return 'new page or template';
   const head = readText(readFile, p, () => null);
   if (typeof head !== 'string') return 'a file that cannot be read';
-  if (head.length > LONGEST_FILE) return 'a file too large to read';
+  if (head.length > LONGEST_FILE || f.removed.reduce((sum, l) => sum + l.length + 1, 0) > LONGEST_FILE) return 'a file too large to read';
   const headLines = head.split(/\r?\n/);
+  if (headLines.length > MOST_LINES) return 'a file too large to read';
   const baseLines = baseOf(f, headLines);
   if (!baseLines) return 'a file that does not match the diff';
   const changed = changedLineNumbers(f);
   const before = { text: baseLines.join('\n'), changedLines: changed['-'] };
   const after = { text: headLines.join('\n'), changedLines: changed['+'] };
-  if (CSS_FILE.test(p)) return stylesheetReason(before, after, p);
   try {
+    if (CSS_FILE.test(p)) return stylesheetReason(before, after);
     return SVG_FILE.test(p) ? svgFileReason(before) ?? svgFileReason(after) : markupChangeReason(before, after);
   } catch (e) {
     if (!(e instanceof UnreadableMarkup)) throw e;

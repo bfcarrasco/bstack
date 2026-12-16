@@ -60,7 +60,6 @@ const PRESENTATION = {
   'a multi-line tag of shaping attributes': [PAGE, layout('<div\n  class="a"\n  title="t"\n>x</div>'), layout('<div\n  class="b"\n  title="t"\n>x</div>')],
   'a replaced PNG': ['app/static/a.png', PNG(1), PNG(2)],
   'an SVG file of shapes': [SVG, LOGO, LOGO.replace('red', 'blue')],
-  'a Less variable': ['a.less', '@primary: red;\n', '@primary: blue;\n'],
   'a colour after an escaped class name': [CSS, String.raw`.before\:content-\[\'\'\] { color: red }` + '\n', String.raw`.before\:content-\[\'\'\] { color: blue }` + '\n'],
   'a Jinja page': ['app/a.html.j2', '<p>a</p>\n', '<p>b</p>\n'],
   'a new stylesheet': [CSS, undefined, '.a { color: red }\n'],
@@ -135,10 +134,10 @@ const NOT_PRESENTATION = {
   'an outside address': [inCss('.b { background: url(https://evil.example/x) }'), /import or address/],
   'an address without a scheme': [inCss('.b { background: url(//evil.example/x) }'), /import or address/],
   'an address with backslashes': [inCss('.b { background: url("/\\\\evil.example/x") }'), /import or address/],
-  ...Object.fromEntries([String.raw`.a\"b`, String.raw`.a\'b`, String.raw`.a\/*b`, String.raw`.before\:content-\[\'\'\]`, String.raw`.a{b:url(x\)"y)}.c`, '.a{b:\u00e9url({}'].flatMap(start => [
-    [`an outside address after ${start}`, [inCss(`${start}{background:url(https://evil.example/x)}`), /import or address/]],
-    [`an import after ${start}`, [inCss(`${start}{};@import "x.css";)`), /import or address/]],
-    [`an outside address in a style element after ${start}`, [[PAGE, layout('<p>a</p>'), layout('<p>a</p>').replace('.a {', () => `${start}{background:url(https://evil.example/x)}\n.a {`)], /import or address/]],
+  ...Object.fromEntries([String.raw`.a\"b`, String.raw`.a\'b`, String.raw`.a\/*b`, String.raw`.before\:content-\[\'\'\]`, String.raw`.a{b:url(x\)"y)}.c`, '.a{b:\u00e9url({}', String.raw`.a{b:\:url(/*)" */);c:"}"`, '.a{b:#url(/*)" */);c:"}"', '.a{b:-url(/*)" */);c:"}"'].flatMap(start => [
+    [`an outside address after ${start}`, [inCss(`${start}{background:url(https://evil.example/x)}`), /import or address|cannot be read/]],
+    [`an import after ${start}`, [inCss(`${start}{};@import "x.css";)`), /import or address|cannot be read/]],
+    [`an outside address in a style element after ${start}`, [[PAGE, layout('<p>a</p>'), layout('<p>a</p>').replace('.a {', () => `${start}{background:url(https://evil.example/x)}\n.a {`)], /import or address|cannot be read/]],
   ])),
   'an inline style with an escaped quote': [inPage('<p>a</p>', String.raw`<p style="a\'b:c;background:url(https://evil.example/x)">a</p>`), /attribute style/],
   'an address split by a tab': [inCss('.b { background: url("/\t/evil.example/x") }'), /import or address/],
@@ -149,9 +148,17 @@ const NOT_PRESENTATION = {
   '@IMPORT with an escape': [inCss('@\\49mport "x.css";'), /import or address/],
   'a removed @import': [[CSS, '@import "x.css";\n.a { color: red }\n', '.a { color: red }\n'], /import or address/],
   'an import a comment uncovers': [[CSS, '/*\n@import "x.css";\n*/\n', '@import "x.css";\n/* */\n'], /import or address/],
-  'an import behind a comment start in an SCSS line comment': [['a.scss', '.a { color: red }\n', '// /*\n@import "x.css";\n// */\n.a { color: red }\n'], /import or address/],
-  'a computed SCSS address': [['a.scss', '.a { color: red }\n', '.a { background: url(#{$cdn}/x) }\n'], /import or address/],
-  'a Less variable as an address': [['a.less', '.a { color: red }\n', '.a { background: url(@cdn) }\n'], /import or address/],
+  'a Sass variable in an outside address that stays': [['a.scss', '$h: "a.example";\n.a { background: url("https://#{$h}/x") }\n', '$h: "b.example";\n.a { background: url("https://#{$h}/x") }\n'], /not a stylesheet/],
+  'a Less variable': [['a.less', '@a: red;\n', '@a: blue;\n'], /not a stylesheet/],
+  'a variable a CSS plugin would fill in': [[CSS, '$h: a.example;\n.a { background: url(https://$h/x) }\n', '$h: b.example;\n.a { background: url(https://$h/x) }\n'], /cannot be read/],
+  'an import after an at-rule without a semicolon': [[CSS, '.a { @apply p-4 }\n', '.a { @apply p-4 }\n@import "x.css";\n'], /import or address/],
+  'a plugin after an at-rule without a semicolon': [[CSS, '.a { @apply p-4 }\n', '.a { @apply p-4 }\n@plugin "./x.js";\n'], /import or address/],
+  'an import that starts to work when the rule above it goes': [[CSS, '.a { color: red }\n@import "x.css";\n', '@import "x.css";\n'], /import or address/],
+  'an import that starts to work when the selector above it goes': [[CSS, '.a\n@import "x.css";\n', '@import "x.css";\n'], /import or address/],
+  'a comment that stays open': [inCss('.b { color: red } /* x'), /cannot be read/],
+  'a string that stays open': [inCss('.b { content: "x }'), /cannot be read/],
+  'an outside address in a utility class': [inPage('<p>a</p>', '<p class="bg-[url(https://evil.example/x)]">a</p>'), /attribute class/],
+  'an outside address behind a comment another style element opens': [[PAGE, ...['', ' /* x'].map((open, i) => layout('<p>a</p>').replace('color: red }', `color: red }${open}\n</style>\n<style>\n.b { ${i ? 'background: url(https://evil.example/x)' : 'color: red'} }`))], /cannot be read/],
   'a plugin at-rule': [inCss('@plugin "./x.js";'), /import or address/],
 
   'an SVG with a handler': [inSvg(LOGO.replace('<path', '<path onclick="go()"')), /SVG attribute onclick/],
@@ -226,7 +233,16 @@ test('a page built to be slow is read in seconds', () => {
 test('a stylesheet of 300,000 lines that cannot be read is answered, not thrown on', () => {
   const lines = 300000;
   const diff = `diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,${lines} @@\n-.a{color:red}\n${'+`\n'.repeat(lines)}`;
-  assert.match(presentationReason(diff, { exposure: 'internal', readFile: () => '`\n'.repeat(lines) }), /import or address/);
+  assert.match(presentationReason(diff, { exposure: 'internal', readFile: () => '`\n'.repeat(lines) }), /too large/);
+});
+
+test('a file too large before or after the change is answered, not thrown on', () => {
+  const answer = (removed, head) => presentationReason(`diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1 @@\n-${removed}\n+.a{color:blue}\n`, { exposure: 'internal', readFile: () => head });
+  const font = length => `.a{src:url("data:font/woff2;base64,${'A'.repeat(length)}")}`;
+  assert.match(answer(font(1e7), '.a{color:blue}\n'), /too large/);
+  assert.equal(answer(font(9e5), '.a{color:blue}\n'), null);
+  assert.match(answer('.a{}', `.a{color:blue}\n${'\n'.repeat(500000)}`), /too large/);
+  assert.equal(answer('.a{}', `.a{color:blue}\n${'.b{}\n'.repeat(49000)}`), null);
 });
 
 test('risk-tier.mjs prints the answer and the reason beside the fields it had', () => inRepo(repo => {
