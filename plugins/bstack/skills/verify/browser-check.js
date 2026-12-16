@@ -20,8 +20,8 @@
 
   const FINDING_KEYS = {
     'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
-    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[text, ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, ...['title', 'aria-label'].map(name => el.getAttribute(name))]],
     'template-placeholder': ({ text }) => [[text]],
   };
 
