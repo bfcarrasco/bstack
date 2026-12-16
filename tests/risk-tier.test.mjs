@@ -572,7 +572,7 @@ test('an auth-named test file is weakened by what weakens any test file: the rul
   assert.equal(tier(file('tests/test_auth.py', { deleted: true, del: ['x = 1'] })), WEAKENED);
   assert.equal(tier(file('tests/test_auth.py', { add: ['@pytest.mark.skip'] })), WEAKENED);
   assert.equal(tier(file('tests/test_auth.py', { del: ['    assert r.status_code == 403'], add: ['    assert r.status_code in (200, 403)'] })), 1);
-  assert.equal(tier(file('login_test.go', { del: ['func TestLoginRejectsBadPassword(t *testing.T) {', '\tif ok { t.Fatal("accepted") }', '}'] })), 1);
+  assert.equal(tier(file('login_test.go', { del: ['func TestLoginRejectsBadPassword(t *testing.T) {', '\tif ok { t.Fatal("accepted") }', '}'] })), WEAKENED);
   assert.equal(tier(file('tests/login.rs', { del: ['#[tokio::test(flavor = "multi_thread")]', 'async fn rejects_bad_password() {', '    assert!(!ok);', '}'] })), WEAKENED);
   assert.equal(tier(file('tests/session.rs', { del: ['#[sqlx::test]', 'async fn expires(pool: PgPool) {', '    check(pool).await;', '}'] })), 1);
   assert.equal(tier(file('web/auth.test.ts', { del: ['test.each(cases)("rejects %s", c => {', '  expect(login(c)).toBe(false);', '  expect(audit(c)).toBe(1);', '});'], add: ['expect(login(cases[0])).toBe(false);'] })), WEAKENED);
@@ -1060,3 +1060,237 @@ const STILL_TIER_0 = {
 for (const [name, diff] of Object.entries(STILL_TIER_0)) {
   test(`PR 200 round 2, own attack: ${name} stays tier 0`, () => assert.deepEqual(riskTier(diff), { tier: 0, reasons: [] }));
 }
+
+const reasonsOf = (p, opts) => outcome(p, opts).reasons;
+const SKIPPED = 'weakened check: test skipped';
+
+const SKIPPED_SPELLINGS = [
+  ['web/api.test.ts', "it.only('x', () => {});"],
+  ['web/api.test.ts', "  describe('a', () => { it.only('x', run); });"],
+  ['web/api.test.ts', "test.describe.only('x', () => {});"],
+  ['web/api.test.ts', "it.only.each([1, 2])('x %d', run);"],
+  ['web/api.test.ts', "xtest('x', () => {});"],
+  ['web/api.test.ts', "it.skipIf(isWindows)('x', () => {});"],
+  ['web/api.test.ts', 'const itDb = it.skipIf(!db);'],
+  ['tests/api.test.mjs', "test('x', { skip: true }, () => {});"],
+  ['tests/api.test.mjs', 'test("a, b", { timeout: 5, skip: \'needs a browser\' }, () => {});'],
+  ['tests/api.test.mjs', "  await t.test('x', { skip: true }, () => {});"],
+  ['tests/api.test.mjs', "test('x', {", '  skip: true,', '}, () => {});'],
+  ['tests/conftest.py', 'collect_ignore = ["test_slow.py"]'],
+  ['conftest.py', 'collect_ignore_glob: list[str] = ["*_slow.py"]'],
+  ['conftest.py', 'if sys.version_info < (3, 12): collect_ignore.append("test_new.py")'],
+  ['conftest.py', 'collect_ignore = [', '    "test_slow.py",', ']'],
+];
+for (const [p, ...add] of SKIPPED_SPELLINGS) {
+  test(`#202: ${add.map(l => l.trim()).join(' ')} in ${p} is a skipped test`, () => {
+    assert.deepEqual(outcome(p, { add }), { tier: 1, reasons: [`${SKIPPED}: ${p}`] });
+  });
+}
+
+test('#202: code that only looks like a skipped test is quiet', () => {
+  const ordinary = [
+    ['web/api.test.ts', "const { data } = useQuery(QUERY, { skip: true });"],
+    ['web/api.test.ts', 'await prisma.user.findMany({ skip: 10, take: 5 });'],
+    ['web/api.test.ts', "test('paging', async () => { list({ skip: true }); });"],
+    ['web/api.test.ts', "test('x', { skip: false }, () => {});"],
+    ['web/api.test.ts', "test('x', { timeout: 5 }, () => {});"],
+    ['web/api.test.ts', "// it.only('x', () => {});"],
+    ['web/api.test.ts', 'const only = request.only("name");'],
+    ['web/api.test.ts', "it('reads it.only as a word', () => {});"],
+    ['src/fields.ts', 'const picked = pick.only(fields);'],
+    ['src/stats.py', 'def xtest(a, b):'],
+    ['src/stats.ts', 'const p = xtest(a, b);'],
+    ['tests/conftest.py', 'collect_ignore = []'],
+    ['tests/conftest.py', '# collect_ignore = ["test_slow.py"]'],
+    ['tests/test_api.py', 'collect_ignore = ["x"]'],
+  ];
+  for (const [p, ...add] of ordinary) assert.deepEqual(reasonsOf(p, { add }), [], `${p}: ${add.join(' ')}`);
+  for (const [p, line] of [['web/api.test.ts', "it.only('x', () => {});"], ['conftest.py', 'collect_ignore = ["test_slow.py"]']]) assert.deepEqual(reasonsOf(p, { del: [line] }), [], `removed: ${line}`);
+});
+
+test('#202: collect_ignore counts only for a path it did not ignore before', () => {
+  const p = 'tests/conftest.py';
+  const del = ['collect_ignore = ["test_a.py", "test_b.py"]'];
+  assert.deepEqual(reasonsOf(p, { del, add: ['collect_ignore = ["test_a.py"]'] }), []);
+  assert.deepEqual(reasonsOf(p, { del, add: ['collect_ignore = [', '    "test_a.py",', '    "test_b.py",', ']'] }), []);
+  assert.deepEqual(reasonsOf(p, { del, add: ['collect_ignore = ["test_a.py", "test_c.py"]'] }), [`${SKIPPED}: ${p}`]);
+});
+
+test('#202: a removed Go test or Go assertion is a weakened check', () => {
+  const p = 'pkg/api_test.go';
+  const removed = `weakened check: test removed: ${p}`;
+  const fewer = `weakened check: fewer assertions: ${p}`;
+  assert.deepEqual(outcome(p, { del: ['func TestRejects(t *testing.T) {', '\trun(t)', '}'] }), { tier: 1, reasons: [removed] });
+  assert.deepEqual(outcome(p, { del: ['func (s *ApiSuite) TestRejects() {', '\ts.run()', '}'] }), { tier: 1, reasons: [removed] });
+  assert.deepEqual(outcome(p, { del: ['func TestRejects(t *testing.T) {'], add: ['func testRejects(t *testing.T) {'] }), { tier: 1, reasons: [removed] });
+  assert.deepEqual(outcome(p, { del: ['func TestA(t *testing.T) {', '\trun(t)', '}'], add: ['func TestB(t *testing.T) {', '\tother(t)', '}'] }), { tier: 1, reasons: [removed] });
+  for (const line of ['\t\tt.Errorf("got %d", n)', '\t\tt.Fatalf("got %d", n)', '\t\tt.Error("no")', '\t\ts.T().Fatal("no")', '\trequire.NoError(t, err)']) {
+    assert.deepEqual(outcome(p, { del: [line], add: ['\t_ = n'] }), { tier: 1, reasons: [fewer] }, line);
+  }
+  assert.deepEqual(reasonsOf(p, { del: ['\t\tt.Errorf("no")'], add: ['\t\t// t.Errorf("no")'] }), [fewer]);
+});
+
+test('PR 461 F1: a removed Go spec or expect helper keeps its weakened-check reasons', () => {
+  const p = 'pkg/api_test.go';
+  assert.deepEqual(outcome(p, { del: ['\tit("rejects", func() {', '\t\texpect(t, code, 403)', '\t})'] }), { tier: 1, reasons: [`weakened check: test removed: ${p}`, `weakened check: fewer assertions: ${p}`] });
+  assert.deepEqual(reasonsOf(p, { del: ['\ttest("rejects", func() {'] }), [`weakened check: test removed: ${p}`]);
+});
+
+test('PR 474 F1: an added Go error check does not stand in for a removed assert', () => {
+  const p = 'pkg/api_test.go';
+  const del = ['\tassert.Equal(t, 403, resp.StatusCode)'];
+  for (const add of [['\tif err != nil {', '\t\tt.Fatal(err)', '\t}'], ['\trequire.NoError(t, err)'], ['\tt.Errorf("got %d", n)'], []]) {
+    assert.deepEqual(outcome(p, { del, add }), { tier: 1, reasons: [`weakened check: fewer assertions: ${p}`] }, add.join(' '));
+  }
+  assert.deepEqual(reasonsOf(p, { del, add: ['\tassert.Equal(t, 401, resp.StatusCode)'] }), []);
+});
+
+test('#202: an ordinary edit to a Go test is quiet', () => {
+  const p = 'pkg/api_test.go';
+  for (const [del, add] of [
+    [['func TestUrl(t *testing.T) {'], ['func TestURL(t *testing.T) {']],
+    [['func TestA(t *testing.T) {', '\trun(t)', '}'], ['func TestA(t *testing.T) {', '\trun(t)', '}']],
+    [['func TestMain(m *testing.M) {'], []],
+    [['func TestServer(addr string) *Server {'], []],
+    [['func (s *Stub) TestConnection() error {'], []],
+    [['func Testimonial(t *testing.T) {'], []],
+    [['\t\tt.Errorf("got %d", n)'], ['\t\tt.Fatalf("got %d, want 1", n)']],
+    [['\t\tt.Fatalf("parse: %v", err)'], ['\trequire.NoError(t, err)']],
+    [['\tt.Logf("n = %d", n)', '\tt.Parallel()'], []],
+  ]) assert.deepEqual(reasonsOf(p, { del, add }), [], del.join(' '));
+  assert.deepEqual(reasonsOf('pkg/server.go', { del: ['func TestA(t *testing.T) {'] }), []);
+});
+
+test('#202: a test renamed to a name its runner does not collect is a weakened check', () => {
+  const moved = (from, to, text) => riskTier(renamed(from, to, [], { headers: true }), { readFile: () => { if (text === null) throw new Error('404'); return text; } }).reasons;
+  const PY = 'def test_a():\n    assert a()\n';
+  const JS = "test('a', () => {});\n";
+  const GO = 'package a\n\nfunc TestA(t *testing.T) {\n}\n';
+  for (const [from, to, text] of [
+    ['tests/test_api.py', 'tests/api_old.py', PY],
+    ['tests/test_api.py', 'tests/api_old.py', null],
+    ['tests/api_test.py', 'tests/old/api.py', PY],
+    ['test/test_api.py', 'test/api_old.py', PY],
+    ['tests/a.test.js', 'tests/a.js', JS],
+    ['tests/a_test.go', 'tests/a_old.go', GO],
+  ]) assert.deepEqual(moved(from, to, text), [`weakened check: test file renamed out of the suite: ${from} -> ${to}`], `${from} -> ${to}`);
+  for (const [from, to, text] of [
+    ['tests/test_api.py', 'tests/test_api_v2.py', PY],
+    ['tests/test_api.py', 'tests/api/test_api.py', PY],
+    ['tests/test_api.py', 'tests/api_test.py', PY],
+    ['tests/test_helpers.py', 'tests/helpers.py', 'def make_user():\n    return 1\n'],
+    ['tests/helpers.py', 'tests/support.py', 'def make_user():\n    return 1\n'],
+    ['tests/a.test.js', 'tests/a.spec.ts', JS],
+    ['src/__tests__/a.test.js', 'src/__tests__/a.js', JS],
+    ['tests/a.test.js', 'tests/a.cy.js', JS],
+  ]) assert.deepEqual(moved(from, to, text), [], `${from} -> ${to}`);
+});
+
+const CI = '.github/workflows/ci.yml';
+
+test('#202: a step whose if is always false is a weakened check', () => {
+  const off = `weakened check: CI step turned off: ${CI}`;
+  for (const line of ['        if: false', '      - if: false', '        if: ${{ false }}', "        if: 'false'", '        if: false # later', '        if:   false   ', '        if: False', '        if: ${{ false && github.ref }}']) {
+    assert.deepEqual(outcome(CI, { add: [line] }).reasons.filter(x => x.startsWith('weakened')), [off], line);
+  }
+  for (const opts of [{ del: ['        if: false'] }, { del: ['    if: false'], add: ['        if: false'] }, { add: ['        if: false || failure()'] }, { add: ["        if: env.SKIP == 'false'"] }, { add: ['        fail-fast: false'] }, { add: ['        # if: false'] }, { add: ['        if: ${{ !cancelled() }}'] }]) {
+    assert.deepEqual(outcome(CI, opts).reasons.filter(x => x.startsWith('weakened')), [], JSON.stringify(opts));
+  }
+  assert.deepEqual(reasonsOf('deploy/values.yml', { add: ['  if: false'] }), []);
+});
+
+const REMOVES_FILES = 'code that removes files';
+const CALL_DELETES = 'call that deletes';
+const MORE_DELETES = [
+  [CALL_DELETES, 'app/users.py', 'Order.objects.filter(user=user).delete()'],
+  [CALL_DELETES, 'app/users.py', 'await Order.objects.filter(user=user).adelete()'],
+  [CALL_DELETES, 'app/users.py', '    ).delete()'],
+  [CALL_DELETES, 'app/users.py', '        .delete()'],
+  [CALL_DELETES, 'app/users.py', 'stale_qs.delete()'],
+  [CALL_DELETES, 'app/users.py', 'queryset.delete()'],
+  [CALL_DELETES, 'app/users.py', 'self.repo.delete(user)'],
+  [CALL_DELETES, 'app/users.py', 'user_repository.delete(user.id)'],
+  [CALL_DELETES, 'src/users.ts', 'await this.userRepository.delete(id);'],
+  [CALL_DELETES, 'src/users.ts', 'await getRepository(User).delete(id);'],
+  [CALL_DELETES, 'src/users.ts', 'await prisma.user.deleteMany({});'],
+  [REMOVES_FILES, 'src/clean.mjs', 'await fs.promises.rm(dir, { recursive: true });'],
+  [REMOVES_FILES, 'src/clean.mjs', "await fs.promises.rm('data', { recursive: true, force: true });"],
+];
+for (const [why, p, line] of MORE_DELETES) {
+  test(`#202: ${line.trim()} in ${p} is tier 2 in both exposures: ${why}`, () => {
+    for (const exposure of ['external', 'internal']) assert.deepEqual(riskTier(file(p, { add: [line] }), { exposure }), { tier: 2, reasons: [`${why}: ${p}`] }, exposure);
+  });
+}
+
+test('#202: an ordinary .delete( is not a deletion of data', () => {
+  for (const [p, line] of [
+    ['src/cache.ts', 'seen.delete(key);'],
+    ['src/cache.ts', 'url.searchParams.delete("page");'],
+    ['src/cache.ts', 'repoCache.delete(key);'],
+    ['src/cache.ts', 'openRepos.delete(name);'],
+    ['src/cache.ts', 'this.byRepoId.get(id).delete(key);'],
+    ['src/cache.ts', 'async deleteMany(ids) {'],
+    ['src/cache.ts', 'texture(gl).delete();'],
+    ['src/cache.ts', '// await prisma.user.deleteMany({});'],
+    ['src/files.mjs', 'const text = await fs.promises.readFile(p);'],
+    ['app/users.py', 'cache.delete("user")'],
+    ['app/users.py', 'sprite.delete()'],
+    ['app/users.py', 'def delete(self):'],
+    ['app/routes.py', '@router.delete("/orders/{id}")'],
+    ['app/routes.py', 'app.router.delete("/orders")'],
+    ['tests/test_users.py', 'Order.objects.all().delete()'],
+  ]) assert.deepEqual(riskTier(file(p, { add: [line] })), { tier: 1, reasons: [] }, `${p}: ${line}`);
+});
+
+test('#202: the instruction files of other agents are not docs', () => {
+  for (const p of ['.github/chatmodes/review.chatmode.md', 'output-styles/terse.md', 'plugins/x/output-styles/terse.md', '.clinerules/style.md', 'CONVENTIONS.md', 'pkg/CONVENTIONS.md', '.kiro/steering/tech.md', 'prompts/review.md']) {
+    assert.deepEqual(riskTier(edited(p)), { tier: 1, reasons: [] }, p);
+  }
+  for (const p of ['README.md', 'docs/guide.md', 'docs/conventions.md', 'docs/naming-conventions.md', 'docs/prompts.md', 'docs/output-styles.md', 'docs/kiro.md', '.kiro/specs/login/design.md', 'docs/chatmode.md']) {
+    assert.equal(tierOf(edited(p)), 0, p);
+  }
+});
+
+test('#202: a long hostile line or block is read in linear time', () => {
+  const start = Date.now();
+  const n = 20000;
+  const lines = {
+    'web/api.test.ts': ['it('.repeat(n), "test('".repeat(n), 'it.describe'.repeat(n), `test('x', {${' '.repeat(100000)}`, ';'.repeat(n) + ' '.repeat(100000), "test('x', { a".repeat(n)],
+    'tests/conftest.py': ['collect_ignore = ['.repeat(n), `collect_ignore${' '.repeat(100000)}`],
+    'pkg/a_test.go': ['func ('.repeat(n), `func${' '.repeat(100000)}x`, 't.Errorf'.repeat(n)],
+    'src/a.ts': ['repo('.repeat(n), `repo${' '.repeat(100000)}x`, '.'.repeat(100000)],
+    'src/a.py': [')'.repeat(100000), `)${' '.repeat(100000)}x`, 'qs_'.repeat(n), `${' '.repeat(100000)}x`],
+    [CI]: ['if: false && '.repeat(n), `if:${' '.repeat(100000)}x`, '- '.repeat(50000), ...['if: false', 'if: ${{ false', 'if: ${{ false }}', 'if: false &&', "if: 'false"].map(start => `${start}${' '.repeat(100000)}x`)],
+  };
+  for (const [p, add] of Object.entries(lines)) for (const line of add) {
+    const began = Date.now();
+    outcome(p, { add: [line], del: [line] });
+    assert.ok(Date.now() - began < 2000, `${p} ${line.slice(0, 20)}: ${Date.now() - began} ms`);
+  }
+  outcome('web/api.test.ts', { add: Array(50000).fill('') });
+  const renamedOneByOne = Array(40000).fill(['-func TestA(t *testing.T) {', '+func TestB(t *testing.T) {']).flat();
+  const alternating = Date.now();
+  assert.deepEqual(riskTier(['diff --git a/a_test.go b/a_test.go', '--- a/a_test.go', '+++ b/a_test.go', '@@ -1 +1 @@', ...renamedOneByOne].join('\n')).reasons, []);
+  assert.ok(Date.now() - alternating < 2000, `renamed one by one: ${Date.now() - alternating} ms`);
+  outcome('pkg/a_test.go', { del: Array(20000).fill('func TestA(t *testing.T) {'), add: Array(20000).fill('func TestB(t *testing.T) {') });
+  assert.ok(Date.now() - start < 20000, `${Date.now() - start} ms`);
+});
+
+test('PR 483 F1: a Map or Set whose name only ends in Repo is not a repository', () => {
+  for (const line of ['pendingByRepo.delete(repo);', 'cache.byRepo.delete(name);', 'this.locksPerRepo.delete(id);', 'monorepo.delete(key);', 'by_repo.delete(key);']) {
+    for (const exposure of ['external', 'internal']) assert.deepEqual(riskTier(file('src/queue.ts', { add: [line] }), { exposure }), { tier: 1, reasons: [] }, `${exposure}: ${line}`);
+  }
+  for (const line of ['repo.delete(x);', 'await this.repo.delete(id);', 'await repo?.delete(id);', 'repository.delete(x);', 'await UserRepository.delete(id);', 'await orders_repository.delete(id);']) {
+    assert.deepEqual(outcome('src/users.ts', { add: [line] }), { tier: 2, reasons: [`${CALL_DELETES}: src/users.ts`] }, line);
+  }
+});
+
+test('PR 483 F2: collect_ignore counts for a path pytest could collect tests from, not for another .py file', () => {
+  const p = 'conftest.py';
+  for (const add of [['collect_ignore = ["setup.py"]'], ['collect_ignore = ["setup.py", "docs/conf.py"]'], ['collect_ignore.append("examples/demo.py")'], ['collect_ignore = [os.path.join(HERE, "setup.py")]'], ['collect_ignore = ["tests/data.json"]'], ['collect_ignore_glob = ["*.txt"]']]) {
+    assert.deepEqual(reasonsOf(p, { add }), [], add.join(' '));
+  }
+  for (const add of [['collect_ignore = ["setup.py", "tests/test_slow.py"]'], ['collect_ignore = ["api_test.py"]'], ['collect_ignore = ["tests/legacy"]'], ['collect_ignore_glob = ["*_py2.py"]'], ['collect_ignore = SLOW'], ['collect_ignore = settings.slow']]) {
+    assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], add.join(' '));
+  }
+});
