@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { READINGS, splitSegments, tokenize, commandsIn, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -561,4 +561,30 @@ test('#445: in the exact reading no text of a heredoc changes the commands, thei
   for (const form of HEREDOC_FORMS) {
     for (const text of ODD_TEXTS) assert.deepEqual(read(form, text), read(form, ''), form(text));
   }
+});
+
+const MERGE = 'gh pr merge 5 --squash';
+const PS = 'powershell';
+const FOREGROUND = [
+  [`${MERGE} && echo "a & b"`], [`${MERGE} |& tee log`], [`${MERGE} &> log`], [`${MERGE} >&2`], [`if ${MERGE}; then echo ok; fi`],
+  [`for i in 1 2; do ${MERGE} && break; done`], [`${MERGE} --body "$(cat <<-'E'\n\tx & (y\n\tE\n)" && git push`],
+  [`${MERGE} --body "$(cat <<'EOF'\nit's a & b) "c\nEOF\n)"`], [`${MERGE} --body "$(cat <<EOF\r\nQ & A\r\nEOF\r\n)"`],
+  [`cat > b.md <<EOF\nit's a & b\nEOF\n${MERGE} --body-file b.md`], [`# don't & do\n${MERGE}`], [`X="a&b" ${MERGE}`],
+  [`curl "https://x/?a=1&b=2"; ${MERGE}`], [`${MERGE} --subject a\\&b`], [`${MERGE} --subject $'it\\'s a & b'`], [`bash -c "${MERGE} --subject 'a & b'"`],
+  [`$b = @'\nQ & A # x\n'@\n${MERGE} --body $b`, PS], [`$b = @"\nQ & A\n"@; & ${MERGE} --body $b`, PS],
+  [`& "C:/Program Files/GitHub CLI/gh.exe" pr merge 5`, PS], [`# don't & do\n${MERGE}`, PS],
+  [`if ($?) { ${MERGE} }; if ($LASTEXITCODE) { & echo no }`, PS], [`Get-Job; ${MERGE}`, PS], [`${MERGE} 2>&1 | Select-Object -Last 1`, PS],
+  [`try { ${MERGE} } catch { }\n\n& echo a`, PS], [`$out = & ${MERGE} 2>&1`, PS], [`$out = (& ${MERGE})`, PS], [`1..3 | % { & ${MERGE} }`, PS],
+  [`${MERGE} --subject "Start-Job & co"`, PS], [`try { & ${MERGE} } finally { & echo a }`, PS],
+];
+const DETACHED = [
+  [`${MERGE}&`], [`${MERGE} & disown`], [`nohup ${MERGE} >/dev/null 2>&1 &`], [`(${MERGE})&`], [`for i in 1; do ${MERGE}; done &`], [`sh -c "${MERGE} &"`],
+  [`echo $(${MERGE} &)`], [`bash <<EOF\n${MERGE} &\nEOF`], [`${MERGE} --body "$(cat <<E\na\nE\n)" &`], [`if true; then ${MERGE} & fi`], [`{ ${MERGE}; } >log 2>&1 &`],
+  [`${MERGE} &\n`], [`${MERGE} & # later`], [`echo "$(${MERGE} &)"`], [`while true; do ${MERGE}; done & sleep 1`],
+  [`${MERGE} &`, PS], [`$x = start-job -ScriptBlock { ${MERGE} }`, PS], [`Microsoft.PowerShell.Core\\Start-Job { ${MERGE} }`, PS],
+  [`1..2 | ForEach-Object -Parallel { ${MERGE} } -AsJob`, PS], [`Start-Job -ScriptBlock {\n  ${MERGE}\n} | Out-Null`, PS], [`$s = { ${MERGE} }; $j = Start-Job $s`, PS],
+];
+test('#351: a line detaches a command only with a real background & or a job, never through text', () => {
+  for (const [line, dialect] of FOREGROUND) assert.equal(detaches(line, dialect), false, line);
+  for (const [line, dialect] of DETACHED) assert.equal(detaches(line, dialect), true, line);
 });

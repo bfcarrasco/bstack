@@ -7,6 +7,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { checks } from '../plugins/bstack/scripts/checks.mjs';
 import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
@@ -179,6 +181,154 @@ test('#349: a lock whose holder died frees itself after the timeout, and one Git
   assert.equal(lock.take('o/r', { pr: 'https://github.com/o/r/pull/8', head: MERGE }, () => false).busy.pr, 'https://github.com/o/r/pull/6');
   lock.release('o/r', taken.held);
   assert.ok(lock.take('o/r', { pr: 'https://github.com/o/r/pull/8', head: MERGE }, () => false).held);
+});
+
+const twoReady = lock => github({
+  prs: {
+    5: { head: JUDGED, commits: MERGED_IN.slice(0, 2), comments: [verdict()] },
+    7: { head: PR_COMMIT, commits: [commit(PR_COMMIT, BASE_OLD)], comments: [verdict(PR_COMMIT)] },
+  },
+  diffs: { [JUDGED]: JUDGED_DIFF, [PR_COMMIT]: JUDGED_DIFF },
+  lock,
+});
+const LOCK_HELD = /^Another merge in o\/r holds the merge lock \(https:\/\/github\.com\/o\/r\/pull\/5,/;
+const MERGE_5 = 'gh pr merge 5 --squash --delete-branch';
+
+test('#351: a line refused for another command gives back the merge lock it took', () => {
+  for (const refused of ['git push origin main', 'gh pr merge 7 --squash --delete-branch']) {
+    const g = twoReady(mergeLock(lockDir()));
+    assert.ok(decide({ tool_name: 'Bash', tool_input: { command: `${MERGE_5} && ${refused}` }, cwd: '/repo' }, g.deps), refused);
+    assert.equal(merge(g, 7), null, refused);
+  }
+});
+
+test('#351: a guard that crashes on a later command of the line gives back the merge lock too', () => {
+  const g = twoReady(mergeLock(lockDir()));
+  g.deps.readFile = () => { throw new Error('disk gone'); };
+  assert.throws(() => decide({ tool_name: 'Bash', tool_input: { command: `${MERGE_5} && gh pr comment 5 --body-file x.md` }, cwd: '/repo' }, g.deps), /disk gone/);
+  assert.equal(merge(g, 7), null);
+});
+
+// The payloads Claude Code 2.1.347 sends: a command that exits non-zero fires PostToolUseFailure, and one
+// that moved to the background, asked for or on its timeout, fires PostToolUse while it still runs.
+const CALL = 'toolu_01';
+const FAILED = { hook_event_name: 'PostToolUseFailure', tool_use_id: CALL, error: 'Exit code 1', is_interrupt: false };
+const ENDED = { hook_event_name: 'PostToolUse', tool_use_id: CALL, tool_response: { stdout: '', stderr: '', interrupted: false } };
+const IN_BACKGROUND = { ...ENDED, tool_response: { ...ENDED.tool_response, backgroundTaskId: 'b1' } };
+const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
+const { hooks: HOOKS } = JSON.parse(fs.readFileSync(path.join(PLUGIN, 'hooks', 'hooks.json'), 'utf8'));
+
+// One shell call on its own home: the guard lets it through, then the hooks of hooks.json get the payload.
+function shellCall(command, payload, tool = 'Bash') {
+  const home = lockDir();
+  const g = twoReady(mergeLock(path.join(home, '.claude', 'bstack', 'merge-locks')));
+  assert.equal(decide({ tool_name: tool, tool_input: { command }, cwd: '/repo', tool_use_id: CALL }, g.deps), null, command);
+  assert.match(merge(g, 7), LOCK_HELD, 'another PR waits while the call runs');
+  const hooks = (HOOKS[payload.hook_event_name] ?? []).filter(group => new RegExp(`^(?:${group.matcher})$`).test(tool)).flatMap(group => group.hooks);
+  for (const hook of hooks) {
+    const args = hook.args.map(a => a.replace('${CLAUDE_PLUGIN_ROOT}', PLUGIN));
+    const res = spawnSync(process.execPath, args, { input: JSON.stringify({ tool_name: tool, ...payload }), encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } });
+    assert.equal(res.status, 0, res.stderr);
+  }
+  return g;
+}
+
+test('#351: a merge call that failed or ended frees the lock through the post hooks, on both shells', () => {
+  for (const tool of ['Bash', 'PowerShell']) {
+    for (const payload of [FAILED, ENDED]) assert.equal(merge(shellCall(MERGE_5, payload, tool), 7), null, `${tool} ${payload.hook_event_name}`);
+  }
+  for (const command of [`& ${MERGE_5} 2>&1`, `if ($true) { echo ready }\n& ${MERGE_5}`]) assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, 'the call operator and a redirect run in the foreground');
+});
+
+test('#351: the lock stays while the merge may still run: another call ended, or this one runs in the background', () => {
+  for (const [command, payload] of [
+    [MERGE_5, { ...FAILED, tool_use_id: 'toolu_02' }],
+    [MERGE_5, { ...ENDED, tool_use_id: undefined }],
+    [MERGE_5, IN_BACKGROUND],
+    [`${MERGE_5} &`, ENDED],
+    [`(${MERGE_5}) & echo started`, ENDED],
+    [`Start-Job { ${MERGE_5} }`, ENDED],
+  ]) {
+    const tool = command.startsWith('Start-Job') ? 'PowerShell' : 'Bash';
+    assert.match(merge(shellCall(command, payload, tool), 7), LOCK_HELD, `${command} ${JSON.stringify(payload)}`);
+  }
+});
+test('#351: a second call for the same PR ends without freeing the lock of the first, whichever ends first', () => {
+  const lock = mergeLock(lockDir());
+  const g = twoReady(lock);
+  const ask = (command, id) => decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', tool_use_id: id }, g.deps);
+  assert.equal(ask(MERGE_5, 'A'), null);
+  assert.ok(ask(`${MERGE_5} && git push origin main`, 'B'));
+  assert.match(merge(g, 7), LOCK_HELD, 'B was refused, A still merges');
+  assert.equal(ask(MERGE_5, 'C'), null);
+  assert.equal(ask(MERGE_5, 'D'), null);
+  lock.releaseCall('A');
+  assert.match(merge(g, 7), LOCK_HELD, 'C and D still merge');
+  lock.releaseCall('D');
+  assert.match(merge(g, 7), LOCK_HELD, 'C still merges');
+  lock.releaseCall('C');
+  assert.equal(merge(g, 7), null);
+});
+
+test('#351: calls on one lock at the same moment each leave it, and none is lost', async () => {
+  const dir = lockDir();
+  const script = `import { mergeLock } from ${JSON.stringify(new URL('../plugins/bstack/scripts/lib/merge-lock.mjs', import.meta.url).href)};
+    const lock = mergeLock(${JSON.stringify(dir)});
+    for (let i = 0; i < 150; i++) {
+      const call = process.pid + '-' + i;
+      while (!lock.take('o/r', { pr: 'p5', head: 'h', call }, () => false).held);
+      if (lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).held) throw new Error('another PR got in');
+      lock.releaseCall(call);
+    }`;
+  const results = await Promise.all(Array.from({ length: 4 }, () => new Promise(done => {
+    execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 60000 }, (error, _out, stderr) => done(error ? stderr || String(error) : ''));
+  })));
+  assert.deepEqual(results, ['', '', '', '']);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('#351: text that only looks like a background merge does not keep a failed one locked, and a real one after a line break does', () => {
+  for (const command of [
+    `${MERGE_5} --subject "feat: search & filter"`,
+    `${MERGE_5} --body 'Q & A, setsid and Start-Job'`,
+    `cmd /c "${MERGE_5} & echo done"`,
+    `${MERGE_5} --body-file - <<'EOF'\nQ & A\nEOF`,
+  ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
+  for (const command of [`${MERGE_5} \\\n&`, `{ ${MERGE_5}; } &`, `bash -c '${MERGE_5} &'`, `bash -c '${MERGE_5}' &`, `coproc { ${MERGE_5}; }`]) {
+    assert.match(merge(shellCall(command, ENDED), 7), LOCK_HELD, command);
+  }
+});
+test('#351: an & in a heredoc body, a comment or a closed descriptor is no background merge', () => {
+  for (const command of [
+    `${MERGE_5} --body "$(cat <<'EOF'\nSearch & filter (a) "b"\nEOF\n)"`,
+    `${MERGE_5} --body "$(cat <<EOF\nSearch & filter\nEOF\n)" --subject "a & b"`,
+    `${MERGE_5} <&-`,
+  ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
+  for (const command of [`# squash & delete\n${MERGE_5}`, `<# squash & delete #>\n${MERGE_5} # a & b`, `Write-Output 'Start-Job'; ${MERGE_5}`]) {
+    assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, command);
+  }
+  assert.match(merge(shellCall(`echo "$(cat <<'EOF'\na\nEOF\n)"; ${MERGE_5} &`, ENDED), 7), LOCK_HELD, 'the line after the heredoc is still read');
+});
+
+test('#351: a merge in a PowerShell job keeps the lock, however the job is started', () => {
+  for (const command of [
+    `$job = Start-Job { ${MERGE_5} }`, `$job=Start-ThreadJob { ${MERGE_5} }`, `$null = Start-Job -ScriptBlock { ${MERGE_5} }`,
+    `[void](Start-Job { ${MERGE_5} })`, `$jobs += @(sajb { ${MERGE_5} })`, `$j = Invoke-Command -ComputerName . -ScriptBlock { ${MERGE_5} } -AsJob`,
+  ]) assert.match(merge(shellCall(command, ENDED, 'PowerShell'), 7), LOCK_HELD, command);
+});
+
+test('#351: a takeover lock left by a crash, readable or not, is cleared after a few seconds', () => {
+  for (const left of ['', JSON.stringify({ token: 'gone', at: 0 })]) {
+    const dir = lockDir();
+    const lock = mergeLock(dir);
+    lock.take('o/r', { pr: 'p5', head: 'h' }, () => false);
+    const takeover = path.join(dir, 'o_r.lock.takeover');
+    fs.writeFileSync(takeover, left);
+    fs.utimesSync(takeover, new Date(0), new Date(0));
+    const script = `import { mergeLock } from ${JSON.stringify(new URL('../plugins/bstack/scripts/lib/merge-lock.mjs', import.meta.url).href)};
+      process.exit(mergeLock(${JSON.stringify(dir)}).take('o/r', { pr: 'p7', head: 'h' }, () => true).held ? 0 : 3);`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 20000 }).status, 0, JSON.stringify(left));
+  }
 });
 
 test('#349: an agent cannot write or remove a merge lock', () => {
