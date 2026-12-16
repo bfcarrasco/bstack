@@ -87,6 +87,10 @@ const NOT_A_UI_FILE = [
   'tests/package.json', 'tests/package-lock.json', 'tests/requirements.txt', 'tests/vitest.config.ts', 'tests/compose.yml', 'app/spec/handler.py', 'server/test/handler.js',
   '.github/workflows/ci.yml', '.github/bstack-checks.txt', '.github/CODEOWNERS', '.claude/page.html', 'AGENTS.md', 'skills/a/SKILL.md',
   'deploy/vhost.conf.j2', 'app/mail.jinja2', 'views/a.ejs', 'views/a.php', 'views/a.cshtml', 'docs/conf.py', 'app/static/a.unknown', 'app/static/a',
+  'public/electron.js', 'public/scripts/generate-icons.mjs', 'app/test_connection.py', 'spec/openapi.json',
+  'public/app.js', 'wwwroot/site.js', 'web/public/app.js', 'static/scripts/a.mjs', 'app/static/jobs/a.js', 'public/js/tools/a.mjs', 'crates/web/static/js/tools/a.js',
+  'app/speed_test.py', 'src/connection_test.rs', 'app/tests/test_a.py', 'src/a.test.js', 'pages/a.spec.js', 'spec/a.spec.js', 'server/__tests__/a.js',
+  'app/static/app.test.js', 'spec/page.html', 'server/tests/page.html', 'web/__tests__/a.png',
 ];
 for (const p of NOT_A_UI_FILE) {
   test(`not UI only: ${p} beside a template`, () => {
@@ -102,6 +106,17 @@ test('not UI only: a diff at tier 2, of each kind that an internal repo has', ()
   no(resultOf(...edited(CSS, '.github/bstack-exposure.txt')), /^tier 2: risk policy file/);
   no(resultOf(...edited(CSS), { extraPaths: ['app/static/**'] }), /^tier 2: listed in \.github\/risk-paths\.txt/);
   no(resultOf({ 'app/static/a.js': 'go()\n' }, { 'app/static/a.js': "axios.delete('/x')\n" }), /^tier 2: call that deletes/);
+});
+
+test('the reason names what makes a diff tier 2, also after many lesser reasons', () => {
+  const created = (p, line) => `diff --git a/${p} b/${p}\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1 @@\n+${line}\n`;
+  const calls = Array.from({ length: 14 }, (_, i) => created(`app/a${i}.py`, "requests.post('x')")).join('');
+  const migrations = created('migrations/1.sql', 'x') + created('migrations/2.sql', 'x');
+  const shown = riskTier(calls, { exposure: 'internal' }).reasons;
+  assert.equal(shown.length, 12);
+  assert.deepEqual(riskTier(calls + migrations, { exposure: 'internal' }), { tier: 2, reasons: [...shown, 'schema or migration file: migrations/1.sql'] });
+  no(judged(calls + migrations), /^tier 2: schema or migration file: migrations\/1\.sql$/);
+  no(judged(calls + created(CSS, 'x'), { extraPaths: ['app/static/**'] }), /^tier 2: listed in \.github\/risk-paths\.txt: app\/static\/app\.css$/);
 });
 
 test('not UI only: a weakened or deleted test beside a client script', () => {
