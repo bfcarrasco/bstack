@@ -41,6 +41,8 @@ jobs:
       - name: Share of merged code PRs that needed a follow-up
         id: follow-up-share
         if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: node plugins/bstack/scripts/merge-quality.mjs --max "$FOLLOW_UP_MAX_PERCENT"
 
       - name: Report the failed night on an issue
