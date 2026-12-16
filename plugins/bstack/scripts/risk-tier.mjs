@@ -3,7 +3,7 @@
 //   0  docs only                                        -> nothing
 //   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict
 //   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
-// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps })
+// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps, uiOnly, notUiOnly })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -774,6 +774,60 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
 }
 
+const WEB_FILE = /\.(?:css|scss|sass|less|x?html?(?:\.(?:j2|jinja2?|njk|tera|hbs|mustache|liquid))?|png|jpe?g|gif|webp|avif|bmp|ico|svg|woff2?|ttf|otf|eot)$/i;
+const BROWSER_SCRIPT = /\.m?js$/i;
+const PROJECT = String.raw`^(?:(?:apps|crates|packages|projects|services|sites)\/[^/]+\/)?`;
+const SERVED_FOLDER = new RegExp(String.raw`${PROJECT}(?:(?:(?:client|frontend|site|ui|web|www)\/)?(?:static|public|wwwroot)|(?:app|src)\/static)\/`, 'i');
+const ORDINARY_SEGMENT = /^[\p{L}\d][^[\]()]*$/u;
+const NOT_FOR_THE_BROWSER = new Set(['server', 'ssr', 'node', 'middleware', 'build', 'config', 'conf', 'gulpfile', 'gruntfile', 'webpack', 'rollup', 'vite', 'esbuild']);
+const wordsOf = segment => segment.replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase().split(/[^\p{L}\d]+/u);
+const SERVER_FILE_OF_AN_APP_FOLDER = new RegExp(String.raw`${PROJECT}app\/(?:.*\/)?(?:route|page|layout|template|default|loading|not-found|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image|actions?)\.m?js$`, 'i');
+const TEST_FOLDER = new RegExp(String.raw`${PROJECT}(?:tests?|spec)\/|(?:^|\/)__tests__\/`, 'i');
+const TEST_NAME = /(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_CODE_OR_DATA = /\.(?:pyi?|rs|go|[cm]?[jt]sx?|java|kt|cs|rb|php|json|csv|txt|snap)$/i;
+const SETTINGS_FILE = /(?:^|\/)(?:package(?:-lock)?|npm-shrinkwrap|composer|deno|jsr|lerna|nx|turbo|[jt]sconfig[^/]*|[^/]*(?:config|settings))\.jsonc?$|(?:^|\/)(?:requirements|constraints)[^/]*\.txt$|(?:^|\/)(?:conf|setup|noxfile|tasks|build)\.(?:py|rs)$|[._-](?:config|conf|setup)\.(?:[cm]?[jt]s|py)$/i;
+const DOCS_IMAGE = /^docs\/.*\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
+const servedToTheBrowser = p => {
+  const folder = SERVED_FOLDER.exec(p)?.[0];
+  if (!folder || SERVER_FILE_OF_AN_APP_FOLDER.test(p)) return false;
+  const segments = p.slice(folder.length).split('/');
+  return segments.every(s => ORDINARY_SEGMENT.test(s) && !wordsOf(s).some(word => NOT_FOR_THE_BROWSER.has(word)));
+};
+
+const UI_KINDS = [
+  ['document', p => isDocs(p) || DOCS_IMAGE.test(p)],
+  [null, p => p.includes('\\') || /(?:^|\/)\./.test(p) || CONFIG.test(p) || SETTINGS_FILE.test(p)],
+  ['test', p => TEST_NAME.test(p) || (TEST_FOLDER.test(p) && (TEST_CODE_OR_DATA.test(p) || WEB_FILE.test(p)))],
+  ['ui', p => WEB_FILE.test(p) || (BROWSER_SCRIPT.test(p) && servedToTheBrowser(p))],
+];
+const uiKind = p => UI_KINDS.find(([, matches]) => matches(p))?.[0] ?? null;
+
+function notUiFile(f) {
+  if (f.unparsed) return `cannot be parsed: ${f.path}`;
+  const other = [f.path, f.oldPath].filter(Boolean).find(p => !uiKind(p));
+  if (other !== undefined) return `not a UI file, a test or a document: ${other}`;
+  if (!f.modes.length || f.modes.some(m => m !== PLAIN_FILE_MODE)) return `not shown to be a plain file: ${f.path}`;
+  return f.binary || showsWhatChanged(f) ? null : `no change shown: ${f.path}`;
+}
+
+const LISTED = /^listed in /;
+
+export function uiOnly(diff, { tier, reasons }, { exposure = 'external' } = {}) {
+  const because = why => ({ uiOnly: false, notUiOnly: why });
+  if (exposure !== 'internal') return because('the base branch does not mark the repo internal');
+  if (!/^\s*diff --git /.test(diff)) return because('empty or unparsed diff');
+  if (!(tier < 2)) return because(`tier 2: ${reasons.find(why => LISTED.test(why) || INTERNAL_TIER_2.has(why.split(': ')[0])) ?? 'see reasons'}`);
+  const weakened = reasons.find(why => why.startsWith(WEAKENED));
+  if (weakened) return because(weakened);
+  const files = parseDiff(diff);
+  for (const f of files) {
+    const why = notUiFile(f);
+    if (why) return because(why);
+  }
+  return files.some(f => uiKind(f.path) === 'ui') ? { uiOnly: true, notUiOnly: null } : because('only tests or documents');
+}
+
 export const ghFileReader = (gh, repo, sha) => p =>
   gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`]);
 
@@ -805,7 +859,7 @@ function main() {
   const extraPaths = policyLines(policy);
   const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
   const plan = gatePlan(diff, risk.tier, { extraPaths });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps }, null, 2));
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps, ...uiOnly(diff, risk, { exposure: exposureOf(exposure) }) }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();

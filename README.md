@@ -140,6 +140,11 @@ In prose files (`.md`, `.rst`, `.txt`, `.adoc`, not `CMakeLists.txt`), a skipped
 
 A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file renamed out of a listed path is still listed. The guard and `risk-tier.mjs --pr` read it from the PR's base branch through `gh`, never from the checkout; without `--pr`, `risk-tier.mjs` reads it from `--base` (default `origin/HEAD`). A missing file means no extra paths; any other read failure blocks the merge. A PR that changes the file is tier 2.
 
+`risk-tier.mjs` also prints `uiOnly`, and in `notUiOnly` the first reason when it is false. No gate reads it. It is decided by path, file type and tier; no file is read to judge what a line does.
+- The base branch marks the repo internal, the tier is below 2, no check is weakened, and every file is shown to be a plain file. A file moved without a change is not.
+- At least one file is a UI file, and every other one is a UI file, a test or a document. A renamed file counts under both names.
+- A UI file is a stylesheet, HTML or an HTML template, an image, a font, or a `.js` or `.mjs` file in a served folder: `static/`, `public/` or `wwwroot/` at the top or in a web folder such as `web/` or `frontend/`, `app/static/` or `src/static/`, each also inside `apps/<name>/`, `crates/<name>/` and the like. Any other script does not count, TypeScript and components included: their path does not show which side runs them.
+
 ### Exposure
 
 `.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`), code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
