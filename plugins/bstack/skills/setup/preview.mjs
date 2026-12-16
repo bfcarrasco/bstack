@@ -1,0 +1,365 @@
+#!/usr/bin/env node
+// Runs this worktree's app on fixture data, on a port of its own, so several worktrees run side by side.
+// bstack:setup copies this file into a repo and replaces it when it changes: edit it in bstack, not here.
+//   node .claude/preview.mjs start [--timeout <seconds>]   runs until the app ends or is stopped; default 120 s to answer
+//   node .claude/preview.mjs stop                          ends the app and its child processes from any shell
+// Command, port and environment come from the first configuration in .claude/launch.json. Its extra key `seed`, a
+// list like ["python", "tools/seed.py"], runs once per data folder with PREVIEW_URL set. When the app answers and the
+// seed is done, .preview/server.json holds { url, port, pid }; pid is this launcher, which lives as long as the app.
+// A launcher killed outright leaves the file with a dead pid, until the next start or stop removes it.
+import { spawn, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const WINDOWS = process.platform === 'win32';
+const FIRST_PORT = 20000;
+const PORTS = 20000;
+const LOOPBACK = [{ host: '127.0.0.1', name: '127.0.0.1' }, { host: '::1', name: 'localhost' }];
+const SEED_MARK = '.preview-seeded';
+const DEFAULT_DATA_DIR = '.preview/data';
+
+const sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+const say = text => console.log(`preview: ${text}`);
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const BOM = String.fromCharCode(0xfeff);
+export const parseJson = text => JSON.parse(text.startsWith(BOM) ? text.slice(1) : text);
+const readJson = file => parseJson(fs.readFileSync(file, 'utf8'));
+const remove = file => fs.rmSync(file, { force: true });
+
+function writeJson(file, value) {
+  const draft = `${file}.${process.pid}`;
+  fs.writeFileSync(draft, `${JSON.stringify(value)}\n`);
+  fs.renameSync(draft, file);
+}
+
+export function readConfig(root) {
+  const file = path.join(root, '.claude', 'launch.json');
+  if (!fs.existsSync(file)) return null;
+  const bad = why => { throw new Error(`.claude/launch.json: ${why}`); };
+  let found;
+  try { found = readJson(file); } catch (e) { bad(`not valid JSON (${e.message})`); }
+  const given = found?.configurations?.[0];
+  if (!isObject(given)) bad('it has no configuration');
+  const { runtimeExecutable, runtimeArgs = [], program, args = [], port, cwd = '.', env = {}, seed = [] } = given;
+  const isList = list => Array.isArray(list) && list.every(item => typeof item === 'string');
+  if (!isList(runtimeArgs) || !isList(args) || !isList(seed)) bad('runtimeArgs, args and seed must be lists of strings');
+  if (!isObject(env)) bad('env must be an object');
+  if (!runtimeExecutable && !program) bad('the first configuration has no runtimeExecutable');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) bad('the first configuration has no port');
+  const expand = text => String(text).replaceAll('${workspaceFolder}', () => root);
+  const folder = path.resolve(root, expand(cwd));
+  const dataDir = path.resolve(folder, expand(env.DATA_DIR ?? path.join(root, DEFAULT_DATA_DIR)));
+  const inside = path.relative(root, dataDir);
+  if (!inside || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside)) bad('DATA_DIR must be a folder inside the repo, so each worktree has its own');
+  return {
+    port,
+    cwd: folder,
+    dataDir,
+    command: [runtimeExecutable ?? 'node', ...runtimeArgs, ...(program ? [program] : []), ...args].map(expand),
+    seed: seed.map(expand),
+    env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, expand(value)])),
+  };
+}
+
+export function onPort(config, port) {
+  const written = new RegExp(`(?<!\\d|\\d\\.)${config.port}(?!\\d|\\.\\d)`, 'g');
+  const move = text => text.replace(written, String(port));
+  const env = Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, move(value)]));
+  return {
+    ...config,
+    port,
+    command: config.command.map(move),
+    seed: config.seed.map(move),
+    env: { PORT: String(port), ...env, DATA_DIR: config.dataDir },
+  };
+}
+
+export function firstPort(root) {
+  const key = WINDOWS ? root.toLowerCase() : root;
+  return FIRST_PORT + crypto.createHash('sha256').update(key).digest().readUInt32BE(0) % PORTS;
+}
+
+const NO_SUCH_ADDRESS = new Set(['EADDRNOTAVAIL', 'EAFNOSUPPORT', 'EINVAL']);
+const canListen = (port, host) => new Promise(resolve => {
+  const server = net.createServer();
+  server.once('error', e => resolve(NO_SUCH_ADDRESS.has(e.code)));
+  server.listen({ port, host, exclusive: true }, () => server.close(() => resolve(true)));
+});
+
+// Windows lets two programs share a port when one listens on every address, so each address is tried.
+async function isFree(port) {
+  for (const host of ['127.0.0.1', '0.0.0.0', '::1', '::']) {
+    if (!await canListen(port, host)) return false;
+  }
+  return true;
+}
+
+async function freePort(root) {
+  const first = firstPort(root) - FIRST_PORT;
+  for (let i = 0; i < PORTS; i++) {
+    const port = FIRST_PORT + (first + i) % PORTS;
+    if (await isFree(port)) return port;
+  }
+  throw new Error(`no free port from ${FIRST_PORT} to ${FIRST_PORT + PORTS - 1}`);
+}
+
+function mergedEnv(extra) {
+  if (!WINDOWS) return { ...process.env, ...extra };
+  const own = new Set(Object.keys(extra).map(key => key.toUpperCase()));
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !own.has(key.toUpperCase()))), ...extra };
+}
+
+const valueOf = (env, name) => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] ?? '';
+
+// npm and npx are .cmd files on Windows, which Node only starts through cmd.exe.
+function batchFile(file, env, cwd) {
+  const dirs = /[\\/]/.test(file) ? [''] : valueOf(env, 'PATH').split(';').filter(Boolean);
+  const endings = (valueOf(env, 'PATHEXT') || '.EXE;.CMD;.BAT').split(';').filter(Boolean);
+  const names = endings.some(end => file.toLowerCase().endsWith(end.toLowerCase())) ? [file] : endings.map(end => file + end);
+  const hit = dirs.flatMap(dir => names.map(name => path.resolve(cwd, dir, name)))
+    .find(candidate => fs.lstatSync(candidate, { throwIfNoEntry: false })?.isDirectory() === false);
+  return hit && /\.(cmd|bat)$/i.test(hit) ? hit : null;
+}
+
+const quoted = text => `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+
+function launch([file, ...args], extraEnv, cwd) {
+  const env = mergedEnv(extraEnv);
+  // stdin stays open: some dev servers stop when theirs ends.
+  const options = { cwd, env, stdio: ['pipe', 'inherit', 'inherit'], detached: !WINDOWS, windowsHide: true };
+  const batch = WINDOWS && batchFile(file, env, cwd);
+  const child = batch
+    ? spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${[batch, ...args].map(quoted).join(' ')}"`], { ...options, windowsVerbatimArguments: true })
+    : spawn(file, args, options);
+  child.stdin?.on('error', () => {});
+  const ended = new Promise(resolve => {
+    child.once('error', e => resolve({ ok: false, how: `could not start: ${e.message}` }));
+    child.once('exit', (code, signal) => resolve({ ok: code === 0, how: signal ? `was ended by ${signal}` : `exited with code ${code}` }));
+  });
+  return { pid: child.pid, ended };
+}
+
+function rows(file, args) {
+  const result = spawnSync(file, args, { encoding: 'utf8', windowsHide: true, maxBuffer: 64 << 20 });
+  if (result.error || result.status !== 0) throw new Error(`cannot list processes: ${result.error?.message ?? result.stderr.trim()}`);
+  return result.stdout.trim().split(/\r?\n/).map(line => line.trim().split(/\s+/));
+}
+
+const CIM = 'Get-CimInstance Win32_Process | Where-Object CreationDate | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }';
+
+function startedFrom(etime, now) {
+  const [, days = 0, hours = 0, minutes, seconds] = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/.exec(etime);
+  return now - (((+days * 24 + +hours) * 60 + +minutes) * 60 + +seconds) * 1000;
+}
+
+function processes() {
+  if (WINDOWS) {
+    return rows('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', CIM])
+      .map(([pid, parent, started]) => ({ pid: +pid, parent: +parent, started: +started }));
+  }
+  const now = Date.now();
+  return rows('ps', ['-A', '-o', 'pid=', '-o', 'pgid=', '-o', 'stat=', '-o', 'etime='])
+    .filter(([, , stat]) => !stat.startsWith('Z'))
+    .map(([pid, group, , etime]) => ({ pid: +pid, group: +group, started: startedFrom(etime, now) }));
+}
+
+// ps counts whole seconds.
+const CLOCK_SLACK = WINDOWS ? 0 : 2000;
+const startedBefore = run => p => p.started <= run.seen + CLOCK_SLACK;
+
+// A pid is used again after its process ends: one that started after the launcher last saw its own process is a stranger.
+function membersOf(run, table = processes()) {
+  const known = startedBefore(run);
+  if (!WINDOWS) {
+    return run.roots.flatMap(root => {
+      const group = table.filter(p => p.group === root);
+      return group.some(known) ? group : [];
+    });
+  }
+  const isRoot = p => run.roots.includes(p.pid) || (run.roots.includes(p.parent) && p.started >= run.began);
+  const members = new Set(table.filter(p => known(p) && isRoot(p)));
+  for (const member of members) {
+    for (const p of table) if (p.parent === member.pid && p.started >= member.started) members.add(p);
+  }
+  return [...members];
+}
+
+const launcherOf = (run, table = processes()) => table.filter(p => p.pid === run.launcher && startedBefore(run)(p));
+
+const signal = (pid, name) => {
+  try { process.kill(pid, name); return true; } catch (e) { return e.code === 'EPERM'; }
+};
+
+async function end(find) {
+  let left = find();
+  for (const name of ['SIGTERM', 'SIGKILL']) {
+    if (!left.length) break;
+    for (const p of left) signal(p.pid, name);
+    const until = Date.now() + 3000;
+    while (Date.now() < until && left.some(p => signal(p.pid, 0))) await sleep(50);
+    left = find();
+  }
+  if (left.length) throw new Error(`could not end process ${left.map(p => p.pid).join(', ')}`);
+}
+
+const filesOf = root => {
+  const dir = path.join(root, '.preview');
+  return { dir, run: path.join(dir, 'run.json'), server: path.join(dir, 'server.json') };
+};
+
+function readRun(file) {
+  try {
+    const run = readJson(file);
+    return Array.isArray(run.roots) ? run : null;
+  } catch { return null; }
+}
+
+async function stop(root) {
+  const files = filesOf(root);
+  const run = readRun(files.run);
+  if (run) {
+    await end(() => {
+      const table = processes();
+      return [...launcherOf(run, table), ...membersOf(run, table)];
+    });
+  }
+  remove(files.server);
+  remove(files.run);
+  say(run ? 'stopped' : 'nothing runs');
+  return 0;
+}
+
+// Only one of two starts at the same moment can make the link.
+async function claim(files, run) {
+  const draft = `${files.run}.${process.pid}`;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    fs.writeFileSync(draft, JSON.stringify(run));
+    try {
+      fs.linkSync(draft, files.run);
+      return null;
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+    } finally {
+      remove(draft);
+    }
+    const other = readRun(files.run);
+    if (other && launcherOf(other).length) return other;
+    if (other) await end(() => membersOf(other));
+    remove(files.server);
+    remove(files.run);
+  }
+  throw new Error('another start keeps taking this worktree');
+}
+
+const answers = (host, port) => new Promise(resolve => {
+  const request = http.get({ host, port, path: '/', agent: false, timeout: 10000 }, response => { response.destroy(); resolve(true); });
+  request.on('timeout', () => request.destroy());
+  request.on('error', () => resolve(false));
+});
+
+async function urlOf(port) {
+  const answered = await Promise.all(LOOPBACK.map(({ host }) => answers(host, port)));
+  const at = answered.indexOf(true);
+  return at < 0 ? null : `http://${LOOPBACK[at].name}:${port}`;
+}
+
+async function firstAnswer(port, until) {
+  while (Date.now() < until) {
+    const url = await urlOf(port);
+    if (url) return url;
+    await sleep(200);
+  }
+  return null;
+}
+
+async function start(root, seconds) {
+  const config = readConfig(root);
+  if (!config) throw new Error('there is no .claude/launch.json to start the app from');
+  const files = filesOf(root);
+  fs.mkdirSync(files.dir, { recursive: true });
+  fs.writeFileSync(path.join(files.dir, '.gitignore'), '*\n');
+  const run = { launcher: process.pid, roots: [], began: Date.now(), seen: Date.now() };
+  if (await claim(files, run)) {
+    say(fs.existsSync(files.server) ? `already running at ${readJson(files.server).url}` : 'already starting');
+    return 0;
+  }
+
+  const record = () => { run.seen = Date.now(); writeJson(files.run, run); };
+  const begin = (command, env, cwd) => {
+    const child = launch(command, env, cwd);
+    if (child.pid) run.roots.push(child.pid);
+    record();
+    return child;
+  };
+  const retire = async child => {
+    await end(() => membersOf({ ...run, roots: [child.pid], seen: Date.now() }));
+    run.roots = run.roots.filter(pid => pid !== child.pid);
+    record();
+  };
+  const asked = new Promise(resolve => {
+    for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => resolve({ asked: true }));
+  });
+
+  const runApp = async () => {
+    remove(files.server);
+    const app = onPort(config, await freePort(root));
+    fs.mkdirSync(app.dataDir, { recursive: true });
+    const child = begin(app.command, app.env, app.cwd);
+    const gone = Promise.race([asked, child.ended.then(({ how }) => ({ why: `the app ${how}` }))]);
+
+    const late = { why: `the app did not answer on port ${app.port} within ${seconds} seconds; it must listen on the port in its launch configuration or in PORT` };
+    const answer = await Promise.race([
+      gone,
+      sleep(seconds * 1000).then(() => late),
+      firstAnswer(app.port, Date.now() + seconds * 1000).then(url => (url ? { url } : late)),
+    ]);
+    if (!answer.url) return answer;
+    record();
+
+    const mark = path.join(app.dataDir, SEED_MARK);
+    if (app.seed.length && !fs.existsSync(mark)) {
+      const seed = begin(app.seed, { ...app.env, PREVIEW_URL: answer.url }, app.cwd);
+      const seeded = await Promise.race([gone, seed.ended]);
+      if (seeded.why || seeded.asked) return seeded;
+      if (seeded.ok) fs.writeFileSync(mark, '');
+      else say(`the seed ${seeded.how}; the app runs on, and the next start seeds again`);
+      if (seed.pid) await retire(seed);
+    }
+    writeJson(files.server, { url: answer.url, port: app.port, pid: process.pid });
+    say(`running at ${answer.url}`);
+    return gone;
+  };
+
+  let result;
+  try {
+    result = await runApp();
+  } finally {
+    remove(files.server);
+    run.seen = Date.now();
+    await end(() => membersOf(run));
+    remove(files.run);
+  }
+  if (result.asked) {
+    say('stopped');
+    return 0;
+  }
+  throw new Error(result.why);
+}
+
+async function main(args) {
+  const root = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), '..');
+  const [verb, flag, value] = args;
+  if (verb === 'stop' && args.length === 1) return stop(root);
+  const seconds = args.length === 1 ? 120 : Number(value);
+  if (verb === 'start' && (args.length === 1 || (flag === '--timeout' && args.length === 3)) && seconds > 0 && seconds <= 86400) return start(root, seconds);
+  console.error('usage: node .claude/preview.mjs start [--timeout <seconds>] | stop');
+  return 2;
+}
+
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
+  main(process.argv.slice(2)).catch(e => { console.error(`preview: ${e.message}`); return 1; }).then(code => process.exit(code));
+}

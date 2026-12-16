@@ -24,7 +24,7 @@ Reads in a minute: one term per thing, no sentence that fits any project, number
 
 ## Land
 
-**Done when** `gh pr view <n> --json state,mergedAt` shows MERGED after `gh pr merge <n> --squash --delete-branch --match-head-commit <head>`, the worktree and local branch are removed, and new work starts on a fresh branch from main.
+**Done when** `gh pr view <n> --json state,mergedAt` shows MERGED after `gh pr merge <n> --squash --delete-branch --match-head-commit <head>`, the worktree and local branch are removed, and new work starts on a fresh branch from main. Before removing a worktree that has `.claude/preview.mjs`, run `node <worktree>/.claude/preview.mjs stop`: Windows keeps the folder while its app runs.
 
 Order: conflicts, then review threads, then checks, then the verdict, then a fresh base, because each fix makes a new head and a verdict holds only for the head it judged. Fix all a head got (CI failures, comments, a FAIL verdict) in one round and one push.
 - **Conflicts**: merge the default branch in when GitHub reports a conflict. A merge-in that leaves the PR diff unchanged keeps its verdict.
