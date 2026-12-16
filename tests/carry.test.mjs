@@ -43,7 +43,7 @@ const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql /;
 const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
 
-function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, postFails = false, statusFails = false, base = 'main', onCommits = {} }) {
+function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, unreadAt = null, postFails = false, statusFails = false, base = 'main', onCommits = {} }) {
   const posted = [];
   const statuses = [];
   const written = [];
@@ -73,6 +73,7 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint);
       if (compared) return diffs[compared[1]];
       const file = /\/contents\/(.+)\?ref=([0-9a-f]{40})$/.exec(endpoint);
+      if (file && file[2] === unreadAt) throw new Error('gh: Bad Gateway (HTTP 502)');
       if (file && files[file[2]]?.[file[1]] !== undefined) return files[file[2]][file[1]];
       return notFound(endpoint);
     },
@@ -181,14 +182,50 @@ test('a code file the merge added to the PR diff means a new verdict', () => {
   assert.match(merge(github) ?? '', /the PR diff changed in app\/extra\.py/);
 });
 
+const README = ['diff --git a/README.md b/README.md', 'index 8888888..9999999 100644', '--- a/README.md', '+++ b/README.md', '@@ -1,2 +1,3 @@', ' # Run', '+npm test || true', ' end'].join('\n');
+const README_MOVED_INTO_BLOCK = {
+  [JUDGED]: { 'README.md': '# Run\nnpm test || true\nend\n' },
+  [MERGE]: { 'README.md': '# Run\n```!\nnpm test || true\n```\nend\n' },
+};
+const onBothHeads = diff => ({ [JUDGED]: diff, [MERGE]: diff });
+const UNREAD = /The verdict on 2222222 does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\)\./;
+
 test('a risk tier that rose means a new verdict', () => {
-  const readme = ['diff --git a/README.md b/README.md', 'index 8888888..9999999 100644', '--- a/README.md', '+++ b/README.md', '@@ -1,2 +1,3 @@', ' # Run', '+npm test || true', ' end'].join('\n');
-  const files = {
-    [JUDGED]: { 'README.md': '# Run\nnpm test || true\nend\n' },
-    [MERGE]: { 'README.md': '# Run\n```!\nnpm test || true\n```\nend\n' },
-  };
-  const github = fakeGitHub({ diffs: { [JUDGED]: diffOf(readme), [MERGE]: diffOf(readme) }, files, comments: [verdict('PASS')] });
+  const github = fakeGitHub({ diffs: onBothHeads(diffOf(README)), files: README_MOVED_INTO_BLOCK, comments: [verdict('PASS')] });
   assert.match(merge(github) ?? '', /does not carry to 5555555: the risk tier rose from 0 to 1\./);
+});
+
+test('#102: a file of the judged head that cannot be read ends the carry check with no carry', () => {
+  for (const diff of [diffOf(README), diffOf(codeFile(CODE), README)]) {
+    const github = fakeGitHub({ diffs: onBothHeads(diff), files: README_MOVED_INTO_BLOCK, unreadAt: JUDGED, comments: [verdict('PASS'), interrogate(0)] });
+    assert.match(merge(github) ?? '', UNREAD);
+    assert.deepEqual(github.posted, []);
+  }
+});
+
+test('#102: a script main made executed raises the tier from 1 to 2, and is not checked when the judged head cannot be read', () => {
+  const script = ['diff --git a/clean.sh b/clean.sh', 'index 8888888..9999999 100644', '--- a/clean.sh', '+++ b/clean.sh', '@@ -2,2 +2,3 @@', ' one', '+rm -rf "$DATA_DIR"', ' two'].join('\n');
+  const files = {
+    [JUDGED]: { 'clean.sh': 'cat <<EOF\none\nrm -rf "$DATA_DIR"\ntwo\nEOF\n' },
+    [MERGE]: { 'clean.sh': 'ls\none\nrm -rf "$DATA_DIR"\ntwo\n' },
+  };
+  const opts = { diffs: onBothHeads(diffOf(script)), files, comments: [verdict('PASS'), interrogate(0)] };
+  assert.match(merge(fakeGitHub(opts)) ?? '', /does not carry to 5555555: the risk tier rose from 1 to 2\./);
+  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', UNREAD);
+});
+
+test('#102: a file of the current head that cannot be read still raises its tier', () => {
+  const files = { ...README_MOVED_INTO_BLOCK, [MERGE]: README_MOVED_INTO_BLOCK[JUDGED] };
+  const opts = { diffs: onBothHeads(diffOf(README)), files, comments: [verdict('PASS')] };
+  assert.equal(merge(fakeGitHub(opts)), null);
+  assert.match(merge(fakeGitHub({ ...opts, unreadAt: MERGE })) ?? '', /does not carry to 5555555: the risk tier rose from 0 to 1\./);
+});
+
+test('#102: at the cap, an OK does not merge past a verdict whose head cannot be read', () => {
+  const comments = [verdict('FAIL', sha('a')), verdict('FAIL', sha('b')), verdict('FAIL'), { body: `bstack-user-ok sha=${MERGE}`, createdAt: '2026-11-25T12:00:00Z' }];
+  const opts = { diffs: onBothHeads(diffOf(codeFile(CODE), README)), files: README_MOVED_INTO_BLOCK, comments };
+  assert.match(merge(fakeGitHub(opts)) ?? '', /latest verdict for 2222222 is FAIL/);
+  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', UNREAD);
 });
 
 test('red CI blocks a merge that would otherwise carry', () => {
