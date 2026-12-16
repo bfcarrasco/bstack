@@ -161,14 +161,26 @@ function segmentsInData(line, open, end, dialect, reading, closes, hasComments) 
   return segments;
 }
 
-const MAKES_TEMP = /^(?:command\s+)?mktemp(?:\s|$)/;
-const PRINTS_NOTHING = /^(?:(?:exit|return|umask)(?:\s+\w+)?|2>\s*\/dev\/null)$/;
+const PRINTS_NOTHING = new Set(['', 'exit', 'return', 'umask', 'cd', 'mkdir', 'set', 'test', '[', '[[', ':', 'true', 'false', 'trap', 'fi']);
+const PRINTS_ITS_WORDS = new Set(['echo', 'printf', 'which', 'type']);
+const PRINTS_ELSEWHERE = /(?:^|\s)1?>(?:&2|\s*\/dev\/(?:null|stderr))(?:\s|$)/;
+const FUNCTION_START = /^[\w-]+\(\)$/;
 
-// An outline lists what a substitution runs as commands of their own, so the command around it keeps only the brackets. One that
-// prints nothing but the name mktemp made keeps that word: what holds it is a temp dir. A value keeps its text.
+// Whether all a substitution prints is the name mktemp made, so that what holds it is a temp dir.
+function printsTempName(inner, reading) {
+  const own = inner.filter(s => !s.nested);
+  if (!own.some(s => s.text.includes('mktemp'))) return false;
+  const programs = own.filter(s => !PRINTS_ELSEWHERE.test(s.text) && !FUNCTION_START.test(s.text))
+    .flatMap(s => commandsIn(s.text, MAX_NESTING, 'posix', '', { n: 0 }, false, reading))
+    .map(({ cmd, args }) => (!PRINTS_ITS_WORDS.has(cmd) && args.some(a => programName(a) === 'mktemp') ? 'mktemp' : cmd));
+  return programs.includes('mktemp') && programs.every(cmd => cmd === 'mktemp' || PRINTS_NOTHING.has(cmd));
+}
+
+// An outline lists what a substitution runs as commands of their own, so the command around it keeps only the brackets, with the
+// word mktemp in them when that is all it prints. A value keeps its text.
 function outlined(line, open, close, inner, closes, reading) {
   if (arithmeticClose(line, open, closes, reading) === close) return line.slice(open, close + 1);
-  const kept = inner.some(s => MAKES_TEMP.test(s.text)) && inner.every(s => MAKES_TEMP.test(s.text) || PRINTS_NOTHING.test(s.text)) ? 'mktemp' : '';
+  const kept = printsTempName(inner, reading) ? 'mktemp' : '';
   return line[open] === '`' ? `$(${kept})` : `(${kept})`;
 }
 
@@ -433,6 +445,10 @@ function segmentsOf(line, dialect, reading) {
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
   const outerCases = [];
+  const addNested = inner => {
+    if (reading.outline) for (const s of inner) s.nested = true;
+    segments.push(...inner);
+  };
   const openCases = () => (groups.length ? groups.at(-1).cases : outerCases);
   const emit = () => {
     const text = openCases().at(-1)?.awaitsPattern ? '' : cur.trim();
@@ -451,8 +467,8 @@ function segmentsOf(line, dialect, reading) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
         const inner = innerSegments(line, sub.open, sub.close, dialect, reading, closes, 'quoted');
-        segments.push(...inner);
         cur += reading.outline ? line.slice(i, sub.open) + outlined(line, sub.open, sub.close, inner, closes, reading) : line.slice(i, sub.close + 1);
+        addNested(inner);
         i = sub.close;
         continue;
       }
@@ -496,7 +512,7 @@ function segmentsOf(line, dialect, reading) {
       if (ch === ')' && !groups.some(g => g.closer === ')' || g.parameter)) { emit(); continue; }
       if (ch === '(' && ARRAY_HEAD.test(cur.slice(-LONGEST_HEAD)) && closingParen(line, i, dialect, closes, reading) > 0) {
         const end = closes.get(i);
-        segments.push(...segmentsInData(line, i, end, dialect, reading, closes, true));
+        addNested(segmentsInData(line, i, end, dialect, reading, closes, true));
         cur += '()';
         i = end;
         continue;
@@ -507,8 +523,8 @@ function segmentsOf(line, dialect, reading) {
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i, reading) : -1;
     if (close > 0) {
       const inner = innerSegments(line, i, close, dialect, reading, closes);
-      segments.push(...inner);
       cur += reading.outline ? outlined(line, i, close, inner, closes, reading) : line.slice(i, close + 1);
+      addNested(inner);
       wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
       continue;

@@ -1654,11 +1654,22 @@ test('PR 506 F1: rm -rf in a shell script counts under a test folder too', () =>
 test('PR 506 F2: a mktemp that may give up is a temp dir, and the rm of a package manager removes no files', () => {
   for (const script of [
     'w=$(mktemp -d || exit 1)\nrm -rf "$w"', 'w=$(mktemp -d 2>/dev/null || mktemp -d -t x)\nrm -rf "$w"', 'w=`(umask 077 && mktemp -d "$d/XXXXXX") 2>/dev/null`\nrm -rf "$w"', 'w=$(command mktemp -d)\nrm -rf "$w"',
-    'npm rm -r x', 'npm --prefix web rm -r x', 'pnpm rm -r x', 'svn rm -r x',
+    '$sudo rm -rf "$tmp"', 'timeout 5 rm -rf "$tmp"', 'npm rm -r x', 'npm --prefix web rm -r x', 'pnpm rm -r x', 'svn rm -r x',
   ]) assert.deepEqual(removalReasons(script), [[], [], []], script);
   for (const script of [
-    'w=$(mktemp -d || echo /srv)\nrm -rf "$w"', 'w=$(mktemp -d | sed s/a/b/)\nrm -rf "$w"', 'w=$(exit 1)\nrm -rf "$w"', 'w=$(mktemp -d >/dev/null; pwd)\nrm -rf "$w"', 'docker exec app rm -rf /data', 'aws s3 rm --recursive s3://x',
+    'w=$(mktemp -d || echo /srv)\nrm -rf "$w"', 'w=$(mktemp -d | sed s/a/b/)\nrm -rf "$w"', 'w=$(exit 1)\nrm -rf "$w"', 'w=$(mktemp -d >/dev/null; pwd)\nrm -rf "$w"', 'docker exec app rm -rf /data', '$sudo rm -rf "$tmp" /srv', 'ls | xargs rm -rf "$tmp"', 'aws s3 rm --recursive s3://x',
   ]) assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
+});
+
+test('PR 506 F1: whatever prints nothing beside mktemp, and however mktemp is called, the variable holds a temp dir', () => {
+  for (const made of [
+    'mktemp -d || { echo failed >&2; exit 1; }', 'TMPDIR=/var/tmp mktemp -d', '/usr/bin/mktemp -d', 'sudo -u app mktemp -d', 'env TMPDIR=/x mktemp -d', 'mktemp -d "/tmp/$(basename "$0").XXXXXX"', 'mktemp -d -t "`basename $0`.XXX"',
+    'cd /var/tmp && mktemp -d', 'mkdir -p "$root" && mktemp -d "$root/XXXXXX"', 'mktemp -d 2>/dev/null || mktemp -d -t x || { printf "%s\\n" "no dir" 1>&2; exit 1; }', 'if ! mktemp -d; then exit 1; fi', '\n  mktemp -d # it\'s new\n', 'die() { echo "$1" >&2; exit 1; }; mktemp -d', 'as_root /usr/bin/mktemp -d', 'timeout 5 mktemp -d',
+  ]) for (const script of [`w=$(${made})\nrm -rf "$w"`, `local w="$(${made})"\ntrap 'rm -rf "$w"' EXIT`]) assert.deepEqual(removalReasons(script), [[], [], []], script);
+  for (const made of ['mktemp -d; echo /srv', 'echo "$(mktemp -d)/.."', 'dirname "$(mktemp -d)"', 'mktemp -d && cat dirs', 'echo mktemp', 'which mktemp', 'echo x >&2']) {
+    const script = `w=$(${made})\nrm -rf "$w"`;
+    assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
+  }
 });
 
 test('#471: cleanup of temp dirs held in variables is exempt, wherever it logs to', () => {

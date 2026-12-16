@@ -492,6 +492,7 @@ const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
 const MAKES_TEMP_DIR = /^\$\(mktemp\)$/;
 const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
 const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git', 'hg', 'svn', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'brew']);
+const ADDS_PATHS = new Set(['xargs', 'parallel']);
 const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
 
 const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.slice(0, 1) : SETS_VARIABLES.has(cmd) ? args : []);
@@ -529,7 +530,7 @@ function recursiveRemovals({ text }) {
     const isOption = (a, i) => i < end && /^-./.test(a);
     if (!args.some((a, i) => isOption(a, i) && /^(?:--recursive$|-[a-z]*r)/i.test(a))) return false;
     const paths = args.filter((a, i) => i !== end && !isOption(a, i));
-    return c.cmd !== 'rm' || !paths.length || !paths.every(isTempDir);
+    return ADDS_PATHS.has(c.cmd) || !paths.length || !paths.every(isTempDir);
   });
 }
 
