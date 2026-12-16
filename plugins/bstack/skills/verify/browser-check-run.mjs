@@ -8,6 +8,7 @@ import path from 'node:path';
 
 const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]...';
 const HEIGHT = 900;
+const LONGEST_TIMEOUT_SECONDS = 28800;
 const DEFAULT_WIDTHS = [375, 768, 1280];
 const [SWEEP_FROM, SWEEP_TO] = [320, 1600];
 const CANDIDATES = {
@@ -44,7 +45,7 @@ function parseArgs(argv) {
   }
   if (!URL.canParse(args.origin ?? '') || !/^https?:$/.test(new URL(args.origin).protocol)) throw new Error(USAGE);
   if (args.widths?.some(w => !Number.isInteger(w) || w < 1)) throw new Error(`--widths takes positive integers, such as 375,768,1280\n${USAGE}`);
-  if (!(args.timeoutSeconds > 0 && args.timeoutSeconds <= 86400)) throw new Error(`--timeout takes seconds above 0 and up to 86400\n${USAGE}`);
+  if (!(args.timeoutSeconds > 0 && args.timeoutSeconds <= LONGEST_TIMEOUT_SECONDS)) throw new Error(`--timeout takes seconds above 0 and up to ${LONGEST_TIMEOUT_SECONDS}\n${USAGE}`);
   if (args.login && !(args.user && args.password)) throw new Error(`--login needs --user and --password\n${USAGE}`);
   if (args.cookies.some(c => !/^[^=;\s]+=[^;]*$/.test(c))) throw new Error(`--cookie takes one <name>=<value>\n${USAGE}`);
   const { pathname, search } = new URL(args.origin);
@@ -62,23 +63,21 @@ function findBrowser(explicit) {
   throw new Error('no Chrome or Edge found; pass --browser <exe>');
 }
 
+const WITHOUT_EXTENSIONS = ['--disable-extensions', '--disable-component-extensions-with-background-pages'];
+
 function launch(exe, profile) {
-  const child = spawn(exe, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--ignore-certificate-errors', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMP: profile, TEMP: profile, TMPDIR: profile } });
-  let devToolsOpen = false;
+  const child = spawn(exe, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', ...WITHOUT_EXTENSIONS, '--ignore-certificate-errors', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TMP: profile, TEMP: profile, TMPDIR: profile } });
   const endpoint = new Promise((resolve, reject) => {
     let log = '';
     child.stderr.on('data', chunk => {
       log += chunk;
       const m = /DevTools listening on (ws:\/\/\S+)/.exec(log);
-      if (m) {
-        devToolsOpen = true;
-        resolve(m[1]);
-      }
+      if (m) resolve(m[1]);
     });
     child.on('error', error => reject(new Error(`cannot start ${exe}: ${error.message}`)));
     child.on('exit', code => reject(new Error(`browser exited (${code}) before DevTools was ready:\n${log}`)));
   });
-  return { child, endpoint, devToolsOpen: () => devToolsOpen };
+  return { child, endpoint };
 }
 
 function connect(url) {
@@ -332,6 +331,7 @@ async function runCheck(cdp, args, check, run) {
   const sameOriginPath = url => (url.origin === start.origin ? url.pathname + url.search + url.hash : url.href);
   const paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
+  run.startPhase('checking');
   await signIn(cdp, sessionId, args, run);
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
@@ -360,20 +360,24 @@ async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
-function startRun(seconds, devToolsOpen) {
+function startRun(seconds) {
   const ending = new AbortController();
   const run = { unanswered: undefined, ended: ending.signal };
-  const timedOut = () => {
-    if (!devToolsOpen()) return `the browser did not open DevTools within ${seconds} s (raise --timeout on a slow or busy machine)`;
-    if (run.unanswered) return `no result within ${seconds} s; ${run.unanswered} did not answer (raise --timeout for a slow app)`;
-    return `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`;
+  const browserDidNot = open => () => `the browser did not open ${open} within ${seconds} s (raise --timeout on a slow or busy machine)`;
+  const timedOut = {
+    openingDevTools: browserDidNot('DevTools'),
+    openingTab: browserDidNot('a tab'),
+    checking: () => `no result within ${seconds} s; ${run.unanswered ? `${run.unanswered} did not answer` : 'a page or one of its resources may never finish loading'} (raise --timeout for a slow app)`,
   };
   let timer;
   run.stopped = new Promise((_, reject) => {
     run.stop = reject;
-    timer = setTimeout(() => reject(new Error(timedOut())), seconds * 1000);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => reject(new Error(`stopped by ${signal}`)));
   });
+  run.startPhase = phase => {
+    clearTimeout(timer);
+    if (!run.ended.aborted) timer = setTimeout(() => run.stop(new Error(timedOut[phase]())), seconds * 1000);
+  };
   run.end = () => {
     clearTimeout(timer);
     ending.abort();
@@ -382,7 +386,8 @@ function startRun(seconds, devToolsOpen) {
 }
 
 const PROFILE_PREFIX = 'browser-check-';
-const LONGEST_RUN_MS = 86400 * 1000 + 60000;
+const PHASES = 3;
+const LONGEST_RUN_MS = PHASES * LONGEST_TIMEOUT_SECONDS * 1000 + 60000;
 
 function isRunning(pid) {
   try {
@@ -426,12 +431,16 @@ async function main() {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = findBrowser(args.browser);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
-  const { child, endpoint, devToolsOpen } = launch(browser, profile);
-  const run = startRun(args.timeoutSeconds, devToolsOpen);
+  const { child, endpoint } = launch(browser, profile);
+  const run = startRun(args.timeoutSeconds);
   let cdp;
   let report;
   try {
-    const work = endpoint.then(connect).then(connected => runCheck(cdp = connected, args, check, run));
+    run.startPhase('openingDevTools');
+    const work = endpoint.then(url => {
+      run.startPhase('openingTab');
+      return connect(url);
+    }).then(connected => runCheck(cdp = connected, args, check, run));
     report = await Promise.race([work, run.stopped]);
   } finally {
     run.end();
@@ -447,18 +456,11 @@ async function main() {
 }
 
 async function closeBrowser(child, cdp) {
-  if (!child.pid || child.exitCode !== null) return;
+  cdp?.close();
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   const exited = new Promise(resolve => child.once('exit', resolve));
-  const within = ms => Promise.race([exited, new Promise(resolve => setTimeout(resolve, ms).unref())]);
-  if (cdp) {
-    cdp.send('Browser.close').catch(() => {});
-    await within(5000);
-    cdp.close();
-  }
-  if (child.exitCode === null && child.signalCode === null) {
-    child.kill();
-    await within(5000);
-  }
+  child.kill();
+  await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 5000).unref())]);
 }
 
 const stopWaitingForHelpers = browser => browser.stderr.destroy();
