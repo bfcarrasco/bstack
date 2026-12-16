@@ -455,12 +455,21 @@ async function main() {
   console.log(JSON.stringify(report, null, 2));
 }
 
+const KILLED_BROWSER_FREES_PROFILE = process.platform === 'win32';
+
 async function closeBrowser(child, cdp) {
-  cdp?.close();
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  const isOpen = () => child.pid && child.exitCode === null && child.signalCode === null;
   const exited = new Promise(resolve => child.once('exit', resolve));
-  child.kill();
-  await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 5000).unref())]);
+  const within = ms => Promise.race([exited, new Promise(resolve => setTimeout(resolve, ms).unref())]);
+  if (isOpen() && cdp && !KILLED_BROWSER_FREES_PROFILE) {
+    cdp.send('Browser.close').catch(() => {});
+    await within(5000);
+  }
+  cdp?.close();
+  if (isOpen()) {
+    child.kill();
+    await within(5000);
+  }
 }
 
 const stopWaitingForHelpers = browser => browser.stderr.destroy();
