@@ -36,6 +36,7 @@ export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post
    Once a judge has run, never start a second one, whatever it answered.
 2. When it has ended, with or without a verdict, run: node "<bstack scripts>/judge-away.mjs" clean
    <bstack scripts> is the folder your session rules name. This removes the worktree you stand in, so run nothing after it.
+   When the builder cancels the judge, a message in this thread asks for this step alone: then run it, and start no judge.
 3. Your last message is only the judge's last line (bstack-judge: ...), and for UNPROVEN also what it says is missing. Without a verdict it is: no verdict: <why>`;
 
 const keyOf = project => project.repositoryIdentity?.canonicalKey?.toLowerCase() ?? '';
