@@ -7,13 +7,12 @@
 // { judge: 'away', delegate } with the delegate_task call, { judge: 'here', why } when no other machine can take it,
 // or { judge: 'none', why } when the guard would refuse a judge on this head. `wait` ends when the head has a verdict,
 // or exits 1 after its minutes, so a builder is woken also when the other machine went off. `clean` runs in the judge's
-// thread: it stops what still runs in the worktrees of the judges that thread started, removes them, and leaves a
-// process behind that removes the thread's own worktree once the thread has ended.
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+// thread, as its last command: it stops what still runs in the worktrees of the judges that thread started, and removes
+// them and the thread's own worktree and branch.
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { ENTRY_POINTS, realDeps } from './guard.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { judgedResults } from './lib/merge-gate.mjs';
@@ -23,7 +22,6 @@ import { pick } from './place.mjs';
 import { agentTypeOf } from './transcripts.mjs';
 
 const USAGE = 'usage: judge-away.mjs start < input | wait <pr> -R owner/repo [--minutes <n>] | clean';
-const SCRIPT = fileURLToPath(import.meta.url);
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const PR = /^[1-9]\d*$/;
 const JUDGE = 'bstack:judge';
@@ -37,7 +35,7 @@ export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post
    Name no model: the guard adds it from its table. When the call is refused because a hook changed its input, make it once more with exactly the input that message quotes.
    Once a judge has run, never start a second one, whatever it answered.
 2. When it has ended, with or without a verdict, run: node "<bstack scripts>/judge-away.mjs" clean
-   <bstack scripts> is the folder your session rules name.
+   <bstack scripts> is the folder your session rules name. This removes the worktree you stand in, so run nothing after it.
 3. Your last message is only the judge's last line (bstack-judge: ...), and for UNPROVEN also what it says is missing. Without a verdict it is: no verdict: <why>`;
 
 const keyOf = project => project.repositoryIdentity?.canonicalKey?.toLowerCase() ?? '';
@@ -161,39 +159,24 @@ function keepReason(own, checkout) {
   return null;
 }
 
-export function clean({ cwd, session, configDir }, startRemoval = removeAfterExit) {
+// Windows keeps the folder a process stands in, so there the emptied folder may stay behind.
+function removeOwn(own, checkout) {
+  const keep = keepReason(own, checkout);
+  if (keep) return { kept: own, why: keep };
+  const branch = git(own, 'branch', '--show-current');
+  try { remove(own); } catch (e) { if (fs.readdirSync(own).length) return { kept: own, why: e.message }; }
+  git(checkout, 'worktree', 'prune');
+  if (branch) git(checkout, 'branch', '-D', branch);
+  return { removed: own };
+}
+
+export function clean({ cwd, session, configDir }) {
   const { transcript, subagents } = sessionFiles(configDir, session);
   if (!wasStartedToJudge(transcript)) throw new Error('clean is only for a thread that judge-away.mjs start describes; it removes the thread\'s worktree');
   const [checkout, ...linked] = worktreesOf(cwd);
   const folders = new Set(judgeFolders(subagents));
   const judges = linked.filter(dir => folders.has(path.basename(dir))).map(dir => removeJudge(checkout, dir));
-  const own = path.resolve(git(cwd, 'rev-parse', '--show-toplevel'));
-  const keep = keepReason(own, checkout);
-  if (!keep) startRemoval({ own, checkout });
-  return { judges, own: keep ? `kept ${own}: ${keep}` : `${own} goes when this thread has ended` };
-}
-
-function removeAfterExit({ own, checkout }) {
-  const child = spawn(process.execPath, [SCRIPT, 'remove-own', own, checkout], { cwd: checkout, detached: true, stdio: 'ignore', windowsHide: true });
-  child.unref();
-}
-
-const LAST_MESSAGE_MS = 30000;
-const RETRY_MS = 10000;
-const RETRIES = 180;
-
-// Windows holds the folder for as long as the thread's agent process lives, so the removal is tried again.
-// T3 may rename the thread's branch after the first turn, so it is read when the folder goes.
-export async function removeOwn([own, checkout], { sleep, first = LAST_MESSAGE_MS, retries = RETRIES }) {
-  await sleep(first);
-  if (keepReason(own, checkout)) return;
-  const branch = git(own, 'branch', '--show-current');
-  for (let i = 0; i < retries && fs.existsSync(own); i++) {
-    try { remove(own); } catch { await sleep(RETRY_MS); }
-  }
-  if (fs.existsSync(own)) return;
-  git(checkout, 'worktree', 'prune');
-  if (branch) git(checkout, 'branch', '-D', branch);
+  return { judges, own: removeOwn(path.resolve(git(cwd, 'rev-parse', '--show-toplevel')), checkout) };
 }
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -216,10 +199,11 @@ const MODES = {
     return JSON.stringify(start(JSON.parse(fs.readFileSync(0, 'utf8').replace(/^﻿/, '')), { mayStart: request => run(request, deps()), currentName: currentNameOnGithub }));
   },
   wait: args => wait(waitArgs(args), { gh: ghHere, sleep }),
-  clean: () => JSON.stringify(clean({
-    cwd: process.cwd(), session: process.env.CLAUDE_CODE_SESSION_ID, configDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'),
-  })),
-  'remove-own': async args => { await removeOwn(args, { sleep }); return 'done'; },
+  clean: () => {
+    const cwd = process.cwd();
+    process.chdir(os.homedir());
+    return JSON.stringify(clean({ cwd, session: process.env.CLAUDE_CODE_SESSION_ID, configDir: process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude') }));
+  },
 };
 
 if (isMain(import.meta.url)) {

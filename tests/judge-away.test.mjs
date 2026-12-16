@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { clean, removeOwn, start, taskFor, wait } from '../plugins/bstack/scripts/judge-away.mjs';
+import { clean, start, taskFor, wait } from '../plugins/bstack/scripts/judge-away.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/judge-away.mjs', import.meta.url));
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judge-away-')));
@@ -117,7 +117,7 @@ function judgedThread(name, { prompt = taskFor(7, 'o/r') } = {}) {
   return { checkout, own, agents, where: { cwd: own, session: 's1', configDir: path.join(base, 'config') } };
 }
 
-test('clean removes the judge\'s worktree with its server, and no other agent\'s; then the thread\'s own worktree and branch', async () => {
+test('clean removes the judge\'s worktree with its server, and no other agent\'s, and the thread\'s own worktree and branch', async () => {
   const { checkout, own, agents, where } = judgedThread('cleaned');
   const judge = path.join(agents, 'agent-judge');
   const script = path.join(judge, 'server.js');
@@ -125,34 +125,31 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   const server = spawn(process.execPath, [script], { cwd: process.platform === 'win32' ? root : judge, stdio: 'ignore' });
   const ended = new Promise(resolve => server.on('exit', resolve));
   await new Promise(resolve => server.on('spawn', resolve));
-  const removals = [];
-  const out = clean(where, r => removals.push(r));
+  git(own, 'branch', '-m', 'renamed-by-t3');
+  const out = clean(where);
   await ended;
   assert.deepEqual(out.judges.map(j => [path.basename(j.dir), j.stopped, j.left]), [['agent-judge', 1, undefined]]);
   assert.deepEqual(fs.readdirSync(agents).sort(), ['agent-other', 'agent-stranger']);
   assert.doesNotMatch(git(checkout, 'worktree', 'list'), /agent-judge/);
-  assert.equal(removals.length, 1);
-  git(own, 'branch', '-m', 'renamed-by-t3');
-  await removeOwn([removals[0].own, removals[0].checkout], { sleep: async () => {} });
+  assert.deepEqual(out.own, { removed: own });
   assert.equal(fs.existsSync(own), false);
   assert.equal(git(checkout, 'branch', '--format=%(refname:short)'), 'main');
-  assert.deepEqual(clean({ ...where, cwd: checkout }, () => assert.fail('the main checkout must stay')).judges, [], 'a second run finds nothing');
+  assert.deepEqual(clean({ ...where, cwd: checkout }), { judges: [], own: { kept: checkout, why: 'it is the repo\'s main checkout' } });
 });
 
-test('clean keeps a thread worktree with work in it, also work that came after it ran', async () => {
+test('clean keeps a thread worktree with work in it', () => {
   const dirty = judgedThread('dirty');
   fs.writeFileSync(path.join(dirty.own, 'work.txt'), 'x');
-  assert.match(clean(dirty.where, () => assert.fail('removed')).own, /uncommitted changes/);
-  await removeOwn([dirty.own, dirty.checkout], { sleep: async () => {} });
+  assert.match(clean(dirty.where).own.why, /uncommitted changes/);
   assert.ok(fs.existsSync(path.join(dirty.own, 'work.txt')));
   const unpushed = judgedThread('unpushed');
   git(unpushed.own, 'commit', '-q', '--allow-empty', '-m', 'work');
-  assert.match(clean(unpushed.where, () => assert.fail('removed')).own, /no remote branch has/);
+  assert.match(clean(unpushed.where).own.why, /no remote branch has/);
 });
 
 test('clean refuses in a thread that was not started to judge, such as the builder\'s', () => {
   const { agents, where } = judgedThread('builder', { prompt: 'Build issue 538' });
-  assert.throws(() => clean(where, () => assert.fail('removed')), /only for a thread/);
+  assert.throws(() => clean(where), /only for a thread/);
   assert.ok(fs.existsSync(path.join(agents, 'agent-judge')));
   assert.throws(() => clean({ ...where, session: undefined }), /no transcript/);
 });
