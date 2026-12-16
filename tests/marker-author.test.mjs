@@ -2,7 +2,7 @@
 // account gh is logged in as. Anyone who can comment on a PR can write one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide as guardDecide, agentInput } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide, agentPlan } from '../plugins/bstack/scripts/guard.mjs';
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { commentBody, orchestratorOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { BASE_TIP, FREE_LOCK, commentRead, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
@@ -92,7 +92,7 @@ test('#109: the merge is refused when the account cannot be read, whatever the P
 
 test('#109: a judge report another account wrote is not read as the findings of its head', () => {
   const OLD = 'b'.repeat(40);
-  const prompt = opts => agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github(opts)).prompt;
+  const prompt = opts => agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, github(opts)).task;
   const own = prompt({ statused: [judged(FAIL, { sha: OLD })] });
   assert.match(own, /"id":"F1"/);
   const stranger = prompt({ statused: [judged(FAIL, { sha: OLD, login: STRANGER })] });

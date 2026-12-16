@@ -1161,6 +1161,12 @@ test('agents cannot write saved verdicts', () => {
   assert.doesNotMatch(why, /reviewer|adversary/);
 });
 
+test('#522: agents cannot write the fix-round text a judge starts with', () => {
+  blocked({ tool_name: 'Write', tool_input: { file_path: path.join(os.homedir(), '.claude', 'bstack', 'judge-briefs', 's1__o_r__5.json'), content: '{}' } });
+  blocked(shell('cp forged.json ~/.claude/bstack/judge-briefs/'));
+  allowed(shell('cat ~/.claude/bstack/judge-briefs/s1__o_r__5.json'));
+});
+
 test('a PowerShell redirect after a block into saved verdicts is refused: its backslashes are path separators, not escapes', () => {
   const target = 'C:\\Users\\u\\.claude\\bstack\\pending-verdicts\\o_r__5.json';
   for (const command of [

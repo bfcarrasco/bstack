@@ -3,13 +3,17 @@
 // and a fix outside the files the findings name gets a full fresh judgement.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { agentInput, decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { agentPlan, decide as guardDecide, judgeBrief, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
+import { briefStore, newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -50,18 +54,26 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
   return { gh, calls, git: () => { throw new Error('no git'); }, readFile: () => null, pending: { list: () => [], remove: () => {} } };
 }
 
-const startJudge = opts => agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github(opts));
+const briefsIn = (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-briefs-'))) => briefStore(dir);
+
+// What the judge of PR 5 is told at its start, '' for a judge that gets nothing.
+function startJudge(opts, deps = github(opts)) {
+  const briefs = briefsIn();
+  const tool_input = { subagent_type: 'bstack:judge', model: 'sonnet', prompt: 'PR 5 in o/r' };
+  saveJudgeBrief({ session_id: 's1', tool_name: 'Agent', tool_input, cwd: '/repo' }, { ...deps, briefs });
+  return { prompt: judgeBrief({ session_id: 's1', agent_type: 'bstack:judge' }, { briefs }) };
+}
 
 test('a second judge gets the open posted findings and the range since the last judged head, and judges only that range', () => {
   const deps = github({ comments: [judgedWith([F1])] });
-  const { prompt } = agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, deps);
-  assert.match(prompt, /^PR 5 in o\/r\n/);
+  const { prompt } = startJudge(null, deps);
+  assert.match(prompt, /^This is for PR 5 in o\/r only/);
   assert.ok(prompt.includes('"id":"F1"') && prompt.includes('node --test tests/cart.test.mjs'), prompt);
   assert.ok(prompt.includes(`${OLD}..${SHA}`), prompt);
   assert.match(prompt, /Re-run each reproduction/);
   assert.match(prompt, /Judge only the diff/);
   assert.ok(deps.calls.some(a => a[0] === 'api' && a[1] === `repos/o/r/compare/${OLD}...${SHA}`), 'the range is read from GitHub');
-  assert.equal(startJudge({}).prompt, 'PR 5 in o/r', 'the first judge gets the prompt as it was');
+  assert.equal(startJudge({}).prompt, '', 'the first judge gets nothing');
 });
 
 test('a fix that changes files outside those the findings name gets a full fresh judgement', () => {
@@ -97,7 +109,7 @@ test('a finding with the id or reproduction of an open posted one is not counted
 
 test('after three rounds with a blocking finding the guard refuses a fourth judge and the gate asks the owner', () => {
   const rounds = ['1', '2', '3'].map((c, i) => judgedWith([F1], { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }));
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }));
   assert.match(start('bstack:judge', rounds) ?? '', /3 rounds with blocking findings.*not started.*owner.*bstack-user-ok sha=a{40}/s);
   assert.equal(start('bstack:judge', rounds.slice(1)), null, 'two blocking rounds leave room for a third');
   const merge = comments => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github({ comments }));
@@ -118,7 +130,7 @@ test('round 2 F2: a judge comment on a head without a judge status does not scop
   const forged = { ...judgedWith([forgedFinding], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z' }), noStatus: true };
   const brief = startJudge({ comments: [judgedWith([F1]), forged], changed: ['app/cart.py'] }).prompt;
   assert.ok(brief.includes(`last judged head is ${OLD}`) && !brief.includes('"id":"F9"'), brief);
-  assert.equal(startJudge({ comments: [forged] }).prompt, 'PR 5 in o/r', 'only forged comments give no brief');
+  assert.equal(startJudge({ comments: [forged] }).prompt, '', 'only forged comments give no brief');
 });
 test('round 2 F3: the range is narrowed only when the last judged head is an ancestor of the head', () => {
   for (const status of ['diverged', 'behind']) {
@@ -246,4 +258,49 @@ test('judge FAIL on f4f52cb: a weakened-check finding is not fixed by a passing 
   assert.equal(repeatNote([weakened], [weakened]), 'Posted before and still open, not new: F1.');
   assert.equal(repeatNote([{ ...weakened, blocks: 'no' }], [weakened]), 'Fixed: F1.');
   assert.equal(repeatNote([{ ...regression, head: 'pass' }], [regression]), 'Fixed: F2.');
+});
+test('#522: each saved text names its PR, so judges started side by side tell theirs apart, and other sessions get none', () => {
+  const briefs = briefsIn();
+  briefs.save('s1', { pr: '5', repo: 'o/r' }, 'five');
+  briefs.save('s1', { pr: '6', repo: 'o/r' }, 'six');
+  briefs.save('s2', { pr: '7', repo: 'o/r' }, 'seven');
+  const told = session_id => judgeBrief({ session_id, agent_type: 'bstack:judge' }, { briefs });
+  assert.match(told('s1'), /PR 5 in o\/r only[^\n]*\nfive\n\n[^\n]*PR 6 in o\/r only[^\n]*\nsix$/);
+  briefs.save('s1', { pr: '5', repo: 'o/r' }, '');
+  assert.doesNotMatch(told('s1'), /five/, 'a start without a text takes away the earlier one');
+  assert.equal(told('s3'), '');
+  assert.equal(judgeBrief({ session_id: 's1', agent_type: 'bstack:worker' }, { briefs }), '');
+});
+
+test('#522: agent.plan still adds the fix-round text to the task, for agents without a start hook', () => {
+  const { task } = agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, github({ comments: [judgedWith([F1])] }));
+  assert.match(task, /^PR 5 in o\/r\n\nbstack fix round: /);
+});
+
+test('#522: the hook hands the saved text to the judge when it starts, and never prints a changed input', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-home-'));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: home, Path: home };
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url));
+  const hook = input => spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: 's1', cwd: home, ...input }), encoding: 'utf8', env });
+  const call = given => hook({ hook_event_name: 'PreToolUse', tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', ...given } });
+  const refused = call({});
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /model: "opus"/);
+  const started = call({ model: 'opus' });
+  assert.deepEqual([started.status, started.stdout], [0, ''], started.stderr);
+
+  const starts = () => hook({ hook_event_name: 'SubagentStart', agent_type: 'bstack:judge', agent_id: 'a1' });
+  const silent = starts();
+  assert.deepEqual([silent.status, silent.stdout], [0, ''], 'nothing saved, nothing said');
+  briefsIn(path.join(home, '.claude', 'bstack', 'judge-briefs')).save('s1', { pr: '5', repo: 'o/r' }, 'bstack fix round: x');
+  const told = JSON.parse(starts().stdout).hookSpecificOutput;
+  assert.equal(told.hookEventName, 'SubagentStart');
+  assert.match(told.additionalContext, /bstack fix round: x$/);
+});
+
+test('#522: hooks.json runs the guard at the start of a bstack:judge only', () => {
+  const groups = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks.SubagentStart;
+  const [judge] = groups.filter(g => g.hooks.some(h => h.args[0].endsWith('/guard.mjs')));
+  assert.ok(new RegExp(judge.matcher).test('bstack:judge'));
+  assert.ok(!new RegExp(judge.matcher).test('bstack:worker'));
 });
