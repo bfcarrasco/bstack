@@ -102,9 +102,7 @@ function commentTracker(block) {
   };
 }
 
-// Puts back into `code` the marker lines of one call that are no comments, and returns where the call ends.
-// Brackets lead only until one does not pair up; the end of the matched shape always counts.
-function readCall(block, p, code, { start, shapeEnd, startsInComment }) {
+function restoreCodeLinesUntilCallEnds(block, p, code, { start, shapeEnd, startsInComment }) {
   const closers = [')'];
   let inComment = startsInComment;
   let end = null;
@@ -146,7 +144,7 @@ function codeLines(block, p) {
   const starts = [...text.matchAll(new RegExp(APP_FETCH_START, 'g'))];
   if (!starts.length) return code;
   const shapeEnds = new Map([...text.matchAll(APP_FETCH)].map(m => [m.index, m.index + m[0].length]));
-  const [startPosition, argumentsPosition, endPosition] = [1, 2, 3].map(() => positionsIn([...code]));
+  const [startPosition, argumentsPosition, endPosition] = [1, 2, 3].map(() => positionsIn(code));
   const inCommentAt = commentTracker(block);
   let read = { line: 0, at: 0 };
   for (const m of starts) {
@@ -154,7 +152,7 @@ function codeLines(block, p) {
     const startsInComment = inCommentAt(fetchAt);
     if (isBefore(fetchAt, read)) continue;
     const start = argumentsPosition(m.index + m[0].length);
-    read = readCall(block, p, code, { start, startsInComment, shapeEnd: shapeEnds.has(m.index) ? endPosition(shapeEnds.get(m.index)) : start });
+    read = restoreCodeLinesUntilCallEnds(block, p, code, { start, startsInComment, shapeEnd: shapeEnds.has(m.index) ? endPosition(shapeEnds.get(m.index)) : start });
   }
   return code;
 }
