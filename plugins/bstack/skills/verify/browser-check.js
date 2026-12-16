@@ -18,14 +18,10 @@
 
   const oneLine = text => text.replace(/\s+/g, ' ').trim();
 
-  const isClipped = (el, root) => {
-    for (let e = el; e && e !== root && e !== el.ownerDocument.body; e = e.parentElement) {
-      if (getComputedStyle(e).overflowX !== 'visible') return true;
-    }
-    return false;
-  };
+  const styleOf = el => el.ownerDocument.defaultView.getComputedStyle(el);
 
-  const isInline = el => getComputedStyle(el).display === 'inline' && !el.matches('img, svg, video, canvas, iframe, input, select, textarea, button, object, embed');
+  const REPLACED = 'img, svg, video, canvas, iframe, input, select, textarea, button, object, embed';
+  const isInline = el => styleOf(el).display === 'inline' && !el.matches(REPLACED);
 
   const boxOf = el => {
     let box = el;
@@ -33,51 +29,90 @@
     return box;
   };
 
-  const rightOf = node => {
-    const range = node.ownerDocument.createRange();
-    range.selectNodeContents(node);
-    return range.getBoundingClientRect().right;
+  const cannotScrollPage = el => {
+    if (styleOf(el).position === 'fixed') return true;
+    for (let e = el.parentElement; e && e !== el.ownerDocument.body; e = e.parentElement) {
+      const { overflowX, contain, position } = styleOf(e);
+      if (overflowX !== 'visible' || position === 'fixed' || /paint|content|strict/.test(contain)) return true;
+    }
+    return false;
   };
 
-  const elementKey = (el, right) => {
-    const id = el.getAttribute('id');
-    const classes = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean).sort();
-    const size = id || classes.length ? null : Math.round(right - el.getBoundingClientRect().left);
-    return [el.localName, id, classes, size, el.childElementCount ? null : oneLine(el.textContent)];
+  const textsIn = root => {
+    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    const texts = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.textContent.trim() && !node.parentElement.closest('script, style, noscript') && !ignored(node.parentElement)) texts.push(node);
+    }
+    return texts;
   };
 
-  const overflowKeys = doc => {
+  const overflowCauses = doc => {
     const root = doc.documentElement;
-    const sticksOut = (right, parent) => right > Math.max(root.clientWidth, parent.getBoundingClientRect().right) + 0.5;
-    const reasons = [];
+    const edge = root.clientWidth + 0.5;
+    const rightToLeft = styleOf(root).direction === 'rtl';
+    const reachOf = ({ left, right }) => (rightToLeft ? root.clientWidth - left : right);
+    const reach = el => reachOf(el.getBoundingClientRect());
+    const contentReach = el => {
+      const { left, right } = el.getBoundingClientRect();
+      return reachOf({ left: right - el.scrollWidth, right: left + el.scrollWidth });
+    };
+    const range = doc.createRange();
+    const reachOfText = (node, from = 0, to = node.length) => {
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return reachOf(range.getBoundingClientRect());
+    };
+    const offScreenWords = node => (reachOfText(node) > edge
+      ? [...node.textContent.matchAll(/\S+/g)].filter(word => reachOfText(node, word.index, word.index + word[0].length) > edge).map(word => word[0])
+      : []);
+    const withInlineBoxes = node => {
+      let furthest = reachOfText(node);
+      for (let e = node.parentElement; e && isInline(e); e = e.parentElement) furthest = Math.max(furthest, reach(e));
+      return furthest;
+    };
+    const causesPageWidth = (furthest, parent) => furthest > edge && furthest > reach(parent) + 0.5 && furthest < root.scrollWidth + 1;
+    const identify = (kind, el) => {
+      const classes = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean).sort();
+      const names = ['id', 'name', 'aria-label', 'alt', 'src'].map(name => el.getAttribute(name));
+      const size = Math.round(el.getBoundingClientRect().width);
+      const texts = textsIn(el);
+      const isBare = !classes.length && !names.some(Boolean);
+      const what = [kind, el.localName, classes, names];
+      return [[...what, oneLine(texts.map(t => t.textContent).join(' ')) || size], [...what, texts.flatMap(offScreenWords), isBare && size]];
+    };
+
+    const causes = [];
     for (const el of doc.body.querySelectorAll('*')) {
       if (ignored(el) || isInline(el)) continue;
-      const { right } = el.getBoundingClientRect();
-      const parent = boxOf(el.parentElement);
-      if (sticksOut(right, parent) && !isClipped(el.parentElement, root)) reasons.push({ right, key: elementKey(el, right) });
+      const furthest = reach(el);
+      if (causesPageWidth(furthest, boxOf(el.parentElement)) && !cannotScrollPage(el)) causes.push({ furthest, same: identify('box', el) });
     }
-    const texts = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
-      if (!node.textContent.trim() || ignored(node.parentElement)) continue;
-      const right = rightOf(node);
-      if (sticksOut(right, boxOf(node.parentElement)) && !isClipped(node.parentElement, root)) reasons.push({ right, key: ['text', oneLine(node.textContent)] });
+    for (const node of textsIn(doc.body)) {
+      const furthest = withInlineBoxes(node);
+      const box = boxOf(node.parentElement);
+      const clipped = styleOf(box).overflowX !== 'visible' && box !== doc.body && box !== root;
+      if (causesPageWidth(furthest, box) && !clipped && !cannotScrollPage(box)) causes.push({ furthest, same: [['text', oneLine(node.textContent)], ['words', offScreenWords(node)]] });
     }
-    const explained = Math.max(0, ...reasons.map(r => r.right));
-    const unexplained = root.scrollWidth > explained + 1 ? [['page', root.scrollWidth]] : [];
-    return [...reasons.map(r => r.key), ...unexplained];
+    const explained = Math.max(0, ...causes.map(c => c.furthest));
+    if (root.scrollWidth <= explained + 1) return causes.map(c => c.same);
+    const spilling = [...doc.body.querySelectorAll('*')].filter(el => Math.abs(contentReach(el) - root.scrollWidth) <= 1 && !ignored(el) && !cannotScrollPage(el));
+    const innermost = spilling.filter(el => !spilling.some(other => other !== el && el.contains(other)));
+    const rest = innermost.length ? innermost.map(el => identify('content', el)) : [[['page', root.scrollWidth]]];
+    return [...causes.map(c => c.same), ...rest];
   };
 
   const FINDING_KEYS = {
-    overflow: ({ width, doc }) => overflowKeys(doc).map(key => [width, ...key]),
-    'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
-    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
-    'template-placeholder': ({ text }) => [[text]],
+    overflow: ({ width, doc }) => overflowCauses(doc).map(same => same.map(key => [width, ...key])),
+    'duplicate-id': ({ id, count }) => Array(count - 1).fill([[id]]),
+    'unlabeled-input': ({ el }) => [[[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]]],
+    'href-hash': ({ el, text }) => [[[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]]],
+    'template-placeholder': ({ text }) => [[[text]]],
   };
 
   const finding = ({ doc, el, ...shown }) => ({
     ...shown,
-    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, doc, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, doc, el }).map(same => same.map(key => JSON.stringify([shown.check, shown.path, ...key]))) }),
   });
 
   const freeze = doc => {

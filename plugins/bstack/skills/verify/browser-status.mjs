@@ -7,15 +7,21 @@ const NO_RESULT = 'no result: a page did not load or the run did not finish';
 
 const counted = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
+// Each of a finding's keys is one cause of it, as a list of identities from strict to loose: two causes are the same when they agree on one.
 export function newFindings(findings, baseFindings) {
-  const unclaimed = new Map();
-  for (const key of baseFindings.flatMap(f => f.keys)) unclaimed.set(key, (unclaimed.get(key) ?? 0) + 1);
-  const claim = key => {
-    const left = unclaimed.get(key) ?? 0;
-    unclaimed.set(key, left - 1);
-    return left > 0;
-  };
-  return findings.filter(f => f.keys.map(claim).includes(false));
+  const unclaimed = new Set(baseFindings.flatMap(f => f.keys));
+  let unmatched = findings.flatMap(f => f.keys);
+  const depth = Math.max(0, ...unmatched.map(cause => cause.length));
+  for (let level = 0; level < depth; level++) {
+    const byIdentity = Map.groupBy([...unclaimed].filter(cause => level in cause), cause => cause[level]);
+    unmatched = unmatched.filter(cause => {
+      const same = byIdentity.get(cause[level])?.pop();
+      unclaimed.delete(same);
+      return !same;
+    });
+  }
+  const added = new Set(unmatched);
+  return findings.filter(f => f.keys.some(cause => added.has(cause)));
 }
 
 function pageList(pages) {
