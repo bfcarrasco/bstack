@@ -32,4 +32,4 @@ The user chooses. Ask once the idea is shown running, or when the user stops.
 - **Discard**: stop its preview (`node <worktree>/.claude/preview.mjs stop`, where that file exists), remove the worktree and delete the branch. From a `plan:prototype` ticket, write the conclusion as a comment there and close it.
 - **Harden**: write a ticket (`bstack:plan`) whose acceptance criteria are what the prototype showed. Then continue the same branch as that ticket through the feature playbook from tests on: tests, proof on the running app, ship. A prototype without a repo gets its GitHub repo first.
 
-Vibe code reaches the default branch only through ship: checks and a judge verdict. The gate never relaxes.
+Vibe code reaches the default branch only through ship and its gate. The gate never relaxes for it.

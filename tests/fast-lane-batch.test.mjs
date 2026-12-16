@@ -19,7 +19,7 @@ function fakeGh({ prs = [], issues = [], exposure = 'internal\n', failOn = () =>
     if (state.failOn(args)) throw new Error('gh stopped');
     const line = args.join(' ');
     if (line.startsWith('repo view')) return JSON.stringify({ nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' } });
-    if (line.startsWith('pr list')) return JSON.stringify(state.prs);
+    if (line.startsWith('api graphql')) return state.prs.map(p => JSON.stringify(p)).join('\n');
     if (line.startsWith('label list')) return '[]';
     if (line.startsWith('label create')) return '';
     if (line.startsWith('api --paginate')) return state.issues.map(i => JSON.stringify(i)).join('\n');

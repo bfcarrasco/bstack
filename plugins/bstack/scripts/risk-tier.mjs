@@ -691,6 +691,8 @@ const STEPS = {
   rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the orchestrator\'s or the owner\'s OK)'],
 };
 
+const FAST_LANE_STEPS = ['checks green', 'bstack/browser success on the head', 'no verdict: the batch judges it after the merge into the default branch'];
+
 // flow is null below tier 2: the judge verdict is the whole gate.
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
@@ -858,7 +860,8 @@ function main() {
   const extraPaths = policyLines(policy);
   const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
   const plan = gatePlan(diff, risk.tier, { extraPaths });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps, ...uiOnly(diff, risk, { exposure: exposureOf(exposure) }) }, null, 2));
+  const ui = uiOnly(diff, risk, { exposure: exposureOf(exposure) });
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: ui.uiOnly ? FAST_LANE_STEPS : plan.steps, ...ui }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();

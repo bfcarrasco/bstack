@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DIFF_PREFIXES, riskTier, uiOnly } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { laneGithub, mergeByShell } from './fast-lane-github.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8' });
@@ -33,7 +34,17 @@ function commit(repo, files) {
   git(repo, 'commit', '-q', '-m', 'state');
 }
 
-const judged = (diff, { extraPaths = [], exposure = 'internal', readFile } = {}) => uiOnly(diff, riskTier(diff, { extraPaths, exposure, readFile }), { exposure });
+// Every diff in this file also goes through the whole merge gate, without a verdict: only a UI-only one merges, or a docs-only one at tier 0.
+const judged = (diff, { extraPaths = [], exposure = 'internal', readFile } = {}) => {
+  const risk = riskTier(diff, { extraPaths, exposure, readFile });
+  const result = uiOnly(diff, risk, { exposure });
+  const github = laneGithub({ diff: diff ?? '', exposure: `${exposure}\n`, riskPaths: extraPaths.join('\n'), ...(readFile ? { readFile } : {}) });
+  const refused = mergeByShell(github);
+  if (result.uiOnly || (risk.tier === 0 && !risk.reasons.includes('empty diff'))) assert.equal(refused, null);
+  else assert.match(refused, /no verdict for head|^The PR diff bstack read for \w+ names no file/, result.notUiOnly);
+  assert.deepEqual(github.state.labels, result.uiOnly ? ['fast-lane'] : []);
+  return result;
+};
 // A real git diff of the two states; null removes a file.
 const resultOf = (before, after, options) => inRepo(repo => {
   commit(repo, { keep: 'x', ...before });
@@ -198,7 +209,9 @@ test("risk-tier.mjs prints uiOnly and the reason beside today's fields", () => i
   commit(repo, { '.github/bstack-exposure.txt': 'internal\n', [CSS]: 'a\n', 'app/main.py': 'a\n' });
   assert.deepEqual(output(), { ...today, tier: 0, reasons: ['empty diff'], steps: [], uiOnly: false, notUiOnly: 'empty or unparsed diff' });
   write(repo, { [CSS]: 'b\n' });
-  assert.deepEqual(output(), { ...today, ...YES });
+  const lane = output();
+  assert.deepEqual({ ...lane, steps: today.steps }, { ...today, ...YES });
+  assert.match(lane.steps.join('; '), /^checks green; bstack\/browser success on the head; no verdict/);
   write(repo, { 'app/main.py': 'b\n' });
   assert.deepEqual(output(), { ...today, uiOnly: false, notUiOnly: 'not a UI file, a test or a document: app/main.py' });
   commit(repo, { '.github/bstack-exposure.txt': null });

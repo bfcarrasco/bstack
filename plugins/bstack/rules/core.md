@@ -17,6 +17,7 @@ Change
 
 Independence
 - Whoever wrote a change never judges it. Merging needs green checks plus a bstack:judge verdict for the head SHA, or carried over merges of main that kept the PR diff; the guard enforces it.
+- One exception, the fast lane: in a repo its base branch marks internal, a PR that changes only UI files (stylesheets, templates, images, client scripts, with their tests and documents) merges without a ticket or a verdict, and a scheduled batch judges it afterwards. The guard computes it from the diff; nobody asks for it or sets its label `fast-lane`, and any doubt means a verdict. Green checks, a successful `bstack/browser` on the head and a fresh base stay.
 - Findings go back to whoever built the change, all of a head's findings in one round. Each changed head gets a fresh judge.
 - Builder and judge may run on any agent whose hook runs the guard; a judge from another provider than the builder's is more independent. The orchestrator runs on Claude Code and uses another provider only when it is named. An agent without the hook does only tier 0 and 1 work in internal repos and never merges.
 
@@ -31,4 +32,4 @@ Memory
 - Where `GLOSSARY.md` and `docs/adr/` exist, read them before working in an area and use their terms.
 
 Done
-- Done means merged: the PR is squash-merged and read back as merged, and the branch and worktree are removed. End with what goes live at the next deploy. A UI session is done per tweak when it is shown and committed, and merged only when the owner says ship or ends it.
+- Done means merged: the PR is squash-merged and read back as merged, and the branch and worktree are removed. End with what goes live at the next deploy. In a repo marked internal, that names the PRs no judge has seen yet, also before a deploy: `node "{{BSTACK_SCRIPTS}}/fast-lane-batch.mjs" waiting -R owner/repo`. A UI session is done per tweak when it is shown and committed, and merged only when the owner says ship or ends it.
