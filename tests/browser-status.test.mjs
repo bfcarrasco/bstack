@@ -193,6 +193,9 @@ const IDS = {
   'a counter and a uuid': [withIds('field12', 'x-0b5e1b3c-5d6f-4a7b-8c9d-0e1f2a3b4c5d'), withIds('field7', 'x-aaaabbbb-cccc-dddd-eeee-ffffaaaabbbb'), 0],
   'another word': [withIds('mail1', 'save-:r1:'), withIds('phone1', 'send-:r1:'), 2],
   'other words between underscores': [withIds('user_role_id', 'a'), withIds('user_rank_id', 'a'), 1],
+  'a longer counter': [withIds(':r1a:', ':ra5:'), withIds(':r10v:', ':R2b:'), 0],
+  'other words between colons': [withIds('form:rate:value', 'order:room1:link'), withIds('form:role:value', 'order:rate1:link'), 2],
+  'other words after _r_': [withIds('a_r_name_x', 'a'), withIds('a_r_mail_x', 'a'), 1],
   'one more of each': [withIds(':r1:', ':r2:'), page('<input id=":r1:"><input id=":r2:"><a id=":r3:" href="#">Save</a><a id=":r4:" href="#">Save</a>'), 2],
 };
 for (const [i, [base, head]] of Object.values(IDS).entries()) {
@@ -202,6 +205,7 @@ for (const [i, [base, head]] of Object.values(IDS).entries()) {
 const LATE = `document.body.insertAdjacentHTML('beforeend', '<a href="#">Late</a><div style="inline-size: 3000px">Late</div>')`;
 sites.head['/late'] = page(`<h1>Late</h1><script>addEventListener('load', () => setTimeout(() => { ${LATE} }, 600))</script>`);
 sites.head['/late-fetch'] = page(`<h1>Late</h1><script>setTimeout(async () => { await fetch('/slow'); ${LATE} }, 300)</script>`);
+sites.head['/late-data'] = page(`<h1>Late</h1><script>setTimeout(async () => { const answer = await fetch('/locked/slow'); if (answer.ok) { ${LATE} } }, 300)</script>`);
 sites.head['/late-idle'] = page(`<h1>Late</h1><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => { ${LATE} })))</script>`);
 sites.head['/too-late'] = page(`<h1>Late</h1><script>setTimeout(() => { ${LATE} }, 5000)</script>`);
 sites.head['/busy'] = page('<h1>Busy</h1><script>const again = () => setTimeout(again, 20); again(); fetch("/never")</script>');
@@ -346,6 +350,11 @@ test('#559: in a browser, a basic-auth login in the address opens the head and t
     assert.match(run.post, /state=success .*0 new findings: \/locked\/moved/);
     assert.doesNotMatch(run.post, /user|p%40ss|p@ss/);
   }
-  const refused = await runner('/locked/moved', '--pr', '12');
-  assert.equal(refused.code, 2, refused.stdout);
+  const drawn = await runnerAt(withLogin('head'), '/locked/late-data', '--pr', '12');
+  assert.match(drawn.post, /state=failure .*4 new findings/, drawn.stdout + drawn.stderr);
+  for (const origin of [originOf('head'), originOf('head').replace('//', '//user:wrong@')]) {
+    const refused = await runnerAt(origin, '/locked/moved', '--pr', '12');
+    assert.equal(refused.code, 2, refused.stdout);
+    assert.match(refused.stderr, /401/);
+  }
 });

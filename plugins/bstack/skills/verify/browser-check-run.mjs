@@ -262,10 +262,31 @@ async function openTab(cdp, paths, { stop }) {
 
 const setWidth = (cdp, sessionId, width) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, sessionId);
 
+function withoutCredentials(url) {
+  const bare = new URL(url);
+  bare.username = bare.password = '';
+  return bare;
+}
+
+async function answerLoginPrompts(cdp, sessionId, urls) {
+  const logins = new Map(urls.filter(hasCredentials).map(url => [url.origin, { username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) }]));
+  if (!logins.size) return;
+  const answered = new Set();
+  const here = handler => msg => msg.sessionId === sessionId && handler(msg.params).catch(() => {});
+  cdp.on('Fetch.requestPaused', here(({ requestId }) => cdp.send('Fetch.continueRequest', { requestId }, sessionId)));
+  cdp.on('Fetch.authRequired', here(({ requestId, authChallenge }) => {
+    const login = !answered.has(requestId) && logins.get(authChallenge.origin);
+    answered.add(requestId);
+    const authChallengeResponse = login ? { response: 'ProvideCredentials', ...login } : { response: 'CancelAuth' };
+    return cdp.send('Fetch.continueWithAuth', { requestId, authChallengeResponse }, sessionId);
+  }));
+  await cdp.send('Fetch.enable', { handleAuthRequests: true, patterns: [...logins.keys()].map(origin => ({ urlPattern: `${origin}/*` })) }, sessionId);
+}
+
 async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
-  run.unanswered = url.href;
-  const { errorText } = await cdp.send('Page.navigate', { url: url.href }, sessionId);
+  run.unanswered = withoutCredentials(url).href;
+  const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
@@ -444,6 +465,7 @@ async function runCheck(cdp, args, check, run) {
   const sameOriginPath = url => (url.origin === start.origin ? pathOf(url) : url.href);
   let paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
+  await answerLoginPrompts(cdp, sessionId, [...pages, new URL(args.login ?? '', args.origin)]);
   await signIn(cdp, sessionId, args, run);
   if (args.skipMissing) {
     pages = await withoutMissing(cdp, sessionId, pages, paths, run.ended);
