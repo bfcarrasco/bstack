@@ -18,7 +18,7 @@ export function contextText({ scripts, start = 'session', sharedCargoTarget = fa
   if (!['session', 'subagent'].includes(start)) throw new Error(`context.text: start must be session or subagent, not ${JSON.stringify(start)}`);
   const folder = scripts.replace(/\\/g, '/').replace(/\/+$/, '');
   let text = readRule('core.md').replaceAll('{{BSTACK_SCRIPTS}}', folder);
-  if (sharedCargoTarget) text += `\n\nCargo: CARGO_TARGET_DIR is shared, so put \`node "${folder}/cargo-lock.mjs"\` right before every cargo build, test and clippy, with run_in_background or a timeout of at most ${MAX_WAIT_MS} ms.`;
+  if (sharedCargoTarget) text += `\n\nCargo: CARGO_TARGET_DIR is shared, so cargo build, test and clippy run as an argument of the lock script, in one command: \`node "${folder}/cargo-lock.mjs" cargo test --workspace\`. Wrong: \`node "${folder}/cargo-lock.mjs"; cargo test\`, a ; or a line break between them is two commands and is stopped. Run it with run_in_background or a timeout of at most ${MAX_WAIT_MS} ms.`;
   if (start === 'session') text += `\n\n${readRule('style.md')}`;
   return { text };
 }

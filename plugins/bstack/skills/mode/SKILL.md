@@ -21,6 +21,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | A goal to run without the user in T3 Code (its delegate tools are loaded), or work across repos | the `bstack:orchestrator` skill; a lane it started (a brief with a Result form) is a ticket |
 | "Keep going until X", or a run without the user outside T3 Code | [autonomous-run](playbooks/autonomous-run.md) |
 | Review or clean up a whole repo | the `bstack:audit` skill |
+| The scheduled fast-lane batch of a repo | [fast-lane-batch](playbooks/fast-lane-batch.md) |
 | Incoming issues to sort | the `bstack:triage` skill |
 
 When several fit, the riskiest wins. Every route that changes code ends in ship, except a vibe branch the user discards (always for a `plan:prototype` ticket). A change to CI workflows also follows [ci](ci.md).

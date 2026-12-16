@@ -30,6 +30,8 @@ export const LABELS = [
   ['bug', 'd73a4a', 'Something is broken'],
   ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
+  ['fast-lane', '0052cc', 'Merged on green checks and a clean browser check, without a verdict'],
+  ['fast-lane-judged', 'bfdadc', 'The scheduled batch has judged this fast-lane PR'],
   ['wontfix', 'ffffff', 'Will not be done; the closing comment says why'],
 ];
 
@@ -54,6 +56,7 @@ export function ensureLabels(gh, repo) {
 const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary,body';
 
 const openBlockers = issue => (issue.blockedBy?.nodes ?? issue.blockedBy ?? []).filter(b => (b.state ?? 'OPEN') === 'OPEN');
+const blockerRefs = issue => openBlockers(issue).map(b => b.url ?? b.number);
 
 function classify(issue) {
   if (issue.state && issue.state !== 'OPEN') return 'closed';
@@ -94,8 +97,8 @@ function sort(issues, has) {
     const kind = classify(i);
     const missing = kind === 'ready' ? proofSurface(i.body).filter(c => !has(c)) : [];
     if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
-    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees) });
-    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: openBlockers(i).map(b => b.url ?? b.number) });
+    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
+    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
     else if (kind !== 'closed') out[kind].push(brief(i));
   }
   return { next: out.ready[0] ?? null, ...out };
