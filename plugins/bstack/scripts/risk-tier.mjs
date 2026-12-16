@@ -75,68 +75,133 @@ const FETCH_OPTIONS = String.raw`\{(?:${TOP_LEVEL_OPTION}|\{${NESTED_OPTION}{0,1
 const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,`;
 const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
 const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
-const REMOTE_OR_COMPUTED_URL = String.raw`\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\{\{|\{%|<%|\$\{)`;
-const REMOTE_FORMACTION = new RegExp([
-  String.raw`formaction(?:\s*=\s*|\\*["']\s*,\s*)(?!"${APP_PATH}"|'${APP_PATH}')(?:\{\s*)?\\*["'\`]?${REMOTE_OR_COMPUTED_URL}`,
-  String.raw`(?::formaction|\[(?:attr\.)?formaction\])\s*=\s*["'](?!\s*["'\`]\/(?![/\\\s$]))`,
-].join('|'), 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
 const HASH_COMMENTS = /\.(pyi?|sh|ps1)$/i;
 const CLOSER = { '(': ')', '[': ']', '{': '}' };
-const CALL_TOKEN = /(?<![\\:])\/\/.*|(?<![\\[/])\/\*|'(?:\\.|[^'\\]){0,1000}'|"(?:\\.|[^"\\]){0,1000}"|`(?:\\.|[^`\\]){0,1000}`|['"`()[\]{}]/g;
-const COMMENT_LEFT_OPEN = /(?<![\\[/*'"`])\/\*$/;
-const startsInComment = before => {
-  const near = before.slice(-200);
-  const opened = near.lastIndexOf('/*') + 2;
-  return COMMENT_LEFT_OPEN.test(near.slice(0, opened)) && !near.includes('*/', opened);
-};
+const CALL_TOKEN = /(?<=[(,=:[!&|?{;]\s?)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\]){0,200}\]|[^/\\[]){1,200}\/|(?<![\\:])\/\/.*|(?<![\\[/])\/\*|'(?:\\.|[^'\\]){0,1000}'|"(?:\\.|[^"\\]){0,1000}"|`(?:\\.|[^`\\]){0,1000}`|['"`()[\]{}]/g;
+const COMMENT_EDGE = /(?<![^\s{(,;])\/\*|\*\//g;
 
-function readCall(block, p, code, start) {
+const positionsIn = lines => {
+  const starts = [0];
+  for (const l of lines) starts.push(starts.at(-1) + l.length + 1);
+  let line = 0;
+  return index => {
+    if (starts[line] > index) line = 0;
+    while (starts[line + 1] <= index) line++;
+    return { line, at: index - starts[line] };
+  };
+};
+const isBefore = (a, b) => a.line < b.line || (a.line === b.line && a.at < b.at);
+
+function commentTracker(block) {
+  const edges = block.flatMap((l, line) => [...l.matchAll(COMMENT_EDGE)].map(m => ({ line, at: m.index, opens: m[0] === '/*' })));
+  let next = 0;
+  return position => {
+    while (next < edges.length && isBefore(edges[next], position)) next++;
+    return Boolean(edges[next - 1]?.opens && edges[next] && !edges[next].opens);
+  };
+}
+
+// Puts back into `code` the marker lines of one call that are no comments, and returns where the call ends.
+// Brackets lead only until one does not pair up; the end of the matched shape always counts.
+function readCall(block, p, code, { start, shapeEnd, startsInComment }) {
   const closers = [')'];
-  let inComment = startsInComment(code[start.line].slice(0, start.from));
-  for (let i = start.line; i < block.length; i++) {
-    const marker = COMMENT_OR_DECORATOR.exec(block[i])?.[1];
-    let at = i === start.line ? start.to : 0;
+  let inComment = startsInComment;
+  let end = null;
+  for (let line = start.line; line < block.length && (!end || line <= shapeEnd.line); line++) {
+    const text = block[line];
+    const marker = COMMENT_OR_DECORATOR.exec(text)?.[1];
+    let at = line === start.line ? start.at : 0;
     if (inComment) {
-      const end = block[i].indexOf('*/', at);
-      if (end < 0) continue;
+      const close = text.indexOf('*/', at);
+      if (close < 0) continue;
       inComment = false;
-      at = end + 2;
-      if (marker) code[i] = block[i].slice(at);
+      at = close + 2;
+      if (marker) code[line] = text.slice(at);
     } else if (marker === '//' || (marker === '#' && HASH_COMMENTS.test(p))) continue;
-    else if (marker) code[i] = block[i];
+    else if (marker) code[line] = text;
     CALL_TOKEN.lastIndex = at;
-    for (let m; (m = CALL_TOKEN.exec(block[i]));) {
+    for (let m; (m = CALL_TOKEN.exec(text));) {
       const [token] = m;
       if (token === '/*') {
-        const end = block[i].indexOf('*/', CALL_TOKEN.lastIndex);
-        inComment = end < 0;
+        const close = text.indexOf('*/', CALL_TOKEN.lastIndex);
+        inComment = close < 0;
         if (inComment) break;
-        CALL_TOKEN.lastIndex = end + 2;
-      } else if (CLOSER[token]) closers.push(CLOSER[token]);
-      else if (token === closers.at(-1)) closers.pop();
-      const unpairedQuote = /^['"`]$/.test(token);
-      if (unpairedQuote || !closers.length) return { line: i, to: CALL_TOKEN.lastIndex };
+        CALL_TOKEN.lastIndex = close + 2;
+      } else if (!end && CLOSER[token]) closers.push(CLOSER[token]);
+      else if (!end && token.length === 1) {
+        const pairs = token === closers.pop();
+        if (!pairs || !closers.length) end = { line, at: CALL_TOKEN.lastIndex };
+      }
+      if (end && !isBefore({ line, at: CALL_TOKEN.lastIndex }, shapeEnd)) break;
     }
   }
-  return { line: block.length, to: 0 };
+  end ??= { line: block.length, at: 0 };
+  return isBefore(end, shapeEnd) ? shapeEnd : end;
 }
 
 function codeLines(block, p) {
   const code = block.map(l => (COMMENT_OR_DECORATOR.test(l) ? '' : l));
-  const lineStarts = [0];
-  for (const l of code) lineStarts.push(lineStarts.at(-1) + l.length + 1);
-  let line = 0;
-  let read = { line: 0, to: 0 };
-  for (const m of code.join('\n').matchAll(new RegExp(APP_FETCH_START, 'g'))) {
-    const end = m.index + m[0].length;
-    while (lineStarts[line + 1] <= m.index) line++;
-    if (line < read.line || (line === read.line && m.index - lineStarts[line] < read.to)) continue;
-    const from = m.index - lineStarts[line];
-    while (lineStarts[line + 1] < end) line++;
-    read = readCall(block, p, code, { line, from: lineStarts[line] > m.index ? 0 : from, to: end - lineStarts[line] });
+  const text = code.join('\n');
+  const starts = [...text.matchAll(new RegExp(APP_FETCH_START, 'g'))];
+  if (!starts.length) return code;
+  const shapeEnds = new Map([...text.matchAll(APP_FETCH)].map(m => [m.index, m.index + m[0].length]));
+  const [startPosition, argumentsPosition, endPosition] = [1, 2, 3].map(() => positionsIn([...code]));
+  const inCommentAt = commentTracker(block);
+  let read = { line: 0, at: 0 };
+  for (const m of starts) {
+    const fetchAt = startPosition(m.index);
+    const startsInComment = inCommentAt(fetchAt);
+    if (isBefore(fetchAt, read)) continue;
+    const start = argumentsPosition(m.index + m[0].length);
+    read = readCall(block, p, code, { start, startsInComment, shapeEnd: shapeEnds.has(m.index) ? endPosition(shapeEnds.get(m.index)) : start });
   }
   return code;
+}
+
+const WHOLE_APP_PATH = new RegExp(`^${APP_PATH}$`);
+const REMOTE_OR_COMPUTED = /^\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\$?\{|<%|%[sd(]|[&"'`])/i;
+const isRemoteUrl = url => !WHOLE_APP_PATH.test(url) && REMOTE_OR_COMPUTED.test(url);
+const LITERAL_OPERAND = /(^|[^=\s])\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\]*)`)/g;
+const namesRemoteUrl = expression => [...expression.matchAll(LITERAL_OPERAND)].some(([, , single, double, template]) => isRemoteUrl(single ?? double ?? template));
+const FORMACTION = /(:|\[(?:attr\.)?)?formaction(\\*["'`]?\]?)\s*([=:,])\s*/gi;
+const LOCAL_LITERAL = /^\s*(["'`])\/(?![/\\\s$])[^"'`]*\1\s*$/;
+const QUOTED_VALUE = /^(\\*["'`])([\s\S]*?)\1/;
+const TEMPLATE_VALUE = /^(?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}(?=\/[^>]))(?:\{\{[^{}]*\}\}|[^\s>"'`])*/;
+const BRACED_EXPRESSION = /^\{((?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|\{[^{}]*\}|[^'"`{}])*)/;
+const BARE_URL = /^(?:[/\\.?#]|[a-z][a-z\d+.-]*:\/\/|(?:javascript|data):)[^\s>"'`]*/i;
+const STATEMENT_REST = /^(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|[^'"`;,>\n]|\n[^\S\n]*(?=[?:+|&]))*/;
+
+function setsRemoteFormaction(value, [, prefix, suffix, separator]) {
+  const isSelector = prefix?.startsWith('[') && (suffix !== ']' || separator !== '=');
+  if (isSelector) return false;
+  const quoted = QUOTED_VALUE.exec(value)?.[2];
+  if (quoted !== undefined) return prefix ? !LOCAL_LITERAL.test(quoted) : isRemoteUrl(quoted);
+  const url = (TEMPLATE_VALUE.exec(value) ?? BARE_URL.exec(value))?.[0];
+  if (url !== undefined) return isRemoteUrl(url);
+  return namesRemoteUrl(BRACED_EXPRESSION.exec(value)?.[1] ?? STATEMENT_REST.exec(value)[0]);
+}
+
+function withoutBlockComments(text) {
+  const opening = /<!--|(?<![^\s{(,;])\/\*/g;
+  const unclosed = new Set();
+  let kept = '';
+  let from = 0;
+  for (let m; (m = opening.exec(text));) {
+    const close = m[0] === '/*' ? '*/' : '-->';
+    const end = unclosed.has(close) ? -1 : text.indexOf(close, opening.lastIndex);
+    if (end < 0) { unclosed.add(close); continue; }
+    kept += text.slice(from, m.index) + blankKeepingLines(text.slice(m.index, end));
+    from = opening.lastIndex = end + close.length;
+  }
+  return kept + text.slice(from);
+}
+
+const LONGEST_FORMACTION_VALUE = 500;
+function hasRemoteFormaction(block, code) {
+  if (!block.some(l => /formaction/i.test(l))) return false;
+  const text = withoutBlockComments(block.join('\n')).split('\n').map((l, i) => (code[i] || /^\s*@/.test(block[i]) ? l : '')).join('\n');
+  return [...text.matchAll(FORMACTION)].some(m => setsRemoteFormaction(text.slice(m.index + m[0].length, m.index + m[0].length + LONGEST_FORMACTION_VALUE), m));
 }
 
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
@@ -494,7 +559,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
       const addedBlocks = new Set(f.addedBlocks);
       const blocks = f.blocks.map(block => {
         const code = codeLines(block, p);
-        return { code, remoteFormaction: addedBlocks.has(block) && REMOTE_FORMACTION.test(block.map((l, i) => (/^\s*@/.test(l) ? l : code[i])).join('\n')) };
+        return { code, remoteFormaction: addedBlocks.has(block) && hasRemoteFormaction(block, code) };
       });
       const exemptShapes = blocks.some(b => b.remoteFormaction) ? [APP_FETCH] : [APP_FORM, APP_FETCH];
       for (const { code } of blocks) {
