@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// PostToolUse and PostToolUseFailure hook for Bash and PowerShell: frees the merge lock the call took,
-// merged or not. Claude Code fires the second for a command that exits non-zero, so a failed merge needs
-// both. A call that moved to the background may still be merging and keeps its lock.
+// PostToolUse and PostToolUseFailure hook for Bash, PowerShell and T3 Code's merge tool: frees the merge
+// lock the call took, merged or not. Claude Code fires the second for a call that fails, so a failed merge
+// needs both. A call that moved to the background may still be merging and keeps its lock.
 import fs from 'node:fs';
 import { mergeLock } from './lib/merge-lock.mjs';
 
