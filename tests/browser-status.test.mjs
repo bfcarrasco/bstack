@@ -13,7 +13,8 @@ const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
 const PR = { number: 12, url: 'https://github.com/acme/widgets/pull/12', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN' };
 const COMMENT = `${PR.url}#issuecomment-77`;
-const found = (...keys) => ({ check: 'href-hash', path: '/', keys: keys.map(key => [key].flat()) });
+const found = (...keys) => ({ check: 'href-hash', path: '/', keys });
+const overflow = (width, scrollWidth, path = '/') => ({ check: 'overflow', path, width, scrollWidth, clientWidth: width, elements: [] });
 const report = (...findings) => async () => ({ findings, breakpoints: [] });
 const hangs = async () => { throw new Error('no result within 120 s'); };
 
@@ -68,8 +69,14 @@ test('#531: two equal findings where the base has one are one new, and a finding
   assert.equal(newFindings([found('x')], [found('x'), found('x')]).length, 0);
   assert.equal(newFindings([found('x', 'x')], [found('x')]).length, 1);
   assert.equal(newFindings([found('x', 'y')], [found('y', 'x', 'z')]).length, 0);
-  assert.equal(newFindings([found(['moved', 'b']), found(['a', 'b'])], [found(['a', 'b'])]).length, 1);
-  assert.equal(newFindings([found(['edited', 'b'])], [found(['a', 'b'])]).length, 0);
+});
+
+test('#531: overflow is new only where the base page does not overflow at that width, or overflows less', () => {
+  const base = [overflow(375, 500), overflow(768, 900, '/other')];
+  assert.deepEqual(newFindings([overflow(375, 500)], base), []);
+  assert.deepEqual(newFindings([overflow(375, 400)], base), []);
+  for (const added of [overflow(375, 501), overflow(768, 800), overflow(375, 400, '/other')]) assert.deepEqual(newFindings([added], base), [added]);
+  assert.equal(newFindings([overflow(375, 376)], []).length, 1);
 });
 
 test('#531: nothing is posted, and nothing checked, unless the tree is clean and its commit is the pushed head of an open PR', async () => {
@@ -149,33 +156,28 @@ const sites = {
   head: { '/moved': page(`<h1>New</h1><section><p><input name="mail" class="field"></p><h2>{{ title }}</h2><div><div class="wide"></div></div><a class="button" href="#">Save</a></section>`), '/twice': page(LINK + LINK), '/swapped': page('<input name="phone">'), '/ids': page('<i id="a">1</i><i id="a">2</i><i id="a">3</i>'), '/added': page(LINK), '/clean': page('<h1>Clean</h1>'), '/never': null },
 };
 const long = letter => letter.repeat(400);
-const form = (name, field) => `<form class="${name}" style="inline-size: 2000px"><input type="hidden" name="${field}"><b>Go</b><script>document.querySelector('[name=id]').self = document.querySelector('[name=id]')</script></form>`;
-const IMAGE = alt => `<img class="wide" alt="${alt}" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">`;
-const PSEUDO = '<style>h1::after { content: ""; display: block; inline-size: 9000px; block-size: 1px }</style><h1>T</h1>';
+const box = width => `<div style="inline-size: ${width}px">Box</div>`;
+const IMAGE = '<img alt="Sofa" src="{origin}/x.png" style="display: block; inline-size: 2000px; block-size: 9px">';
+const TIP = '<style>.tip { position: relative } .tip::after { content: "Delivered on weekdays"; position: absolute; left: 100%; inline-size: 2000px }</style><span class="tip">Delivery</span>';
 const RTL = '<script>document.documentElement.dir = "rtl"</script>';
-const TABLE = heading => `<table style="inline-size: 2000px"><tr><td>${heading}</td><td>Price</td><td>Stock</td></tr></table>`;
+const TABLE = rows => `<main style="min-inline-size: 2000px"><table style="inline-size: 100%">${'<tr><td>Name</td><td align="right">Price</td></tr>'.repeat(rows)}</table></main>`;
+const ALL = [375, 768, 1280];
 const OVERFLOWS = {
-  'another text': [`<p>${long('a')}</p>`, `<h2>${long('b')}</h2>`, 3],
-  'a text beside the old one': [`<p>${long('a')}</p>`, `<p>${long('a')}</p><h2>${long('b')}</h2>`, 3],
-  'a text in an inline link': [`<p><a class="x" href="/">${long('a')}</a></p>`, `<p><a class="x" href="/">${long('b')}</a></p>`, 3],
-  'a text out of an old wide box': ['<main class="wide"></main>', `<main class="wide"><p>${long('b')}</p></main>`, 3],
-  'another bare box': ['<div style="inline-size: 2000px">a<i></i></div>', '<div style="inline-size: 2500px">b<i></i></div>', 3],
-  'a pseudo-element': [`<p>${long('a')}</p>`, `${PSEUDO}<p>${long('a')}</p>`, 3],
-  'another form with a field named id': [form('search', 'id'), form('checkout', 'id'), 3],
-  'the same form with a field named id': [form('search', 'id'), `<section>${form('search', 'id')}</section>`, 0],
-  'the same text, moved': [`<p>${long('a')}</p>`, `<h1>New</h1><section><div>${long('a')}</div></section>`, 0],
-  'a longer text in a scroller': [`<p>${long('a')}</p><div style="overflow-x: auto"><b>${long('c')}</b></div>`, `<p>${long('a')}</p><div style="overflow-x: auto"><b>${long('d')}</b></div>`, 0],
-  'another icon button': ['<a class="btn" href="/x"><b>+</b> ' + long('a') + '</a>', '<a class="btn" href="/y"><b>+</b> ' + long('b') + '</a>', 3],
-  'another image of one class': [IMAGE('Sofa'), IMAGE('Chair'), 3],
-  'a text with side padding, moved': [`<p><code style="padding: 2px 6px">${long('a')}</code></p>`, `<section style="padding: 0 24px"><div><code style="padding: 2px 6px">${long('a')}</code></div></section>`, 0],
-  'a closed fixed menu': [`<p>${long('a')}</p>`, `<p>${long('a')}</p><aside style="position: fixed; top: 0; right: 0; inline-size: 300px; transform: translateX(100%)">Menu</aside>`, 0],
-  'a wide table, moved': [TABLE('Name'), `<section style="padding: 0 24px">${TABLE('Name')}</section>`, 0],
-  'a wide table with an edit on screen': [TABLE('Name'), TABLE('Title'), 0],
-  'words edited before the old long one': [`<p>Order ${long('a')}</p>`, `<p>Your order ${long('a')}</p>`, 0],
-  'a moved pseudo-element': [PSEUDO, `<section style="padding: 0 24px">${PSEUDO}</section>`, 0],
-  'another text, right to left': [`${RTL}<p>${long('a')}</p>`, `${RTL}<p>${long('a')}</p><h2>${long('b')}</h2>`, 3],
-  'the same text, right to left, moved': [`${RTL}<p>${long('a')}</p>`, `${RTL}<section style="padding: 0 24px"><p>${long('a')}</p></section>`, 0],
-  'the same pseudo-element': [PSEUDO, `<p>New</p>${PSEUDO}`, 0],
+  'a box on a page that had none': ['', box(2000), ALL],
+  'a text on a page that had none': ['', `<p>${long('a')}</p>`, ALL],
+  'a pseudo-element on a page that had none': ['', TIP, ALL],
+  'a wider box beside the old one': [box(2000), box(2000) + box(2100), ALL],
+  'a narrower box beside the old one (accepted limit)': [box(2000), box(2000) + box(1900), []],
+  'the old box moved further out (accepted limit)': [box(2000), `<section style="padding: 0 24px">${box(2000)}</section>`, ALL],
+  'the old box made narrower': [box(2000), box(1900), []],
+  'a box the base has at one width only': ['<style>@media (width > 400px) { div { max-inline-size: 100% } }</style>' + box(2000), box(2000), [768, 1280]],
+  'another box of the same size': [box(2000), '<h2 class="new" style="inline-size: 2000px">Other</h2>', []],
+  'the same text in a flex wrapper': [`<p>${long('a')}</p>`, `<div style="display: flex"><p>${long('a')}</p></div>`, []],
+  'the same text in a grid wrapper': [`<p>${long('a')}</p>`, `<div style="display: grid"><p>${long('a')}</p></div>`, []],
+  'the same image with an absolute address': [IMAGE, IMAGE, []],
+  'one more row in an old wide table': [TABLE(1), TABLE(2), []],
+  'a wider box, right to left': [RTL + box(2000), RTL + box(2100), ALL],
+  'the same box, right to left': [RTL + box(2000), RTL + box(2000), []],
 };
 for (const [i, [base, head]] of Object.values(OVERFLOWS).entries()) {
   sites.base[`/overflow-${i}`] = page(base);
@@ -186,7 +188,7 @@ for (const [name, routes] of Object.entries(sites)) {
   const server = http.createServer((req, res) => {
     const body = routes[req.url];
     if (body === null) return;
-    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }).end(body ?? 'not found');
+    res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }).end(body?.replaceAll('{origin}', `http://${req.headers.host}`) ?? 'not found');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   servers[name] = server;
@@ -244,14 +246,14 @@ test('#531: in a browser, a second equal finding, another input, a third duplica
   assert.deepEqual(JSON.parse(run.stdout).newFindings.map(f => f.path), ['/twice', '/swapped', '/ids', '/added']);
 });
 
-test('#531: in a browser, sideways overflow is new unless the base has the same cause of it', { skip }, async () => {
+test('#531: in a browser, sideways overflow is compared per page and width by its size alone', { skip }, async () => {
   const run = await runner(...Object.keys(OVERFLOWS).map((_, i) => `/overflow-${i}`), '--pr', '12', '--base', originOf('base'));
   assert.equal(run.code, 1, run.stderr);
   const { newFindings: added, findings } = JSON.parse(run.stdout);
-  const count = (list, i) => list.filter(f => f.path === `/overflow-${i}`).length;
+  const widths = (list, i) => list.filter(f => f.path === `/overflow-${i}`).map(f => f.width);
   for (const [i, [name, [, , expected]]] of Object.entries(OVERFLOWS).entries()) {
-    assert.equal(count(findings, i), 3, name);
-    assert.equal(count(added, i), expected, name);
+    assert.deepEqual(widths(findings, i), ALL, name);
+    assert.deepEqual(widths(added, i), expected, name);
   }
 });
 

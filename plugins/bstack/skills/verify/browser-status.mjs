@@ -7,21 +7,16 @@ const NO_RESULT = 'no result: a page did not load or the run did not finish';
 
 const counted = (n, noun) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
-// Each of a finding's keys is one cause of it, as a list of identities from strict to loose: two causes are the same when they agree on one.
+const isOverflow = finding => finding.check === 'overflow';
+const overflowPlace = ({ path, width }) => JSON.stringify([path, width]);
+const overflowSize = ({ scrollWidth, clientWidth }) => scrollWidth - clientWidth;
+
 export function newFindings(findings, baseFindings) {
-  const unclaimed = new Set(baseFindings.flatMap(f => f.keys));
-  let unmatched = findings.flatMap(f => f.keys);
-  const depth = Math.max(0, ...unmatched.map(cause => cause.length));
-  for (let level = 0; level < depth; level++) {
-    const byIdentity = Map.groupBy([...unclaimed].filter(cause => level in cause), cause => cause[level]);
-    unmatched = unmatched.filter(cause => {
-      const same = byIdentity.get(cause[level])?.pop();
-      unclaimed.delete(same);
-      return !same;
-    });
-  }
-  const added = new Set(unmatched);
-  return findings.filter(f => f.keys.some(cause => added.has(cause)));
+  const baseSizes = new Map(baseFindings.filter(isOverflow).map(f => [overflowPlace(f), overflowSize(f)]));
+  const unclaimed = Map.groupBy(baseFindings.filter(f => !isOverflow(f)).flatMap(f => f.keys), key => key);
+  const isWider = f => overflowSize(f) > (baseSizes.get(overflowPlace(f)) ?? 0);
+  const isAdded = f => f.keys.filter(key => !unclaimed.get(key)?.pop()).length > 0;
+  return findings.filter(f => (isOverflow(f) ? isWider(f) : isAdded(f)));
 }
 
 function pageList(pages) {

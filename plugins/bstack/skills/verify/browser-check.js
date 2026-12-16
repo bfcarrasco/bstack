@@ -18,101 +18,16 @@
 
   const oneLine = text => text.replace(/\s+/g, ' ').trim();
 
-  const styleOf = el => el.ownerDocument.defaultView.getComputedStyle(el);
-
-  const REPLACED = 'img, svg, video, canvas, iframe, input, select, textarea, button, object, embed';
-  const isInline = el => styleOf(el).display === 'inline' && !el.matches(REPLACED);
-
-  const boxOf = el => {
-    let box = el;
-    while (box.parentElement && isInline(box)) box = box.parentElement;
-    return box;
-  };
-
-  const cannotScrollPage = el => {
-    if (styleOf(el).position === 'fixed') return true;
-    for (let e = el.parentElement; e && e !== el.ownerDocument.body; e = e.parentElement) {
-      const { overflowX, contain, position } = styleOf(e);
-      if (overflowX !== 'visible' || position === 'fixed' || /paint|content|strict/.test(contain)) return true;
-    }
-    return false;
-  };
-
-  const textsIn = root => {
-    const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const texts = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.textContent.trim() && !node.parentElement.closest('script, style, noscript') && !ignored(node.parentElement)) texts.push(node);
-    }
-    return texts;
-  };
-
-  const overflowCauses = doc => {
-    const root = doc.documentElement;
-    const edge = root.clientWidth + 0.5;
-    const rightToLeft = styleOf(root).direction === 'rtl';
-    const reachOf = ({ left, right }) => (rightToLeft ? root.clientWidth - left : right);
-    const reach = el => reachOf(el.getBoundingClientRect());
-    const contentReach = el => {
-      const { left, right } = el.getBoundingClientRect();
-      return reachOf({ left: right - el.scrollWidth, right: left + el.scrollWidth });
-    };
-    const range = doc.createRange();
-    const reachOfText = (node, from = 0, to = node.length) => {
-      range.setStart(node, from);
-      range.setEnd(node, to);
-      return reachOf(range.getBoundingClientRect());
-    };
-    const offScreenWords = node => (reachOfText(node) > edge
-      ? [...node.textContent.matchAll(/\S+/g)].filter(word => reachOfText(node, word.index, word.index + word[0].length) > edge).map(word => word[0])
-      : []);
-    const withInlineBoxes = node => {
-      let furthest = reachOfText(node);
-      for (let e = node.parentElement; e && isInline(e); e = e.parentElement) furthest = Math.max(furthest, reach(e));
-      return furthest;
-    };
-    const causesPageWidth = (furthest, parent) => furthest > edge && furthest > reach(parent) + 0.5 && furthest < root.scrollWidth + 1;
-    const identify = (kind, el) => {
-      const classes = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean).sort();
-      const names = ['id', 'name', 'aria-label', 'alt', 'src'].map(name => el.getAttribute(name));
-      const size = Math.round(el.getBoundingClientRect().width);
-      const texts = textsIn(el);
-      const isBare = !classes.length && !names.some(Boolean);
-      const what = [kind, el.localName, classes, names];
-      return [[...what, oneLine(texts.map(t => t.textContent).join(' ')) || size], [...what, texts.flatMap(offScreenWords), isBare && size]];
-    };
-
-    const causes = [];
-    for (const el of doc.body.querySelectorAll('*')) {
-      if (ignored(el) || isInline(el)) continue;
-      const furthest = reach(el);
-      if (causesPageWidth(furthest, boxOf(el.parentElement)) && !cannotScrollPage(el)) causes.push({ furthest, same: identify('box', el) });
-    }
-    for (const node of textsIn(doc.body)) {
-      const furthest = withInlineBoxes(node);
-      const box = boxOf(node.parentElement);
-      const clipped = styleOf(box).overflowX !== 'visible' && box !== doc.body && box !== root;
-      if (causesPageWidth(furthest, box) && !clipped && !cannotScrollPage(box)) causes.push({ furthest, same: [['text', oneLine(node.textContent)], ['words', offScreenWords(node)]] });
-    }
-    const explained = Math.max(0, ...causes.map(c => c.furthest));
-    if (root.scrollWidth <= explained + 1) return causes.map(c => c.same);
-    const spilling = [...doc.body.querySelectorAll('*')].filter(el => Math.abs(contentReach(el) - root.scrollWidth) <= 1 && !ignored(el) && !cannotScrollPage(el));
-    const innermost = spilling.filter(el => !spilling.some(other => other !== el && el.contains(other)));
-    const rest = innermost.length ? innermost.map(el => identify('content', el)) : [[['page', root.scrollWidth]]];
-    return [...causes.map(c => c.same), ...rest];
-  };
-
   const FINDING_KEYS = {
-    overflow: ({ width, doc }) => overflowCauses(doc).map(same => same.map(key => [width, ...key])),
-    'duplicate-id': ({ id, count }) => Array(count - 1).fill([[id]]),
-    'unlabeled-input': ({ el }) => [[[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]]],
-    'href-hash': ({ el, text }) => [[[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]]],
-    'template-placeholder': ({ text }) => [[[text]]],
+    'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'template-placeholder': ({ text }) => [[text]],
   };
 
-  const finding = ({ doc, el, ...shown }) => ({
+  const staticFinding = ({ el, ...shown }) => ({
     ...shown,
-    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, doc, el }).map(same => same.map(key => JSON.stringify([shown.check, shown.path, ...key]))) }),
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
   });
 
   const freeze = doc => {
@@ -250,8 +165,8 @@
     for (const [n, width] of widths.entries()) {
       const view = await open(path, width);
       const over = overflow(view.doc);
-      if (over) findings.push(finding({ check: 'overflow', path, width, ...over, doc: view.doc }));
-      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => finding({ path, ...f })));
+      if (over) findings.push({ check: 'overflow', path, width, ...over });
+      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => staticFinding({ path, ...f })));
       view.close();
     }
     if (sweep) report.push(...await breakpoints(path));
