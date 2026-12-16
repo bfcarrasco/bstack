@@ -135,13 +135,20 @@ export function cargoRunAt(command) {
 
 // cargo-lock.mjs of an installed bstack that hands over the app it built; one from before #528 would run the app itself.
 function cargoLock() {
-  const home = os.homedir();
-  const profiles = [process.env.CLAUDE_CONFIG_DIR, ...fs.readdirSync(home).filter(name => name.startsWith('.claude')).map(name => path.join(home, name))];
-  const installs = profiles.filter(Boolean).flatMap(dir => {
-    try { return readJson(path.join(dir, 'plugins', 'installed_plugins.json')).plugins['bstack@bstack'] ?? []; } catch { return []; }
-  });
-  return installs.map(({ installPath }) => path.join(installPath, 'scripts', 'cargo-lock.mjs'))
-    .find(file => fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(APP_RUNNER));
+  const profiles = [process.env.CLAUDE_CONFIG_DIR].filter(Boolean);
+  try {
+    const home = os.homedir();
+    profiles.push(...fs.readdirSync(home).filter(name => name.startsWith('.claude')).map(name => path.join(home, name)));
+  } catch { say('the home folder cannot be read'); }
+  for (const dir of profiles) {
+    try {
+      for (const install of readJson(path.join(dir, 'plugins', 'installed_plugins.json')).plugins['bstack@bstack']) {
+        const file = path.join(String(install?.installPath), 'scripts', 'cargo-lock.mjs');
+        if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(APP_RUNNER)) return file;
+      }
+    } catch { continue; }
+  }
+  return null;
 }
 
 // external: cargo ignores every --config before the subcommand when one follows it (cargo 1.100), so those are repeated after it.
@@ -150,11 +157,28 @@ function withRunner(command, at, runner) {
   return [...command.slice(0, at + 1), ...before, '--config', `target."cfg(not(any()))".runner=${JSON.stringify(runner)}`, ...command.slice(at + 1)];
 }
 
+const NOT_THE_APPS = /^(deps|build|incremental|examples|\.fingerprint|\.cargo-.*|bstack-run-.*)$|\.(d|rlib|rmeta|pdb)$|\.exe\./i;
+
+// What a build script or a library put beside the app, where the app may look for it; not cargo's own files and the other programs it built.
+function besideApp(built) {
+  const names = fs.readdirSync(path.dirname(built));
+  const isProgram = name => path.extname(name) === path.extname(built) && names.includes(`${path.basename(name, path.extname(built))}.d`);
+  return names.filter(name => name !== path.basename(built) && !NOT_THE_APPS.test(name) && !isProgram(name));
+}
+
+const handoverOf = dir => `${dir}.json`;
+
 // What cargo starts in place of the app it built, while the build lock is held.
-function keepBuiltApp([dir, built, ...args]) {
+function keepBuiltApp([dir, given, ...args]) {
+  const built = path.resolve(given);
   const file = path.join(dir, path.basename(built));
   fs.copyFileSync(built, file, fs.constants.COPYFILE_FICLONE);
-  fs.writeFileSync(path.join(dir, 'app.json'), JSON.stringify({ file, args: args.length, env: process.env }), { mode: 0o600 });
+  for (const name of besideApp(built)) {
+    try {
+      fs.cpSync(path.join(path.dirname(built), name), path.join(dir, name), { recursive: true });
+    } catch (e) { say(`${name} beside the app was not copied: ${e.message}`); }
+  }
+  fs.writeFileSync(handoverOf(dir), JSON.stringify({ file, args: args.length, env: process.env }), { mode: 0o600 });
   return 0;
 }
 
@@ -162,10 +186,11 @@ function keepBuiltApp([dir, built, ...args]) {
 function cargoBuild(config, at, dir) {
   const { command, env } = onPort(config, config.port);
   const runner = [process.execPath, fileURLToPath(import.meta.url), KEEP_APP, dir];
-  const handover = path.join(dir, 'app.json');
+  const handover = handoverOf(dir);
   const lock = cargoLock();
   if (!lock) say('no bstack with a build lock to share on this machine: building with only cargo\'s own lock, so a build in another worktree at the same moment can replace this app before it is copied');
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  remove(handover);
   fs.mkdirSync(dir, { recursive: true });
   const buildEnv = { ...env, [APP_RUNNER]: JSON.stringify(runner) };
   return {
@@ -175,8 +200,9 @@ function cargoBuild(config, at, dir) {
     appOnPort(port) {
       const kept = readJson(handover);
       remove(handover);
-      const given = mergedEnv(buildEnv);
-      const fromCargo = Object.fromEntries(Object.entries(kept.env).filter(([key, value]) => value !== (WINDOWS ? valueOf(given, key.toUpperCase()) : given[key])));
+      const nameOf = key => (WINDOWS ? key.toUpperCase() : key);
+      const given = new Map(Object.entries(mergedEnv(buildEnv)).map(([key, value]) => [nameOf(key), value]));
+      const fromCargo = Object.fromEntries(Object.entries(kept.env).filter(([key, value]) => value !== given.get(nameOf(key))));
       const app = onPort({ ...config, command: config.command.slice(config.command.length - kept.args) }, port);
       return { ...app, command: [kept.file, ...app.command], env: mergedEnv(fromCargo, app.env) };
     },

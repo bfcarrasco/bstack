@@ -32,7 +32,7 @@ Changes take effect in the next session.
 Run from such a repo, setup also makes every new T3 Code worktree thread start the app on fixture data, on a port of its own, and stop it when the thread settles.
 
 1. **Files.** `node "${CLAUDE_PLUGIN_ROOT}/skills/setup/t3-preview.mjs"` places [the launcher](preview.mjs) in `.claude/` and the script in `t3.json`, and says what is missing. Test data: give the first configuration in `.claude/launch.json` a `seed`, a list such as `["python", "tools/seed.py"]`; it runs once per data folder, after the app answers, with `PREVIEW_URL` set.
-   An app started with `cargo run` is built under the target lock and runs as a copy, so worktrees can share a target dir; `--timeout` counts from the end of the build.
+   An app started with `cargo run` is built under the target lock and runs as a copy, with the files a build script put beside it but not other programs of the workspace, so worktrees can share a target dir; `--timeout` counts from the end of the build.
    A new worktree has only committed files. An app that needs installed packages (`node_modules`) must install them in the command `.claude/launch.json` starts, such as an npm script `npm ci && vite`; a slow install needs `start --timeout <seconds>` in the script.
 2. **Try it** in a fresh worktree where a file changed: `node .claude/preview.mjs start` in the background until `.preview/server.json` appears (`{ url, port, pid }`), open the URL, then `node .claude/preview.mjs stop`. Land changed files through ship.
 3. **Register**, once the files are on the default branch: T3 Code runs the scripts saved in its project on each machine, not `t3.json`. On this machine, and on each one `t3_environment_links` lists as reachable (pass its `environmentId`):

@@ -372,8 +372,19 @@ fn main() {
         let _ = stream.read(&mut [0; 4096]);
         let var = |name: &str| std::env::var(name).unwrap_or_default();
         let body = [${JSON.stringify(says)}.to_string(), env!("CARGO_BIN_NAME").to_string(), cfg!(debug_assertions).to_string(), var("CARGO_PKG_NAME"), var("FROM_CARGO"),
-            std::env::current_exe().unwrap().display().to_string(), args.join("|")].join("\\n");
+            std::env::current_exe().unwrap().display().to_string(), args.join("|"),
+            format!("{:?} {:?}", std::env::var("EMPTY"), std::env::var("CARGO_PKG_DESCRIPTION")),
+            std::fs::read_to_string(std::env::current_exe().unwrap().with_file_name("assets").join("app.json")).unwrap_or_default()].join("\\n");
         let _ = write!(stream, "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}", body.len(), body);
+    }
+}
+`;
+
+const BUILD_SCRIPT = `fn main() {
+    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
+    if let Some(dir) = out.ancestors().find(|dir| dir.ends_with("quick")) {
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("assets").join("app.json"), "beside").unwrap();
     }
 }
 `;
@@ -389,7 +400,7 @@ function cargoRepo(name, { target = path.join(temp, 'shared target'), bstack = P
   const root = repo(name, { runtimeExecutable: 'cargo', runtimeArgs });
   fs.mkdirSync(path.join(root, 'web', 'src', 'bin'), { recursive: true });
   fs.mkdirSync(path.join(root, '.cargo'));
-  fs.writeFileSync(path.join(root, '.cargo', 'config.toml'), '[env]\nFROM_CARGO = "set"\n');
+  fs.writeFileSync(path.join(root, '.cargo', 'config.toml'), '[env]\nFROM_CARGO = "set"\nEMPTY = ""\n');
   fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers = ["web"]\nresolver = "2"\n[profile.quick]\ninherits = "dev"\ndebug-assertions = false\n');
   fs.writeFileSync(path.join(root, 'web', 'Cargo.toml'), '[package]\nname = "web"\nversion = "0.1.0"\nedition = "2021"\n');
   for (const file of ['main.rs', 'bin/other.rs']) fs.writeFileSync(path.join(root, 'web', 'src', file), rustApp(name));
@@ -440,12 +451,15 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
   const runtimeArgs = ['--config', 'profile.quick.opt-level=1', 'run', '--offline', '-p', 'web', '--bin', 'other', '--profile', 'quick', '--', '--port=8765', '--', 'a b'];
   for (const [name, options] of [['kept-8765', {}], ['kept-own-target', { target: null }], ['kept-old-bstack', { bstack: old }]]) {
     const root = cargoRepo(name, { ...options, runtimeArgs });
+    fs.writeFileSync(path.join(root, 'web', 'build.rs'), BUILD_SCRIPT);
     const started = start(root);
     const { url, port } = await started.server();
-    const [says, bin, debug, pkg, fromCargo, exe, args] = await page(url);
+    const [says, bin, debug, pkg, fromCargo, exe, args, empty, asset] = await page(url);
     assert.deepEqual([says, bin, debug, pkg, fromCargo, args], [name, 'other', 'false', 'web', 'set', `--port=${port}|--|a b`]);
+    assert.deepEqual([empty, asset], ['Ok("") Ok("")', 'beside']);
     assert.equal(path.dirname(exe), path.join(root, '.preview', 'app'));
-    assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')), [path.basename(exe)]);
+    assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')).sort(), ['assets', path.basename(exe)]);
+    assert.equal(fs.existsSync(path.join(root, '.preview', 'app.json')), false);
     assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-old-bstack');
     if (name === 'kept-old-bstack') {
       fs.appendFileSync(path.join(root, 'web', 'src', 'bin', 'other.rs'), '// changed\n');
@@ -453,6 +467,19 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
     }
     run(root, 'stop');
     await started.ended();
+  }
+});
+
+test('cargo: a home folder that is not there, or a bstack entry without a path, counts as no bstack', noCargo, () => {
+  for (const name of ['no home', 'no path']) {
+    const root = cargoRepo(name, { bstack: null });
+    fs.writeFileSync(path.join(root, 'web', 'src', 'main.rs'), 'fn main() { missing(); }\n');
+    const env = envs.get(root);
+    if (name === 'no home') fs.rmSync(env.HOME, { recursive: true });
+    else fs.writeFileSync(path.join(env.HOME, '.claude', 'plugins', 'installed_plugins.json'), '{"plugins":{"bstack@bstack":[{},null]}}');
+    const result = run(root, 'start');
+    assert.match(result.stdout, /no bstack with a build lock/);
+    assert.match(result.stderr, /cannot find function `missing`/);
   }
 });
 
