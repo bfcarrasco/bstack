@@ -72,23 +72,128 @@ const fetchOptionToken = forbidden => {
 const TOP_LEVEL_OPTION = fetchOptionToken(String.raw`base|:\/\/`);
 const NESTED_OPTION = fetchOptionToken(String.raw`base|:\/\/|${anyCase('method')}`);
 const FETCH_OPTIONS = String.raw`\{(?:${TOP_LEVEL_OPTION}|\{${NESTED_OPTION}{0,1000}\}){0,1000}\}`;
-const APP_FETCH = new RegExp(String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,\s*${FETCH_OPTIONS}\s*\)`, 'g');
-const SAME_ORIGIN_WRITE_SHAPES = {
-  accepted: [['form to an app path', APP_FORM], ['fetch to an app path', APP_FETCH]],
-  rejected: [['formaction to anything but an app path, anywhere in the added block', new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i')]],
-};
+const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,`;
+const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
+const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
-const withoutAppWrites = block => {
-  const text = block.map(l => (COMMENT_OR_DECORATOR.test(l) ? '' : l)).join('\n');
-  return SAME_ORIGIN_WRITE_SHAPES.rejected.some(([, re]) => re.test(text))
-    ? block
-    : SAME_ORIGIN_WRITE_SHAPES.accepted.reduce((rest, [, re]) => rest.replace(re, blankKeepingLines), text).split('\n');
+
+const ESCAPED = String.raw`\\.`;
+const REGEX_LITERAL = String.raw`(?<=(?:[(,=:[!&|?{;]|\breturn)\s?)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\[\n]){1,200}\/`;
+const oneLineStrings = (notWithin = '') => ["'", '"', '`'].map(q => String.raw`${q}(?:\\.|${notWithin}[^${q}\\\n]){0,1000}${q}`).join('|');
+const AFTER_SPACE_OR_BRACKET = String.raw`(?<![^\s{}()[\],;>])`;
+const JINJA_COMMENT_TAG = String.raw`\{%-?\s{0,9}comment\b`;
+const BLOCK_COMMENTS = [
+  { opening: '<!--', openingInString: '<!--', closing: '-->', mayCloseBelowHunk: true },
+  { opening: String.raw`\{#`, openingInString: String.raw`\{#`, closing: '#}' },
+  { opening: JINJA_COMMENT_TAG, openingInString: JINJA_COMMENT_TAG, closing: 'endcomment' },
+  { opening: String.raw`${AFTER_SPACE_OR_BRACKET}\/\*`, openingInString: String.raw`(?<=\{)\/\*`, closing: '*/', closingOpenedAboveHunk: String.raw`(?<!\S)\*\/(?!\w)`, mayCloseBelowHunk: true },
+].map(comment => ({ ...comment, openedAboveHunk: new RegExp(String.raw`^(?:(?!${comment.opening})[\s\S])*?${comment.closingOpenedAboveHunk ?? escapeRegex(comment.closing)}`) }));
+const LINE_COMMENTS = [
+  { files: /./, comment: String.raw`${AFTER_SPACE_OR_BRACKET}\/\/.*` },
+  { files: /\.(pyi?|sh|ps1)$/i, comment: String.raw`(?<![^\s)\]},;])#.*` },
+];
+const STRING_WITHOUT_COMMENT = oneLineStrings(`(?!${BLOCK_COMMENTS.map(c => c.openingInString).join('|')})`);
+
+function withoutComments(source, p) {
+  const text = BLOCK_COMMENTS.reduce((rest, { openedAboveHunk }) => rest.replace(openedAboveHunk, blankKeepingLines), source);
+  const lineComment = LINE_COMMENTS.filter(({ files }) => files.test(p)).map(({ comment }) => comment).join('|');
+  const token = new RegExp(String.raw`${BLOCK_COMMENTS.map(c => `(${c.opening})`).join('|')}|(${lineComment})|${ESCAPED}|'''|"""|${STRING_WITHOUT_COMMENT}|${REGEX_LITERAL}`, 'g');
+  const unclosed = new Set();
+  let code = '';
+  let from = 0;
+  for (let m; (m = token.exec(text));) {
+    const matched = m.slice(1).findIndex(group => group !== undefined);
+    if (matched < 0) continue;
+    const block = BLOCK_COMMENTS[matched];
+    let end = token.lastIndex;
+    if (block) {
+      const at = unclosed.has(block) ? -1 : text.indexOf(block.closing, end);
+      if (at < 0) unclosed.add(block);
+      if (at < 0 && !block.mayCloseBelowHunk) continue;
+      end = at < 0 ? text.length : at + block.closing.length;
+    }
+    code += text.slice(from, m.index) + blankKeepingLines(text.slice(m.index, end));
+    from = token.lastIndex = end;
+  }
+  return code + text.slice(from);
+}
+
+const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}' };
+const CALL_TOKEN = new RegExp(String.raw`${APP_FETCH_START}|${ESCAPED}|'''|"""|${oneLineStrings()}|${REGEX_LITERAL}|[()[\]{}\n]`, 'g');
+
+function linesInAppFetch(code) {
+  const opens = new Array(code.length + 1).fill(0);
+  const stack = [];
+  let line = 0;
+  for (const [token, isAppFetch] of code.join('\n').matchAll(CALL_TOKEN)) {
+    if (token === '\n') line++;
+    else if (isAppFetch) {
+      stack.push({ closing: ')', fetchLine: COMMENT_OR_DECORATOR.test(code[line]) ? null : line });
+      line += token.split('\n').length - 1;
+    } else if (BRACKET_PAIRS[token]) stack.push({ closing: BRACKET_PAIRS[token], fetchLine: null });
+    else if (token.length === 1) {
+      const { closing, fetchLine = null } = stack.pop() ?? {};
+      if (closing !== token) stack.length = 0;
+      else if (fetchLine !== null) {
+        opens[fetchLine]++;
+        opens[line + 1]--;
+      }
+    }
+  }
+  let depth = 0;
+  return code.map((_, i) => (depth += opens[i]) > 0);
+}
+
+const WHOLE_APP_PATH = new RegExp(`^${APP_PATH}$`);
+const REMOTE_OR_COMPUTED = /^\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\$?\{|<%|%[sd(]|[&"'`])/i;
+const isRemoteUrl = url => !WHOLE_APP_PATH.test(url) && REMOTE_OR_COMPUTED.test(url);
+const LITERAL_OPERAND = /(^|[^=\s])\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\]*)`)/g;
+const namesRemoteUrl = expression => [...expression.matchAll(LITERAL_OPERAND)].some(([, , single, double, template]) => isRemoteUrl(single ?? double ?? template));
+const FORMACTION = /(:|\[(?:attr\.)?)?formaction(\\*["'`]?\]?)\s*([=:,])\s*/gi;
+const LOCAL_LITERAL = /^\s*(["'`])\/(?![/\\\s$])[^"'`]*\1\s*$/;
+const QUOTED_VALUE = /^(\\*["'`])([\s\S]*?)\1/;
+const TEMPLATE_VALUE = /^(?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}(?=\/[^>]))(?:\{\{[^{}]*\}\}|[^\s>"'`])*/;
+const BRACED_EXPRESSION = /^\{((?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|\{[^{}]*\}|[^'"`{}])*)/;
+const BARE_URL = /^(?:[/\\.?#]|[a-z][a-z\d+.-]*:\/\/|(?:javascript|data):)[^\s>"'`]*/i;
+const STATEMENT_REST = /^(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|[^'"`;,>\n]|\n[^\S\n]*(?=[?:+|&]))*/;
+const LONGEST_FORMACTION_VALUE = 500;
+
+function setsRemoteFormaction(value, [, prefix, suffix, separator]) {
+  const isSelector = prefix?.startsWith('[') && (suffix !== ']' || separator !== '=');
+  if (isSelector) return false;
+  const quoted = QUOTED_VALUE.exec(value)?.[2];
+  if (quoted !== undefined) return prefix ? !LOCAL_LITERAL.test(quoted) : isRemoteUrl(quoted);
+  const url = (TEMPLATE_VALUE.exec(value) ?? BARE_URL.exec(value))?.[0];
+  if (url !== undefined) return isRemoteUrl(url);
+  return namesRemoteUrl(BRACED_EXPRESSION.exec(value)?.[1] ?? STATEMENT_REST.exec(value)[0]);
+}
+
+const DOC_LINE = /^\s*[#*]/;
+const hasRemoteFormaction = code => {
+  const text = code.map(l => (DOC_LINE.test(l) ? '' : l)).join('\n');
+  return [...text.matchAll(FORMACTION)].some(m => setsRemoteFormaction(text.slice(m.index + m[0].length, m.index + m[0].length + LONGEST_FORMACTION_VALUE), m));
 };
+
+function codeOfSide(hunk, sign, p) {
+  const code = withoutComments(hunk.map(([s, text]) => (s === sign || s === ' ' ? text : '')).join('\n'), p).split('\n');
+  const inAppFetch = linesInAppFetch(code);
+  return hunk.map(([s], i) => (s === sign ? { code: code[i], inAppFetch: inAppFetch[i] } : { code: '', inAppFetch: false }));
+}
+
+const blankAppWrites = (lines, shape) => lines.join('\n').replace(shape, blankKeepingLines).split('\n');
+function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile) {
+  const unmarked = block.map(l => (COMMENT_OR_DECORATOR.test(l) ? '' : l));
+  if (ANY_FORMACTION_BUT_APP_PATH.test(unmarked.join('\n'))) return [block];
+  const lines = remoteFormactionInFile ? unmarked : blankAppWrites(unmarked, APP_FORM);
+  const withMarkedCode = lines.map((l, i) => codeOnMarkedLines[i] || l);
+  return (codeOnMarkedLines.some(Boolean) ? [lines, withMarkedCode] : [lines]).map(reading => blankAppWrites(reading, APP_FETCH));
+}
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
 const PYTHON = /\.pyi?$/i;
 
+const EXCEPT_APP_WRITES = true;
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
   [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
@@ -99,9 +204,9 @@ const ADDED_OR_REMOVED = [
   [/(?:(?<![\w$])[Rr]epo(?:sitory)?|[a-z0-9]Repository|_repository)(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/, 'call that deletes'],
   [/\.\s*deleteMany\s*\(/, 'call that deletes'],
   [/(?:\)|^|\b(?:\w+_)?(?:qs|queryset))\s*\.\s*a?delete\s*\(\s*\)/, 'call that deletes', null, PYTHON],
-  [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', withoutAppWrites],
+  [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', EXCEPT_APP_WRITES],
   [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch)\s*\(|Method::(POST|PUT|PATCH)/i, 'outbound call with side effects'],
-  [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', withoutAppWrites],
+  [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', EXCEPT_APP_WRITES],
   [/\b(smtplib|sendmail|send_mail|lettre|nodemailer|webhook)\b/i, 'mail or webhook'],
   [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
 ];
@@ -325,7 +430,7 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], blocks: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
@@ -351,11 +456,12 @@ export function parseDiff(diff) {
       f.side = line.startsWith('+') ? 'added' : 'removed';
       f[f.side].push(line.slice(1));
       if (!f.hunks.length) f.hunks.push([]);
-      f.hunks.at(-1).push([line[0], line.slice(1)]);
       if (f.side !== before) {
         f.blocks.push([]);
+        f.blockStarts.push({ hunk: f.hunks.length - 1, line: f.hunks.at(-1).length, sign: line[0] });
         if (f.side === 'added') f.addedBlocks.push(f.blocks.at(-1));
       }
+      f.hunks.at(-1).push([line[0], line.slice(1)]);
       f.blocks.at(-1).push(line.slice(1));
     }
   }
@@ -435,13 +541,22 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
     if (CODE.test(p) && !isTest) {
-      for (const block of f.blocks) {
-        let appOnlyLines;
+      const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
+      const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
+      f.blocks.forEach((block, b) => {
+        const { hunk, line, sign } = f.blockStarts[b];
+        const read = sides[hunk][sign].slice(line, line + block.length);
+        const codeOnMarkedLines = block.map((l, i) => (COMMENT_OR_DECORATOR.test(l) ? read[i].code : ''));
+        let readings;
         block.forEach((l, i) => {
-          if (COMMENT_OR_DECORATOR.test(l)) return;
-          for (const [re, why, appOnly, onlyIn] of ADDED_OR_REMOVED) if ((!onlyIn || onlyIn.test(p)) && re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(block))[i]))) risky(why, p);
+          const graded = !COMMENT_OR_DECORATOR.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
+          if (!graded) return;
+          for (const [re, why, exceptAppWrites, onlyIn] of ADDED_OR_REMOVED) {
+            if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
+            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
+          }
         });
-      }
+      });
     }
   }
   if (!files.length) reasons.add('empty diff');
