@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, scriptCommands, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { cpuTimeOf, workCounter } from './work-count.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -357,9 +358,52 @@ test("#313: PowerShell and the plain split read $'...' as a single-quoted string
 });
 
 test('#445: a long run of unclosed arithmetic parses in seconds at most', () => {
-  const started = performance.now();
-  for (const reading of Object.values(READINGS)) commandsIn('$(('.repeat(1000), 0, 'posix', '', { n: 0 }, false, reading);
-  assert.ok(performance.now() - started < 2500, `took ${Math.round(performance.now() - started)} ms`);
+  const took = cpuTimeOf(() => readLikeTheGuard({ READINGS, commandsIn, detaches }, '$(('.repeat(1000), 'posix'));
+  assert.ok(took < 2500, `took ${Math.round(took)} ms`);
+});
+
+function readLikeTheGuard(shell, line, dialect) {
+  for (const reading of Object.values(shell.READINGS)) shell.commandsIn(line, 0, dialect, '', { n: 0 }, false, reading);
+  shell.detaches(line, dialect);
+}
+
+test('#477: the work on a run of unclosed substitutions grows in step with its length', async () => {
+  const { counted, workOf, stop } = await workCounter(new URL('../plugins/bstack/scripts/lib/shell.mjs', import.meta.url).href);
+  try {
+    for (const unit of ['$((', '$(cat <<E\n', '$(cat <<E ', '${X:-$(', '"$(', '$(( "${X:-$( ']) {
+      for (const dialect of ['posix', 'powershell']) {
+        const once = await workOf(() => readLikeTheGuard(counted, unit.repeat(150), dialect));
+        const twice = await workOf(() => readLikeTheGuard(counted, unit.repeat(300), dialect));
+        assert.ok(once > 0 && twice < 2.2 * once, `${JSON.stringify(unit)} in ${dialect}: ${once} steps, ${twice} for twice the length`);
+      }
+    }
+  } finally { stop(); }
+});
+
+test('#477: a command before thousands of nested unclosed substitutions is still seen', () => {
+  for (const reading of Object.values(READINGS)) {
+    const [first] = commandsIn(`git push ; ${'${X:-$('.repeat(5000)}`, 0, 'posix', '', { n: 0 }, false, reading);
+    assert.deepEqual([first.cmd, ...first.args], ['git', 'push']);
+  }
+});
+
+const READ_AS_BEFORE = [
+  ['posix', 'exact', '$(<<E $(\n$(\nE\n;)', [['$(<<e $('], [')']]],
+  ['posix', 'exact', ')$(<<E $(;\n)\nE\n\n', [[')$(<<e $(;\n)']]],
+  ['posix', 'exact', '$((\\$<<E ${$(\n', [['$<<e', '${$('], ['$(($<<e ${$(']]],
+  ['posix', 'exact', "builtin$''()a", [['a']]],
+  ['posix', 'exact', '(( #))', [['#']]],
+  ['posix', 'posix', '${$((}', [['${$((}']]],
+  ['posix', 'plain', 'builtin (){(', []],
+  ['powershell', 'posix', '\\${`};${ `}', [['${`}'], ['${', '`}']]],
+  ['powershell', 'exact', '$$$((` ${$(\\$\\)', [['$$$('], ['`', '${$(\\$\\)']]],
+];
+
+test('#477: a bracket that the scan of another one passed closes where a scan of its own finds it', () => {
+  for (const [dialect, reading, line, commands] of READ_AS_BEFORE) {
+    assert.deepEqual(commandsIn(line, 0, dialect, '', { n: 0 }, false, READINGS[reading]).map(c => [c.cmd, ...c.args]), commands, `${dialect}, ${reading}: ${line}`);
+  }
+  assert.deepEqual(scriptCommands('(({\nE\n$$)a\\$$').map(c => [c.cmd, ...c.args]), [['e'], ['$$)a$$']]);
 });
 
 const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
