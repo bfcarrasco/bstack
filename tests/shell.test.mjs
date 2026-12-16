@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, scriptCommands, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -587,4 +587,33 @@ const DETACHED = [
 test('#351: a line detaches a command only with a real background & or a job, never through text', () => {
   for (const [line, dialect] of FOREGROUND) assert.equal(detaches(line, dialect), false, line);
   for (const [line, dialect] of DETACHED) assert.equal(detaches(line, dialect), true, line);
+});
+
+test('#471: a script is read as its commands, without redirects, case patterns, block ends or comments', () => {
+  const read = script => scriptCommands(script).map(({ cmd, args }) => [cmd, ...args].join(' ').trim()).filter(Boolean);
+  for (const [script, commands] of [
+    ["npm ci # don't\nnpm test # it's", ['npm ci', 'npm test']],
+    ['a>log 2>&1 b', ['a b']],
+    ['a 2>>"${LOG_DIR}/x y.log" b </dev/null c &>>"$log"', ['a b c']],
+    ['a >"$(b > c)" d', ['b', 'a d']],
+    ['a "2" > b \'>\' c', ['a 2 > c']],
+    ['a > >(b c) d', ['b c', 'a d']],
+    ['a <<EOF | b\ntext\nEOF\nc <<< "$x" d', ['a', 'b', 'c d']],
+    ['case $1 in\n  x|y) a ;;\n  *)\n    b ;;\nesac\nc', ['a', 'b', 'c']],
+    ['case "$1 $2" in clean)a b;; "x y" ) c;; esac', ['a b', 'c']],
+    ['case x in (a|b) c;; (d) (e; f) ;; g) case y in h) i;; esac;; esac; j', ['c', 'e', 'f', 'i', 'j']],
+    ['(case x in a) b;; esac; c d)', ['b', 'c d']],
+    ['a() (\n  b\n)\nfunction c (\n  d\n)\ne()(f)', ['a()', 'b', 'function c', 'd', 'e()', 'f']],
+    ['a >|"$log" b | c', ['a b', 'c']],
+    ['a \\>| b', ['a >', 'b']],
+    ['if a; then b; else c; fi\nwhile a; do b; done', ['a', 'b', 'c', 'a', 'b']],
+    ['diff <(a > b) c', ['a', 'diff <() c']],
+    ['x=(\n  a # it\'s\n  "$(b c)"\n) d\ny+=(e <(f))', ['b c', 'd', 'f']],
+    ['echo "$(a | b)" $((1 > 2)) "$((3 + $(c)))"', ['a', 'b', 'c', 'echo $() $((1 > 2)) $((3 + $(c)))']],
+    ['`(a) b`', ['a', 'b', '$()']],
+    ['bash -c "a; b" > c', ['a', 'b']],
+  ]) assert.deepEqual(read(script), commands, script);
+  assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$()', y: '1' }]);
+  assert.deepEqual(scriptCommands('x+=1\nx[2]=$(mktemp -d)').map(c => [c.cmd, c.env.x]), [['', '1'], ['mktemp', undefined], ['', '$(mktemp)']]);
+  for (const open of ['a $(b', 'a "$(b"', 'a `b', 'a ${b', 'x=(a', '$('.repeat(40) + ')'.repeat(40)]) assert.throws(() => scriptCommands(open), RangeError, open);
 });

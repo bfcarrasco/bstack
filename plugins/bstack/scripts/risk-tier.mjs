@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathMatcher, policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { ASSIGNMENT, scriptCommands } from './lib/shell.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
@@ -336,6 +337,210 @@ const WORKFLOW = /(^|\/)\.github\/workflows\//;
 const STEP_TURNED_OFF = /^ ?(?:- )?if: ?(['"]?)(?:\$\{\{ ?)?false ?(?:&&[^#]*|\}\} ?)?\1 ?(?:#.*)?$/i;
 const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l.replace(/\s+/g, ' '))).length;
 
+function baseOf(f, headLines) {
+  const base = [];
+  let at = 0;
+  for (const [i, hunk] of f.hunks.entries()) {
+    const start = f.hunkStarts[i] - (hunk.some(([sign]) => sign !== '-') ? 1 : 0);
+    if (!(start >= at)) return null;
+    base.push(...headLines.slice(at, start));
+    at = start;
+    for (const [sign, text] of hunk) {
+      if (sign !== '-' && headLines[at++] !== text) return null;
+      if (sign !== '+') base.push(text);
+    }
+  }
+  return [...base, ...headLines.slice(at)];
+}
+
+const YAML_PREFIX = /^ *(?:- +)*/;
+const YAML_KEY = /^(["']?)([\w-]+)\1\s*:(?:\s+([^]*))?$/;
+const YAML_PROPERTIES = /^(?:[&!]\S*(?:\s+|$))+/;
+const YAML_COMMENT = /^\s*#/;
+const YAML_BLOCK = /^([|>])[-+\d]*\s*(?:#[^]*)?$/;
+const GITHUB_EXPRESSION = /\$\{\{((?:(?!\$\{\{|\}\})[^])*)\}\}/g;
+const asWord = (_, expression) => `GITHUB_${expression.trim().replace(/\W/g, c => `_${c.charCodeAt(0)}`)}`;
+
+function yamlLine(line) {
+  const prefix = YAML_PREFIX.exec(line)[0];
+  const [, , key, value = ''] = YAML_KEY.exec(line.slice(prefix.length)) ?? [];
+  return { column: prefix.length, item: prefix.includes('-'), key, value: value.replace(YAML_PROPERTIES, '').replace(/^#[^]*/, '') };
+}
+
+const nestedUnder = (lines, at, column) => {
+  let end = at + 1;
+  while (end < lines.length && (!lines[end].trim() || indent(lines[end]) > column)) end++;
+  return lines.slice(at + 1, end);
+};
+const dedented = lines => {
+  const by = indent(lines.find(l => l.trim()) ?? '');
+  return lines.map(l => l.slice(Math.min(by, indent(l))));
+};
+const folded = lines => lines.reduce((text, l, i) => text + (i && l.trim() && !/^\s/.test(l) && lines[i - 1].trim() && !/^\s/.test(lines[i - 1]) ? ' ' : '\n') + l, '');
+
+function yamlScalar(value) {
+  const text = value.trim();
+  if (/^'[^]*'$/.test(text)) return text.slice(1, -1).replace(/''/g, "'");
+  if (!/^"[^]*"$/.test(text)) return text;
+  try { return JSON.parse(text); } catch { return text.slice(1, -1); }
+}
+
+// Every script a workflow's run: keys hold. A part of a file may start inside a script: the lines above its first key are read as one.
+function runScripts(lines, whole) {
+  const scripts = [];
+  const mappings = [];
+  const firstKey = whole ? 0 : lines.findIndex(l => { const { key, item } = yamlLine(l); return key || item; });
+  const above = firstKey < 0 ? lines.length : firstKey;
+  const add = (text, step) => scripts.push({ text: text.replace(GITHUB_EXPRESSION, asWord), isBash: runsInBash(step, whole) });
+  if (above) add(dedented(lines.slice(0, above)).join('\n'), {});
+  const found = [];
+  for (let i = above; i < lines.length; i++) {
+    const { column, item, key, value } = yamlLine(lines[i]);
+    const block = YAML_BLOCK.exec(key ? value : lines[i].slice(column))?.[1];
+    if (!key && !(item && block)) continue;
+    while (mappings.length && (mappings.at(-1).column > column || (item && mappings.at(-1).column === column))) mappings.pop();
+    if (mappings.at(-1)?.column !== column) mappings.push({ column, parent: mappings.at(-1), under: mappings.at(-1)?.lastKey });
+    const step = mappings.at(-1);
+    step.lastKey = key;
+    if (key === 'shell') step.shell = yamlScalar(value.replace(/\s#[^]*/, ''));
+    if (key === 'runs-on') step.runner = [value, ...nestedUnder(lines, i, column)].map(l => l.replace(/(?:^|\s)#[^]*/, '')).join(' ');
+    const defaultShell = (key === 'defaults' || (key === 'run' && step.under === 'defaults')) && /^\{[^]*?\bshell:\s*["']?([\w-]+)/.exec(value)?.[1];
+    if (defaultShell) { (key === 'run' ? step.parent : step).defaultShell = defaultShell; continue; }
+    if (key === 'shell' && step.under === 'run' && step.parent.under === 'defaults') step.parent.parent.defaultShell = step.shell;
+    if (key !== 'run' && !block) continue;
+    const body = nestedUnder(lines, i, key ? column : lines[i].lastIndexOf('-', column));
+    const first = !value && body.find(l => l.trim() && !YAML_COMMENT.test(l));
+    if (first && (yamlLine(first).key || yamlLine(first).item)) continue;
+    i += body.length;
+    if (key !== 'run') continue;
+    found.push({ step, text: block === '|' ? dedented(body).join('\n') : block ? folded(dedented(body)) : yamlScalar([value, ...body.map(l => l.trim())].join(' ')) });
+  }
+  for (const { text, step } of found) add(text, step);
+  return scripts;
+}
+
+const BASH_LIKE = new Set(['bash', 'sh', 'zsh']);
+const programOfShell = shell => shell.trim().split(/\s/)[0].split('/').pop();
+
+// Whether a step is known to run in bash, sh or zsh: by its own shell:, else the nearest default, else the runner. Part of a file that
+// shows neither is read as bash, so a removed command is not missed.
+function runsInBash(step, whole) {
+  let runner;
+  for (let at = step; at; at = at.parent) {
+    const shell = at === step ? at.shell ?? at.defaultShell : at.defaultShell;
+    if (shell) return BASH_LIKE.has(programOfShell(shell));
+    runner ??= at.runner;
+  }
+  if (runner === undefined) return !whole;
+  const named = runner.replace(GITHUB_EXPRESSION, '');
+  return /ubuntu|macos|linux/i.test(named) && !/windows/i.test(named);
+}
+
+const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
+const onlyAssigns = ({ cmd, args }) => !cmd || (DECLARES.has(cmd) && args.every(a => a.startsWith('-') || ASSIGNMENT.test(a)));
+const commandsOf = ({ text }) => scriptCommands(text).filter(c => !onlyAssigns(c));
+
+const commandKey = ({ cmd, args }) => JSON.stringify([cmd, ...args]);
+
+function notIn(items, others, keyOf = commandKey) {
+  const left = new Map();
+  for (const key of others.map(keyOf)) left.set(key, (left.get(key) ?? 0) + 1);
+  return items.filter(item => {
+    const count = left.get(keyOf(item)) ?? 0;
+    left.set(keyOf(item), count - 1);
+    return count <= 0;
+  });
+}
+
+const MOST_READ_PER_CHANGE = 200000;
+
+function nullWhenUnreadable(read) {
+  try { return read(); } catch (e) { if (!(e instanceof RangeError)) throw e; return null; }
+}
+
+// What compare says of the scripts before and after the change: those of the whole file when the head can be read and fits the diff,
+// else of each hunk. null when they cannot be read: more text than the change has left, or a bracket that never closes.
+function compareScripts(f, readHead, left, scriptsIn, compare) {
+  const head = f.deleted ? '' : readHead();
+  const after = typeof head !== 'string' ? null : f.deleted ? [] : head.split(/\r?\n/);
+  const before = after && baseOf(f, after);
+  const ofHunks = skipped => f.hunks.map(hunk => hunk.filter(([sign]) => sign !== skipped).map(([, text]) => text));
+  const sides = before ? [[before], [after]] : [ofHunks('+'), ofHunks('-')];
+  left.characters -= sides.flat(2).reduce((sum, line) => sum + line.length + 1, 0);
+  if (left.characters < 0) return null;
+  const [old, now] = sides.map(texts => texts.flatMap(lines => scriptsIn(lines, Boolean(before))));
+  return nullWhenUnreadable(() => compare(old, now));
+}
+
+// A command is kept when an equal one is left, or when a new one runs the same program with all its words and more. A step in another
+// shell is never reported itself, but what is new in it counts as kept, as when a job gets a runner matrix.
+function losesCommand(old, now) {
+  const scriptKey = ({ text, isBash }) => JSON.stringify([isBash, text]);
+  const [gone, come] = [notIn(old, now, scriptKey), notIn(now, old, scriptKey)];
+  const elsewhere = scripts => scripts.filter(s => !s.isBash).flatMap(s => nullWhenUnreadable(() => commandsOf(s)) ?? []);
+  const before = gone.filter(s => s.isBash).flatMap(commandsOf);
+  const after = [...come.filter(s => s.isBash).flatMap(commandsOf), ...notIn(elsewhere(come), elsewhere(gone))];
+  const added = notIn(after, before).map(({ cmd, args }) => ({ cmd, words: new Set(args) }));
+  return notIn(before, after).some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
+}
+
+const losesRunCommand = (f, readHead, left) => f.hunks.length > 0 && (compareScripts(f, readHead, left, runScripts, losesCommand) ?? f.removed.some(l => l.trim()));
+
+const SHELL_SCRIPT = /\.(?:ba)?sh$/i;
+const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
+const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
+const MAKES_TEMP_DIR = /^\$\(mktemp\)$/;
+const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
+const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git', 'hg', 'svn', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'brew']);
+const ADDS_PATHS = new Set(['xargs', 'parallel']);
+const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
+
+const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.slice(0, 1) : SETS_VARIABLES.has(cmd) ? args : []);
+
+function variablesFromMktemp(commands) {
+  const assigned = commands.flatMap(({ cmd, args, env }) => [...Object.entries(env), ...(DECLARES.has(cmd) ? args.map(a => ASSIGNMENT.exec(a)?.slice(1)).filter(Boolean) : [])]);
+  const other = new Set([...assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name), ...commands.flatMap(namesSetBy)]);
+  return new Set(assigned.filter(([name, value]) => value && !other.has(name)).map(([name]) => name));
+}
+
+function codeInArguments({ cmd, args }) {
+  if (cmd === 'eval') return scriptCommands(args.join(' '));
+  return cmd === 'trap' ? scriptCommands(args.find(a => !a.startsWith('-')) ?? '') : [];
+}
+
+function rmArguments({ cmd, args }) {
+  if (cmd === 'rm') return args;
+  const at = NAMES_RM_WITHOUT_RUNNING_IT.has(cmd) ? -1 : args.findIndex(a => /^(?:\S*\/)?rm$/.test(a));
+  return at < 0 ? null : args.slice(at + 1);
+}
+
+const RM_WORD = /\brm\b/;
+function recursiveRemovals({ text }) {
+  const commands = scriptCommands(text);
+  const fromMktemp = variablesFromMktemp(commands);
+  const isTempDir = p => {
+    const [, plain, braced] = ONE_VARIABLE.exec(p) ?? [];
+    const name = plain ?? braced;
+    return name !== undefined && (namedTemp(name) || fromMktemp.has(name));
+  };
+  return commands.flatMap(c => [c, ...codeInArguments(c)]).filter(c => {
+    const args = rmArguments(c);
+    if (!args) return false;
+    const end = args.includes('--') ? args.indexOf('--') : args.length;
+    const isOption = (a, i) => i < end && /^-./.test(a);
+    if (!args.some((a, i) => isOption(a, i) && /^(?:--recursive$|-[a-z]*r)/i.test(a))) return false;
+    const paths = args.filter((a, i) => i !== end && !isOption(a, i));
+    return ADDS_PATHS.has(c.cmd) || !paths.length || !paths.every(isTempDir);
+  });
+}
+
+const addsRemoval = (old, now) => notIn(now.flatMap(recursiveRemovals), old.flatMap(recursiveRemovals)).length > 0;
+const asScript = lines => [{ text: lines.join('\n') }];
+function addsRecursiveRemoval(f, readHead, left) {
+  if (!f.added.length || ![readHead() ?? '', ...f.added].some(text => RM_WORD.test(text))) return false;
+  return compareScripts(f, readHead, left, asScript, addsRemoval) ?? f.added.some(l => RM_WORD.test(l));
+}
+
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
 const CLAUDE_CODE_FRONTMATTER = /^﻿?---\s*\n([\s\S]*?)---\s*\n?/d;
@@ -407,6 +612,7 @@ const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
 const HEAD = new RegExp(`^diff --git (${QUOTED}|a/.+?) (${QUOTED}|b/.+)$`);
 const SAME_HALVES = /^diff --git a\/(.+) b\/\1$/;
 const RENAME = /^rename (from|to) (.+)$/;
+const HUNK_START = /^@@ -[\d,]+ \+(\d+)/;
 const PATCH_SIDE = /^(---|\+\+\+) (.+?)\t?$/;
 
 const headerPaths = line => {
@@ -430,7 +636,7 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], hunkStarts: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
@@ -448,6 +654,7 @@ export function parseDiff(diff) {
     else if (line.startsWith('@@')) {
       f.inHunk = true;
       f.hunks.push([]);
+      f.hunkStarts.push(Number(HUNK_START.exec(line)?.[1]));
     }
     else if (line.startsWith('new file mode')) f.created = true;
     else if (line.startsWith('deleted file mode')) f.deleted = true;
@@ -503,6 +710,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
   const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
   const weakened = why => raise(1, WEAKENED + why);
   const extra = pathMatcher(extraPaths);
+  const left = { characters: MOST_READ_PER_CHANGE };
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
@@ -535,11 +743,12 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
     if (WORKFLOW.test(p)) {
-      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
+      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l)) || losesRunCommand(f, readHead, left)) weakened(`CI step removed or changed: ${p}`);
       if (stepsOff(f.added) > stepsOff(f.removed)) weakened(`CI step turned off: ${p}`);
     }
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
+    if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
