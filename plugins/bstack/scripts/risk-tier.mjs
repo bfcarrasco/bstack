@@ -355,7 +355,9 @@ function baseOf(f, headLines) {
 
 const YAML_PREFIX = /^ *(?:- +)*/;
 const YAML_KEY = /^(["']?)([\w-]+)\1\s*:(?:\s+([^]*))?$/;
-const YAML_BLOCK = /^(?:&\S+\s+)?([|>])[-+\d]*\s*(?:#[^]*)?$/;
+const YAML_PROPERTIES = /^(?:[&!]\S*(?:\s+|$))+/;
+const YAML_COMMENT = /^\s*#/;
+const YAML_BLOCK = /^([|>])[-+\d]*\s*(?:#[^]*)?$/;
 const GITHUB_EXPRESSION = /\$\{\{((?:(?!\$\{\{|\}\})[^])*)\}\}/g;
 const asWord = (_, expression) => `GITHUB_${expression.trim().replace(/\W/g, c => `_${c.charCodeAt(0)}`)}`;
 const DIALECT_OF_SHELL = new Map([['bash', 'posix'], ['sh', 'posix'], ['zsh', 'posix'], ['pwsh', 'powershell'], ['powershell', 'powershell'], ['cmd', 'cmd']]);
@@ -363,7 +365,7 @@ const DIALECT_OF_SHELL = new Map([['bash', 'posix'], ['sh', 'posix'], ['zsh', 'p
 function yamlLine(line) {
   const prefix = YAML_PREFIX.exec(line)[0];
   const [, , key, value = ''] = YAML_KEY.exec(line.slice(prefix.length)) ?? [];
-  return { column: prefix.length, item: prefix.includes('-'), key, value };
+  return { column: prefix.length, item: prefix.includes('-'), key, value: value.replace(YAML_PROPERTIES, '').replace(/^#[^]*/, '') };
 }
 
 const nestedUnder = (lines, at, column) => {
@@ -400,11 +402,13 @@ function runScripts(lines, whole) {
     const step = mappings.at(-1);
     step.lastKey = key;
     if (key === 'shell' || key === 'runs-on') step[key] = yamlScalar(value.replace(/\s#[^]*/, ''));
+    const defaultShell = (key === 'defaults' || (key === 'run' && step.under === 'defaults')) && /^\{[^]*?\bshell:\s*["']?([\w-]+)/.exec(value)?.[1];
+    if (defaultShell) { (key === 'run' ? step.parent : step).defaultShell = defaultShell; continue; }
     if (key === 'shell' && step.under === 'run' && step.parent.under === 'defaults') step.parent.parent.defaultShell = step.shell;
     if (key !== 'run' && !block) continue;
     const body = nestedUnder(lines, i, key ? column : lines[i].lastIndexOf('-', column));
-    const holdsKeys = !value && yamlLine(body.find(l => l.trim()) ?? '').key;
-    if (holdsKeys) continue;
+    const first = !value && body.find(l => l.trim() && !YAML_COMMENT.test(l));
+    if (first && (yamlLine(first).key || yamlLine(first).item)) continue;
     i += body.length;
     if (key !== 'run') continue;
     const text = block === '|' ? dedented(body).join('\n') : block ? folded(dedented(body)) : yamlScalar([value, ...body.map(l => l.trim())].join(' '));
@@ -432,9 +436,12 @@ const SHELLS_OF_AN_UNKNOWN_RUNNER = ['bash', 'pwsh'];
 function commandsOfSteps(scripts, unknownShell, budget) {
   return scripts.flatMap(({ text, step }) => {
     const dialect = DIALECT_OF_SHELL.get(shellOfStep(step) ?? unknownShell);
-    return dialect ? scriptCommands(text, dialect, budget).filter(c => c.program) : [];
+    return dialect ? scriptCommands(text, dialect, budget).filter(c => c.program && !onlyAssigns(c)) : [];
   });
 }
+
+const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
+const onlyAssigns = ({ cmd, args }) => DECLARES.has(cmd) && args.every(a => a.startsWith('-') || ASSIGNMENT.test(a));
 
 const commandKey = ({ cmd, args }) => JSON.stringify([cmd, ...args]);
 
@@ -448,11 +455,12 @@ function notIn(commands, others) {
   });
 }
 
-const MOST_READING = 3e6;
+const TOO_MUCH = /too much to read|stack (?:size exceeded|overflow)/i;
+const MOST_READING = { file: 3e6, change: 3e7 };
 
 // What compare says of the scripts before and after the change: those of the whole file when the head can be read and fits the diff,
 // else of each hunk. null when a crafted script makes both too much to read.
-function compareScripts(f, readHead, scriptsIn, compare) {
+function compareScripts(f, readHead, left, scriptsIn, compare) {
   const head = f.deleted ? null : readHead();
   const after = typeof head === 'string' ? head.split(/\r?\n/) : null;
   const before = after && baseOf(f, after);
@@ -460,7 +468,9 @@ function compareScripts(f, readHead, scriptsIn, compare) {
   const wholeFile = () => [scriptsIn(before, true), scriptsIn(after, true)];
   const hunks = () => [side('+'), side('-')];
   for (const scripts of before ? [wholeFile, hunks] : [hunks]) {
-    try { return compare(...scripts(), { left: MOST_READING }); } catch (e) { if (!(e instanceof RangeError)) throw e; }
+    const start = Math.min(MOST_READING.file, left.change);
+    const budget = { left: start };
+    try { return compare(...scripts(), budget); } catch (e) { if (!TOO_MUCH.test(e.message)) throw e; } finally { left.change -= start - Math.max(budget.left, 0); }
   }
   return null;
 }
@@ -473,18 +483,16 @@ function losesCommand(old, now, budget) {
   return gone.some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
 }
 
-function losesRunCommand(f, readHead) {
+function losesRunCommand(f, readHead, left) {
   const loses = (old, now, budget) => SHELLS_OF_AN_UNKNOWN_RUNNER.every(shell => losesCommand(commandsOfSteps(old, shell, budget), commandsOfSteps(now, shell, budget), budget));
-  return compareScripts(f, readHead, runScripts, loses) ?? f.removed.some(l => l.trim());
+  return compareScripts(f, readHead, left, runScripts, loses) ?? f.removed.some(l => l.trim());
 }
 
 const SHELL_SCRIPT = /\.(?:ba)?sh$/i;
 const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
 const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
-const MAKES_TEMP_DIR = /^(?:\$\(|`)\s*mktemp\b[^()`]*[)`]$/;
-const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
+const MAKES_TEMP_DIR = /^\$\(mktemp\)$/;
 const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
-const APPENDS = /^(\w+)(?:\+=|\[)/;
 const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git']);
 const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
 
@@ -492,8 +500,7 @@ const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.
 
 function variablesFromMktemp(commands) {
   const assigned = commands.flatMap(({ cmd, args, env }) => [...Object.entries(env), ...(DECLARES.has(cmd) ? args.map(a => ASSIGNMENT.exec(a)?.slice(1)).filter(Boolean) : [])]);
-  const appended = commands.flatMap(({ program, args }) => [program, ...args].map(word => APPENDS.exec(word)?.[1]).filter(Boolean));
-  const other = new Set([...assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name), ...commands.flatMap(namesSetBy), ...appended]);
+  const other = new Set([...assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name), ...commands.flatMap(namesSetBy)]);
   return new Set(assigned.filter(([name, value]) => value && !other.has(name)).map(([name]) => name));
 }
 
@@ -529,9 +536,9 @@ function recursiveRemovals({ text }, budget) {
   });
 }
 
-function addsRecursiveRemoval(f, readHead) {
+function addsRecursiveRemoval(f, readHead, left) {
   const adds = (old, now, budget) => notIn(now.flatMap(s => recursiveRemovals(s, budget)), old.flatMap(s => recursiveRemovals(s, budget))).length > 0;
-  return compareScripts(f, readHead, lines => [{ text: lines.join('\n') }], adds) ?? f.added.some(l => RM_WORD.test(l));
+  return compareScripts(f, readHead, left, lines => [{ text: lines.join('\n') }], adds) ?? f.added.some(l => RM_WORD.test(l));
 }
 
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
@@ -703,6 +710,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
   const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
   const weakened = why => raise(1, WEAKENED + why);
   const extra = pathMatcher(extraPaths);
+  const reading = { change: MOST_READING.change };
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
@@ -735,12 +743,12 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
     if (WORKFLOW.test(p)) {
-      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l)) || losesRunCommand(f, readHead)) weakened(`CI step removed or changed: ${p}`);
+      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l)) || losesRunCommand(f, readHead, reading)) weakened(`CI step removed or changed: ${p}`);
       if (stepsOff(f.added) > stepsOff(f.removed)) weakened(`CI step turned off: ${p}`);
     }
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
-    if (SHELL_SCRIPT.test(p) && !isTest && addsRecursiveRemoval(f, readHead)) risky('code that removes files', p);
+    if (SHELL_SCRIPT.test(p) && !isTest && addsRecursiveRemoval(f, readHead, reading)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));

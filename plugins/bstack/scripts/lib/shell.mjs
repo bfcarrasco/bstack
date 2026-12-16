@@ -12,11 +12,15 @@ export const READINGS = Object.freeze({
 });
 
 // Unclosed brackets make the reader scan the rest again for each of them. A reading with a budget ({ left: characters }) stops there instead.
-const charge = ({ budget }, characters) => budget && spend(budget, characters);
+const charge = ({ budget }, characters) => { if (budget) spend(budget, characters); };
 
 export function spend(budget, steps) {
   budget.left -= steps;
-  if (budget.left < 0) throw new RangeError('too much to read');
+  if (budget.left < 0) stopReading();
+}
+
+function stopReading() {
+  throw new RangeError('too much to read');
 }
 
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
@@ -73,12 +77,13 @@ function wrapperFlags(wrapper, parsed) {
 
 const HERE_STRING_OPEN = /^@(['"])\r?\n/;
 
-function hereString(text, i) {
+function hereString(text, i, reading) {
   if (text[i] !== '@') return null;
   const open = HERE_STRING_OPEN.exec(text.slice(i, i + 4));
   if (!open) return null;
   const bodyStart = i + open[0].length;
   const close = text.indexOf(`\n${open[1]}@`, bodyStart - 1);
+  charge(reading, (close < 0 ? text.length : close) - i);
   if (close < 0) return null;
   return { body: text.slice(bodyStart, close).replace(/\r$/, ''), end: close + 3 };
 }
@@ -123,6 +128,46 @@ function quotedSubstitution(line, i, dialect, closes, reading) {
 
 const ESCAPED_IN_BACKTICKS = { unquoted: /\\([`\\$])/g, quoted: /\\([`\\$"])/g };
 
+// In an outline a substitution is listed as commands of its own, so the command around it keeps only its brackets. Only a lone mktemp keeps its name: what holds its output is a temp dir.
+function outlined(line, open, close, inner) {
+  const kept = inner.length === 1 && /^mktemp(?:\s|$)/.test(inner[0].text) ? 'mktemp' : '';
+  return line[open] === '`' ? `$(${kept})` : `(${kept})`;
+}
+
+const OPENING = new Set(['(', '[', '{']);
+const CLOSING = new Set([')', ']', '}']);
+
+function closingBracket(line, open, dialect, reading, closes) {
+  let depth = 0;
+  for (let i = open; i < line.length; i = unitEnd(line, i, dialect, reading, closes)) {
+    if (OPENING.has(line[i])) depth++;
+    else if (CLOSING.has(line[i]) && --depth === 0) { charge(reading, i - open); return i; }
+  }
+  charge(reading, line.length - open);
+  return -1;
+}
+
+// The commands that run inside text that is itself data: the items of a bash array, a pattern or a regex.
+function segmentsInData(text, dialect, reading) {
+  const closes = new Map();
+  const segments = [];
+  let wordStart = true;
+  for (let i = 0, end; i < text.length; i = end) {
+    const comment = startsPosixComment(text[i], dialect, wordStart) ? text.indexOf('\n', i) : 0;
+    if (comment < 0) break;
+    end = comment || unitEnd(text, i, dialect, reading, closes);
+    const unit = text.slice(i, end);
+    wordStart = /\s$/.test(unit);
+    if (!comment && /\(|`/.test(unit) && unit.length > 1) segments.push(...segmentsOf(unit, dialect, reading).slice(0, -1));
+  }
+  return segments;
+}
+
+const gluedToArgument = (cur, atWordStart, dialect) => !atWordStart && dialect === 'posix' && !PREFIXES.has(/\S*$/.exec(cur.slice(-LONGEST_PREFIX))[0]);
+const LONGEST_PREFIX = 10;
+
+const isData = (line, open, dialect) => dialect === 'posix' && line[open] === '(' && !SUBSTITUTION_BEFORE_PAREN.has(line[open - 1]);
+
 // What runs between an opening ( or backtick and its closer. An arithmetic (( )) keeps its parentheses, so it is still read as one.
 function substitutedText(line, open, close, dialect, reading, closes, where = 'unquoted') {
   const inner = line.slice(open + 1, close);
@@ -154,7 +199,7 @@ function scanToClosingParen(line, open, dialect, closes, reading) {
       else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
-    const here = hereString(line, i);
+    const here = hereString(line, i, reading);
     if (here) { i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect)) i++;
     else if (reading.parameters && startsPosixComment(ch, dialect, WORD_BREAK.test(line[i - 1]))) { const eol = line.indexOf('\n', i); if (eol < 0) return -1; i = eol; }
@@ -400,7 +445,7 @@ function segmentsOf(line, dialect, reading) {
   const closes = new Map();
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
-  let redirectAt = -1;
+  let redirectAt = null;
   const emit = () => {
     const text = cur.trim();
     cur = '';
@@ -418,8 +463,9 @@ function segmentsOf(line, dialect, reading) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
-        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading));
-        cur += line.slice(i, sub.close + 1);
+        const inner = segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading);
+        segments.push(...inner);
+        cur += reading.outline ? line.slice(i, sub.open) + outlined(line, sub.open, sub.close, inner) : line.slice(i, sub.close + 1);
         i = sub.close;
         continue;
       }
@@ -433,7 +479,7 @@ function segmentsOf(line, dialect, reading) {
       wordStart = false;
       continue;
     }
-    const here = hereString(line, i);
+    const here = hereString(line, i, reading);
     const atWordStart = wordStart;
     wordStart = false;
     const heredoc = exact && !groups.some(g => g.arithmetic || g.parameter) ? heredocAt(line, i) : null;
@@ -449,19 +495,29 @@ function segmentsOf(line, dialect, reading) {
     if (startsComment(ch, dialect, atWordStart, reading) && !groups.some(g => g.arithmetic)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); cur += ch; continue; }
     if (!exact && ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
-    const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
+    const close = ch === '(' && (!opensGroup(cur) || (reading.outline && gluedToArgument(cur, atWordStart, dialect)) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
       : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
     if (close > 0) {
-      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading));
-      cur += line.slice(i, close + 1);
+      const data = reading.outline && (isData(line, i, dialect) || arithmeticClose(line, i, closes, reading) === close);
+      const inner = data ? segmentsInData(line.slice(i + 1, close), dialect, reading) : segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading);
+      segments.push(...inner);
+      cur += data && line[i - 1] === '=' ? '()' : reading.outline && !data ? outlined(line, i, close, inner) : line.slice(i, close + 1);
       wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
+      continue;
+    }
+    const list = reading.outline && dialect === 'powershell' && ch === '{' && line[i - 1] === '@' ? closingBracket(line, i, dialect, reading, closes) : -1;
+    if (list > 0) {
+      segments.push(...segmentsOf(line.slice(i + 1, list), dialect, reading));
+      cur += '{}';
+      i = list;
       continue;
     }
     const variableName = reading.parameters && ch === '{' && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
     if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
     if (exact && ch === '{' && !opensParameter(line, i, dialect, reading) && !(atWordStart && /\s/.test(line[i + 1] ?? ' '))) { cur += ch; continue; }
     if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
+    if (ch in CLOSER) charge(reading, cur.length);
     PLACEHOLDER.lastIndex = i;
     const placeholder = PLACEHOLDER.exec(line)?.[0];
     if (placeholder) inGh ||= runsGh(cur, dialect, reading);
@@ -496,10 +552,12 @@ function segmentsOf(line, dialect, reading) {
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
       const callOperator = cur.trim() === ''; // PowerShell
+      if (callOperator) charge(reading, i);
       const calls = dialect === 'powershell' && CALLS_AFTER.test(cur);
       const detached = callOperator ? /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
       if (detached && !calls && prev !== '<' && dialect !== 'cmd') detached.detached = true;
       if (callOperator) { cur += ' '; wordStart = true; }
+      if (reading.outline && dialect === 'powershell' && (callOperator || calls)) cur = '& ';
       continue;
     }
     if (ch === '>') redirectAt = i;
@@ -571,7 +629,7 @@ export function words(segment, dialect, reading = READINGS.bash) {
   let depth = 0;
   const end = () => { out.push({ text: cur, unquoted, expression, expands }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
   const addQuoted = text => { cur += text; unquoted += QUOTED_CHAR.repeat(text.length); };
-  const inPrefixAssignment = () => ASSIGNMENT_NAME.test(unquoted) && out.every(w => ASSIGNMENT_NAME.test(w.unquoted));
+  const inPrefixAssignment = () => charge(reading, unquoted.length) || ASSIGNMENT_NAME.test(unquoted) && out.every(w => ASSIGNMENT_NAME.test(w.unquoted));
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) {
@@ -584,7 +642,7 @@ export function words(segment, dialect, reading = READINGS.bash) {
       addQuoted(ch);
       continue;
     }
-    const here = hereString(segment, i);
+    const here = hereString(segment, i, reading);
     if (here) { expands ||= segment[i + 1] === '"' && /\$[\w{(]/.test(here.body); addQuoted(here.body); started = true; i = here.end - 1; continue; }
     if (ch === '\\' && dialect === 'posix' && i + 1 < segment.length) {
       if (segment[++i] !== '\n') { addQuoted(segment[i]); started = true; }
@@ -596,6 +654,7 @@ export function words(segment, dialect, reading = READINGS.bash) {
       started = true;
       if (quote !== ANSI_C_QUOTE || !reading.exact) continue;
       const close = closingAnsiCQuote(segment, i);
+      charge(reading, cur.length);
       cur = cur.slice(0, -1);
       unquoted = unquoted.slice(0, -1);
       addQuoted(decodedAnsiC(segment.slice(i + 1, close)));
@@ -640,7 +699,7 @@ export function redirectTargets(segment, dialect, reading = READINGS.bash) {
       else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
-    const here = hereString(segment, i);
+    const here = hereString(segment, i, reading);
     if (here) { i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect)) { i++; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(segment, i, dialect, reading); continue; }
@@ -837,6 +896,7 @@ function withoutRedirects(segment, dialect, reading) {
     REDIRECT.lastIndex = i;
     const operator = unit.length === 1 && REDIRECT.exec(segment)?.[0];
     if (operator) {
+      charge(reading, kept.length);
       const descriptor = target ? '' : DESCRIPTOR_BEFORE_REDIRECT.exec(kept.slice(-LONGEST_DESCRIPTOR))?.[0] ?? '';
       kept = `${kept.slice(0, kept.length - descriptor.length)} `;
       target = 'awaited';
@@ -849,23 +909,35 @@ function withoutRedirects(segment, dialect, reading) {
 }
 
 const BLOCK_ENDS = new Set(['fi', 'done', 'esac']);
-const CASE_WORD = String.raw`(?:[^\s()'"\\]|\\.|'[^']*'|"[^"]*")+`;
+const CASE_WORD = String.raw`(?:[^\s()'"\\]|\\.|'[^']*'|"[^"]*"|\$\([^\s()]*\))+`;
 const CASE_OPENING = new RegExp(String.raw`^case\s+${CASE_WORD}\s+in(?:\s+|$)`);
 const CASE_PATTERN = new RegExp(String.raw`^\(?${CASE_WORD}\s*\)`);
 const LINE_CONTINUED = { powershell: /`\r?\n/g, cmd: /\^\r?\n/g };
 const BLOCK_COMMENT = /<#(?:(?!<#|#>)[^])*#>/g;
+const POWERSHELL_ASSIGNMENT = /^(?:\$[\w:.]+(?:\[[^\]]*\])?|[\w-]+|'[^']*'|"[^"]*")\s*[-+*/%]?=\s*/;
+const POWERSHELL_VALUE = /^(?:[$"'@[\]()}]|\.(?![\s\\/])|\d[\d.]*(?:[\s,]|$))/;
+const APPENDED_OR_INDEXED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
+const LONGEST_SCRIPT = 100000;
 
 function oneLinePerCommand(script, dialect) {
-  const text = dialect === 'powershell' ? script.replace(BLOCK_COMMENT, ' ') : script;
+  const text = dialect === 'powershell' ? script.replace(BLOCK_COMMENT, ' ').replace(/,\s+/g, ',') : script;
   return LINE_CONTINUED[dialect] ? text.replace(LINE_CONTINUED[dialect], ' ') : text;
 }
 
-// The commands of a script with only the words they run with: no redirects, case openings and patterns, or words that close a block.
+function commandIn(segment, dialect) {
+  if (dialect !== 'powershell') return segment.replace(CASE_OPENING, '').replace(CASE_PATTERN, '').trim().replace(APPENDED_OR_INDEXED, '$1=');
+  const command = segment.replace(POWERSHELL_ASSIGNMENT, '');
+  return POWERSHELL_VALUE.test(command) ? '' : command;
+}
+
+// The commands of a script with only the words they run with: no redirects, case openings and patterns, words that close a block, or
+// what a substitution in them runs, which is listed by itself. What PowerShell only computes or stores is no command.
 // env holds the assignments; a segment that only assigns has an empty cmd. It throws a RangeError when the script costs more than the budget.
 export function scriptCommands(script, dialect = 'posix', budget = null) {
-  const reading = { ...READINGS.exact, powershellComments: true, budget };
+  const reading = { ...READINGS.exact, powershellComments: true, outline: true, budget };
+  if (budget && script.length > LONGEST_SCRIPT) stopReading();
   return commandsIn(oneLinePerCommand(script, dialect), 0, dialect, '', { n: 0 }, false, reading).flatMap(({ text }) => {
-    const bare = withoutRedirects(text, dialect, reading).trim().replace(CASE_OPENING, '').replace(CASE_PATTERN, '');
+    const bare = commandIn(withoutRedirects(text, dialect, reading).trim(), dialect);
     const { parsed, env } = withoutPrefixes(words(bare, dialect, reading));
     const program = parsed[0]?.text ?? '';
     const cmd = programName(program);

@@ -603,11 +603,19 @@ test('#471: a script is read as its commands, without redirects, case patterns, 
     ['a >|"$log" b | c', ['a b', 'c']],
     ['a \\>| b', ['a >', 'b']],
     ['if a; then b; else c; fi\nwhile a; do b; done', ['a', 'b', 'c', 'a', 'b']],
-    ['diff <(a > b) c', ['a', 'diff <(a > b) c']],
+    ['diff <(a > b) c', ['a', 'diff <() c']],
+    ['x=(\n  a # it\'s\n  "$(b c)"\n) d', ['b c', 'd']],
+    ['[[ $x =~ ^(a|b)$ ]] && echo "$(a | b)" $((1 + 2))', ['[[ $x =~ ^(a|b)$ ]]', 'a', 'b', 'echo $() $((1 + 2))']],
   ]) assert.deepEqual(read(script), commands, script);
+  assert.deepEqual(read('a -H @{\n  b = "c"\n  d = (e f)\n} -i @("x",\n  "y") -j', 'powershell'), ['e f', 'a -H @{} -i @() -j']);
+  assert.deepEqual(read('$x = a b\n$y = "c"\n$x.Foo()\n& $x d\n$z = & "p q" r\n./e.ps1\nif ($x) { f }', 'powershell'), ['a b', '$x d', 'p q r', 'e.ps1', 'f']);
+
   assert.deepEqual(read("a # don't\nb > $null", 'powershell'), ['a', 'b']);
   assert.deepEqual(read("a `\n  --b `\r\n  c\n<# don't\nd #>\ne", 'powershell'), ['a --b c', 'e']);
   assert.deepEqual(read('a ^\n  --b\nc', 'cmd'), ['a --b', 'c']);
-  assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$(a)', y: '1' }]);
+  assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$()', y: '1' }]);
+  assert.deepEqual(read('| a && b'), ['a', 'b']);
+  assert.deepEqual(splitSegments('| git push', 'posix', READINGS.exact), ['git push']);
+  assert.deepEqual(splitSegments('a >|b c | d', 'posix', READINGS.exact), ['a >|b c', 'd']);
   assert.deepEqual(scriptCommands('x=1').map(c => [c.cmd, c.env]), [['', { x: '1' }]]);
 });

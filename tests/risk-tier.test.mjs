@@ -1562,6 +1562,10 @@ test('#471: an edit of a run: block that keeps every command gives no reason', (
     ['for p in a b; do\n  npm test\ndone', 'for p in a b c; do npm test; done'],
     ['case $1 in\n  main) npm test ;;\nesac', 'case $1 in\n  main|dev) npm test ;;\nesac'],
     ['npm test', 'npm ci\nnpm test'],
+    ['files=(a.js b.js)\nnpm test "${files[@]}"', 'files=(\n  a.js # don\'t\n  c.js\n)\nnpm test "${files[@]}"'],
+    ['echo "n=$(npm test)"', 'echo "n=$(npm ci && npm test)"'],
+    ['export CI=1\nnpm test', 'export CI=2\nnpm test'],
+    ['case "$1" in main) npm test;; *) ls;; esac', 'case "$1" in\n  main)\n    npm test\n    ;;\n  *) ls ;;\nesac'],
   ]) for (const reasons of ciReasons(before, after)) assert.deepEqual(reasons, [], JSON.stringify([before, after]));
 });
 
@@ -1590,16 +1594,38 @@ test('#471: a step without shell: is read as the shell its runner gives it, and 
   const split = [['dotnet test --filter Unit'], ['dotnet test `', '  --filter Unit `', '  --logger trx']];
   const joined = [['dotnet test `', '  --filter Unit'], ['dotnet test --filter Unit']];
   const path = [['cd C:\\web\\'], ['cd C:\\web\\', 'npm test']];
+  const lists = [['Invoke-RestMethod $u -Headers @{ Accept = "y" } -Body @("a", "b")'], ['Invoke-RestMethod $u -Headers @{', '  Accept = "y"', '} -Body @(', '  "a"', '  "b"', ')']];
+  const stored = [['$r = dotnet test'], ['dotnet test']];
   const windows = ['    runs-on: windows-latest'];
   const matrix = ['    runs-on: ${{ matrix.os }}'];
   const pwsh = ['    runs-on: ${{ matrix.os }}', '    defaults:', '      run:', '        shell: pwsh'];
   for (const above of [windows, matrix, pwsh, ['    runs-on: [self-hosted, build]']]) {
-    for (const [before, after] of [split, joined, path, [['npm test && \\', '  npm run lint'], ['npm test', 'npm run lint']]].slice(0, above === matrix ? 4 : 3)) {
+    for (const [before, after] of [split, joined, path, lists, stored, [['npm test && \\', '  npm run lint'], ['npm test', 'npm run lint']]].slice(0, above === matrix ? 6 : 5)) {
       assert.deepEqual(weakenedIn(above, before, after), [], JSON.stringify([above, before, after]));
     }
     assert.deepEqual(weakenedIn(above, ["npm ci # don't", 'npm test', 'ls'], ["npm ci # don't", 'ls']), [STEP_REMOVED], JSON.stringify(above));
     assert.deepEqual(weakenedIn(above, ['dotnet test `', '  --filter Unit', 'ls'], ['ls']), [STEP_REMOVED], JSON.stringify(above));
   }
+});
+
+test('#471: a run: key that holds other keys is no script, also with a comment or an anchor beside it', () => {
+  const weakenedIn = (before, after) => changedFile(CI, before, after).withHead.filter(r => r.startsWith('weakened'));
+  for (const top of [['  run:', '    # main job'], ['  run: # main job'], ['  run: &job'], ['  run:', '']]) {
+    const job = script => ['on: push', 'jobs:', ...top, '    runs-on: ubuntu-latest', '    steps:', '      - run: |', ...script.map(l => `          ${l}`)].join('\n');
+    assert.deepEqual(weakenedIn(job(['npm ci', 'npm test']), job(['npm ci'])), [STEP_REMOVED], top.join('|'));
+    assert.deepEqual(weakenedIn(job(['npm ci']), job(['npm ci', 'npm test'])), [], top.join('|'));
+  }
+  for (const defaults of [['    defaults:', '      run: # all steps', '        shell: bash'], ['    defaults:', '      # all', '      run:', '        # steps', '        shell: bash'], ['    defaults: { run: { shell: bash } }'], ['    defaults:', '      run: { shell: bash }']]) {
+    const job = script => ['jobs:', '  check:', '    runs-on: windows-latest', ...defaults, '    steps:', '      - run: |', ...script.map(l => `          ${l}`)].join('\n');
+    assert.deepEqual(weakenedIn(job(['npm test --a b']), job(['npm test \\', '  --a b'])), [], defaults.join('|'));
+  }
+});
+
+test('#471: the reading limit holds for a whole change, not for each file', () => {
+  const started = performance.now();
+  const r = riskTier(Array.from({ length: 200 }, (_, i) => file(`s/${i}.sh`, { add: [`rm -rf "$tmp"; ${'$(${'.repeat(5000)}`] })).join('\n'));
+  assert.ok(performance.now() - started < 30000);
+  assert.equal(r.tier, 2);
 });
 
 const REMOVAL = 'code that removes files: scripts/clean.sh';
@@ -1615,7 +1641,7 @@ test('#471: rm -rf added in a shell script is code that removes files, in both e
     'rm -rf "$tmp" "$DATA_DIR"', 'rm -rf "$tmp" >"$log" "$DATA_DIR"', 'rm -rf "$tmp" 2>/dev/null "$DATA_DIR"', 'rm -rf "$tmp" &>/dev/null "$DATA_DIR"',
     'rm -rf "$tmp/cache"', 'rm -rf "${tmp:-/srv}"', 'rm -rf "$template"', 'trap \'rm -rf "$DATA_DIR"\' EXIT', 'eval "rm -rf $DATA_DIR"',
     'find . -name dist -exec rm -rf {} +', 'ls | xargs rm -rf', 'work=$(mktemp -d)\nwork=/srv\nrm -rf "$work"',
-    'rm -rf "$tmp" >|"$log" "$DATA_DIR"', 'case $1 in clean)rm -rf "$DATA_DIR";; esac', 'w=$(mktemp -d); for w in /srv/*; do rm -rf "$w"; done', 'w=$(mktemp -d)\nread -r w\nrm -rf "$w"', 'w=$(mktemp -d)\nw+=/../srv\nrm -rf "$w"',
+    'rm -rf "$tmp" >|"$log" "$DATA_DIR"', 'case $1 in clean)rm -rf "$DATA_DIR";; esac', 'case $(uname -s) in Darwin)rm -rf "$DATA_DIR";; esac', 'dirs=(a b)\nrm -rf "${dirs[@]}"', 'w=$(mktemp -d); for w in /srv/*; do rm -rf "$w"; done', 'w=$(mktemp -d)\nread -r w\nrm -rf "$w"', 'w=$(mktemp -d)\nw+=/../srv\nrm -rf "$w"',
   ]) assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
 });
 
@@ -1636,8 +1662,8 @@ test('#471: the head decides when a hunk starts inside a quoted text', () => {
 });
 
 test('#471: a crafted line costs seconds at most and is never read as harmless', () => {
-  for (const unit of ['$(', '"$(', '((', '${', '<(', "$(')'", '`', '"', ' ', '<<E ', '>', '${{', '$(${', '&=(()', '<<E; run: |${$(case x in "> ]]; ']) {
-    for (const length of [9600, 100000]) {
+  for (const unit of ['$(', '"$(', '((', '${', '<(', "$(')'", '`', '"', ' ', '<<E ', '>', '${{', '$(${', '&=(()', ' ${}', '<<E; run: |${$(case x in "> ]]; ']) {
+    for (const length of [9600, 100000, 400000]) {
       const line = unit.repeat(Math.ceil(length / unit.length));
       const started = performance.now();
       const ci = riskTier(file(CI, { del: [`          npm test ${line}x`], add: ['          ls'] }));
