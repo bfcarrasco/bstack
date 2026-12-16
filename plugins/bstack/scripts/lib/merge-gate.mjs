@@ -251,16 +251,19 @@ function fastLane(pr, { diff, prRepo, readPolicy, readFile, extraPaths }, cwd, d
 }
 
 const DROPPED = 'bstack dropped the ';
+const UNPLACED = 'a judge result saved while GitHub did not answer is not on its head and not a PASS';
+const notPass = (kind, result) => (kind === 'interrogate' ? result.blocking > 0 : !/^PASS/.test(result.result));
 
 // A result of a judge that is not a PASS, on any commit of the PR, as text. The report comments count too: a
 // result whose status GitHub refused is only there.
 function judgedNotPass(pr) {
+  if (pr.unplaced) return UNPLACED;
   for (const { body } of [...pr.results, ...pr.comments]) {
-    if (String(body ?? '').startsWith(DROPPED)) return 'a saved verdict could not be placed on its commits';
+    if (String(body ?? '').startsWith(DROPPED)) return UNPLACED;
     for (const kind of Object.keys(KINDS)) {
       const sha = shaOf(kind, body);
       const result = sha && latestFor(kind, [{ body }], sha);
-      if (result && (kind === 'interrogate' ? result.blocking > 0 : !/^PASS/.test(result.result))) return `${sha.slice(0, 7)} has the ${LABELS[kind](result)}`;
+      if (result && notPass(kind, result)) return `${sha.slice(0, 7)} has the ${LABELS[kind](result)}`;
     }
   }
   return null;
@@ -530,7 +533,8 @@ function postCarried(pr, risk, results, cwd, deps) {
 
 // Verdicts the hook saved while GitHub did not answer: post the ones it accepted for this head or for
 // a head it moved from only by merges of the base branch, drop other heads, empty entries, entries
-// a verdict of the same kind posted since then has replaced and entries the merge does not need.
+// a verdict of the same kind posted since then has replaced and entries the merge does not need. A result
+// for another head that is not a PASS stays saved, and keeps the PR out of the fast lane.
 function postSaved(pr, cwd, deps, assess) {
   const repo = repoOfUrl(pr.url);
   if (!repo) return null;
@@ -555,7 +559,11 @@ function postSaved(pr, cwd, deps, assess) {
         }
         return `bstack could not read the commits of ${pr.url} to post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
       }
-      if (!chain.includes(savedHead)) { deps.pending.remove(file); continue; }
+      if (!chain.includes(savedHead)) {
+        if (notPass(entry.kind, result)) pr.unplaced = true;
+        else deps.pending.remove(file);
+        continue;
+      }
     }
     const unposted = e => `bstack could not post the ${entry.kind} it saved for ${String(savedHead).slice(0, 7)} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
     let refused = null;
@@ -570,8 +578,9 @@ function postSaved(pr, cwd, deps, assess) {
       if (refused) deps.postComment(cwd, pr.url, commentOnlyNote(entry, refused));
     } catch (e) {
       if (transient(e)) return unposted(e);
-      deps.pending.remove(file);
-      return commentRefused(pr, entry, e, refused);
+      const kept = Boolean(refused) && notPass(entry.kind, result);
+      if (!kept) deps.pending.remove(file);
+      return commentRefused(pr, entry, e, refused, kept);
     }
     pr.results.push(...recordsOf(entry.kind, entry.sha, body, entry.at ?? new Date().toISOString(), recordedAuthor(entry.by)));
     deps.pending.remove(file);
@@ -600,6 +609,7 @@ function dropWithNote(pr, { file, entry, result, savedHead }, cutOff, cwd, deps)
   try { deps.postComment(cwd, pr.url, `${note}\n`); }
   catch (e) {
     if (transient(e)) return `bstack could not post why it drops the ${entry.kind} it saved for ${savedHead.slice(0, 7)} (${firstLine(e)}). Retry the merge; the gate fails closed.`;
+    if (notPass(entry.kind, result)) { pr.unplaced = true; return null; }
     deps.pending.remove(file);
     return `${note} GitHub refused this note as a comment (${firstLine(e)}): retry the merge.`;
   }
@@ -612,7 +622,8 @@ function dropWithNote(pr, { file, entry, result, savedHead }, cutOff, cwd, deps)
 const commentOnlyNote = (entry, e) => `bstack could not post the ${STATUS_CONTEXTS[entry.kind]} status on ${entry.sha} (${firstLine(e)}), so this merge used the ${entry.kind} result saved for it from its comment only. Later merges read results from statuses: give the token permission to write commit statuses.\n`;
 
 // A comment GitHub refuses for good would refuse every later merge, so its entry goes with this refusal.
-const commentRefused = (pr, entry, e, statusRefused) => `GitHub refused the ${entry.kind} comment saved for ${entry.sha.slice(0, 7)} (${firstLine(e)}), so bstack removed the saved entry. ${statusRefused
+// Kept is a FAIL or UNPROVEN whose status GitHub refused too: without its entry nothing would hold it.
+const commentRefused = (pr, entry, e, statusRefused, kept) => `GitHub refused the ${entry.kind} comment saved for ${entry.sha.slice(0, 7)} (${firstLine(e)}), so bstack ${kept ? 'keeps it here, unused, until a later verdict replaces it' : 'removed the saved entry'}. ${statusRefused
   ? `GitHub refused its ${STATUS_CONTEXTS[entry.kind]} status too (${firstLine(statusRefused)}), so the result is lost: run a fresh bstack:judge agent for ${pr.url}.`
   : `Its ${STATUS_CONTEXTS[entry.kind]} status is posted, so the result holds without its report on the PR: retry the merge.`}`;
 

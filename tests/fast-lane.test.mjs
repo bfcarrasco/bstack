@@ -99,6 +99,31 @@ test('#534: a verdict bstack dropped because GitHub cuts off the commit list kee
   assert.deepEqual(github.state.labels, []);
 });
 
+test('#534: a saved verdict that is not a PASS keeps the normal gate on every try, whatever GitHub refuses', () => {
+  const refuse = () => { throw new Error('gh: Resource not accessible (HTTP 403)'); };
+  const many = Array.from({ length: 250 }, (_, i) => String(i).padStart(40, '0'));
+  for (const result of ['FAIL', 'UNPROVEN']) {
+    for (const [name, sha, options, posts] of [
+      ['another diff', EARLIER, {}, {}],
+      ['commit list cut off, note refused', EARLIER, { commits: many }, { postComment: refuse }],
+      ['status and comment refused', HEAD, {}, { postComment: refuse, postStatus: refuse }],
+    ]) {
+      const entries = [{ file: 'f', entry: { kind: 'judge', sha, head: sha, body: judge(result, sha).body, at: '2026-12-16T10:00:00Z' } }];
+      const github = laneGithub({ ...options, pending: { list: () => [...entries], remove: () => entries.pop() } });
+      Object.assign(github.deps, posts);
+      for (let i = 0; i < 3; i++) assert.match(mergeByShell(github) ?? 'merged', /no verdict for head aaaaaaa|the result is lost: run a fresh bstack:judge/, name);
+      assert.deepEqual(github.state.writes, [], name);
+    }
+  }
+});
+
+test('#534: a saved FAIL for an older head goes once the head has a verdict of its own', () => {
+  const entries = [{ file: 'f', entry: { kind: 'judge', sha: EARLIER, head: EARLIER, body: judge('FAIL', EARLIER).body, at: '2026-12-16T10:00:00Z' } }];
+  const github = laneGithub({ comments: [judge('PASS')], pending: { list: () => [...entries], remove: () => entries.pop() } });
+  assert.equal(mergeByShell(github), null);
+  assert.deepEqual([entries, github.state.labels], [[], []]);
+});
+
 test('#534: a label that cannot be set or cannot be seen stops the merge', () => {
   for (const options of [{ onLabel: down }, { onLabel: () => { throw new Error('gh: Resource not accessible (HTTP 403)'); } }, { labels: ['fast-lane-judged'], onUnlabel: down }]) {
     assert.match(mergeByShell(laneGithub(options)), /label.*the batch.*never/s);
