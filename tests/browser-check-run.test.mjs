@@ -596,6 +596,17 @@ test('browser check runner names the status of a start page that answers with a 
   assert.ok(run.seconds < 15, `took ${run.seconds} s`);
 });
 
+test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const browser = path.join(tmp, 'slow-browser');
+  fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
+  const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.ok(run.stderr.includes(`no result within 6 s; ${origin}/never did not answer`), run.stderr);
+  assert.ok(run.seconds >= 9, `took ${run.seconds} s`);
+});
+
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
 
 test('browser check runner whose reader closes before the report still removes its profile and keeps its exit code', { skip: noBrowser }, async () => {
