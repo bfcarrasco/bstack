@@ -16,18 +16,18 @@
     return chain.join(' > ');
   };
 
-  const oneLine = text => text.replace(/\s+/g, ' ').trim();
+  const oneLine = text => text?.replace(/\s+/g, ' ').trim();
 
   const FINDING_KEYS = {
     'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
     'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
     'template-placeholder': ({ text }) => [[text]],
   };
 
   const staticFinding = ({ el, ...shown }) => ({
     ...shown,
-    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, el }).map(key => JSON.stringify([shown.check, shown.path, ...key.map(oneLine)])) }),
   });
 
   const freeze = doc => {

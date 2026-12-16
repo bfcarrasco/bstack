@@ -183,6 +183,9 @@ for (const [i, [base, head]] of Object.values(OVERFLOWS).entries()) {
   sites.base[`/overflow-${i}`] = page(base);
   sites.head[`/overflow-${i}`] = page(head);
 }
+const INDENTED = indent => page(`<p>{{ a${indent}}}</p><a href="#" title="Save${indent}it">Save${indent}it</a><input placeholder="Your${indent}mail">`);
+sites.base['/indented'] = INDENTED('\n  ');
+sites.head['/indented'] = INDENTED('\n      ');
 const servers = {};
 for (const [name, routes] of Object.entries(sites)) {
   const server = http.createServer((req, res) => {
@@ -237,6 +240,12 @@ test('#531: in a browser, findings that only moved or were restyled are the base
   assert.equal(run.code, 0, run.stdout + run.stderr);
   assert.match(run.post, /state=success .*description=1 page checked, 0 new findings: \/moved/);
   assert.ok(JSON.parse(run.stdout).findings.length >= 4);
+});
+
+test('#531: in a browser, findings whose line breaks were only indented further are the base\'s own', { skip }, async () => {
+  const run = await runner('/indented', '--pr', '12', '--base', originOf('base'));
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+  assert.equal(JSON.parse(run.stdout).findings.length, 3);
 });
 
 test('#531: in a browser, a second equal finding, another input, a third duplicate id and a page the base lacks are new', { skip }, async () => {
