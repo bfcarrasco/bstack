@@ -17,6 +17,8 @@ claude plugin install bstack@bstack
 
 Then, in a Claude Code session, run `/bstack:setup`, in every Claude config dir you use (`~/.claude` and any other set through `CLAUDE_CONFIG_DIR`). It turns on auto-update for this marketplace (off by default for third-party marketplaces, so an install without it stays on the commit it was installed at), turns off AI attribution, and checks node, git and gh. Updates then arrive on their own after each merge to `main`. The plugin has no `version` on purpose, so installs track commits.
 
+Run in a repo with a web UI, setup also adds [a launcher](plugins/bstack/skills/setup/preview.mjs) and a `t3.json`, and registers its script in [T3 Code](https://t3.codes) on this machine and each linked one whose link gives full access. Every new worktree thread there then starts the app on fixture data, on a port of its own, until the thread settles; an app that needs installed packages has to install them in its start command. The launcher reads `.claude/launch.json` and writes `.preview/server.json` (`{ url, port, pid }`) when the app answers.
+
 To see whether a machine is current, run `node <plugin dir>/scripts/install-status.mjs <config dir>...`. It prints the installed commit against `main`, whether auto-update is on, and the command that updates a profile that is behind.
 
 Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitHub CLI (`gh`) logged in for the repos you work on.
@@ -126,6 +128,7 @@ What gates a PR runs on the builder's machine, once per head, instead of in a wo
 - [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
 - `.github/bstack-checks-fast.txt` is the fast tier, in the same format: the build or typecheck plus lint. On a head whose only commits since a full run are merges of the base branch that leave the PR diff unchanged, `checks.mjs` runs this list instead, and its `bstack/checks` says `fast tier, full list on <sha>` and links that commit; `--full` runs the full list anyway. The merge gate accepts a fast run only while that holds. Without the file the full list runs.
 - Fresh base: the merge gate refuses a head that lacks a commit of its base branch, however clean GitHub calls the merge, and lets one merge per repo through at a time on a machine. The lock ends when the line is refused, when the merge call is over (merged or failed; a Claude Code hook), when its PR is no longer open, or after three minutes. A merge in the background, a call the user denies and an agent without such a hook rely on the last two. Merge the base in, push, run `checks.mjs`, merge. The nightly run on the default branch stays the net for what compiles but fails a test.
+- `browser-check-run.mjs --pr <n> [--base <origin>]` (the `bstack:verify` skill) posts the commit status `bstack/browser` under the same conditions: the pages checked and how many findings the base lacks. No gate requires it, and the merge gate never counts it as a repo's checks.
 - A repo without the checks file is gated by whatever its workflows post. When the base branch has a comment baseline, the merge gate also needs `bstack/checks` success on the head. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
 
 ### Risk tiers
@@ -143,7 +146,8 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 `risk-tier.mjs` also prints `uiOnly`, and in `notUiOnly` the first reason when it is false. No gate reads it. It is decided by path, file type and tier; no file is read to judge what a line does.
 - The base branch marks the repo internal, the tier is below 2, no check is weakened, and every file is shown to be a plain file. A file moved without a change is not.
 - At least one file is a UI file, and every other one is a UI file, a test or a document. A renamed file counts under both names.
-- A UI file is a stylesheet, HTML or an HTML template, an image, a font, or a `.js` or `.mjs` file in a served folder: `static/`, `public/` or `wwwroot/` at the top or in a web folder such as `web/` or `frontend/`, `app/static/` or `src/static/`, each also inside `apps/<name>/`, `crates/<name>/` and the like. Any other script does not count, TypeScript and components included: their path does not show which side runs them.
+- A UI file is a stylesheet, HTML or an HTML template, an image, a font, or a `.js` or `.mjs` file directly in one of these folders: `static/`, `static/js/`, `public/js/` or `wwwroot/js/`, at the top or in a web folder such as `web/` or `frontend/`, and `app/static/` or `src/static/`, also with `js/` below. Each also counts inside `apps/<name>/`, `crates/<name>/` and the like. Any other script does not count, TypeScript and components included: their path does not show which side runs them.
+- A test is test code or test data in `tests/` or `test/`, at the top or inside `apps/<name>/`, `crates/<name>/` and the like. A test anywhere else does not count: its name alone does not show that only tests run it.
 
 ### Exposure
 
