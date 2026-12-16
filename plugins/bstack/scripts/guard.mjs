@@ -38,12 +38,12 @@ const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision:
 
 const DIALECTS = new Set(['posix', 'powershell']);
 
-// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session, call }
+// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session, provider, call }
 // | { kind: 'write', path } | { kind: 'mcp', tool, input }. backgroundOption names the agent's own
 // way to run a call in the background, for the reason text; session, the asking session's id when its hook
-// names one, for the merge gate; call, the id the agent's hook gets again when this call is over, which
-// then frees the merge lock (merge-ended.mjs). A request it cannot read is denied: it is
-// an adapter's mistake, and allowing it would switch the guard off unseen.
+// names one, for the merge gate; provider, the agent asking when it is not Claude Code; call, the id the
+// agent's hook gets again when this call is over, which then frees the merge lock (merge-ended.mjs). A
+// request it cannot read is denied: it is an adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
   if (kind === 'mcp') return verdictOf(mcpRule(String(request.tool ?? ''), request.input ?? {}));
@@ -58,9 +58,9 @@ export function judgeMayStart({ agent, task, pr, repo, cwd }, deps) {
   return verdictOf(judgedHeadRule({ agent, task, named }, cwd || process.cwd(), deps));
 }
 
-// { pr, repo, cwd, session? }: may this PR merge now; a pass holds the repo's merge lock for the merge.
-export function mergeCheck({ pr, repo, cwd, session } = {}, deps) {
-  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd(), session }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
+// { pr, repo, cwd, session?, provider? }: may this PR merge now; a pass holds the repo's merge lock for the merge.
+export function mergeCheck({ pr, repo, cwd, session, provider } = {}, deps) {
+  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd(), session, provider }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
 }
 
 // { agent, task, model, cwd } -> { model?, task? }: the model a judge or worker starts on and the task
@@ -115,12 +115,12 @@ function shellRule(request, deps) {
   }
 }
 
-function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
+function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption, session, provider, call }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
-  const hostDeps = { ...deps, host, session, call: detaches(line, dialect ?? 'posix') ? undefined : call };
+  const hostDeps = { ...deps, host, session, provider, call: detaches(line, dialect ?? 'posix') ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
   for (const reading of Object.values(READINGS)) {
