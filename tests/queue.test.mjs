@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collect, lanes, parseArgs, plan, toRef } from '../plugins/bstack/scripts/queue.mjs';
+import { collect, lanes, parseArgs, placements, plan, toRef } from '../plugins/bstack/scripts/queue.mjs';
 
 const url = (repo, n) => `https://github.com/${repo}/issues/${n}`;
 const t = (n, { repo = 'o/r', state = 'ready', blockedBy = [], labels = [], reason } = {}) => ({
@@ -105,7 +105,7 @@ test('refs read as owner/repo#n, URLs, or #n with a repo', () => {
 
 test('parseArgs reads refs, areas, running and builders, and refuses what it cannot use', () => {
   assert.deepEqual(parseArgs(['318', '-R', 'o/r', '--areas', 'a.json', '--running', '#4,o/s#5', '--builders', '2']),
-    { refs: ['o/r#318'], repo: 'o/r', areas: 'a.json', running: ['o/r#4', 'o/s#5'], machines: [], on: {}, builders: 2 });
+    { refs: ['o/r#318'], repo: 'o/r', areas: 'a.json', running: ['o/r#4', 'o/s#5'], machines: [], off: [], on: {}, builders: 2 });
   assert.throws(() => parseArgs([]), /usage/);
   assert.throws(() => parseArgs(['1', '-R', 'o/r', '--builders', '0']), /whole number/);
   assert.throws(() => parseArgs(['1', '--areas']), /needs a value/);
@@ -324,4 +324,80 @@ test('#536: parseArgs reads machines and where running tickets are, and refuses 
   refuses(['--machines', 'm1', '--running', '#4@'], /names no machine/);
   refuses(['--machines', 'm1,m2', '--running', '#4@m1,#4@m2'], /on two machines/);
   refuses(['--machines', ','], /at least one machine/);
+  refuses(['--off', 'm2'], /--off needs --machines/);
+  refuses(['--machines', 'm1,m2', '--off', 'm2'], /m2 is in --machines and --off/);
+});
+
+const OFF = { machines: ['m1'], off: ['m2'] };
+const NO_ROOM = 'no machine has room: each is at its builder cap or already has a lane for an overlapping ticket';
+
+test('#537: a ticket on a machine that is off is named, not started, and takes no room on the others', () => {
+  const tickets = [t(1, { state: 'running' }), t(2), t(3), t(4), t(5), t(6)];
+  const out = plan(tickets, { ...OFF, placed: { 'o/r#1': 'm2', 'o/r#2': 'm2' } });
+  assert.deepEqual(numbers(out), [3, 4, 5]);
+  const off = 'its lane is on machine m2, which is off: state unknown, so it is not started again';
+  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [['o/r#1', off], ['o/r#2', off], ['o/r#6', NO_ROOM]]);
+  assert.deepEqual(out.lanes.slice(0, 3).map(l => [l.tickets[0].state, l.tickets[0].machine]), [['unknown', 'm2'], ['unknown', 'm2'], ['ready', undefined]]);
+});
+
+test('#537: with only unknown lanes left the owner hears what they hold back', () => {
+  const areas = areasFrom({ 1: ['a'], 2: ['a'] });
+  const out = plan([t(1, { state: 'running' }), t(2)], { ...OFF, areas, placed: { 'o/r#1': 'm2' } });
+  assert.deepEqual([out.running, out.start, out.end], [0, [], 'owner']);
+  assert.equal(out.waiting[1].for, 'goes after o/r#1: they share files or one blocks the other');
+  const back = plan([t(1, { state: 'running' }), t(2)], { ...TWO, areas, running: ['o/r#1'], on: { 'o/r#1': 'm2' } });
+  assert.deepEqual([back.running, back.end], [1, null]);
+});
+
+test('#537: a live lane, a new placement or an owner question outweighs an old line on a machine that is off', () => {
+  const placed = { 'o/r#1': 'm2' };
+  assert.equal(plan([t(1)], { ...OFF, placed, running: ['o/r#1'], on: { 'o/r#1': 'm1' } }).end, null);
+  assert.equal(plan([t(1, { labels: ['ready-for-human'] })], { ...OFF, placed }).waiting[0].for, 'needs a person (ready-for-human)');
+  assert.deepEqual(numbers(plan([t(1)], { ...TWO, placed })), [1], 'its lane ended: it starts again');
+});
+
+test('#537: a claimed ticket without a live thread counts on the machine its placement names', () => {
+  const tickets = [1, 2, 3].map(n => t(n, { state: 'running' })).concat([4, 5, 6, 7].map(n => t(n)));
+  const out = plan(tickets, { ...TWO, placed: { 'o/r#1': 'm1', 'o/r#2': 'm1', 'o/r#3': 'm1' } });
+  assert.deepEqual(numbers(out), [4, 5, 6]);
+  assert.ok(out.start.every(s => s.notOn.join() === 'm1'));
+});
+
+test('#537: placements read the last line this account posted, only where it can matter', () => {
+  const comment = (body, viewerDidAuthor = true) => ({ body, viewerDidAuthor });
+  const line = id => comment(`Placement: machine ${id}, account 1. Reason: fewest running lanes (0).`);
+  const on = {
+    1: [line('aaaaaaaa'), line('bbbbbbbb'), comment('done')],
+    2: [line('aaaaaaaa'), { ...line('bbbbbbbb'), viewerDidAuthor: false }],
+    3: [line('aaaaaaaa'), comment('Placement: the other machine.')],
+    4: [comment('quoted: Placement: machine aaaaaaaa, account 1')],
+  };
+  const read = [];
+  const gh = args => { const n = args[2].split('/').pop(); read.push(n); return JSON.stringify({ comments: on[n] }); };
+  const ids = { machines: ['aaaaaaaa-1111'], off: ['bbbbbbbb-2222'] };
+  const tickets = [1, 2, 3, 4, 5].map(n => t(n));
+  assert.deepEqual(placements(gh, tickets, { ...ids, on: { 'o/r#5': 'aaaaaaaa-1111' } }), { 'o/r#1': 'bbbbbbbb-2222', 'o/r#2': 'aaaaaaaa-1111' });
+  assert.deepEqual(read, ['1', '2', '3', '4']);
+  read.length = 0;
+  placements(gh, [t(1, { state: 'running' }), t(2)], { machines: ids.machines });
+  assert.deepEqual(read, ['1'], 'with every machine up only claimed tickets are looked up');
+});
+
+test('#537: lanes outside the queue take room, but do not keep a finished queue waiting for them', () => {
+  const outside = ['x/y#7', 'x/y#8', 'x/y#9'];
+  const on = Object.fromEntries(outside.map((ref, i) => [ref, i ? 'm1' : 'm2']));
+  assert.equal(plan([t(1, { labels: ['ready-for-human'] })], { ...TWO, running: outside, on }).end, 'owner');
+  const full = plan([t(1)], { ...TWO, builders: 1, running: outside, on });
+  assert.deepEqual([full.start, full.end, full.waiting[0].for], [[], 'owner', NO_ROOM]);
+});
+
+test('#537: a ready ticket that does not start is named with what holds it', () => {
+  const areas = areasFrom({ 1: ['a'], 2: ['a', 'b'], 3: ['.'] });
+  const why = opts => Object.fromEntries(plan(range(5), { areas, ...opts }).waiting.map(w => [w.ref, w.for]));
+  assert.deepEqual(why({ ...TWO, builders: 1 }), {
+    'o/r#2': 'goes after o/r#1: they share files or one blocks the other', 'o/r#3': 'goes after o/r#1: they share files or one blocks the other', 'o/r#5': NO_ROOM,
+  });
+  assert.deepEqual(Object.keys(why({ ...OFF, builders: 1 })), ['o/r#2', 'o/r#3', 'o/r#4', 'o/r#5']);
+  assert.deepEqual(plan([t(3), t(4)], { ...TWO, areas }).waiting.map(w => w.for), ['changes the whole repo, so it goes last']);
+  assert.deepEqual(plan(range(5), { areas, builders: 1 }).waiting, [], 'one machine: as before');
 });
