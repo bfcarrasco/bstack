@@ -149,7 +149,7 @@ test('#531: the runner refuses a PR run that could not prove the change', () => 
   }
 });
 
-const page = body => `<!doctype html><html lang="en"><title>Page</title><style>body { margin: 0 } .btn { display: inline-block; padding: 8px } .wide { inline-size: 2000px; block-size: 9px }</style><body>${body}</body></html>`;
+const page = body => `<!doctype html><html lang="en"><meta charset="utf-8"><title>Page</title><style>body { margin: 0 } .btn { display: inline-block; padding: 8px } .wide { inline-size: 2000px; block-size: 9px }</style><body>${body}</body></html>`;
 const LINK = '<a href="#">Save</a>';
 const sites = {
   base: { '/moved': page(`<main>${LINK}<input name="mail"><p>{{ title }}</p><div class="wide"></div></main>`), '/twice': page(LINK), '/swapped': page('<input name="mail">'), '/ids': page('<i id="a">1</i><i id="a">2</i>') },
@@ -186,11 +186,35 @@ for (const [i, [base, head]] of Object.values(OVERFLOWS).entries()) {
 const INDENTED = indent => page(`<p>{{ a${indent}}}</p><a href="#" title="Save${indent}it">Save${indent}it</a><input placeholder="Your${indent}mail">`);
 sites.base['/indented'] = INDENTED('\n  ');
 sites.head['/indented'] = INDENTED('\n      ');
+const withIds = (input, link) => page(`<input id="${input}"><a id="${link}" href="#">Save</a>`);
+const IDS = {
+  'a number between colons': [withIds(':r1:', 'menu-:r1:'), withIds(':ra:', 'menu-:r2:'), 0],
+  'the newer forms': [withIds('_r_1_', '«r1»'), withIds('_r_b_', '«rc»'), 0],
+  'a counter and a uuid': [withIds('field12', 'x-0b5e1b3c-5d6f-4a7b-8c9d-0e1f2a3b4c5d'), withIds('field7', 'x-aaaabbbb-cccc-dddd-eeee-ffffaaaabbbb'), 0],
+  'another word': [withIds('mail1', 'save-:r1:'), withIds('phone1', 'send-:r1:'), 2],
+  'other words between underscores': [withIds('user_role_id', 'a'), withIds('user_rank_id', 'a'), 1],
+  'one more of each': [withIds(':r1:', ':r2:'), page('<input id=":r1:"><input id=":r2:"><a id=":r3:" href="#">Save</a><a id=":r4:" href="#">Save</a>'), 2],
+};
+for (const [i, [base, head]] of Object.values(IDS).entries()) {
+  sites.base[`/ids-${i}`] = base;
+  sites.head[`/ids-${i}`] = head;
+}
+const LATE = `document.body.insertAdjacentHTML('beforeend', '<a href="#">Late</a><div style="inline-size: 3000px">Late</div>')`;
+sites.head['/late'] = page(`<h1>Late</h1><script>addEventListener('load', () => setTimeout(() => { ${LATE} }, 600))</script>`);
+sites.head['/late-fetch'] = page(`<h1>Late</h1><script>setTimeout(async () => { await fetch('/slow'); ${LATE} }, 300)</script>`);
+sites.head['/late-idle'] = page(`<h1>Late</h1><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => { ${LATE} })))</script>`);
+sites.head['/too-late'] = page(`<h1>Late</h1><script>setTimeout(() => { ${LATE} }, 5000)</script>`);
+sites.head['/busy'] = page('<h1>Busy</h1><script>const again = () => setTimeout(again, 20); again(); fetch("/never")</script>');
+sites.head['/leaves'] = page('<h1>Leaves</h1><script>setTimeout(() => { location.href = "/clean"; }, 300)</script>');
+sites.head['/slow'] = page('slow');
 const servers = {};
 for (const [name, routes] of Object.entries(sites)) {
-  const server = http.createServer((req, res) => {
-    const body = routes[req.url];
+  const server = http.createServer(async (req, res) => {
+    const url = req.url.replace(/^\/locked/, '') || '/';
+    if (url !== req.url && req.headers.authorization !== `Basic ${btoa('user:p@ss')}`) return res.writeHead(401, { 'www-authenticate': 'Basic realm="test"' }).end();
+    const body = routes[url];
     if (body === null) return;
+    if (url === '/slow') await new Promise(resolve => setTimeout(resolve, 400));
     res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' }).end(body?.replaceAll('{origin}', `http://${req.headers.host}`) ?? 'not found');
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -220,9 +244,11 @@ after(() => {
   for (const dir of [repo, bin]) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function runner(...args) {
+const runner = (...args) => runnerAt(originOf('head'), ...args);
+
+function runnerAt(...args) {
   fs.rmSync(calls, { force: true });
-  const child = spawn(process.execPath, [RUNNER, originOf('head'), ...args], { cwd: repo, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  const child = spawn(process.execPath, [RUNNER, ...args], { cwd: repo, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
   const out = { stdout: '', stderr: '' };
   for (const stream of ['stdout', 'stderr']) child[stream].on('data', chunk => { out[stream] += chunk; });
   return new Promise(resolve => child.on('close', code => {
@@ -282,4 +308,44 @@ test('#531: in a browser, a run without --pr writes nothing to GitHub and prints
   const printed = JSON.parse(run.stdout);
   assert.deepEqual(Object.keys(printed), ['findings', 'breakpoints']);
   assert.deepEqual(Object.keys(printed.findings[0]), ['path', 'check', 'element', 'text']);
+});
+
+test('#559: in a browser, the generated part of an id does not make an input or a dead link new, its words do', { skip }, async () => {
+  const run = await runner(...Object.keys(IDS).map((_, i) => `/ids-${i}`), '--pr', '12', '--base', originOf('base'));
+  const { newFindings: added } = JSON.parse(run.stdout);
+  for (const [i, [name, [, , expected]]] of Object.entries(IDS).entries()) assert.equal(added.filter(f => f.path === `/ids-${i}`).length, expected, name);
+});
+
+test('#559: in a browser, what a page adds shortly after loading is found at every width and posts failure', { skip }, async () => {
+  for (const path of ['/late', '/late-fetch', '/late-idle']) {
+    const run = await runner(path, '--pr', '12');
+    assert.equal(run.code, 1, path + run.stderr);
+    assert.match(run.post, /state=failure .*4 new findings/);
+    const { findings } = JSON.parse(run.stdout);
+    assert.deepEqual(findings.filter(f => f.check === 'overflow').map(f => f.width), ALL);
+    assert.equal(findings.filter(f => f.check === 'href-hash').length, 1);
+  }
+});
+
+test('#559: in a browser, a page that never rests or adds content too late is still checked', { skip }, async () => {
+  const run = await runner('/busy', '/too-late', '--pr', '12');
+  assert.equal(run.code, 0, run.stdout + run.stderr);
+});
+
+test('#559: in a browser, a page that leaves for another one shortly after loading is no success', { skip }, async () => {
+  const run = await runner('/leaves', '--pr', '12');
+  assert.equal(run.code, 2, run.stdout);
+  assert.match(run.stderr, /\/leaves redirected to \/clean/);
+});
+
+test('#559: in a browser, a basic-auth login in the address opens the head and the base, and is not posted', { skip }, async () => {
+  const withLogin = name => originOf(name).replace('//', '//user:p%40ss@');
+  for (const base of [originOf('base'), withLogin('base')]) {
+    const run = await runnerAt(withLogin('head'), '/locked/moved', '--pr', '12', '--base', base);
+    assert.equal(run.code, 0, run.stdout + run.stderr);
+    assert.match(run.post, /state=success .*0 new findings: \/locked\/moved/);
+    assert.doesNotMatch(run.post, /user|p%40ss|p@ss/);
+  }
+  const refused = await runner('/locked/moved', '--pr', '12');
+  assert.equal(refused.code, 2, refused.stdout);
 });

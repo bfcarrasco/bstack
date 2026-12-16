@@ -18,10 +18,13 @@
 
   const oneLine = text => text?.replace(/\s+/g, ' ').trim();
 
+  const GENERATED_PART = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|:r[0-9a-z]+:|«r[0-9a-z]+»|_r_[0-9a-z]+_|\d+/gi;
+  const writtenId = el => el.getAttribute('id')?.replace(GENERATED_PART, '#');
+
   const FINDING_KEYS = {
     'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
-    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[text, ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'unlabeled-input': ({ el }) => [[el.tagName, writtenId(el), ...['name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, writtenId(el), ...['title', 'aria-label'].map(name => el.getAttribute(name))]],
     'template-placeholder': ({ text }) => [[text]],
   };
 
