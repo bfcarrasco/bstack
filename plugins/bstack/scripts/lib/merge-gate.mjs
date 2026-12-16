@@ -76,8 +76,9 @@ export function mergeGate(args, cwd, deps, c, line) {
 
 // Whether the PR (a number, URL or branch; the branch checked out in cwd when absent) may merge now. A
 // pass holds the repo's merge lock for the merge that follows. session: the asking session's id as its
-// agent's hook names it, when it does; provider: that agent, when it is not Claude Code.
-export function mergeCheck({ pr: selector, repo, cwd, session, provider }, deps) {
+// agent's hook names it, when it does; provider: that agent, when it is not Claude Code. expectedHead:
+// the head the merge is tied to, when the caller names one.
+export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session, provider }, deps) {
   const target = [...(selector ? [String(selector)] : []), ...(repo ? ['-R', repo] : [])];
   let pr;
   try {
@@ -85,6 +86,7 @@ export function mergeCheck({ pr: selector, repo, cwd, session, provider }, deps)
   } catch (e) {
     return `bstack could not read the PR to check the merge gate (${String(e.message ?? e).split('\n')[0]}). Fix that and retry; the gate fails closed.`;
   }
+  if (expectedHead && expectedHead !== pr.headRefOid) return `The head of ${pr.url} is ${pr.headRefOid}, not the expected ${expectedHead}, so this merge is for a head the gate did not read. If that head is the one you mean to merge, send expectedHeadSha: "${pr.headRefOid}".`;
   if (pr.state && pr.state !== 'OPEN') return null;
   const lockRepo = repoOfUrl(pr.url);
   if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. Merge with the PR URL or -R owner/repo; the gate fails closed.`;
