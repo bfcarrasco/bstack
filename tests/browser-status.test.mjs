@@ -231,9 +231,10 @@ function runner(...args) {
   }));
 }
 
-const probe = await runner('/clean');
-const skip = (process.platform === 'win32' && 'Windows cannot run the fake gh, a shebang script, without a shell')
-  || (/no Chrome or Edge found/.test(probe.stderr) && 'no Chrome or Edge on this machine; set BROWSER_CHECK_BROWSER to run the browser tests');
+const hasNoBrowser = async () => /no Chrome or Edge found/.test((await runner('/clean')).stderr);
+const skip = process.platform === 'win32'
+  ? 'Windows cannot run the fake gh, a shebang script, without a shell'
+  : await hasNoBrowser() && 'no Chrome or Edge on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
 
 test('#531: in a browser, findings that only moved or were restyled are the base\'s own', { skip }, async () => {
   const run = await runner('/moved', '--pr', '12', '--base', originOf('base'));
