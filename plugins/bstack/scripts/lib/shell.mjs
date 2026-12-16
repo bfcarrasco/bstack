@@ -95,6 +95,7 @@ const escapesInQuote = (ch, quote, dialect) => (quote === '"' ? escapesInDoubleQ
 const closesQuote = (ch, quote) => ch === quote.at(-1);
 const escapesUnquoted = (ch, dialect) => ch === '\\' && dialect === 'posix';
 const startsPosixComment = (ch, dialect, atWordStart) => ch === '#' && dialect === 'posix' && atWordStart;
+const startsComment = (ch, dialect, atWordStart, reading) => startsPosixComment(ch, dialect, atWordStart) || (reading.powershellComments && ch === '#' && dialect === 'powershell' && atWordStart);
 function knownDialect(dialect) {
   if (!Object.hasOwn(ESCAPE, dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
 }
@@ -261,7 +262,7 @@ function segmentsOf(line, dialect, reading) {
     wordStart = false;
     if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
     if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
-    if (startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
+    if (startsComment(ch, dialect, atWordStart, reading)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); cur += ch; continue; }
     if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
     const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
@@ -307,7 +308,7 @@ function segmentsOf(line, dialect, reading) {
       if (line[i + 1] === '&') { i++; emit(); continue; }
       const callOperator = cur.trim() === ''; // PowerShell
       const detached = callOperator ? /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
-      if (detached && dialect !== 'cmd') detached.detached = true;
+      if (detached && prev !== '<' && dialect !== 'cmd') detached.detached = true;
       if (callOperator) { cur += ' '; wordStart = true; }
       continue;
     }
@@ -419,7 +420,8 @@ function heredocWords(text, state) {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (state.quote) {
-      if (closesQuote(ch, state.quote)) state.quote = null;
+      if (state.quote === '"' && text.startsWith('$(', i) && text[i + 2] !== '(') { state.substitutions.push(0); state.quote = null; i++; }
+      else if (closesQuote(ch, state.quote)) state.quote = null;
       else if (escapesInQuote(ch, state.quote, 'posix')) i++;
       continue;
     }
@@ -431,6 +433,11 @@ function heredocWords(text, state) {
       continue;
     }
     if (ch === '(' && text[i + 1] === '(') { state.parens = 2; i++; continue; }
+    if (state.substitutions.length && ch === '(') state.substitutions.push(state.substitutions.pop() + 1);
+    if (state.substitutions.length && ch === ')') {
+      const open = state.substitutions.pop();
+      if (open) state.substitutions.push(open - 1); else state.quote = '"';
+    }
     if (ch !== '<' || text[i + 1] !== '<') continue;
     if (text[i + 2] === '<') { i += 2; continue; }
     HEREDOC_OPEN.lastIndex = i;
@@ -461,7 +468,7 @@ function terminatorLine(lines, word, after) {
 export function withoutHeredocBodies(line) {
   const lines = line.split('\n');
   const out = [...lines];
-  const state = { quote: null, parens: 0 };
+  const state = { quote: null, parens: 0, substitutions: [] };
   for (let n = 0; n < lines.length; n++) {
     const heredocs = heredocWords(lines[n], state);
     if (!heredocs.length) continue;
@@ -547,14 +554,17 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
   return out;
 }
 
-const STARTS_JOB = new Set(['start-job', 'start-threadjob', 'sajb', 'coproc']);
-const startsJob = c => STARTS_JOB.has(c.cmd) || [c.cmd, ...c.args].some(word => /^-asjob$/i.test(word));
+const JOB = /(?<![\w-])(start-(thread)?job|sajb|coproc|-asjob)(?![\w-])/i;
+const startsJob = c => c.cmd !== 'gh' && JOB.test(words(c.text, c.dialect, c.reading).map(w => w.unquoted).join(' '));
+const POWERSHELL_BLOCK_COMMENT = /<#[\s\S]*?#>/g;
 
-// Whether a command of the line can outlive it: a single & after it, or a PowerShell or bash job.
+// Whether a command of the line can outlive it: a single & after it, or a PowerShell or bash job. Quoted
+// text, heredoc bodies and comments do not count.
 export function detaches(line, dialect = 'posix') {
+  const code = dialect === 'powershell' ? line.replace(POWERSHELL_BLOCK_COMMENT, ' ') : withoutHeredocBodies(line);
   return Object.values(READINGS).some(reading => {
     const shells = { n: 0 };
-    return commandsIn(withoutHeredocBodies(line), 0, dialect, '', shells, false, reading).some(startsJob) || Boolean(shells.detaches);
+    return commandsIn(code, 0, dialect, '', shells, false, { ...reading, powershellComments: true }).some(startsJob) || Boolean(shells.detaches);
   });
 }
 

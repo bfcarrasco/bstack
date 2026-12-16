@@ -51,10 +51,10 @@ function claim(file, record) {
 // another merge can take it at any moment.
 function change(file, next) {
   const takeover = `${file}.takeover`;
-  const mine = { token: crypto.randomUUID(), at: Date.now() };
+  const mine = { token: crypto.randomUUID() };
   while (!claim(takeover, mine)) {
-    const holder = readJson(takeover);
-    if (holder && Date.now() - holder.at > TAKEOVER_TTL_MS) fs.rmSync(takeover, { force: true });
+    const left = whenFree(() => fs.statSync(takeover, { throwIfNoEntry: false }));
+    if (left && Date.now() - left.mtimeMs > TAKEOVER_TTL_MS) whenFree(() => fs.rmSync(takeover, { force: true }));
     pause(10);
   }
   try {
