@@ -290,7 +290,8 @@ test('#176 real cargo: a worktree whose code is behind links tests its own code,
       change(dir, says);
       return dir;
     });
-    const targetDir = path.join(failing, 'target');
+    const target = path.join(failing, 'target');
+    const targetDir = process.platform === 'win32' ? target.toUpperCase() : target;
     const runs = [];
     for (const cwd of [passing, failing, failing, passing]) runs.push(await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd, targetDir, env: { BSTACK_CARGO_SLOTS: '1' } }));
     assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], `${layout}\n${runs.map(r => r.stdout + r.stderr).join('\n')}`);
