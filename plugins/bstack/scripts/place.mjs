@@ -1,18 +1,24 @@
 #!/usr/bin/env node
 // Where the orchestrator starts a lane (#325): a slot is one machine and one Claude account.
 //   place.mjs quota [--settings <file>]   probes each Claude account in T3's settings once
-//   place.mjs pick < {"repo", "tickets", "environments", "quota", "now"?}
-// `pick` reads the slots from T3's own answers (capabilities, projects, threads per environment) and
-// prints one placement per ticket, each with the line the orchestrator posts on that ticket.
+//   place.mjs machines <owner/repo>... [--round <file>]   which machines a round uses (#537)
+//   place.mjs pick [--round <file>] [--queue <file>] [--builders <n>]
+// The round is read from stdin without --round: { links, environments, quota, pin? }, T3's own answers (links, and per
+// machine capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }: `args` goes
+// to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
+// own { repo, tickets }, and prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
+// on it and extra constraints for its brief; per waiting ticket why no machine may take it now. `pin` maps a ticket to
+// the only machine it may run on. A machine's cap counts every lane thread on it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './lib/is-main.mjs';
+import { HOLDS_A_PROCESS, laneOf, machineName } from './lib/lane-threads.mjs';
+import { BUILDERS } from './queue.mjs';
 
-const USAGE = 'usage: place.mjs quota [--settings <file>] | place.mjs pick < input';
+const USAGE = 'usage: place.mjs quota [--settings <file>] | machines <owner/repo>... [--round <file>] | pick [--round <file>] [--queue <file>] [--builders <n>]';
 const CLAUDE_DRIVER = 'claudeAgent';
-export const HOLDS_A_PROCESS = new Set(['running', 'starting', 'preparing', 'queued']);
 const PROBE_ARGS = ['-p', '--model', 'haiku', '--output-format', 'stream-json', '--verbose', '--max-turns', '1'];
 
 export const settingsFile = () => path.join(os.homedir(), '.t3', 'userdata', 'settings.json');
@@ -47,20 +53,69 @@ export function quota(settings, probe = realProbe) {
   return Object.fromEntries(accounts(settings).map(a => [a.id, quotaOf(probe(a.configDir))]));
 }
 
-const repoKey = repo => `github.com/${repo}`.toLowerCase();
 const utc = epoch => `${new Date(epoch * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const repoOf = ref => ref.slice(0, ref.lastIndexOf('#'));
+const onGithub = p => /^github\.com\/(.+)$/.exec(p.repositoryIdentity?.canonicalKey?.toLowerCase() ?? '')?.[1];
+const sameName = (a, b) => a.split('/')[1] === b.split('/')[1];
 
-function slotsOf({ repo, environments, quota: q = {}, now }) {
+// A repo that moved keeps its old owner in T3, on each machine by itself, so a name that does not match is looked up.
+function projectOf(env, repo, currentName) {
+  const wanted = repo.toLowerCase();
+  const projects = (env.projects ?? []).filter(p => !p.archivedAt && !p.deletedAt && onGithub(p));
+  return projects.find(p => onGithub(p) === wanted)
+    ?? projects.sort((a, b) => sameName(onGithub(b), wanted) - sameName(onGithub(a), wanted))
+      .find(p => currentName(onGithub(p))?.toLowerCase() === wanted);
+}
+
+function offReason(link, env) {
+  if (link && link.status !== 'reachable') return [`link ${link.status}`, link.lastError].filter(Boolean).join(', ');
+  if (!env) return 'it was not read';
+  if (env.error) return `it did not answer: ${env.error}`;
+  return null;
+}
+
+function machinesOf({ links, environments }) {
+  if (!links) return environments.map(env => ({ id: env.environmentId, env, off: offReason(null, env) }));
+  const linked = links.links ?? [];
+  return [{ environmentId: links.environmentId }, ...linked].map(({ environmentId: id, label }) => {
+    const env = environments.find(e => e.environmentId === id);
+    return { id, label, env, off: offReason(linked.find(l => l.environmentId === id), env) };
+  });
+}
+
+function lanesOn(env) {
+  const alive = (env.threads ?? []).filter(t => !t.settled).map(laneOf).filter(lane => lane && lane.running !== false)
+    .sort((a, b) => Number(b.running === true) - Number(a.running === true));
+  return [...new Set(alive.map(lane => `${lane.repo}#${lane.ticket}`.toLowerCase()))];
+}
+
+export function machines(round, repos, currentName = name => name) {
+  if (!round.links?.environmentId || !Array.isArray(round.environments)) throw new Error('machines needs links and environments');
+  if (!repos.length) throw new Error('machines needs at least one owner/repo');
+  const all = machinesOf(round).map(m => ({ ...m, lacks: m.off ? repos : repos.filter(repo => !projectOf(m.env, repo, currentName)) }));
+  const on = all.filter(m => !m.off);
+  const usable = on.filter(m => m.lacks.length < repos.length).map(m => m.id);
+  const off = all.filter(m => m.off).map(m => m.id);
+  const title = m => (m.label ? `${machineName(m.id)} (${m.label})` : machineName(m.id));
+  const skipped = all.flatMap(m => (m.off ? [`${title(m)} is off: ${m.off}`] : m.lacks.map(repo => `${title(m)} has no clone of ${repo}`)));
+  if (!usable.length) throw new Error(`no machine can take a lane for ${repos.join(', ')}: ${skipped.join('; ')}`);
+  const at = new Map();
+  for (const m of on) for (const ref of lanesOn(m.env)) if (!at.has(ref)) at.set(ref, m.id);
+  const running = [...at].map(([ref, id]) => `${ref}@${id}`);
+  const flags = { '--machines': usable, '--off': off, '--running': running };
+  const args = Object.entries(flags).filter(([, list]) => list.length).map(([flag, list]) => `${flag} "${list.join(',')}"`).join(' ');
+  return { machines: usable, off, running, skipped, args };
+}
+
+function slotsOf({ repo, environments, quota: q = {}, now, currentName }) {
   const accountIds = [...new Set(environments.flatMap(e => (e.capabilities?.providers ?? [])
     .filter(p => p.driverKind === CLAUDE_DRIVER).map(p => p.providerInstanceId)))].sort();
   const accountName = id => `account ${accountIds.indexOf(id) + 1}`;
-  const machineName = e => `machine ${e.environmentId.slice(0, 8)}`;
   const slots = [];
   const skipped = [];
   for (const env of environments) {
-    const project = (env.projects ?? []).find(p => !p.archivedAt && !p.deletedAt
-      && p.repositoryIdentity?.canonicalKey?.toLowerCase() === repoKey(repo));
-    if (!project) { skipped.push(`${machineName(env)} has no clone of the repo`); continue; }
+    const project = projectOf(env, repo, currentName);
+    if (!project) { skipped.push(`${machineName(env.environmentId)} has no clone of the repo`); continue; }
     for (const provider of env.capabilities?.providers ?? []) {
       if (provider.driverKind !== CLAUDE_DRIVER || !provider.canRunChildTask) continue;
       const id = provider.providerInstanceId;
@@ -70,9 +125,8 @@ function slotsOf({ repo, environments, quota: q = {}, now }) {
         skipped.push(`${accountName(id)} at its limit until ${reset === null ? 'an unknown reset' : utc(reset)}`);
         continue;
       }
-      const running = (env.threads ?? []).filter(t => t.providerInstanceId === id && HOLDS_A_PROCESS.has(t.status)).length;
-      slots.push({ environmentId: env.environmentId, projectId: project.id, providerInstanceId: id, running,
-        left: typeof account.left === 'number' ? account.left : null, name: `${machineName(env)}, ${accountName(id)}` });
+      slots.push({ environmentId: env.environmentId, projectId: project.id, providerInstanceId: id,
+        left: typeof account.left === 'number' ? account.left : null, name: `${machineName(env.environmentId)}, ${accountName(id)}` });
     }
   }
   return { slots, skipped: [...new Set(skipped)] };
@@ -92,21 +146,96 @@ function reasonFor(best, slots, skipped) {
   return parts.join('; ');
 }
 
-export function pick(input) {
-  const { tickets = [], environments } = input;
-  if (typeof input.repo !== 'string' || !Array.isArray(environments) || !tickets.length) throw new Error('pick needs repo, tickets and environments');
-  const now = input.now ?? Math.floor(Date.now() / 1000);
-  const { slots, skipped } = slotsOf({ ...input, now });
-  if (!slots.length) throw new Error(`no slot for ${input.repo}: ${skipped.join('; ') || 'no Claude account can run a child task'}`);
-  return tickets.map(ticket => {
-    const best = [...slots].sort(byLoadThenQuota)[0];
-    const placement = {
-      ticket, environmentId: best.environmentId, projectId: best.projectId, providerInstanceId: best.providerInstanceId,
-      line: `Placement: ${best.name}. Reason: ${reasonFor(best, slots, skipped)}.`,
-    };
-    best.running++;
-    return placement;
-  });
+const OVERLAP_CONSTRAINT = 'Put the label `overlap-lane` on the PR when you open it: `gh pr edit <pr> --add-label overlap-lane`. '
+  + 'When the repo lacks the label, `node "<bstack scripts>/tracker.mjs" labels -R <owner/repo>` creates it.';
+
+function boardOf({ environments, quota, now, builders, machines: queued = [], currentName }) {
+  const keyOf = s => `${s.environmentId} ${s.providerInstanceId}`;
+  const load = new Map();
+  for (const { environmentId, threads = [] } of environments) {
+    for (const { providerInstanceId } of threads.filter(t => HOLDS_A_PROCESS.has(t.status))) {
+      const key = keyOf({ environmentId, providerInstanceId });
+      load.set(key, (load.get(key) ?? 0) + 1);
+    }
+  }
+  const queueFree = id => queued.find(m => m.machine === id)?.free ?? builders;
+  const free = new Map(environments.map(env => [env.environmentId, Math.max(0, Math.min(builders - lanesOn(env).length, queueFree(env.environmentId)))]));
+  const perRepo = new Map();
+  const placedAt = new Map();
+  return {
+    slotsFor(repo) {
+      if (!perRepo.has(repo)) perRepo.set(repo, slotsOf({ repo, environments, quota, now, currentName }));
+      const { slots, skipped } = perRepo.get(repo);
+      return { slots: slots.map(s => ({ ...s, running: load.get(keyOf(s)) ?? 0 })), skipped };
+    },
+    closedTo(start, machine) {
+      const beside = (start.notWith ?? []).find(ref => placedAt.get(ref) === machine);
+      if (start.pin && start.pin !== machine) return `it must run on ${machineName(start.pin)}`;
+      if (free.get(machine) === 0) return `${machineName(machine)} is at its cap of ${builders} builders`;
+      if (beside) return `${machineName(machine)} takes ${beside}, also an overlapping ticket`;
+      if ((start.notOn ?? []).includes(machine)) return `${machineName(machine)} already has a lane for an overlapping ticket`;
+      return null;
+    },
+    take(start, slot) {
+      placedAt.set(start.ref, slot.environmentId);
+      free.set(slot.environmentId, free.get(slot.environmentId) - 1);
+      load.set(keyOf(slot), slot.running + 1);
+    },
+  };
+}
+
+function optionsFor(start, board) {
+  const { slots, skipped } = board.slotsFor(start.repo);
+  const closed = new Map([...new Set(slots.map(s => s.environmentId))].map(id => [id, board.closedTo(start, id)]).filter(([, why]) => why));
+  const open = slots.filter(s => !closed.has(s.environmentId));
+  return {
+    start, open, hasSlot: slots.length > 0, why: [...new Set([...skipped, ...closed.values()])],
+    machines: new Set(open.map(s => s.environmentId)).size, overlaps: Number((start.overlaps ?? []).length > 0),
+  };
+}
+
+const hardestFirst = (a, b) => a.machines - b.machines || b.overlaps - a.overlaps;
+
+function startsOf({ repo, tickets = [], start, pin = {} }) {
+  const pins = new Map(Object.entries(pin).map(([ref, machine]) => [ref.toLowerCase(), machine]));
+  const starts = start ? start.map(s => ({ ...s, repo: repoOf(s.ref) })) : tickets.map(ticket => ({ ref: ticket, repo }));
+  return starts.map(s => ({ ...s, pin: pins.get(String(s.ref).toLowerCase()) ?? pins.get(`${s.repo}#${s.ref}`.toLowerCase()) }));
+}
+
+export function pick(input, currentName = name => name) {
+  const starts = startsOf(input);
+  if (!Array.isArray(input.environments) || (!input.start && !starts.length) || starts.some(s => typeof s.repo !== 'string')) {
+    throw new Error('pick needs repo, tickets and environments, or environments and the start list of queue.mjs');
+  }
+  const environments = machinesOf(input).filter(m => !m.off).map(m => m.env);
+  const board = boardOf({ ...input, environments, builders: input.builders ?? BUILDERS, now: input.now ?? Math.floor(Date.now() / 1000), currentName });
+  const placed = new Map();
+  const waiting = new Map();
+  for (let left = starts; left.length;) {
+    const { start, open, why, hasSlot } = left.map(s => optionsFor(s, board)).sort(hardestFirst)[0];
+    left = left.filter(s => s !== start);
+    if (open.length) {
+      const best = [...open].sort(byLoadThenQuota)[0];
+      board.take(start, best);
+      placed.set(start, { best, reason: reasonFor(best, open, why) });
+    } else waiting.set(start, { hasSlot, for: why.join('; ') || 'no Claude account can run a child task' });
+  }
+  if (starts.length && !placed.size && [...waiting.values()].every(w => !w.hasSlot)) {
+    throw new Error([...waiting].map(([s, w]) => `no slot for ${s.repo}: ${w.for}`).filter((line, i, all) => all.indexOf(line) === i).join('\n'));
+  }
+  const waits = new Set([...waiting.keys()].map(s => s.ref));
+  return {
+    placed: starts.filter(s => placed.has(s)).map(s => {
+      const { best, reason } = placed.get(s);
+      const beside = (s.overlaps ?? []).filter(ref => !waits.has(ref));
+      const apart = beside.length ? `apart from ${beside.join(', ')}, which shares files with it; ` : '';
+      return {
+        ticket: s.ref, environmentId: best.environmentId, projectId: best.projectId, providerInstanceId: best.providerInstanceId,
+        line: `Placement: ${best.name}. Reason: ${apart}${reason}.`, constraints: beside.length ? [OVERLAP_CONSTRAINT] : [],
+      };
+    }),
+    waiting: starts.filter(s => waiting.has(s)).map(s => ({ ticket: s.ref, for: waiting.get(s).for })),
+  };
 }
 
 function settingsArg(args) {
@@ -115,9 +244,55 @@ function settingsArg(args) {
   throw new Error(USAGE);
 }
 
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+const STDIN = 0;
+
+function roundArgs(args, allowed) {
+  const out = { rest: [] };
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (!flag.startsWith('-')) { out.rest.push(flag); continue; }
+    const key = flag.slice(2);
+    if (!allowed.includes(key)) throw new Error(`unknown flag ${flag}\n${USAGE}`);
+    if (key in out || args[i + 1] === undefined) throw new Error(`${flag} needs one value\n${USAGE}`);
+    out[key] = args[++i];
+  }
+  if ('builders' in out && !/^[1-9]\d*$/.test(out.builders)) throw new Error(`--builders needs a whole number above 0\n${USAGE}`);
+  return out;
+}
+
+function currentNameOnGithub() {
+  const known = new Map();
+  return name => {
+    if (!known.has(name)) {
+      const r = spawnSync('gh', ['repo', 'view', name, '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { encoding: 'utf8', timeout: 45000 });
+      known.set(name, r.status === 0 ? r.stdout.trim() : null);
+    }
+    return known.get(name);
+  };
+}
+
+function pickCommand(args) {
+  const { round = STDIN, queue, builders, rest } = roundArgs(args, ['round', 'queue', 'builders']);
+  if (rest.length) throw new Error(USAGE);
+  const input = readJson(round);
+  if (queue) {
+    const { start, machines: caps } = readJson(queue);
+    Object.assign(input, { start, machines: caps });
+  }
+  if (builders) input.builders = Number(builders);
+  return pick(input, currentNameOnGithub());
+}
+
+function machinesCommand(args) {
+  const { round = STDIN, rest } = roundArgs(args, ['round']);
+  return machines(readJson(round), rest, currentNameOnGithub());
+}
+
 const MODES = {
-  quota: args => `${JSON.stringify(quota(JSON.parse(fs.readFileSync(settingsArg(args), 'utf8').replace(/^﻿/, ''))))}\n`,
-  pick: () => `${JSON.stringify(pick(JSON.parse(fs.readFileSync(0, 'utf8').replace(/^﻿/, ''))))}\n`,
+  quota: args => quota(readJson(settingsArg(args))),
+  machines: machinesCommand,
+  pick: pickCommand,
 };
 
 if (isMain(import.meta.url)) {
@@ -127,7 +302,7 @@ if (isMain(import.meta.url)) {
     process.exit(2);
   }
   try {
-    process.stdout.write(mode(process.argv.slice(3)));
+    process.stdout.write(`${JSON.stringify(mode(process.argv.slice(3)))}\n`);
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exit(1);

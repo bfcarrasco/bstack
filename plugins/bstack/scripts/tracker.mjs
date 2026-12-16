@@ -29,6 +29,7 @@ export const LABELS = [
   ['needs-info', 'd876e3', 'Waiting for the reporter'],
   ['bug', 'd73a4a', 'Something is broken'],
   ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
+  ['overlap-lane', 'bfdadc', 'PR built while a ticket that shares files with it was built on another machine'],
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
   ['wontfix', 'ffffff', 'Will not be done; the closing comment says why'],
 ];

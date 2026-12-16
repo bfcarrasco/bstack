@@ -168,3 +168,10 @@ test('the skill points at the schema file and the commands it runs', () => {
   assert.ok(skill.includes('`<owner/repo>#<n> <ticket title>`'), 'lane titles are what a renewal finds lanes by');
   assert.match(skill, /freshContext: true/);
 });
+
+test('#537: lanes on a linked machine are found by who delegated them, each with its machine', () => {
+  const far = (title, from) => ({ ...thread(title, 'running', null), link: `[x](t3-thread://v2/mach2/t-${title})`, delegatedFrom: { environmentId: 'mach1', threadId: from } });
+  const near = { ...thread('o/r#7 near', 'running'), link: '[x](t3-thread://v2/mach1/t-7)' };
+  const out = lanes([{ currentThreadId: ME, threads: [near] }, { currentThreadId: null, threads: [far('o/r#8 far', ME), far('o/r#9 other', 'thread:other')] }]);
+  assert.deepEqual(out.lanes.map(l => [l.ticket, l.machine]), [[7, 'mach1'], [8, 'mach2']]);
+});
