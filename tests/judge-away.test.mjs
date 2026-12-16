@@ -137,6 +137,22 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   assert.deepEqual(clean({ ...where, cwd: checkout }), { judges: [], own: { kept: checkout, why: 'it is the repo\'s main checkout' } });
 });
 
+test('clean removes the thread\'s worktree under an agent that stands in it', async () => {
+  const { checkout, own, where } = judgedThread('occupied');
+  const agent = spawn(process.execPath, ['-e', 'console.log(1); setInterval(() => {}, 1000)'], { cwd: own, stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise(resolve => agent.stdout.once('data', resolve));
+  try {
+    assert.deepEqual(clean(where).own, { removed: own });
+    assert.deepEqual(fs.existsSync(own) ? fs.readdirSync(own) : [], []);
+    assert.equal(git(checkout, 'branch', '--format=%(refname:short)'), 'main');
+    assert.doesNotMatch(git(checkout, 'worktree', 'list'), /thread/);
+  } finally {
+    const ended = new Promise(resolve => agent.once('exit', resolve));
+    agent.kill();
+    await ended;
+  }
+});
+
 test('clean keeps a thread worktree with work in it', () => {
   const dirty = judgedThread('dirty');
   fs.writeFileSync(path.join(dirty.own, 'work.txt'), 'x');

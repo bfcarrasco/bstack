@@ -159,12 +159,16 @@ function keepReason(own, checkout) {
   return null;
 }
 
-// Windows keeps the folder a process stands in, so there the emptied folder may stay behind.
+// Windows refuses to remove the folder the thread's agent stands in, so there the emptied folder stays behind.
+function removeOrEmpty(dir) {
+  try { remove(dir); } catch { for (const name of fs.readdirSync(dir)) remove(path.join(dir, name)); }
+}
+
 function removeOwn(own, checkout) {
   const keep = keepReason(own, checkout);
   if (keep) return { kept: own, why: keep };
   const branch = git(own, 'branch', '--show-current');
-  try { remove(own); } catch (e) { if (fs.readdirSync(own).length) return { kept: own, why: e.message }; }
+  try { removeOrEmpty(own); } catch (e) { return { kept: own, why: e.message }; }
   git(checkout, 'worktree', 'prune');
   if (branch) git(checkout, 'branch', '-D', branch);
   return { removed: own };
