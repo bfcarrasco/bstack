@@ -72,48 +72,73 @@ const fetchOptionToken = forbidden => {
 const TOP_LEVEL_OPTION = fetchOptionToken(String.raw`base|:\/\/`);
 const NESTED_OPTION = fetchOptionToken(String.raw`base|:\/\/|${anyCase('method')}`);
 const FETCH_OPTIONS = String.raw`\{(?:${TOP_LEVEL_OPTION}|\{${NESTED_OPTION}{0,1000}\}){0,1000}\}`;
-const APP_FETCH = new RegExp(String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,\s*${FETCH_OPTIONS}\s*\)`, 'g');
-const REMOTE_FORMACTION = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
+const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,`;
+const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
+const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
+const REMOTE_OR_COMPUTED_URL = String.raw`\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\{\{|\{%|<%|\$\{)`;
+const REMOTE_FORMACTION = new RegExp([
+  String.raw`formaction(?:\s*=\s*|\\*["']\s*,\s*)(?!"${APP_PATH}"|'${APP_PATH}')(?:\{\s*)?\\*["'\`]?${REMOTE_OR_COMPUTED_URL}`,
+  String.raw`(?::formaction|\[(?:attr\.)?formaction\])\s*=\s*["'](?!\s*["'\`]\/(?![/\\\s$]))`,
+].join('|'), 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
 const HASH_COMMENTS = /\.(pyi?|sh|ps1)$/i;
 const CLOSER = { '(': ')', '[': ']', '{': '}' };
-const CODE_TOKEN = /'(?:\\.|[^'\\])*'?|"(?:\\.|[^"\\])*"?|`(?:\\.|[^`\\])*`?|(?<![\\:])\/\/.*|(?<=^|[\s,;(){}])\/\*|\bfetch\s*\(|[()[\]{}]/g;
+const CALL_TOKEN = /(?<![\\:])\/\/.*|(?<![\\[/])\/\*|'(?:\\.|[^'\\]){0,1000}'|"(?:\\.|[^"\\]){0,1000}"|`(?:\\.|[^`\\]){0,1000}`|['"`()[\]{}]/g;
+const COMMENT_LEFT_OPEN = /(?<![\\[/*'"`])\/\*$/;
+const startsInComment = before => {
+  const near = before.slice(-200);
+  const opened = near.lastIndexOf('/*') + 2;
+  return COMMENT_LEFT_OPEN.test(near.slice(0, opened)) && !near.includes('*/', opened);
+};
 
-function codeLines(block, p) {
-  const open = [];
-  let inComment = false;
-  const readTokens = text => {
-    CODE_TOKEN.lastIndex = 0;
-    for (let m; (m = CODE_TOKEN.exec(text));) {
+function readCall(block, p, code, start) {
+  const closers = [')'];
+  let inComment = startsInComment(code[start.line].slice(0, start.from));
+  for (let i = start.line; i < block.length; i++) {
+    const marker = COMMENT_OR_DECORATOR.exec(block[i])?.[1];
+    let at = i === start.line ? start.to : 0;
+    if (inComment) {
+      const end = block[i].indexOf('*/', at);
+      if (end < 0) continue;
+      inComment = false;
+      at = end + 2;
+      if (marker) code[i] = block[i].slice(at);
+    } else if (marker === '//' || (marker === '#' && HASH_COMMENTS.test(p))) continue;
+    else if (marker) code[i] = block[i];
+    CALL_TOKEN.lastIndex = at;
+    for (let m; (m = CALL_TOKEN.exec(block[i]));) {
       const [token] = m;
       if (token === '/*') {
-        const end = text.indexOf('*/', CODE_TOKEN.lastIndex);
+        const end = block[i].indexOf('*/', CALL_TOKEN.lastIndex);
         inComment = end < 0;
-        if (inComment) return;
-        CODE_TOKEN.lastIndex = end + 2;
-      } else if (token.startsWith('fetch')) open.push(')');
-      else if (open.length && CLOSER[token]) open.push(CLOSER[token]);
-      else if (token === open.at(-1)) open.pop();
+        if (inComment) break;
+        CALL_TOKEN.lastIndex = end + 2;
+      } else if (CLOSER[token]) closers.push(CLOSER[token]);
+      else if (token === closers.at(-1)) closers.pop();
+      const unpairedQuote = /^['"`]$/.test(token);
+      if (unpairedQuote || !closers.length) return { line: i, to: CALL_TOKEN.lastIndex };
     }
-  };
-  return block.map(l => {
-    const marker = COMMENT_OR_DECORATOR.exec(l)?.[1];
-    const commentEnd = inComment || /^\s*\*\//.test(l) ? l.indexOf('*/') : -1;
-    if (commentEnd >= 0) {
-      inComment = false;
-      const rest = l.slice(commentEnd + 2);
-      readTokens(rest);
-      return marker ? rest : l;
-    }
-    if (inComment) return marker ? '' : l;
-    const isCode = !marker || (open.length > 0 && marker !== '//' && !(marker === '#' && HASH_COMMENTS.test(p)));
-    if (!isCode) return '';
-    readTokens(l);
-    return l;
-  });
+  }
+  return { line: block.length, to: 0 };
 }
 
-const hasRemoteFormaction = (block, code) => REMOTE_FORMACTION.test(block.map((l, i) => (/^\s*@/.test(l) ? l : code[i])).join('\n'));
+function codeLines(block, p) {
+  const code = block.map(l => (COMMENT_OR_DECORATOR.test(l) ? '' : l));
+  const lineStarts = [0];
+  for (const l of code) lineStarts.push(lineStarts.at(-1) + l.length + 1);
+  let line = 0;
+  let read = { line: 0, to: 0 };
+  for (const m of code.join('\n').matchAll(new RegExp(APP_FETCH_START, 'g'))) {
+    const end = m.index + m[0].length;
+    while (lineStarts[line + 1] <= m.index) line++;
+    if (line < read.line || (line === read.line && m.index - lineStarts[line] < read.to)) continue;
+    const from = m.index - lineStarts[line];
+    while (lineStarts[line + 1] < end) line++;
+    read = readCall(block, p, code, { line, from: lineStarts[line] > m.index ? 0 : from, to: end - lineStarts[line] });
+  }
+  return code;
+}
+
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
 const withoutAppWrites = (code, shapes) => shapes.reduce((rest, shape) => rest.replace(shape, blankKeepingLines), code.join('\n')).split('\n');
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
@@ -469,14 +494,15 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
       const addedBlocks = new Set(f.addedBlocks);
       const blocks = f.blocks.map(block => {
         const code = codeLines(block, p);
-        return { added: addedBlocks.has(block), code, remoteFormaction: hasRemoteFormaction(block, code) };
+        return { code, remoteFormaction: addedBlocks.has(block) && REMOTE_FORMACTION.test(block.map((l, i) => (/^\s*@/.test(l) ? l : code[i])).join('\n')) };
       });
-      const exemptShapes = blocks.some(b => b.added && b.remoteFormaction) ? [APP_FETCH] : [APP_FORM, APP_FETCH];
-      for (const { code, remoteFormaction } of blocks) {
+      const exemptShapes = blocks.some(b => b.remoteFormaction) ? [APP_FETCH] : [APP_FORM, APP_FETCH];
+      for (const { code } of blocks) {
+        const shapes = ANY_FORMACTION_BUT_APP_PATH.test(code.join('\n')) ? [] : exemptShapes;
         let appOnlyLines;
         code.forEach((l, i) => {
           if (!l) return;
-          for (const [re, why, appOnly, onlyIn] of ADDED_OR_REMOVED) if ((!onlyIn || onlyIn.test(p)) && re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(code, remoteFormaction ? [] : exemptShapes))[i]))) risky(why, p);
+          for (const [re, why, appOnly, onlyIn] of ADDED_OR_REMOVED) if ((!onlyIn || onlyIn.test(p)) && re.test(l) && (!appOnly || re.test((appOnlyLines ??= appOnly(code, shapes))[i]))) risky(why, p);
         });
       }
     }
