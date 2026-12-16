@@ -20,9 +20,9 @@ The prompt gives `owner/repo`, a report path and the bstack scripts folder (`<sc
 
 Write the report to the given path: per PR what you proved and how, then this block, `[]` when there is nothing, then one line per PR:
 ```json bstack-findings
-[{"id":"F1","pr":12,"title":"…","harm":"<what goes wrong for whom>","reproduction":"<commands that run in a fresh clone>","base":"pass|fail|not run","merge":"pass|fail|not run","head":"pass|fail|not run","blocks":"regression|criterion|weakened-check|no","criterion":"<quoted, only for criterion>","files":["<faulty paths>"]}]
+[{"id":"F1","pr":12,"title":"…","harm":"<what goes wrong for whom>","reproduction":"<commands that run as written in a fresh clone of the default branch>","base":"pass|fail|not run","merge":"pass|fail|not run","head":"pass|fail|not run","blocks":"regression|criterion|weakened-check|no","criterion":"<quoted, only for criterion>","files":["<faulty paths>"]}]
 ```
 `bstack-batch: JUDGED pr=<number> sha=<40-character tip>`
 `bstack-batch: UNPROVEN pr=<number> sha=<40-character tip> missing=<what the proof needs>`
 
-The reproduction is all a later session has: write the commands out, with the script inline when it needs one, and no path from this machine. Check the report with `node "<scripts>/fast-lane-batch.mjs" file <report> -R <owner/repo> --dry-run`, and correct it until it passes. Stop the app and remove what you created, except the report. Your last message: the report path, and per PR judged, unproven, or the findings that block.
+The reproduction is all a later session has: write the commands out, with the script inline when it needs one, no placeholder to fill in, and no path from this machine. Check the report with `node "<scripts>/fast-lane-batch.mjs" file <report> -R <owner/repo> --dry-run`, and correct it until it passes. Stop the app and remove what you created, except the report. Your last message: the report path, and per PR judged, unproven, or the findings that block.
