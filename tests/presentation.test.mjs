@@ -60,6 +60,9 @@ const PRESENTATION = {
   'a multi-line tag of shaping attributes': [PAGE, layout('<div\n  class="a"\n  title="t"\n>x</div>'), layout('<div\n  class="b"\n  title="t"\n>x</div>')],
   'a replaced PNG': ['app/static/a.png', PNG(1), PNG(2)],
   'an SVG file of shapes': [SVG, LOGO, LOGO.replace('red', 'blue')],
+  'a Less variable': ['a.less', '@primary: red;\n', '@primary: blue;\n'],
+  'a colour after an escaped class name': [CSS, String.raw`.before\:content-\[\'\'\] { color: red }` + '\n', String.raw`.before\:content-\[\'\'\] { color: blue }` + '\n'],
+  'a Jinja page': ['app/a.html.j2', '<p>a</p>\n', '<p>b</p>\n'],
   'a new stylesheet': [CSS, undefined, '.a { color: red }\n'],
   'CRLF lines': [PAGE, layout('<h1>Old</h1>').replace(/\n/g, '\r\n'), layout('<h1>New</h1>').replace(/\n/g, '\r\n')],
 };
@@ -120,7 +123,7 @@ const NOT_PRESENTATION = {
   'an import in a style element': [[PAGE, layout('<p>a</p>'), layout('<p>a</p>').replace('.a {', '@import "/x.css";\n.a {')], /import or address/],
   'an outside address in an inline style': [inPage('<p>a</p>', '<p style="background: url(https://evil.example/x)">a</p>'), /attribute style/],
   'an outside address spelled with entities': [inPage('<p>a</p>', '<p style="background: url(&#104;ttps://evil.example/x)">a</p>'), /attribute style/],
-  "an option's text": [inPage('<select>\n<option>\na\n</option>\n</select>', '<select>\n<option>\nb\n</option>\n</select>'), /form field/],
+  "an option's text": [inPage('<select>\n<option>\na\n</option>\n</select>', '<select>\n<option>\nb\n</option>\n</select>'), /inside <option>|inside <select>/],
   'bare text in a block': [[PAGE, '{% extends "b.html" %}\n{% block js %}\nold()\n{% endblock %}\n', '{% extends "b.html" %}\n{% block js %}\nnew_()\n{% endblock %}\n'], /outside any element/],
   'bare text in a block set': [inPage('<p>\n{% set u %}\n/a\n{% endset %}\n</p>', '<p>\n{% set u %}\n/b\n{% endset %}\n</p>'), /outside any element/],
   'text in a script that a skipped tag seems to close': [inPage('<script>\n{% comment %}</script>{% endcomment %}\n<p>\nold()\n</p></script>', '<script>\n{% comment %}</script>{% endcomment %}\n<p>\nnew_()\n</p></script>'), /cannot be read/],
@@ -132,6 +135,12 @@ const NOT_PRESENTATION = {
   'an outside address': [inCss('.b { background: url(https://evil.example/x) }'), /import or address/],
   'an address without a scheme': [inCss('.b { background: url(//evil.example/x) }'), /import or address/],
   'an address with backslashes': [inCss('.b { background: url("/\\\\evil.example/x") }'), /import or address/],
+  ...Object.fromEntries([String.raw`.a\"b`, String.raw`.a\'b`, String.raw`.a\/*b`, String.raw`.before\:content-\[\'\'\]`, String.raw`.a{b:url(x\)"y)}.c`, '.a{b:\u00e9url({}'].flatMap(start => [
+    [`an outside address after ${start}`, [inCss(`${start}{background:url(https://evil.example/x)}`), /import or address/]],
+    [`an import after ${start}`, [inCss(`${start}{};@import "x.css";)`), /import or address/]],
+    [`an outside address in a style element after ${start}`, [[PAGE, layout('<p>a</p>'), layout('<p>a</p>').replace('.a {', () => `${start}{background:url(https://evil.example/x)}\n.a {`)], /import or address/]],
+  ])),
+  'an inline style with an escaped quote': [inPage('<p>a</p>', String.raw`<p style="a\'b:c;background:url(https://evil.example/x)">a</p>`), /attribute style/],
   'an address split by a tab': [inCss('.b { background: url("/\t/evil.example/x") }'), /import or address/],
   'an address in image-set': [inCss('.b { background: image-set("https://evil.example/x" 1x) }'), /import or address/],
   'an address with an escape': [inCss('.b { background: \\75rl(https://evil.example/x) }'), /import or address/],
@@ -156,6 +165,9 @@ const NOT_PRESENTATION = {
   'an SVG with a stylesheet instruction': [inSvg(`<?xml-stylesheet href="/x.css"?>\n${LOGO}`), /SVG declaration/],
   'an SVG style that loads': [inSvg(LOGO.replace('<path', '<style>a{fill:url(/x.svg#a)}</style><path')), /SVG style/],
 
+  'a server rule in a .j2 file': [['deploy/vhost.conf.j2', '<Directory /a>\nRequire all denied\n</Directory>\n', '<Directory /a>\nRequire all granted\n</Directory>\n'], /not a stylesheet/],
+  'text in an element HTML does not have': [inPage('<x-price>\n1\n</x-price>', '<x-price>\n2\n</x-price>'), /inside <x-price>/],
+  'a wrapper in an element HTML does not have': [inPage('<x-a>\n1\n</x-a>', '<x-a>\n<div>\n1\n</div>\n</x-a>'), /inside <x-a>/],
   'an unknown extension': [['app/a.xyz', 'a\n', 'b\n'], /not a stylesheet/],
   'a text file named like an image': [['app/a.png', 'a\n', 'b\n'], /not binary/],
   'test data': [['tests/fixtures/a.html', '<p>a</p>\n', '<p>b</p>\n'], /test/],
@@ -209,6 +221,12 @@ test('a page built to be slow is read in seconds', () => {
     reasonFor(OLD_CSS, { [CSS]: `.a { color: blue }\n${unit.repeat(40000)}\n` });
   }
   assert.ok(Date.now() - started < 20000, `${Date.now() - started} ms`);
+});
+
+test('a stylesheet of 300,000 lines that cannot be read is answered, not thrown on', () => {
+  const lines = 300000;
+  const diff = `diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -1 +1,${lines} @@\n-.a{color:red}\n${'+`\n'.repeat(lines)}`;
+  assert.match(presentationReason(diff, { exposure: 'internal', readFile: () => '`\n'.repeat(lines) }), /import or address/);
 });
 
 test('risk-tier.mjs prints the answer and the reason beside the fields it had', () => inRepo(repo => {

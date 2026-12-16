@@ -779,7 +779,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
 // everything else must read the same on both sides, so a change cannot give an unchanged line another meaning.
 const IMAGE_OR_FONT = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot)$/i;
 const CSS_FILE = /\.(css|scss|less)$/i;
-const MARKUP_FILE = /\.(html?|jinja2?|j2)$/i;
+const MARKUP_FILE = /\.html?(\.(jinja2?|j2))?$/i;
 const SVG_FILE = /\.svg$/i;
 const LONGEST_FILE = 1000000;
 const DEEPEST_NESTING = 500;
@@ -789,7 +789,7 @@ const words = text => new Set(text.split(/\s+/));
 const SHAPING_ELEMENTS = words('body div span p h1 h2 h3 h4 h5 h6 hgroup section article header footer main nav aside address blockquote figure figcaption ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td strong em b i small u s sub sup mark abbr cite code pre kbd samp br wbr hr');
 const VOID_ELEMENTS = words('area base br col embed hr img input link meta source track wbr');
 const RAW_ELEMENTS = words('script style textarea title xmp iframe noembed noframes noscript plaintext');
-const NO_TEXT_INSIDE = words('select option optgroup datalist svg math object');
+const MAY_HOLD_SHAPE = new Set([...SHAPING_ELEMENTS, ...words('html form fieldset legend label button a details summary dialog template')]);
 const SHAPING_ATTRIBUTES = words('class style title lang dir role colspan rowspan scope align valign width height aria-label aria-hidden aria-describedby aria-labelledby aria-level aria-current aria-live aria-description aria-roledescription');
 const SVG_SHAPES = words('svg g path rect circle ellipse line polyline polygon defs lineargradient radialgradient stop clippath mask symbol text tspan');
 const SVG_ATTRIBUTES = words('class style xmlns viewbox d points x y x1 y1 x2 y2 cx cy r rx ry fx fy dx dy width height fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity opacity color transform offset stop-color stop-opacity clip-path clip-rule clippathunits mask maskunits gradientunits gradienttransform preserveaspectratio font-family font-size font-weight font-style letter-spacing text-anchor dominant-baseline vector-effect role aria-hidden aria-label focusable');
@@ -798,10 +798,12 @@ const SVG_FILE_ATTRIBUTES = new Set([...SVG_ATTRIBUTES, 'id', 'version', 'xmlns:
 const SVG_NAMESPACES = { xmlns: 'http://www.w3.org/2000/svg', 'xmlns:xlink': 'http://www.w3.org/1999/xlink' };
 const XML_DECLARATION = /^<\?xml\s+version="1\.[01]"(?:\s+encoding="utf-8")?(?:\s+standalone="(?:yes|no)")?\s*\?>$/i;
 
-const CSS_STRING = String.raw`"(?:[^"\\\n\r\f]|\\[^])*"?|'(?:[^'\\\n\r\f]|\\[^])*'?`;
-const CSS_URL = String.raw`\burl\(\s*(?:${CSS_STRING}|[^)]*)`;
-const cssTokens = lineComments => new RegExp(String.raw`(\/\*[^]*?(?:\*\/|$)${lineComments ? String.raw`|\/\/[^\n\r\f]*` : ''})|(${CSS_URL})|(${CSS_STRING})`, 'gi');
+const CSS_STRING = String.raw`"(?:[^"\\\n\r\f]|\\(?:\r\n|[^]))*"?|'(?:[^'\\\n\r\f]|\\(?:\r\n|[^]))*'?`;
+const CSS_URL = String.raw`(?<![\w\x80-\uffff-])url\([ \t\n\r\f]*(?:${CSS_STRING}|(?:[^)\\]|\\[^])*)`;
+const CSS_ESCAPE = String.raw`\\(?:[\da-f]{1,6}[ \t\n\r\f]?|[^])`;
+const cssTokens = lineComments => new RegExp(String.raw`(\/\*[^]*?(?:\*\/|$)${lineComments ? String.raw`|\/\/[^\n\r\f]*` : ''})|(${CSS_URL})|(${CSS_STRING})|${CSS_ESCAPE}`, 'gi');
 const CSS_AT_RULES = words('@media @supports @keyframes @-webkit-keyframes @font-face @container @layer @page @property @starting-style @scope @counter-style @include @mixin @extend @apply @theme @tailwind @utility @variant');
+const AT_VARIABLE = /^@(?!import\b|plugin\b)[\w-]+\s*:/i;
 const CSS_RUNS = /\bexpression\s*\(|(?<![\w-])behavior\s*:|-moz-binding|\burl\s*\(|`/i;
 const ADDRESS_OUTSIDE = /^(?:(?!data:(?:image|font)\/)[a-z][a-z\d+.-]*:|[/\\]{2})/i;
 const COMPUTED_ADDRESS = /^@|[$@#]\{|\$|\{\{|\{%|<%/;
@@ -809,17 +811,18 @@ const cssUnescaped = text => text.replace(/\\(?:([\da-f]{1,6})[ \t\n\r\f]?|(\r\n
 const bareAddress = text => text.replace(/[\t\n\r]/g, '').replace(/^[\0-\x20]+/, '');
 
 // The parts of a stylesheet that load, run or cannot be read, in order. Equal before and after means a change touched none of them.
-function cssRisks(css, { lineComments = false, fragmentsOnly = false } = {}) {
+function cssRisks(css, { lineComments = false, atVariables = false, fragmentsOnly = false } = {}) {
   const risks = [];
-  const code = css.replace(cssTokens(lineComments), (token, comment, url) => {
+  const code = css.replace(cssTokens(lineComments), (token, comment, url, string) => {
     if (comment) return ' ';
+    if (!url && !string) return token;
     const address = bareAddress(cssUnescaped((url ? url.replace(/^url\(\s*/i, '') : token).replace(/^["']|["']$/g, '')));
     if (ADDRESS_OUTSIDE.test(address) || (url && (COMPUTED_ADDRESS.test(address) || (fragmentsOnly && !address.startsWith('#'))))) risks.push(token);
     return url ? ' u(' : ' "" ';
   });
   const plain = cssUnescaped(code);
-  if (CSS_RUNS.test(plain)) risks.push(...plain.split('\n').filter(l => CSS_RUNS.test(l)), CSS_RUNS.exec(plain)[0]);
-  for (const [rule] of plain.matchAll(/@[\w-]+[^;{]*/g)) if (!CSS_AT_RULES.has(/^@[\w-]+/.exec(rule)[0].toLowerCase())) risks.push(rule);
+  if (CSS_RUNS.test(plain)) risks.push(CSS_RUNS.exec(plain)[0], plain.split('\n').filter(l => CSS_RUNS.test(l)).join('\n'));
+  for (const [rule] of plain.matchAll(/@[\w-]+[^;{]*/g)) if (!CSS_AT_RULES.has(/^@[\w-]+/.exec(rule)[0].toLowerCase()) && !(atVariables && AT_VARIABLE.test(rule))) risks.push(rule);
   return risks;
 }
 
@@ -953,6 +956,7 @@ function markupReason(text, tokens, isChanged) {
   const isInHeadPart = t => t.kind === 'tag' && (['meta', 'base'].includes(t.name) || (t.name === 'head' && t.closes));
   const headEnd = tokens.findLastIndex(isInHeadPart);
   let open = [];
+  const holder = () => open.find(name => !MAY_HOLD_SHAPE.has(name));
   let svg = null;
   for (const [i, t] of tokens.entries()) {
     const changed = isChanged(t);
@@ -963,14 +967,14 @@ function markupReason(text, tokens, isChanged) {
       if (t.kind === 'tag' && t.name === 'svg' && !(t.selfClosing && !t.closes)) svg.depth += t.closes ? -1 : 1;
       if (svg.changed && (!svg.plain || (changed && i < headEnd))) return 'inline SVG that is not only shapes';
       if (svg.depth <= 0) svg = null;
-      if (!svg && changed && open.some(name => NO_TEXT_INSIDE.has(name))) return 'change inside a form field';
+      if (!svg && changed && holder()) return `change inside <${holder()}>`;
       continue;
     }
     if (changed && !(t.kind === 'text' && !t.raw.trim()) && t.kind !== 'style') {
       if (t.kind === 'tag' && tagReason(t)) return tagReason(t);
       if (KIND_REASONS[t.kind] && !(t.kind === 'template' && TEMPLATE_OUTPUT.test(t.raw))) return KIND_REASONS[t.kind];
       if (i < headEnd) return 'change in the head of the page';
-      if (open.some(name => NO_TEXT_INSIDE.has(name))) return 'change inside a form field';
+      if (holder()) return `change inside <${holder()}>`;
       if (t.kind === 'text' && (TEXT_THAT_MAY_RUN.test(t.raw) || ((t.start === 0 || text[t.start - 1] === '\n') && LINE_STATEMENT.test(t.raw)))) return 'text that may be template code';
       if (t.kind !== 'tag' && !open.length) return 'text outside any element';
     }
@@ -1029,8 +1033,8 @@ function svgFileReason({ text }) {
 }
 
 function stylesheetReason(before, after, p) {
-  const lineComments = !/\.css$/i.test(p);
-  const [old, now] = [before, after].map(({ text }) => cssRisks(text, { lineComments }));
+  const options = { lineComments: !/\.css$/i.test(p), atVariables: /\.less$/i.test(p) };
+  const [old, now] = [before, after].map(({ text }) => cssRisks(text, options));
   return joined(old) === joined(now) ? null : 'stylesheet import or address outside the app';
 }
 
