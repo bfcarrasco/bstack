@@ -598,11 +598,16 @@ test('#471: a script is read as its commands, without redirects, case patterns, 
     ['a >"$(b > c)" d', ['b', 'a d']],
     ['a "2" > b \'>\' c', ['a 2 > c']],
     ['a <<EOF | b\ntext\nEOF\nc <<< "$x" d', ['a', 'b', 'c d']],
-    ['case $1 in\n  x|y) a ;;\n  *)\n    b ;;\nesac', ['case $1 in', 'x', 'a', 'b']],
+    ['case $1 in\n  x|y) a ;;\n  *)\n    b ;;\nesac', ['x', 'a', 'b']],
+    ['case "$1 $2" in clean)a b;; "x y" ) c;; esac', ['a b', 'c']],
+    ['a >|"$log" b | c', ['a b', 'c']],
+    ['a \\>| b', ['a >', 'b']],
     ['if a; then b; else c; fi\nwhile a; do b; done', ['a', 'b', 'c', 'a', 'b']],
     ['diff <(a > b) c', ['a', 'diff <(a > b) c']],
   ]) assert.deepEqual(read(script), commands, script);
   assert.deepEqual(read("a # don't\nb > $null", 'powershell'), ['a', 'b']);
+  assert.deepEqual(read("a `\n  --b `\r\n  c\n<# don't\nd #>\ne", 'powershell'), ['a --b c', 'e']);
+  assert.deepEqual(read('a ^\n  --b\nc', 'cmd'), ['a --b', 'c']);
   assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$(a)', y: '1' }]);
   assert.deepEqual(scriptCommands('x=1').map(c => [c.cmd, c.env]), [['', { x: '1' }]]);
 });

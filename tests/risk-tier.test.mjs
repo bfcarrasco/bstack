@@ -1584,6 +1584,24 @@ test('#471: only run: scripts hold commands, and a command moved to another step
   assert.deepEqual(weakenedIn(steps('      - run: |', '          npm test', '      - run: npm test'), steps('      - run: |', '          ls', '      - run: npm test')), [STEP_REMOVED]);
 });
 
+test('#471: a step without shell: is read as the shell its runner gives it, and as either when the file does not say', () => {
+  const job = (above, script) => ['jobs:', '  check:', ...above, '    steps:', '      - run: |', ...script.map(l => `          ${l}`)].join('\n');
+  const weakenedIn = (above, before, after) => changedFile(CI, job(above, before), job(above, after)).withHead.filter(r => r.startsWith('weakened'));
+  const split = [['dotnet test --filter Unit'], ['dotnet test `', '  --filter Unit `', '  --logger trx']];
+  const joined = [['dotnet test `', '  --filter Unit'], ['dotnet test --filter Unit']];
+  const path = [['cd C:\\web\\'], ['cd C:\\web\\', 'npm test']];
+  const windows = ['    runs-on: windows-latest'];
+  const matrix = ['    runs-on: ${{ matrix.os }}'];
+  const pwsh = ['    runs-on: ${{ matrix.os }}', '    defaults:', '      run:', '        shell: pwsh'];
+  for (const above of [windows, matrix, pwsh, ['    runs-on: [self-hosted, build]']]) {
+    for (const [before, after] of [split, joined, path, [['npm test && \\', '  npm run lint'], ['npm test', 'npm run lint']]].slice(0, above === matrix ? 4 : 3)) {
+      assert.deepEqual(weakenedIn(above, before, after), [], JSON.stringify([above, before, after]));
+    }
+    assert.deepEqual(weakenedIn(above, ["npm ci # don't", 'npm test', 'ls'], ["npm ci # don't", 'ls']), [STEP_REMOVED], JSON.stringify(above));
+    assert.deepEqual(weakenedIn(above, ['dotnet test `', '  --filter Unit', 'ls'], ['ls']), [STEP_REMOVED], JSON.stringify(above));
+  }
+});
+
 const REMOVAL = 'code that removes files: scripts/clean.sh';
 const removalReasons = (script, before = 'set -e\nls') => {
   const { withHead, withoutHead, internal } = changedFile('scripts/clean.sh', `#!/bin/sh\n${before}`, `#!/bin/sh\n${script}`);
@@ -1597,6 +1615,7 @@ test('#471: rm -rf added in a shell script is code that removes files, in both e
     'rm -rf "$tmp" "$DATA_DIR"', 'rm -rf "$tmp" >"$log" "$DATA_DIR"', 'rm -rf "$tmp" 2>/dev/null "$DATA_DIR"', 'rm -rf "$tmp" &>/dev/null "$DATA_DIR"',
     'rm -rf "$tmp/cache"', 'rm -rf "${tmp:-/srv}"', 'rm -rf "$template"', 'trap \'rm -rf "$DATA_DIR"\' EXIT', 'eval "rm -rf $DATA_DIR"',
     'find . -name dist -exec rm -rf {} +', 'ls | xargs rm -rf', 'work=$(mktemp -d)\nwork=/srv\nrm -rf "$work"',
+    'rm -rf "$tmp" >|"$log" "$DATA_DIR"', 'case $1 in clean)rm -rf "$DATA_DIR";; esac', 'w=$(mktemp -d); for w in /srv/*; do rm -rf "$w"; done', 'w=$(mktemp -d)\nread -r w\nrm -rf "$w"', 'w=$(mktemp -d)\nw+=/../srv\nrm -rf "$w"',
   ]) assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
 });
 
@@ -1604,7 +1623,7 @@ test('#471: cleanup of temp dirs held in variables is exempt, wherever it logs t
   for (const script of [
     'rm -rf "$tmp"', 'rm -rf $TMP_DIR', 'rm -rf -- "$buildTmp"', 'rm -rf "${TMPDIR:?}"', 'rm -rf "${tmp:?not set}" # it\'s done', 'rm -rf "$tmp" "$tmp2"',
     'rm -rf "$tmp" 2>/dev/null', 'rm -rf "$tmp" 2>>"${LOG_FILE}"', 'rm -rf "$tmp" >> "${LOG_DIR}/clean.log" 2>&1', 'rm -rf "$tmp" >>${LOG} 2>&1', 'rm -rf "$tmp" >"a b" </dev/null',
-    'trap \'rm -rf "$tmp" 2>/dev/null\' EXIT', 'work="$(mktemp -d)"\ntrap \'rm -rf "$work"\' EXIT', 'clean() {\n  local work=$(mktemp -d)\n  rm -rf "$work"\n}',
+    'rm -rf "$tmp" >|"$log"', 'case $1 in clean) rm -rf "$tmp";; esac', 'trap \'rm -rf "$tmp" 2>/dev/null\' EXIT', 'work="$(mktemp -d)"\ntrap \'rm -rf "$work"\' EXIT', 'clean() {\n  local work=$(mktemp -d)\n  rm -rf "$work"\n}',
     'rm -f dist/a.js', 'git rm -rf dist', 'echo "rm -rf dist"', '# rm -rf dist', 'cat <<EOF\nrm -rf dist\nEOF',
   ]) assert.deepEqual(removalReasons(script), [[], [], []], script);
   assert.deepEqual(removalReasons('if x; then\n  rm -rf dist\nfi', 'rm -rf dist'), [[], [], []]);
@@ -1617,13 +1636,13 @@ test('#471: the head decides when a hunk starts inside a quoted text', () => {
 });
 
 test('#471: a crafted line costs seconds at most and is never read as harmless', () => {
-  for (const unit of ['$(', '"$(', '((', '${', '<(', "$(')'", '`', '"', ' ', '<<E ', '>', '${{']) {
-    for (const length of [4400, 100000]) {
-      const line = unit.repeat(length / unit.length);
+  for (const unit of ['$(', '"$(', '((', '${', '<(', "$(')'", '`', '"', ' ', '<<E ', '>', '${{', '$(${', '&=(()', '<<E; run: |${$(case x in "> ]]; ']) {
+    for (const length of [9600, 100000]) {
+      const line = unit.repeat(Math.ceil(length / unit.length));
       const started = performance.now();
       const ci = riskTier(file(CI, { del: [`          npm test ${line}x`], add: ['          ls'] }));
       const sh = riskTier(file('scripts/clean.sh', { add: [`rm -rf dist; ${line}x`] }));
-      assert.ok(performance.now() - started < 8000, `${unit} at ${length}`);
+      assert.ok(performance.now() - started < 5000, `${unit} at ${length}`);
       assert.deepEqual([ci.reasons.includes(STEP_REMOVED), sh.tier], [true, 2], `${unit} at ${length}`);
     }
   }

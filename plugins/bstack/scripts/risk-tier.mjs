@@ -11,7 +11,7 @@ import path from 'node:path';
 import { pathMatcher, policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { ASSIGNMENT, scriptCommands } from './lib/shell.mjs';
+import { ASSIGNMENT, scriptCommands, spend } from './lib/shell.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
@@ -358,7 +358,7 @@ const YAML_KEY = /^(["']?)([\w-]+)\1\s*:(?:\s+([^]*))?$/;
 const YAML_BLOCK = /^(?:&\S+\s+)?([|>])[-+\d]*\s*(?:#[^]*)?$/;
 const GITHUB_EXPRESSION = /\$\{\{((?:(?!\$\{\{|\}\})[^])*)\}\}/g;
 const asWord = (_, expression) => `GITHUB_${expression.trim().replace(/\W/g, c => `_${c.charCodeAt(0)}`)}`;
-const DIALECT_OF_STEP = { bash: 'posix', sh: 'posix', zsh: 'posix', pwsh: 'powershell', powershell: 'powershell', cmd: 'cmd' };
+const DIALECT_OF_SHELL = new Map([['bash', 'posix'], ['sh', 'posix'], ['zsh', 'posix'], ['pwsh', 'powershell'], ['powershell', 'powershell'], ['cmd', 'cmd']]);
 
 function yamlLine(line) {
   const prefix = YAML_PREFIX.exec(line)[0];
@@ -396,9 +396,11 @@ function runScripts(lines, whole) {
     const block = YAML_BLOCK.exec(key ? value : lines[i].slice(column))?.[1];
     if (!key && !(item && block)) continue;
     while (mappings.length && (mappings.at(-1).column > column || (item && mappings.at(-1).column === column))) mappings.pop();
-    if (mappings.at(-1)?.column !== column) mappings.push({ column });
+    if (mappings.at(-1)?.column !== column) mappings.push({ column, parent: mappings.at(-1), under: mappings.at(-1)?.lastKey });
     const step = mappings.at(-1);
-    if (key === 'shell') step.shell = yamlScalar(value.replace(/\s#[^]*/, ''));
+    step.lastKey = key;
+    if (key === 'shell' || key === 'runs-on') step[key] = yamlScalar(value.replace(/\s#[^]*/, ''));
+    if (key === 'shell' && step.under === 'run' && step.parent.under === 'defaults') step.parent.parent.defaultShell = step.shell;
     if (key !== 'run' && !block) continue;
     const body = nestedUnder(lines, i, key ? column : lines[i].lastIndexOf('-', column));
     const holdsKeys = !value && yamlLine(body.find(l => l.trim()) ?? '').key;
@@ -411,11 +413,27 @@ function runScripts(lines, whole) {
   return scripts;
 }
 
-const programOfStep = shell => shell.trim().split(/\s/)[0].split('/').pop().replace(/\.exe$/i, '').toLowerCase();
+const programOfShell = shell => shell.trim().split(/\s/)[0].split('/').pop().replace(/\.exe$/i, '').toLowerCase();
 
-function commandsOfStep({ text, step: { shell = 'bash' } }) {
-  const dialect = shell.includes('${{') ? 'posix' : DIALECT_OF_STEP[programOfStep(shell)];
-  return dialect ? scriptCommands(text, dialect) : [];
+// The shell GitHub runs a step with: its own, else the nearest default, else the runner's; null when the file does not say.
+function shellOfStep(step) {
+  let runner = '';
+  for (let at = step; at; at = at.parent) {
+    const shell = at === step ? at.shell ?? at.defaultShell : at.defaultShell;
+    if (shell) return shell.includes('${{') ? null : programOfShell(shell);
+    runner ||= at['runs-on'] ?? '';
+  }
+  if (runner.includes('${{')) return null;
+  return /windows/i.test(runner) ? 'pwsh' : /ubuntu|macos|linux/i.test(runner) ? 'bash' : null;
+}
+
+const SHELLS_OF_AN_UNKNOWN_RUNNER = ['bash', 'pwsh'];
+
+function commandsOfSteps(scripts, unknownShell, budget) {
+  return scripts.flatMap(({ text, step }) => {
+    const dialect = DIALECT_OF_SHELL.get(shellOfStep(step) ?? unknownShell);
+    return dialect ? scriptCommands(text, dialect, budget).filter(c => c.program) : [];
+  });
 }
 
 const commandKey = ({ cmd, args }) => JSON.stringify([cmd, ...args]);
@@ -430,31 +448,34 @@ function notIn(commands, others) {
   });
 }
 
-// The shell reader is quadratic in brackets that stay open, so a crafted line could hold the guard for minutes.
-const MOST_READING = 1e7;
-const readable = scripts => scripts.reduce((sum, { text }) => sum + text.length * (text.match(/[({`]/g)?.length ?? 0), 0) <= MOST_READING;
+const MOST_READING = 3e6;
 
-// The scripts before and after the change: of the whole file when the head can be read and fits the diff, else of each hunk; null when they are too much to read.
-function scriptsOfChange(f, readHead, scriptsIn) {
+// What compare says of the scripts before and after the change: those of the whole file when the head can be read and fits the diff,
+// else of each hunk. null when a crafted script makes both too much to read.
+function compareScripts(f, readHead, scriptsIn, compare) {
   const head = f.deleted ? null : readHead();
   const after = typeof head === 'string' ? head.split(/\r?\n/) : null;
   const before = after && baseOf(f, after);
   const side = skipped => f.hunks.flatMap(hunk => scriptsIn(hunk.filter(([sign]) => sign !== skipped).map(([, text]) => text), false));
-  const ways = [() => before && [scriptsIn(before, true), scriptsIn(after, true)], () => [side('+'), side('-')]];
-  for (const way of ways) {
-    const scripts = way();
-    if (scripts?.every(readable)) return scripts;
+  const wholeFile = () => [scriptsIn(before, true), scriptsIn(after, true)];
+  const hunks = () => [side('+'), side('-')];
+  for (const scripts of before ? [wholeFile, hunks] : [hunks]) {
+    try { return compare(...scripts(), { left: MOST_READING }); } catch (e) { if (!(e instanceof RangeError)) throw e; }
   }
   return null;
 }
 
 // A command is kept when an equal one is left, or when a new one runs the same program with all its words and more.
-function losesRunCommand(f, readHead) {
-  const scripts = scriptsOfChange(f, readHead, runScripts);
-  if (!scripts) return f.removed.some(l => l.trim());
-  const [old, now] = scripts.map(side => side.flatMap(commandsOfStep).filter(c => c.cmd));
+function losesCommand(old, now, budget) {
   const added = notIn(now, old).map(({ cmd, args }) => ({ cmd, words: new Set(args) }));
-  return notIn(old, now).some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
+  const gone = notIn(old, now);
+  spend(budget, gone.length * added.length);
+  return gone.some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
+}
+
+function losesRunCommand(f, readHead) {
+  const loses = (old, now, budget) => SHELLS_OF_AN_UNKNOWN_RUNNER.every(shell => losesCommand(commandsOfSteps(old, shell, budget), commandsOfSteps(now, shell, budget), budget));
+  return compareScripts(f, readHead, runScripts, loses) ?? f.removed.some(l => l.trim());
 }
 
 const SHELL_SCRIPT = /\.(?:ba)?sh$/i;
@@ -462,18 +483,23 @@ const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
 const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
 const MAKES_TEMP_DIR = /^(?:\$\(|`)\s*mktemp\b[^()`]*[)`]$/;
 const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
+const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
+const APPENDS = /^(\w+)(?:\+=|\[)/;
 const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git']);
 const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
 
+const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.slice(0, 1) : SETS_VARIABLES.has(cmd) ? args : []);
+
 function variablesFromMktemp(commands) {
   const assigned = commands.flatMap(({ cmd, args, env }) => [...Object.entries(env), ...(DECLARES.has(cmd) ? args.map(a => ASSIGNMENT.exec(a)?.slice(1)).filter(Boolean) : [])]);
-  const other = new Set(assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name));
+  const appended = commands.flatMap(({ program, args }) => [program, ...args].map(word => APPENDS.exec(word)?.[1]).filter(Boolean));
+  const other = new Set([...assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name), ...commands.flatMap(namesSetBy), ...appended]);
   return new Set(assigned.filter(([name, value]) => value && !other.has(name)).map(([name]) => name));
 }
 
-function codeInArguments({ cmd, args }) {
-  if (cmd === 'eval') return scriptCommands(args.join(' '));
-  return cmd === 'trap' ? scriptCommands(args.find(a => !a.startsWith('-')) ?? '') : [];
+function codeInArguments({ cmd, args }, budget) {
+  if (cmd === 'eval') return scriptCommands(args.join(' '), 'posix', budget);
+  return cmd === 'trap' ? scriptCommands(args.find(a => !a.startsWith('-')) ?? '', 'posix', budget) : [];
 }
 
 function rmArguments({ cmd, args }) {
@@ -482,15 +508,17 @@ function rmArguments({ cmd, args }) {
   return at < 0 ? null : args.slice(at + 1);
 }
 
-function recursiveRemovals({ text }) {
-  const direct = scriptCommands(text);
+const RM_WORD = /\brm\b/;
+function recursiveRemovals({ text }, budget) {
+  if (!RM_WORD.test(text)) return [];
+  const direct = scriptCommands(text, 'posix', budget);
   const fromMktemp = variablesFromMktemp(direct);
   const isTempDir = p => {
     const [, plain, braced] = ONE_VARIABLE.exec(p) ?? [];
     const name = plain ?? braced;
     return name !== undefined && (namedTemp(name) || fromMktemp.has(name));
   };
-  return direct.flatMap(c => [c, ...codeInArguments(c)]).filter(c => {
+  return direct.flatMap(c => [c, ...codeInArguments(c, budget)]).filter(c => {
     const args = rmArguments(c);
     if (!args) return false;
     const end = args.includes('--') ? args.indexOf('--') : args.length;
@@ -501,12 +529,9 @@ function recursiveRemovals({ text }) {
   });
 }
 
-const RM_WORD = /\brm\b/;
 function addsRecursiveRemoval(f, readHead) {
-  const scripts = scriptsOfChange(f, readHead, lines => [{ text: lines.join('\n') }]);
-  if (!scripts) return f.added.some(l => RM_WORD.test(l));
-  const [before, after] = scripts.map(side => side.filter(({ text }) => RM_WORD.test(text)).flatMap(recursiveRemovals));
-  return notIn(after, before).length > 0;
+  const adds = (old, now, budget) => notIn(now.flatMap(s => recursiveRemovals(s, budget)), old.flatMap(s => recursiveRemovals(s, budget))).length > 0;
+  return compareScripts(f, readHead, lines => [{ text: lines.join('\n') }], adds) ?? f.added.some(l => RM_WORD.test(l));
 }
 
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
