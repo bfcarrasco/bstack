@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
+import { recordBrowserCheck } from './browser-status.mjs';
 
-const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]...';
+const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]... [--pr <number> [--base <origin>]]';
 const HEIGHT = 900;
 const DEFAULT_WIDTHS = [375, 768, 1280];
 const [SWEEP_FROM, SWEEP_TO] = [320, 1600];
@@ -39,6 +40,8 @@ function parseArgs(argv) {
     else if (argv[i] === '--user') args.user = value(i++);
     else if (argv[i] === '--password') args.password = value(i++);
     else if (argv[i] === '--cookie') args.cookies.push(value(i++));
+    else if (argv[i] === '--pr') args.pr = value(i++);
+    else if (argv[i] === '--base') args.base = value(i++);
     else if (!args.origin) args.origin = argv[i];
     else args.paths.push(argv[i]);
   }
@@ -47,9 +50,40 @@ function parseArgs(argv) {
   if (!(args.timeoutSeconds > 0 && args.timeoutSeconds <= 86400)) throw new Error(`--timeout takes seconds above 0 and up to 86400\n${USAGE}`);
   if (args.login && !(args.user && args.password)) throw new Error(`--login needs --user and --password\n${USAGE}`);
   if (args.cookies.some(c => !/^[^=;\s]+=[^;]*$/.test(c))) throw new Error(`--cookie takes one <name>=<value>\n${USAGE}`);
+  if (args.pr !== undefined || args.base !== undefined) return recordingArgs(args);
   const { pathname, search } = new URL(args.origin);
   if (!args.paths.length) args.paths.push(pathname + search);
   return args;
+}
+
+const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+const serverOf = url => [LOOPBACK.test(url.hostname) ? 'loopback' : url.hostname, url.port || url.protocol].join();
+
+function recordingArgs(args) {
+  const refuse = problem => { throw new Error(`${problem}\n${USAGE}`); };
+  if (!/^[1-9]\d*$/.test(args.pr ?? '')) refuse('--pr takes the PR number, and --base needs --pr');
+  if (args.widths) refuse(`--pr checks at ${DEFAULT_WIDTHS.join(', ')} px, so leave --widths out`);
+  if (!args.paths.length) refuse('--pr needs the paths to check');
+  const head = new URL(args.origin);
+  const pages = args.paths.map(p => URL.canParse(p, head) ? new URL(p, head) : refuse(`${p} is no path`));
+  const elsewhere = pages.find(page => page.origin !== head.origin);
+  if (elsewhere) refuse(`--pr checks pages on ${head.origin}, and ${elsewhere.href} is not`);
+  if (args.base !== undefined) {
+    if (!URL.canParse(args.base) || !/^https?:\/\/[^/?#]+\/?$/.test(args.base)) refuse('--base takes an origin, such as http://localhost:4001');
+    if (serverOf(new URL(args.base)) === serverOf(head)) refuse('--base is the same server as the one under test');
+  }
+  return { ...args, keys: true, paths: [...new Set(pages.map(pathOf))].map(p => head.origin + p) };
+}
+
+const pathOf = url => url.pathname + url.search + url.hash;
+
+function onBase(args) {
+  const { origin } = new URL(args.base);
+  const moved = address => {
+    const url = new URL(address, args.origin);
+    return url.origin === new URL(args.origin).origin ? origin + pathOf(url) : url.href;
+  };
+  return { ...args, origin, paths: args.paths.map(moved), login: args.login && moved(args.login), skipMissing: true };
 }
 
 function findBrowser(explicit) {
@@ -326,19 +360,23 @@ async function pageStatuses(cdp, sessionId, pages, paths, ended) {
 }
 
 async function runCheck(cdp, args, check, run) {
-  const pages = args.paths.map(p => new URL(p, args.origin));
+  let pages = args.paths.map(p => new URL(p, args.origin));
   const [start] = pages;
   const site = { origin: start.origin, login: args.login };
-  const sameOriginPath = url => (url.origin === start.origin ? url.pathname + url.search + url.hash : url.href);
-  const paths = pages.map(sameOriginPath);
+  const sameOriginPath = url => (url.origin === start.origin ? pathOf(url) : url.href);
+  let paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
   await signIn(cdp, sessionId, args, run);
+  if (args.skipMissing) {
+    pages = await withoutMissing(cdp, sessionId, pages, paths, run.ended);
+    paths = pages.map(sameOriginPath);
+  }
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
     const landed = await visit(cdp, sessionId, pages[i], paths[i], run);
     if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], site);
   };
-  const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(options)}, resize: ${RESIZE_IN_PAGE} })`);
+  const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(args.keys ? { ...options, keys: true } : options)}, resize: ${RESIZE_IN_PAGE} })`);
   const report = { findings: [], breakpoints: [] };
   for (const [i, path] of paths.entries()) {
     for (const [n, width] of (args.widths ?? DEFAULT_WIDTHS).entries()) {
@@ -350,6 +388,15 @@ async function runCheck(cdp, args, check, run) {
     report.breakpoints.push(...(await checkLoaded({ paths: [path], widths: [], range: [SWEEP_FROM, SWEEP_TO] })).breakpoints);
   }
   return report;
+}
+
+const GONE = [404, 410];
+
+async function withoutMissing(cdp, sessionId, pages, paths, ended) {
+  const statuses = await pageStatuses(cdp, sessionId, pages, paths, ended).catch(error => {
+    throw new Error(`could not open ${pages[0].origin} (${error.code ?? error.message}); is the base running?`);
+  });
+  return pages.filter((_, i) => !GONE.includes(statuses[i].status));
 }
 
 async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
@@ -422,6 +469,27 @@ async function main() {
   if (typeof WebSocket === 'undefined') throw new Error('needs Node 22 or later (global WebSocket)');
   const args = parseArgs(process.argv.slice(2));
   removeStaleProfiles();
+  process.stdout.on('error', error => {
+    if (error.code !== 'EPIPE') throw error;
+  });
+  if (args.pr) {
+    process.exitCode = await recordBrowserCheck({
+      pr: args.pr,
+      pages: args.paths.map(p => pathOf(new URL(p))),
+      inspectHead: () => inspect(args),
+      inspectBase: args.base && (() => inspect(onBase(args))),
+    }, { git: capture('git'), gh: capture('gh'), print, warn: line => console.error(line) });
+    return;
+  }
+  const report = await inspect(args);
+  process.exitCode = report.findings.length ? 1 : 0;
+  print(report);
+}
+
+const print = report => console.log(JSON.stringify(report, null, 2));
+const capture = command => args => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+async function inspect(args) {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = findBrowser(args.browser);
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
@@ -437,11 +505,7 @@ async function main() {
     await closeBrowser(child, cdp);
     removeProfile(profile);
   }
-  process.exitCode = report.findings.length ? 1 : 0;
-  process.stdout.on('error', error => {
-    if (error.code !== 'EPIPE') throw error;
-  });
-  console.log(JSON.stringify(report, null, 2));
+  return report;
 }
 
 async function closeBrowser(child, cdp) {

@@ -1,4 +1,4 @@
-(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true } = {}) => {
+(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true, keys = false } = {}) => {
   const IGNORED = '[hidden], [aria-hidden="true"], dialog:not([open]), template';
   const PLACEHOLDER = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}/g;
   const CONTROLS = 'input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea';
@@ -15,6 +15,19 @@
     }
     return chain.join(' > ');
   };
+
+  const FINDING_KEYS = {
+    overflow: ({ width, culprits }) => (culprits.length ? culprits : [null]).map(el => [width, el && (el.id || [el.tagName, ...[...el.classList].sort()])]),
+    'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text.replace(/\s+/g, ' '), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'template-placeholder': ({ text }) => [[text]],
+  };
+
+  const finding = ({ culprits, el, ...shown }) => ({
+    ...shown,
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, culprits, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
+  });
 
   const freeze = doc => {
     const style = doc.createElement('style');
@@ -53,10 +66,8 @@
     if (root.scrollWidth <= root.clientWidth) return null;
     const edge = root.clientWidth + 0.5;
     const culprits = [...doc.body.querySelectorAll('*')]
-      .filter(el => !ignored(el) && el.getBoundingClientRect().right > edge && !(el.parentElement.getBoundingClientRect().right > edge))
-      .slice(0, 5)
-      .map(describe);
-    return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth, elements: culprits };
+      .filter(el => !ignored(el) && el.getBoundingClientRect().right > edge && !(el.parentElement.getBoundingClientRect().right > edge));
+    return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth, elements: culprits.slice(0, 5).map(describe), culprits };
   };
 
   const labelled = el => el.labels?.length > 0
@@ -71,8 +82,8 @@
       seen.set(el.id, [...(seen.get(el.id) ?? []), el]);
     }
     for (const [id, els] of seen) if (els.length > 1) found.push({ check: 'duplicate-id', id, count: els.length });
-    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el) });
-    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim() });
+    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el), el });
+    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim(), el });
     const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -151,8 +162,8 @@
     for (const [n, width] of widths.entries()) {
       const view = await open(path, width);
       const over = overflow(view.doc);
-      if (over) findings.push({ check: 'overflow', path, width, ...over });
-      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => ({ path, ...f })));
+      if (over) findings.push(finding({ check: 'overflow', path, width, ...over }));
+      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => finding({ path, ...f })));
       view.close();
     }
     if (sweep) report.push(...await breakpoints(path));

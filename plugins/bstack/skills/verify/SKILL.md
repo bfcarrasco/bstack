@@ -31,6 +31,8 @@ When the diff touches HTML, CSS, templates or client JS, run [browser-check-run.
 - `findings`: overflow per width, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
 - `breakpoints`: each grid or flex-wrap switch from 320 to 1600 px with its narrowest column in ch. A report, not a gate.
 
+On a PR add `--pr <n> --base <origin>` after the push: the base commit served on another port, with the same data. The runner then posts the status `bstack/browser` on the head: success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base answers with 404, every finding is new. It needs a clean tree at the PR's head, else it says why and posts nothing (exit 2).
+
 ## Verdict language
 
 - **PASS**: the path works on the real surface and the evidence is attached.

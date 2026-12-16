@@ -1981,7 +1981,7 @@ test('#215: a verdict status on another head does not open the gate', () => {
 });
 
 test('#215: an agent cannot write the verdict or interrogate status by hand', () => {
-  for (const context of ['bstack/verdict', 'bstack/interrogate']) {
+  for (const context of ['bstack/verdict', 'bstack/interrogate', 'bstack/browser']) {
     for (const command of [
       `gh api repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f description=PASS`,
       `gh api -X POST repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f "description=confirmed=0 blocking=0"`,
@@ -1993,6 +1993,13 @@ test('#215: an agent cannot write the verdict or interrogate status by hand', ()
 test('#215: verdict statuses are not CI, so they neither make CI green nor red', () => {
   assert.match(ciState([{ __typename: 'StatusContext', context: 'bstack/verdict', state: 'SUCCESS' }]).detail, /no checks ran/);
   assert.equal(ciState([...GREEN, { __typename: 'StatusContext', context: 'bstack/interrogate', state: 'FAILURE' }]).ok, true);
+});
+
+test('#531: the browser status is not the checks: alone it leaves CI not green, and beside green checks it changes nothing', () => {
+  const browser = state => ({ __typename: 'StatusContext', context: 'bstack/browser', state });
+  assert.match(ciState([browser('SUCCESS')]).detail, /no checks ran/);
+  assert.equal(ciState([...GREEN, browser('SUCCESS')]).ok, true);
+  assert.equal(ciState([...GREEN, browser('FAILURE')]).ok, true);
 });
 
 test('#215: a saved verdict is posted as status and comment at the next merge', () => {
