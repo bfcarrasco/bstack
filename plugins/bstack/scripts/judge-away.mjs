@@ -27,6 +27,7 @@ const PR = /^[1-9]\d*$/;
 const JUDGE = 'bstack:judge';
 const TASK_MARK = 'Your only work is to have one pull request judged on this machine';
 const WAIT_MINUTES = 25;
+const NO_CAP = Infinity;
 const POLL_MS = 60000;
 
 export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post nothing yourself.
@@ -38,21 +39,6 @@ export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post
    <bstack scripts> is the folder your session rules name. This removes the worktree you stand in, so run nothing after it.
    When the builder cancels the judge, a message in this thread asks for this step alone: then run it, and start no judge.
 3. Your last message is only the judge's last line (bstack-judge: ...), and for UNPROVEN also what it says is missing. Without a verdict it is: no verdict: <why>`;
-
-const keyOf = project => project.repositoryIdentity?.canonicalKey?.toLowerCase() ?? '';
-const nameOf = key => key.split('/').at(-1);
-
-// T3 keeps the owner a repo had when its project was made, so a project of the same name is looked up.
-function underCurrentName(environment, repo, currentName) {
-  const wanted = `github.com/${repo}`.toLowerCase();
-  const projects = (environment.projects ?? []).map(project => {
-    const key = keyOf(project);
-    if (key === wanted || !key.startsWith('github.com/') || nameOf(key) !== nameOf(wanted)) return project;
-    const moved = currentName(key.slice('github.com/'.length))?.toLowerCase() === repo.toLowerCase();
-    return moved ? { ...project, repositoryIdentity: { ...project.repositoryIdentity, canonicalKey: wanted } } : project;
-  });
-  return { ...environment, projects };
-}
 
 function modelOn(environment, providerInstanceId) {
   const { model: family, effort } = rowFor('lane', { kind: 'mechanical' });
@@ -69,12 +55,11 @@ export function start({ pr, repo, links, environments, quota }, { mayStart, curr
   if (allowed.decision !== 'allow') return { judge: 'none', why: allowed.reason };
   const here = why => ({ judge: 'here', why });
   const reachable = new Set(links.links.filter(l => l.status === 'reachable').map(l => l.environmentId));
-  const others = environments.filter(e => reachable.has(e.environmentId) && e.environmentId !== links.environmentId && e.capabilities)
-    .map(e => underCurrentName(e, repo, currentName));
+  const others = environments.filter(e => reachable.has(e.environmentId) && e.environmentId !== links.environmentId && e.capabilities);
   if (!others.length) return here('no other machine is reachable');
   let slot;
   try {
-    [slot] = pick({ repo, tickets: [pr], environments: others, quota });
+    [slot] = pick({ repo, tickets: [pr], environments: others, quota, builders: NO_CAP }, currentName).placed;
   } catch (e) {
     return here(e.message);
   }
