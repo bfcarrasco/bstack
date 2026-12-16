@@ -298,6 +298,13 @@ test('#495: a call frees its lock when the folder listing misses it, as it can w
   assert.ok(lock.take('o/r', { pr: 'p7', head: 'h' }, () => false).held);
 });
 
+test('#495: a call frees a lock that a version without repos/ took', () => {
+  const dir = lockDir();
+  fs.writeFileSync(path.join(dir, 'o_r.lock'), JSON.stringify({ repo: 'o/r', pr: 'p5', head: 'h', call: 'A', at: Date.now(), token: 't' }));
+  mergeLock(dir).releaseCall('A');
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test('#351: text that only looks like a background merge does not keep a failed one locked, and a real one after a line break does', () => {
   for (const command of [
     `${MERGE_5} --subject "feat: search & filter"`,
