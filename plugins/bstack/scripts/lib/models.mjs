@@ -8,11 +8,11 @@
 // `{ min }` holds for a count at least that high.
 export const MODEL_TABLE = {
   judge: [
-    { unknown: true, model: 'opus' },
-    { tier: 2, model: 'opus' },
-    { riskPath: true, model: 'opus' },
-    { tier: 1, model: 'sonnet' },
-    { tier: 0, model: 'sonnet', needed: false },
+    { unknown: true, model: 'opus', effort: 'medium' },
+    { tier: 2, model: 'opus', effort: 'medium' },
+    { riskPath: true, model: 'opus', effort: 'medium' },
+    { tier: 1, model: 'sonnet', effort: 'medium' },
+    { tier: 0, model: 'sonnet', effort: 'medium', needed: false },
   ],
   worker: [
     { expectedTier: [0, 1], exposure: 'internal', model: 'sonnet' },
@@ -46,4 +46,4 @@ const holds = (want, have) => {
 export const rowFor = (role, facts) => (MODEL_TABLE[role] ?? [])
   .find(row => Object.entries(row).every(([field, want]) => CHOICES.has(field) || holds(want, facts[field]))) ?? null;
 
-export const roleOf = agentType => /^bstack:(judge|worker)$/.exec(String(agentType ?? ''))?.[1] ?? null;
+export const roleOf = agentType => (typeof agentType === 'string' ? /^bstack:(judge|worker)$/.exec(agentType)?.[1] ?? null : null);
