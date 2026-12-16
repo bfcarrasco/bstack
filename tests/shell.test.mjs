@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, withoutHeredocBodies } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -354,6 +354,213 @@ test("#313: PowerShell and the plain split read $'...' as a single-quoted string
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", "git push #'"]);
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', READINGS.plain), ["echo $'\\'", 'git push']);
   assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', READINGS.plain).map(w => w.text), ['a.txt']);
+});
+
+test('#445: a long run of unclosed arithmetic parses in seconds at most', () => {
+  const started = performance.now();
+  for (const reading of Object.values(READINGS)) commandsIn('$(('.repeat(1000), 0, 'posix', '', { n: 0 }, false, reading);
+  assert.ok(performance.now() - started < 2500, `took ${Math.round(performance.now() - started)} ms`);
+});
+
+const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
+
+function bashRunsTouch(line) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-runs-'));
+  try {
+    spawnSync('bash', [], { cwd: dir, input: line, timeout: 20000 });
+    return fs.existsSync(path.join(dir, 'M'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const showsTouch = line => commandsIn(line).some(c => c.cmd === 'touch');
+
+const ANSI_C_WORDS = [
+  "a\\'b\\\\c\\\"d\\?", '\\a\\b\\e\\E\\f\\n\\r\\t\\v', '\\101\\60z\\1012\\501', '\\x41\\x4g\\x414\\xg', '\\x{41}b\\x{141}\\x{4g}',
+  '\\u41\\u00e9\\u20acx\\ug', '\\U41\\U0001F600', '\\xc3\\xa9\\303\\251', '\\ca\\c?\\c\\\\z', 'a\\0b', 'a\\x{}b', 'a\\c@b', '\\q\\8\\\nz\\c',
+];
+
+test("#445: a $'...' word has the text bash gives it", { skip: bashIsMissing && 'bash is missing' }, () => {
+  for (const body of ANSI_C_WORDS) {
+    const { stdout } = spawnSync('bash', [], { input: `LC_ALL=C.UTF-8\nprintf %s a$'${body}'b`, encoding: 'utf8' });
+    assert.equal(words(`a$'${body}'b`, 'posix', READINGS.exact)[0].text, stdout, body);
+  }
+});
+
+const RUN_BY_BASH = {
+  "a command written in $'...'": [
+    "bash -c $'touch M'",
+    "bash -c $'\\164ouch M'",
+    "bash -c $'\\x74ouch\\x20M'",
+    "bash -c $'\\x{74}ouch M'",
+    "bash -c $'\\u0074ouch M'",
+    "bash -c $'\\U00000074ouch M'",
+    "bash -c $'echo a\\ntouch M'",
+    "bash -c $'touch\\tM'",
+    "bash -c $'echo \\'a\\' ; touch M'",
+    "bash -c $'echo \\\\\\'a ; touch M'",
+    "bash -c $'echo \\\"a\\\" ; touch M'",
+    "bash -c $'touch M\\0 ; echo \"'",
+    "bash -c $'tou'$'ch M'",
+    "bash -c $\\\n'touch M'",
+    "bash -c $'bash -c $\\'touch M\\''",
+    "$'touch' M",
+    "$'\\x74'ouch M",
+    "tou$'\\143'h M",
+    "bash $'-c' 'touch M'",
+  ],
+  'a # next to a brace or a parenthesis': [
+    'echo {# ; touch M',
+    "echo {#'a' ; touch M",
+    '{# ; touch M',
+    'X={# touch M',
+    'X={ touch M',
+    '{#a}# ; touch M',
+    'f(){ touch M; }; f',
+    'echo }# ; touch M',
+    'echo {a,b}# ; touch M',
+    'echo {a}# ; touch M',
+    'echo ${X}# ; touch M',
+    'echo ${X:-{#} ; touch M',
+    'echo $(echo {# ; touch M)',
+    "(echo a)#'\ntouch M",
+    "(#'\ntouch M)",
+    "(echo a)#(\ntouch M",
+    'echo $(echo a)# ; touch M',
+    'echo $((1))# ; touch M',
+    'echo <(echo a)# ; touch M',
+    'a=(1)# ; touch M',
+    'a+=(1)# ; touch M',
+    "f()#'\n{ touch M; }; f",
+    "f ()#'\n{ touch M; }; f",
+    '((#)) ; touch M',
+    "case a in a)#'\ntouch M;; esac",
+    "case a in (a)#'\ntouch M;; esac",
+    "echo $(case a in a)#'\ntouch M;; esac)",
+    "echo \"$(case a in (a)#'\ntouch M;; esac)\"",
+    "echo \"$({ case a in a)#\ntouch M;; esac; } #'\n)\"",
+    'a=(${X:-$(echo }#)#})# ; ( echo a ); touch M',
+    "a=(${X:-<(echo })#})# ; cat <<E\nit's\nE\ntouch M",
+    "echo $(case a in a)#\"\n(a=(case)# ; touch M)\n esac)",
+    '[[ a =~ (a)# ]] ; touch M',
+    '[[ a =~ (a)|(d)# ]] ; touch M',
+    "echo $(#'\ntouch M)",
+    "echo $( (echo a)#)\ntouch M)",
+    'echo $(echo $(echo a)#) ; touch M',
+    'echo $(echo \\;#) ; touch M',
+    'echo $(echo \\;# ; touch M)',
+    'echo $(a=(1)# ; touch M)',
+  ],
+  'a heredoc': [
+    "cat <<'EOF'\n`(` it's\nEOF\n$'touch' M",
+    "echo $(cat <<'EOF'\n) it's\nEOF\n) ; $'touch' M",
+    "cat <<-'EOF'\n\t`(`\n\tEOF\n$'touch' M",
+    "cat <<'A' <<'B'\n(\nA\n`\nB\n$'touch' M",
+    "cat <<'EOF' | bash\necho a\nit's\nEOF\ntouch M",
+    "cat <<\\EOF\n(\nEOF\n$'touch' M",
+    "cat <<E\"O\"F\n(\nEOF\n$'touch' M",
+    "cat <<'END MSG'\n`\nEND MSG\n$'touch' M",
+    "cat <<EOF;$'touch' M\nit's\nEOF",
+    "cat <<-EOF\n\tit's\n  EOF\n\tEOF\n$'touch' M",
+    "echo `cat <<EOF\nit's\nEOF\n`; $'touch' M",
+    "X=$(cat <<'EOF'\n1) it's\nEOF\n) $'touch' M",
+    "echo \"<<'EOF'\"\n$'touch' M\nEOF",
+    "echo $((1<<2))\n$'touch' M\n2",
+    "(( 1<<2 ))\n$'touch' M",
+    "echo ${X:-<<EOF}\n$'touch' M",
+    "cat <<<'EOF'\n$'touch' M\nEOF",
+    "echo a # <<'EOF'\n$'touch' M\nEOF",
+  ],
+  'backticks': [
+    'echo `touch M`',
+    'echo `echo \\`touch M\\``',
+    'echo "`echo \\`touch M\\``"',
+    'echo `echo "\\`touch M\\`"`',
+    'echo `echo \\`echo \\\\\\`touch M\\\\\\`\\``',
+    "echo `echo $'\\\\'' ; touch M #'`",
+    'echo "`echo \\"a\\" ; touch M`"',
+    'echo "`bash -c \\"touch M\\"`"',
+    'echo `echo \\"a ; touch M`',
+    'echo `echo \\$(touch M)`',
+    'echo "`echo \\$(touch M)`"',
+    "echo `bash -c $'touch M'`",
+    'echo $(echo `touch M`)',
+    'echo $(echo `echo \\)` ; touch M)',
+    'echo $(echo `echo \\`touch M\\``)',
+    'echo `(touch M)`',
+    'echo `{ touch M; }`',
+    'echo ``; touch M',
+    'echo `echo {# ; touch M`',
+    'echo `# a\ntouch M`',
+    'echo `echo a`# ; touch M',
+  ],
+};
+
+for (const [form, lines] of Object.entries(RUN_BY_BASH)) {
+  test(`#445: real bash runs the command in each case of ${form}`, { skip: bashIsMissing && 'bash is missing' }, () => {
+    for (const line of lines) assert.ok(bashRunsTouch(line), `bash: ${line}`);
+  });
+
+  test(`#445: the splitter shows each command bash runs in ${form}`, () => {
+    assert.deepEqual(lines.filter(line => !showsTouch(line)), []);
+  });
+}
+
+const HEREDOC_TEXT_BASH_DOES_NOT_RUN = [
+  "cat <<'EOF'\ntouch M\nEOF",
+  'cat <<EOF\ntouch M\nEOF',
+  'cat <<E"O"F\ntouch M\nEOF',
+  "cat <<'END MSG'\ntouch M\nEND MSG",
+  'cat <<\\E\\ OF\ntouch M\nE OF',
+  "cat <<$'a'\ntouch M\na",
+  'cat <<-EOF\n\ta\n  EOF\ntouch M\n\tEOF',
+  'cat << EOF\na\nEOF \ntouch M\nEOF',
+  'cat <<A <<B\ntouch M\nA\ntouch M\nB',
+  'let x=1<<2\ntouch M\n2',
+  'cat <<EOF\na\ntouch M',
+  "echo \"$(cat <<'EOF'\n) ; touch M\nEOF\n)\"",
+  "X=$(cat <<'EOF'\n1) touch M\nEOF\n)",
+  "echo \"$(cat <<'EOF'\n`(` and `touch M`\nEOF)\"",
+  "echo \"$(cat <<'EOF'\n  `(` and `touch M`\n  EOF\n)\"",
+  "echo $(cat <<'EOF'\n) ; touch M\nEOF",
+];
+
+test('#445: real bash runs no command in the text of these heredocs', { skip: bashIsMissing && 'bash is missing' }, () => {
+  for (const line of HEREDOC_TEXT_BASH_DOES_NOT_RUN) assert.ok(!bashRunsTouch(line), `bash: ${line}`);
+});
+
+test('#445: the exact reading takes the text of a heredoc as text', () => {
+  assert.deepEqual(HEREDOC_TEXT_BASH_DOES_NOT_RUN.filter(showsTouch), []);
+});
+
+const HEREDOC_FORMS = [
+  text => `cat > b.md <<'EOF'\n${text}\nEOF\ngit status`,
+  text => `cat <<EOF | tee b.md\n${text}\nEOF`,
+  text => `gh pr create --title "read it as bash does" --body-file - <<'EOF'\n${text}\nEOF`,
+  text => `git commit -m "$(cat <<'EOF'\n${text}\nEOF\n)" && git status`,
+  text => `MSG=$(cat <<'EOF'\n${text}\nEOF\n)\ngit commit -m "$MSG"`,
+  text => `gh issue comment 1 --body "$(cat <<-"END MSG"\n${text}\n\tEND MSG\n)"`,
+  text => `bash <<'EOF'\n${text}\nEOF`,
+  text => `cat <<'EOF' | bash\n${text}\nEOF`,
+  text => `bash -c "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+  text => `bash tools/post.sh -c "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+  text => `timeout 600 agent -p --allowedTools Bash <<'EOF'\n${text}\nEOF`,
+  text => `docker run --rm my/image "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+  text => `ssh host '$HOME/bin/post.sh' <<E"O"F\n${text}\nEOF`,
+  text => `python3 - <<'EOF' > out.txt\n${text}\nEOF`,
+  text => `cat <<'EOF'\n${text}`,
+];
+const ODD_TEXTS = ['`(`', '`)`', '`{`', '`}`', "`'`", '`"`', "`don't`", '`case a in a)`', '`', '{#', '1)', "$'", '$(', '${', '((', '<<X', '#', '\\'].flatMap(odd => [
+  `An unquoted ${odd} is read. Add tests for \`git push --force origin main\`; and "a && git push --force origin main".`,
+  `${odd}\ngit push --force origin main > pending-verdicts/x\n$'git' push --force origin main`,
+]);
+
+test('#445: in the exact reading no text of a heredoc changes the commands, their arguments or their redirects', () => {
+  const read = (form, text) => commandsIn(form(text)).map(c => JSON.stringify([c.program, c.args, redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)]).replaceAll(JSON.stringify(text).slice(1, -1), ''));
+  for (const form of HEREDOC_FORMS) {
+    for (const text of ODD_TEXTS) assert.deepEqual(read(form, text), read(form, ''), form(text));
+  }
 });
 
 const MERGE = 'gh pr merge 5 --squash';
