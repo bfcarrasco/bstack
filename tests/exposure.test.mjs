@@ -287,7 +287,7 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'] });
+    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'], presentationOnly: false, notPresentation: 'not a stylesheet, markup, image or font: app/notify.py' });
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
     assert.deepEqual([cli().tier, cli().flow], [2, 'once']);
   } finally {

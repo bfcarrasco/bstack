@@ -3,7 +3,8 @@
 //   0  docs only                                        -> nothing
 //   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict
 //   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
-// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps })
+// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps,
+//   presentationOnly, notPresentation }; the last is the first reason the diff is not presentation only, else null)
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -774,6 +775,325 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
 }
 
+// Presentation only: an allow-list over the whole file before and after the change. What a changed line touches must be recognised, and
+// everything else must read the same on both sides, so a change cannot give an unchanged line another meaning.
+const IMAGE_OR_FONT = /\.(png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot)$/i;
+const CSS_FILE = /\.(css|scss|less)$/i;
+const MARKUP_FILE = /\.(html?|jinja2?|j2)$/i;
+const SVG_FILE = /\.svg$/i;
+const LONGEST_FILE = 1000000;
+const DEEPEST_NESTING = 500;
+const LONGEST_TEMPLATE_CODE = 20000;
+
+const words = text => new Set(text.split(/\s+/));
+const SHAPING_ELEMENTS = words('body div span p h1 h2 h3 h4 h5 h6 hgroup section article header footer main nav aside address blockquote figure figcaption ul ol li dl dt dd table caption colgroup col thead tbody tfoot tr th td strong em b i small u s sub sup mark abbr cite code pre kbd samp br wbr hr');
+const VOID_ELEMENTS = words('area base br col embed hr img input link meta source track wbr');
+const RAW_ELEMENTS = words('script style textarea title xmp iframe noembed noframes noscript plaintext');
+const NO_TEXT_INSIDE = words('select option optgroup datalist svg math object');
+const SHAPING_ATTRIBUTES = words('class style title lang dir role colspan rowspan scope align valign width height aria-label aria-hidden aria-describedby aria-labelledby aria-level aria-current aria-live aria-description aria-roledescription');
+const SVG_SHAPES = words('svg g path rect circle ellipse line polyline polygon defs lineargradient radialgradient stop clippath mask symbol text tspan');
+const SVG_ATTRIBUTES = words('class style xmlns viewbox d points x y x1 y1 x2 y2 cx cy r rx ry fx fy dx dy width height fill fill-rule fill-opacity stroke stroke-width stroke-linecap stroke-linejoin stroke-miterlimit stroke-dasharray stroke-dashoffset stroke-opacity opacity color transform offset stop-color stop-opacity clip-path clip-rule clippathunits mask maskunits gradientunits gradienttransform preserveaspectratio font-family font-size font-weight font-style letter-spacing text-anchor dominant-baseline vector-effect role aria-hidden aria-label focusable');
+const SVG_FILE_ELEMENTS = new Set([...SVG_SHAPES, 'title', 'desc', 'style', 'use']);
+const SVG_FILE_ATTRIBUTES = new Set([...SVG_ATTRIBUTES, 'id', 'version', 'xmlns:xlink', 'xml:space', 'href', 'xlink:href', 'data-name', 'enable-background']);
+const SVG_NAMESPACES = { xmlns: 'http://www.w3.org/2000/svg', 'xmlns:xlink': 'http://www.w3.org/1999/xlink' };
+const XML_DECLARATION = /^<\?xml\s+version="1\.[01]"(?:\s+encoding="utf-8")?(?:\s+standalone="(?:yes|no)")?\s*\?>$/i;
+
+const CSS_STRING = String.raw`"(?:[^"\\\n\r\f]|\\[^])*"?|'(?:[^'\\\n\r\f]|\\[^])*'?`;
+const CSS_URL = String.raw`\burl\(\s*(?:${CSS_STRING}|[^)]*)`;
+const cssTokens = lineComments => new RegExp(String.raw`(\/\*[^]*?(?:\*\/|$)${lineComments ? String.raw`|\/\/[^\n\r\f]*` : ''})|(${CSS_URL})|(${CSS_STRING})`, 'gi');
+const CSS_AT_RULES = words('@media @supports @keyframes @-webkit-keyframes @font-face @container @layer @page @property @starting-style @scope @counter-style @include @mixin @extend @apply @theme @tailwind @utility @variant');
+const CSS_RUNS = /\bexpression\s*\(|(?<![\w-])behavior\s*:|-moz-binding|\burl\s*\(|`/i;
+const ADDRESS_OUTSIDE = /^(?:(?!data:(?:image|font)\/)[a-z][a-z\d+.-]*:|[/\\]{2})/i;
+const COMPUTED_ADDRESS = /^@|[$@#]\{|\$|\{\{|\{%|<%/;
+const cssUnescaped = text => text.replace(/\\(?:([\da-f]{1,6})[ \t\n\r\f]?|(\r\n|[\n\r\f])|([^]))/gi, (_, hex, newline, char) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : newline ? '' : char));
+const bareAddress = text => text.replace(/[\t\n\r]/g, '').replace(/^[\0-\x20]+/, '');
+
+// The parts of a stylesheet that load, run or cannot be read, in order. Equal before and after means a change touched none of them.
+function cssRisks(css, { lineComments = false, fragmentsOnly = false } = {}) {
+  const risks = [];
+  const code = css.replace(cssTokens(lineComments), (token, comment, url) => {
+    if (comment) return ' ';
+    const address = bareAddress(cssUnescaped((url ? url.replace(/^url\(\s*/i, '') : token).replace(/^["']|["']$/g, '')));
+    if (ADDRESS_OUTSIDE.test(address) || (url && (COMPUTED_ADDRESS.test(address) || (fragmentsOnly && !address.startsWith('#'))))) risks.push(token);
+    return url ? ' u(' : ' "" ';
+  });
+  const plain = cssUnescaped(code);
+  if (CSS_RUNS.test(plain)) risks.push(...plain.split('\n').filter(l => CSS_RUNS.test(l)), CSS_RUNS.exec(plain)[0]);
+  for (const [rule] of plain.matchAll(/@[\w-]+[^;{]*/g)) if (!CSS_AT_RULES.has(/^@[\w-]+/.exec(rule)[0].toLowerCase())) risks.push(rule);
+  return risks;
+}
+
+const TEMPLATE_CLOSINGS = { '{{': '}}', '{%': '%}', '{#': '#}', '<%': '%>' };
+const CHANGES_HOW_HTML_READS = new RegExp(String.raw`<!--|-->|<\/?(?:${[...RAW_ELEMENTS].join('|')})\b`, 'i');
+const TEMPLATE_SKIPS_HTML = /^\{%[-+~]?\s*(?:raw|verbatim|comment)\b/;
+const TEMPLATE_STRINGS = /"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'/g;
+const TEMPLATE_OUTPUT = /^\{\{[-+~]?\s*(?!(?:if|else|end|range|with|template|block|define|break|continue|each|unless|partial)\b)[\w(]/;
+const PASSES_TEXT_ON = /^\{%[-+~]?\s*(?:if|elif|else|endif|for|endfor|let\b[^%]*=|trans|endtrans)(?!\w)|^\{\{[-+~]?\s*(?!(?:block|define|template)\b)[\w(]|^\{#/;
+const SCRIPT_THAT_OUTLIVES_ITS_END = /<!--[^]*<script/i;
+const UNREADABLE = 'markup or template code that cannot be read';
+
+class UnreadableMarkup extends Error {}
+const unreadable = () => { throw new UnreadableMarkup(); };
+
+function templateEnd(text, at) {
+  const opening = text.slice(at, at + 2);
+  const closing = text.indexOf(TEMPLATE_CLOSINGS[opening], at + 2);
+  if (closing < 0 || closing - at > LONGEST_TEMPLATE_CODE) unreadable();
+  const inner = text.slice(at + 2, closing);
+  const bare = inner.replace(TEMPLATE_STRINGS, '');
+  const balanced = opening === '{#' || (!/["']/.test(bare) && bare.split('{').length === bare.split('}').length);
+  if (!balanced || CHANGES_HOW_HTML_READS.test(inner) || TEMPLATE_SKIPS_HTML.test(text.slice(at, at + 40))) unreadable();
+  return closing + 2;
+}
+
+// Where closing (a global pattern) first matches outside template code, and the template code passed on the way.
+function scanTo(text, at, closing) {
+  const next = new RegExp(String.raw`(\{\{|\{%|\{#|<%)|${closing}`, 'gi');
+  const templates = [];
+  next.lastIndex = at;
+  for (let m; (m = next.exec(text));) {
+    if (!m[1]) return { from: m.index, to: next.lastIndex, templates };
+    next.lastIndex = templateEnd(text, m.index);
+    templates.push([m.index, next.lastIndex]);
+  }
+  return unreadable();
+}
+
+const TEMPLATE_AT = /\{\{|\{%|\{#|<%/y;
+const TAG_NAME = /<(\/?)([a-z](?:(?!\{\{|\{%|\{#|<%)[^\t\n\f\r />])*)/iy;
+const ATTRIBUTE_NAME = /=?(?:(?!\{\{|\{%|\{#|<%)[^\t\n\f\r />=])+|=/y;
+const HTML_SPACE = /[\t\n\f\r ]*/y;
+const at = (pattern, text, index) => { pattern.lastIndex = index; return pattern.exec(text); };
+const skipSpace = (text, index) => index + at(HTML_SPACE, text, index)[0].length;
+
+function readTag(text, start) {
+  const [opened, slash, name] = at(TAG_NAME, text, start);
+  const tag = { kind: 'tag', start, name: name.toLowerCase(), closes: Boolean(slash), selfClosing: false, attributes: [], hasTemplate: false };
+  let i = start + opened.length;
+  for (;;) {
+    i = skipSpace(text, i);
+    if (i >= text.length) unreadable();
+    if (text[i] === '>') return { ...tag, end: i + 1 };
+    if (text[i] === '/') { tag.selfClosing = text[++i] === '>'; continue; }
+    if (at(TEMPLATE_AT, text, i)) { tag.hasTemplate = true; i = templateEnd(text, i); continue; }
+    const attribute = { name: at(ATTRIBUTE_NAME, text, i)[0].toLowerCase(), value: '' };
+    tag.attributes.push(attribute);
+    i += attribute.name.length;
+    const equals = skipSpace(text, i);
+    if (text[equals] !== '=') continue;
+    i = skipSpace(text, equals + 1);
+    const quote = /["']/.test(text[i] ?? '') ? text[i] : '';
+    const value = scanTo(text, i + quote.length, quote || String.raw`(?=[\t\n\f\r >])`);
+    if (value.templates.length) tag.hasTemplate = true;
+    attribute.value = text.slice(i + quote.length, value.from);
+    i = value.to;
+  }
+}
+
+function markupTokens(text, { xml = false } = {}) {
+  const tokens = [];
+  const special = /\{\{|\{%|\{#|<%|<!--|<[!?]|<\/?[a-z]|<\//gi;
+  const addText = (kind, from, to) => {
+    for (let start = from; start < to;) {
+      const newline = text.indexOf('\n', start);
+      const end = newline < 0 || newline >= to ? to : newline + 1;
+      tokens.push({ kind, start, end });
+      start = end;
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    special.lastIndex = i;
+    const m = special.exec(text);
+    addText('text', i, m ? m.index : text.length);
+    if (!m) break;
+    const start = m.index;
+    if (TEMPLATE_CLOSINGS[m[0]]) {
+      if (xml) unreadable();
+      tokens.push({ kind: 'template', start, end: (i = templateEnd(text, start)) });
+    } else if (m[0] === '<!--') {
+      const empty = !xml && /^<!---?>/.exec(text.slice(start, start + 6));
+      tokens.push({ kind: 'comment', start, end: (i = empty ? start + empty[0].length : scanTo(text, start + 4, xml ? '-->' : '--!?>').to) });
+    } else if (/^<\/?[a-z]/i.test(m[0])) {
+      const tag = readTag(text, start);
+      tokens.push(tag);
+      i = tag.end;
+      if (xml || tag.closes || !RAW_ELEMENTS.has(tag.name)) continue;
+      const raw = scanTo(text, i, String.raw`(?=<\/${tag.name}[\t\n\f\r />])`);
+      if (SCRIPT_THAT_OUTLIVES_ITS_END.test(text.slice(i, raw.from))) unreadable();
+      const kind = tag.name === 'style' ? 'style' : 'raw';
+      addText(kind, i, raw.from);
+      if (kind === 'style') for (const [from, to] of raw.templates) tokens.push({ kind: 'style template', start: from, end: to });
+      i = raw.from;
+    } else if (m[0] === '<?' && !xml) unreadable();
+    else tokens.push({ kind: 'declaration', start, end: (i = scanTo(text, start + 2, '>').to) });
+  }
+  return tokens.map(t => ({ ...t, raw: text.slice(t.start, t.end) }));
+}
+
+const svgValue = ({ name, value }) => !/[&{<]/.test(value) && (SVG_NAMESPACES[name] === undefined || SVG_NAMESPACES[name] === value) && (!/^(?:xlink:)?href$/.test(name) || /^#[\w.-]+$/.test(value)) && (name in SVG_NAMESPACES || !cssRisks(value, { fragmentsOnly: true }).length);
+const htmlValue = ({ name, value }) => !/[{}`]|\[\[/.test(value) && (name !== 'style' || (!value.includes('&') && !cssRisks(value).length));
+const unknownAttribute = (tag, names, valueIsPlain) => tag.attributes.find(a => !names.has(a.name) || !valueIsPlain(a));
+const shapesSvg = tag => !tag.hasTemplate && SVG_SHAPES.has(tag.name) && !unknownAttribute(tag, SVG_ATTRIBUTES, svgValue);
+const TEXT_THAT_MAY_RUN = /[<{}`]|\[\[|\$\{|(?:^|\s)@\w/;
+const LINE_STATEMENT = /^\s*[#%]/;
+
+function tagReason(tag) {
+  if (!SHAPING_ELEMENTS.has(tag.name)) return `element <${tag.name}>`;
+  if (tag.hasTemplate) return `template code in <${tag.name}>`;
+  const unknown = unknownAttribute(tag, SHAPING_ATTRIBUTES, htmlValue);
+  return unknown ? `attribute ${unknown.name}` : null;
+}
+
+const KIND_REASONS = { template: 'template code', comment: 'comment', declaration: 'declaration', raw: 'script or other raw text', 'style template': 'template code in a style element' };
+
+// The first changed token that is not presentation. Text counts only inside an element opened in the same block or macro: bare text may be
+// what another template puts in a script or an address.
+function markupReason(text, tokens, isChanged) {
+  const isInHeadPart = t => t.kind === 'tag' && (['meta', 'base'].includes(t.name) || (t.name === 'head' && t.closes));
+  const headEnd = tokens.findLastIndex(isInHeadPart);
+  let open = [];
+  let svg = null;
+  for (const [i, t] of tokens.entries()) {
+    const changed = isChanged(t);
+    if (svg || (t.kind === 'tag' && t.name === 'svg')) {
+      svg ??= { depth: 0, changed: false, plain: true };
+      svg.changed ||= changed;
+      if (t.kind === 'tag' ? !shapesSvg(t) : t.kind !== 'text' || t.raw.trim()) svg.plain = false;
+      if (t.kind === 'tag' && t.name === 'svg' && !(t.selfClosing && !t.closes)) svg.depth += t.closes ? -1 : 1;
+      if (svg.changed && (!svg.plain || (changed && i < headEnd))) return 'inline SVG that is not only shapes';
+      if (svg.depth <= 0) svg = null;
+      if (!svg && changed && open.some(name => NO_TEXT_INSIDE.has(name))) return 'change inside a form field';
+      continue;
+    }
+    if (changed && !(t.kind === 'text' && !t.raw.trim()) && t.kind !== 'style') {
+      if (t.kind === 'tag' && tagReason(t)) return tagReason(t);
+      if (KIND_REASONS[t.kind] && !(t.kind === 'template' && TEMPLATE_OUTPUT.test(t.raw))) return KIND_REASONS[t.kind];
+      if (i < headEnd) return 'change in the head of the page';
+      if (open.some(name => NO_TEXT_INSIDE.has(name))) return 'change inside a form field';
+      if (t.kind === 'text' && (TEXT_THAT_MAY_RUN.test(t.raw) || ((t.start === 0 || text[t.start - 1] === '\n') && LINE_STATEMENT.test(t.raw)))) return 'text that may be template code';
+      if (t.kind !== 'tag' && !open.length) return 'text outside any element';
+    }
+    if (t.kind === 'template' && !PASSES_TEXT_ON.test(t.raw)) open = [];
+    if (t.kind !== 'tag' || VOID_ELEMENTS.has(t.name)) continue;
+    if (!t.closes) open.push(t.name);
+    else if (open.includes(t.name)) open.length = open.lastIndexOf(t.name);
+    if (open.length > DEEPEST_NESTING) unreadable();
+  }
+  return svg?.changed ? 'inline SVG that is not closed' : null;
+}
+
+function changedIn(text, changedLines) {
+  const lineOf = [];
+  let line = 0;
+  for (let i = 0; i <= text.length; i++) { lineOf.push(line); if (text[i] === '\n') line++; }
+  const changedBefore = [0];
+  for (let i = 0; i <= line; i++) changedBefore.push(changedBefore[i] + (changedLines.has(i) ? 1 : 0));
+  return ({ start, end }) => changedBefore[lineOf[Math.max(start, end - 1)] + 1] > changedBefore[lineOf[start]];
+}
+
+const doesMoreThanShape = t => t.kind === 'template' || (t.kind === 'tag' && tagReason(t) !== null && !shapesSvg(t));
+const joined = items => JSON.stringify(items);
+const styleOf = tokens => tokens.filter(t => t.kind === 'style').map(t => t.raw).join('');
+
+function markupChangeReason(before, after) {
+  const sides = [before, after].map(({ text, changedLines }) => {
+    const tokens = markupTokens(text);
+    const isChanged = changedIn(text, changedLines);
+    return { reason: markupReason(text, tokens, isChanged), unchanged: tokens.filter(t => !isChanged(t)).map(t => [t.kind, t.raw]), behaviour: tokens.filter(doesMoreThanShape).map(t => t.raw), style: cssRisks(styleOf(tokens)) };
+  });
+  const reason = sides.find(s => s.reason)?.reason;
+  if (reason) return reason;
+  const [old, now] = sides;
+  if (joined(old.behaviour) !== joined(now.behaviour)) return 'template code added, removed, changed or moved';
+  if (joined(old.style) !== joined(now.style)) return 'stylesheet import or address outside the app';
+  return joined(old.unchanged) !== joined(now.unchanged) ? 'change that gives an unchanged line another meaning' : null;
+}
+
+function svgFileReason({ text }) {
+  const tokens = markupTokens(text.replace(/^﻿/, ''), { xml: true });
+  const styles = [];
+  let inStyle = false;
+  for (const t of tokens) {
+    if (t.kind === 'declaration' && !XML_DECLARATION.test(t.raw)) return 'SVG declaration';
+    if (t.kind === 'text' && inStyle) styles.push(t.raw);
+    if (inStyle && t.kind !== 'text' && !(t.kind === 'tag' && t.closes)) return 'SVG style that cannot be read';
+    if (t.kind !== 'tag') continue;
+    if (!SVG_FILE_ELEMENTS.has(t.name)) return `SVG element <${t.name}>`;
+    const unknown = unknownAttribute(t, SVG_FILE_ATTRIBUTES, svgValue);
+    if (unknown) return `SVG attribute ${unknown.name}`;
+    if (t.name === 'style') inStyle = !t.closes && !t.selfClosing;
+  }
+  const css = styles.join('');
+  return css.includes('&') || cssRisks(css, { fragmentsOnly: true }).length ? 'SVG style that loads something' : null;
+}
+
+function stylesheetReason(before, after, p) {
+  const lineComments = !/\.css$/i.test(p);
+  const [old, now] = [before, after].map(({ text }) => cssRisks(text, { lineComments }));
+  return joined(old) === joined(now) ? null : 'stylesheet import or address outside the app';
+}
+
+function changedLineNumbers(f) {
+  const sides = { '-': new Set(), '+': new Set() };
+  let shift = 0;
+  for (const [i, hunk] of f.hunks.entries()) {
+    const line = { '+': f.hunkStarts[i] - (hunk.some(([sign]) => sign !== '-') ? 1 : 0) };
+    line['-'] = line['+'] - shift;
+    for (const [sign] of hunk) {
+      if (sign !== '+') { if (sign === '-') sides['-'].add(line['-']); line['-']++; }
+      if (sign !== '-') { if (sign === '+') sides['+'].add(line['+']); line['+']++; }
+    }
+    shift = line['+'] - line['-'];
+  }
+  return sides;
+}
+
+function filePresentationReason(f, p, readFile) {
+  if (f.unparsed) return 'a file the diff does not show';
+  if (f.oldPath) return 'renamed or copied file';
+  if (f.deleted) return 'deleted file';
+  if (!f.modes.every(m => m === PLAIN_FILE_MODE)) return 'file mode';
+  if (TEST_PATH.test(p) || FIXTURE.test(p)) return 'test or test data';
+  if (IMAGE_OR_FONT.test(p)) return f.binary && !f.hunks.length ? null : 'image or font that is not binary';
+  if (![CSS_FILE, MARKUP_FILE, SVG_FILE].some(kind => kind.test(p))) return 'not a stylesheet, markup, image or font';
+  if (f.binary || !f.hunks.length) return 'a file the diff does not show';
+  if (f.created && MARKUP_FILE.test(p)) return 'new page or template';
+  const head = readText(readFile, p, () => null);
+  if (typeof head !== 'string') return 'a file that cannot be read';
+  if (head.length > LONGEST_FILE) return 'a file too large to read';
+  const headLines = head.split(/\r?\n/);
+  const baseLines = baseOf(f, headLines);
+  if (!baseLines) return 'a file that does not match the diff';
+  const changed = changedLineNumbers(f);
+  const before = { text: baseLines.join('\n'), changedLines: changed['-'] };
+  const after = { text: headLines.join('\n'), changedLines: changed['+'] };
+  if (CSS_FILE.test(p)) return stylesheetReason(before, after, p);
+  try {
+    return SVG_FILE.test(p) ? svgFileReason(before) ?? svgFileReason(after) : markupChangeReason(before, after);
+  } catch (e) {
+    if (!(e instanceof UnreadableMarkup)) throw e;
+    return UNREADABLE;
+  }
+}
+
+// null when the diff is presentation only, else the first reason it is not. It decides no tier and no gate.
+export function presentationReason(diff, { extraPaths = [], readFile, exposure = 'external' } = {}) {
+  if (exposure !== 'internal') return 'the base branch does not mark the repo internal';
+  const files = parseDiff(diff);
+  if (!files.length) return 'empty diff';
+  const { tier, reasons } = riskTier(diff, { extraPaths, readFile, exposure });
+  if (tier > 1) return `tier 2: ${reasons[0]}`;
+  const weakened = reasons.find(why => why.startsWith(WEAKENED));
+  if (weakened) return weakened;
+  for (const f of files) {
+    const p = f.path.replace(/\\/g, '/');
+    const reason = filePresentationReason(f, p, readFile);
+    if (reason) return `${reason}: ${p}`;
+  }
+  return null;
+}
+
 export const ghFileReader = (gh, repo, sha) => p =>
   gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`]);
 
@@ -803,9 +1123,11 @@ function main() {
     exposure = atBase(EXPOSURE);
   }
   const extraPaths = policyLines(policy);
-  const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
+  const options = { extraPaths, readFile, exposure: exposureOf(exposure) };
+  const risk = riskTier(diff, options);
+  const notPresentation = presentationReason(diff, options);
   const plan = gatePlan(diff, risk.tier, { extraPaths });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps }, null, 2));
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps, presentationOnly: notPresentation === null, notPresentation }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();
