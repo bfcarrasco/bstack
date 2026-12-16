@@ -10,7 +10,7 @@ import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
-import { CHECKS_CONTEXT } from './checks-context.mjs';
+import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
 import { fullCheckBasis, fullRunOf } from './fast-checks.mjs';
@@ -555,11 +555,11 @@ const replacedBySuccess = (c, checks) =>
   c.conclusion === 'CANCELLED' &&
   checks.some(o => runKey(o) === runKey(c) && o.conclusion === 'SUCCESS' && startTime(o) > startTime(c));
 
-const VERDICT_CONTEXTS = new Set(Object.values(STATUS_CONTEXTS));
+const NOT_CI_CONTEXTS = new Set([...Object.values(STATUS_CONTEXTS), BROWSER_CONTEXT]);
 
 export function ciState(rollup) {
   const all = Array.isArray(rollup) ? rollup : [];
-  const checks = all.filter(c => !replacedBySuccess(c, all) && !VERDICT_CONTEXTS.has(c.context));
+  const checks = all.filter(c => !replacedBySuccess(c, all) && !NOT_CI_CONTEXTS.has(c.context));
   if (!checks.length) return { ok: false, detail: 'no checks ran (a missing check is not a pass)' };
   const pending = [];
   const failed = [];
