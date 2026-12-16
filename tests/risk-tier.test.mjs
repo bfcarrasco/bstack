@@ -1644,6 +1644,23 @@ test('#471: rm -rf added in a shell script is code that removes files, in both e
   ]) assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
 });
 
+test('PR 506 F1: rm -rf in a shell script counts under a test folder too', () => {
+  for (const p of ['tests/reset.sh', 'spec/clean.bash']) {
+    assert.deepEqual(reasonsOf(p, { add: ['rm -rf "$DATA_DIR"'] }), [`code that removes files: ${p}`]);
+    assert.deepEqual(reasonsOf(p, { add: ['rm -rf "$tmp"'] }), []);
+  }
+});
+
+test('PR 506 F2: a mktemp that may give up is a temp dir, and the rm of a package manager removes no files', () => {
+  for (const script of [
+    'w=$(mktemp -d || exit 1)\nrm -rf "$w"', 'w=$(mktemp -d 2>/dev/null || mktemp -d -t x)\nrm -rf "$w"', 'w=`(umask 077 && mktemp -d "$d/XXXXXX") 2>/dev/null`\nrm -rf "$w"', 'w=$(command mktemp -d)\nrm -rf "$w"',
+    'npm rm -r x', 'npm --prefix web rm -r x', 'pnpm rm -r x', 'svn rm -r x',
+  ]) assert.deepEqual(removalReasons(script), [[], [], []], script);
+  for (const script of [
+    'w=$(mktemp -d || echo /srv)\nrm -rf "$w"', 'w=$(mktemp -d | sed s/a/b/)\nrm -rf "$w"', 'w=$(exit 1)\nrm -rf "$w"', 'w=$(mktemp -d >/dev/null; pwd)\nrm -rf "$w"', 'docker exec app rm -rf /data', 'aws s3 rm --recursive s3://x',
+  ]) assert.deepEqual(removalReasons(script), [[REMOVAL], [REMOVAL], [REMOVAL]], script);
+});
+
 test('#471: cleanup of temp dirs held in variables is exempt, wherever it logs to', () => {
   for (const script of [
     'rm -rf "$tmp"', 'rm -rf $TMP_DIR', 'rm -rf -- "$buildTmp"', 'rm -rf "${TMPDIR:?}"', 'rm -rf "${tmp:?not set}" # it\'s done', 'rm -rf "$tmp" "$tmp2"',

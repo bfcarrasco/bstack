@@ -491,7 +491,7 @@ const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
 const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
 const MAKES_TEMP_DIR = /^\$\(mktemp\)$/;
 const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
-const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git']);
+const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git', 'hg', 'svn', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'brew']);
 const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
 
 const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.slice(0, 1) : SETS_VARIABLES.has(cmd) ? args : []);
@@ -747,7 +747,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     }
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
-    if (SHELL_SCRIPT.test(p) && !isTest && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
+    if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));

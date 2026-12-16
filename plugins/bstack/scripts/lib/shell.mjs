@@ -161,11 +161,14 @@ function segmentsInData(line, open, end, dialect, reading, closes, hasComments) 
   return segments;
 }
 
-// An outline lists what a substitution runs as commands of their own, so the command around it keeps only the brackets. A lone mktemp
-// keeps its name: what holds its output is a temp dir. A value keeps its text.
+const MAKES_TEMP = /^(?:command\s+)?mktemp(?:\s|$)/;
+const PRINTS_NOTHING = /^(?:(?:exit|return|umask)(?:\s+\w+)?|2>\s*\/dev\/null)$/;
+
+// An outline lists what a substitution runs as commands of their own, so the command around it keeps only the brackets. One that
+// prints nothing but the name mktemp made keeps that word: what holds it is a temp dir. A value keeps its text.
 function outlined(line, open, close, inner, closes, reading) {
   if (arithmeticClose(line, open, closes, reading) === close) return line.slice(open, close + 1);
-  const kept = inner.length === 1 && /^mktemp(?:\s|$)/.test(inner[0].text) ? 'mktemp' : '';
+  const kept = inner.some(s => MAKES_TEMP.test(s.text)) && inner.every(s => MAKES_TEMP.test(s.text) || PRINTS_NOTHING.test(s.text)) ? 'mktemp' : '';
   return line[open] === '`' ? `$(${kept})` : `(${kept})`;
 }
 
