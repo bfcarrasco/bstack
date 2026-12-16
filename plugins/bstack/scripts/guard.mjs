@@ -403,7 +403,9 @@ function cargoLockRule(c, deps, lineSoFar) {
   const given = sessionValue(TARGET_DIR, deps.host) || lineGivesTargetDir(c, lineSoFar.slice(0, -1)) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
   if (!given) return null;
   const lock = `node "${CARGO_LOCK}"`;
-  return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
+  const aloneBefore = lineSoFar.slice(0, -1).some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
+  const asOne = aloneBefore ? `The lock script and cargo are two commands here, and a ; or a line break between them does not hold the lock for cargo: they must be one command, with cargo as an argument of the lock script. ` : '';
+  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
 }
 
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;

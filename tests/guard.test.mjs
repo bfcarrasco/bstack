@@ -1469,6 +1469,20 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
 });
 
+test('#524: the lock and cargo as two commands are stopped with a message that says they must be one, and the one command passes', () => {
+  const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
+  const ONE_COMMAND = /^The lock script and cargo are two commands here, .*they must be one command, with cargo as an argument of the lock script\. A target dir is set .*: node ".*cargo-lock\.mjs" cargo test --workspace$/;
+  const lock = `node "${CARGO_LOCK}"`;
+  const inPowerShell = call => ({ ...call, tool_name: 'PowerShell' });
+  for (const command of [`${lock}; cargo test --workspace`, `${lock}\ncargo test --workspace`, `${lock} && cargo test --workspace`]) {
+    assert.match(decide(shell(command), shared) ?? '', ONE_COMMAND, command);
+    assert.match(decide(inPowerShell(shell(command)), shared) ?? '', ONE_COMMAND, `PowerShell: ${command}`);
+  }
+  allowed(shell(`${lock} cargo test --workspace`), shared);
+  allowed(inPowerShell(shell(`${lock} cargo test --workspace`)), shared);
+  assert.doesNotMatch(decide(shell('cargo test --workspace'), shared) ?? '', /two commands/);
+});
+
 test('a call that waits on cargo builds runs in the background or with a timeout inside the cache lifetime', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
   const call = (command, tool_input, tool_name = 'Bash') => ({ ...shell(command), tool_name, tool_input: { command, ...tool_input } });
