@@ -30,6 +30,8 @@ export const LABELS = [
   ['bug', 'd73a4a', 'Something is broken'],
   ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
+  ['fast-lane', '0052cc', 'Merged on green checks and a clean browser check, without a verdict'],
+  ['fast-lane-judged', 'bfdadc', 'The scheduled batch has judged this fast-lane PR'],
   ['wontfix', 'ffffff', 'Will not be done; the closing comment says why'],
 ];
 

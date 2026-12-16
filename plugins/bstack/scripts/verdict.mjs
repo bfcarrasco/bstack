@@ -114,7 +114,7 @@ const WORKTREE = '(?:~|[A-Za-z]:|(?<=file:\\/\\/)\\/|(?<![:/\\\\])[\\\\/])[^\\s"
 
 // Reports are posted on GitHub, where machine paths mean nothing and name the user: the session
 // scratch dir, the temp dir, the home dir and agent worktrees are replaced first.
-function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()) {
+export function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()) {
   const tmpDir = dirPattern(tmp);
   return [
     replacing(tmpDir && `${tmpDir}[\\\\/]+claude[^\\\\/\\s"'\`]*(?:[\\\\/]+[^\\\\/\\s"'\`]+)*?[\\\\/]+scratchpad`, '<scratchpad>'),
