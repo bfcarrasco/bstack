@@ -17,7 +17,7 @@ export async function preTool(input, deps, platform = process.platform) {
   const { guardCheck, realDeps } = await import('../scripts/guard.mjs');
   const cwd = typeof input.cwd === 'string' ? input.cwd : undefined;
   const session = typeof input.conversationId === 'string' ? input.conversationId : undefined;
-  return guardCheck({ kind: 'shell', command, dialect: platform === 'win32' ? 'powershell' : 'posix', cwd, timeoutMs: call.args.WaitMsBeforeAsync, session }, deps ?? realDeps);
+  return guardCheck({ kind: 'shell', command, dialect: platform === 'win32' ? 'powershell' : 'posix', cwd, timeoutMs: call.args.WaitMsBeforeAsync, session, provider: 'antigravity' }, deps ?? realDeps);
 }
 
 const realPath = p => {

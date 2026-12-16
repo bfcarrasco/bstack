@@ -96,6 +96,14 @@ test('#403: the Claude Code and Antigravity hooks pass their session to the merg
   ]);
 });
 
+test('#417: merge.check names the judge skill for a missing verdict only when the request says antigravity', () => {
+  const unjudged = () => ({ ...github(null), gh: (cwd, args) => (args[1] === 'graphql' ? '' : github(null).gh(cwd, args)) });
+  const reason = provider => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo', provider }, unjudged()).reason;
+  assert.match(reason('antigravity'), /Use the judge skill in a fresh session given only PR 5 in o\/r; it posts the verdict with verdict\.mjs post <report-file>\.$/);
+  assert.doesNotMatch(reason('antigravity'), /bstack:judge agent|its hook/);
+  for (const provider of [undefined, 'claude']) assert.match(reason(provider), /Run the bstack:judge agent on https:\/\/github\.com\/o\/r\/pull\/5; its hook posts the verdict\.$/);
+});
+
 const OWNER_OK = `bstack-user-ok sha=${HEAD}`;
 const OK_CASES = [
   ['an UNPROVEN verdict', { result: { result: 'UNPROVEN', blocking: 0, tier: 1, missing: 'a phone' } }],

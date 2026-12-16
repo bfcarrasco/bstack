@@ -54,7 +54,6 @@ const antigravity = (platform, command, deps) => preTool(runCommand(command, DIA
 
 const DENIED = [
   ['merge without green checks', 'gh pr merge 5 --squash --delete-branch', () => github({ checks: RED, comments: [PASS] })],
-  ['merge without a verdict for the head', 'gh pr merge 5 --squash --delete-branch', () => github()],
   ['non-squash merge', 'gh pr merge 5 --merge', () => github({ comments: [PASS] })],
   ['direct push to main', 'git push origin main', () => github()],
 ];
@@ -74,6 +73,16 @@ for (const platform of Object.keys(DIALECTS)) {
   test(`#401: on ${platform}, a squash merge with green checks and a verdict for the head is allowed`, async () => {
     assert.deepEqual(await antigravity(platform, 'gh pr merge 5 --squash --delete-branch', github({ comments: [PASS] })), { decision: 'allow' });
     assert.deepEqual(await antigravity(platform, 'git status', github()), { decision: 'allow' });
+  });
+
+  test(`#417: on ${platform}, a merge without a verdict names the judge each agent has`, async () => {
+    const command = 'gh pr merge 5 --squash --delete-branch';
+    const noVerdict = 'Tier 1: no verdict for head aaaaaaa.';
+    assert.equal(claudeReason(platform, command, github()), `${noVerdict} Run the bstack:judge agent on ${PR}; its hook posts the verdict.`);
+    const reason = `${noVerdict} Use the judge skill in a fresh session given only PR 5 in o/r; it posts the verdict with verdict.mjs post <report-file>.`;
+    for (const [wrapper, wrap] of WRAPPERS) {
+      assert.deepEqual(await antigravity(platform, wrap(command), github()), { decision: 'deny', reason }, wrapper);
+    }
   });
 }
 
