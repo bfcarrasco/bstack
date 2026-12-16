@@ -1287,10 +1287,10 @@ test('PR 483 F1: a Map or Set whose name only ends in Repo is not a repository',
 
 test('PR 483 F2: collect_ignore counts for a path pytest could collect tests from, not for another .py file', () => {
   const p = 'conftest.py';
-  for (const add of [['collect_ignore = ["setup.py"]'], ['collect_ignore = ["setup.py", "docs/conf.py"]'], ['collect_ignore.append("examples/demo.py")'], ['collect_ignore = [os.path.join(HERE, "setup.py")]']]) {
+  for (const add of [['collect_ignore = ["setup.py"]'], ['collect_ignore = ["setup.py", "docs/conf.py"]'], ['collect_ignore.append("examples/demo.py")'], ['collect_ignore = [os.path.join(HERE, "setup.py")]'], ['collect_ignore = ["tests/data.json"]'], ['collect_ignore_glob = ["*.txt"]']]) {
     assert.deepEqual(reasonsOf(p, { add }), [], add.join(' '));
   }
-  for (const add of [['collect_ignore = ["setup.py", "tests/test_slow.py"]'], ['collect_ignore = ["api_test.py"]'], ['collect_ignore = ["tests/legacy"]'], ['collect_ignore_glob = ["*_py2.py"]'], ['collect_ignore = SLOW']]) {
+  for (const add of [['collect_ignore = ["setup.py", "tests/test_slow.py"]'], ['collect_ignore = ["api_test.py"]'], ['collect_ignore = ["tests/legacy"]'], ['collect_ignore_glob = ["*_py2.py"]'], ['collect_ignore = SLOW'], ['collect_ignore = settings.slow']]) {
     assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], add.join(' '));
   }
 });

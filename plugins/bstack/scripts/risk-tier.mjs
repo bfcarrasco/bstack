@@ -93,7 +93,7 @@ const ADDED_OR_REMOVED = [
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
   [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
   [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i, 'call that deletes'],
-  [/repo(?:sitory)?(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/i, 'call that deletes'],
+  [/(?:(?<![\w$])[Rr]epo(?:sitory)?|[a-z0-9]Repository|_repository)(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/, 'call that deletes'],
   [/\.\s*deleteMany\s*\(/, 'call that deletes'],
   [/(?:\)|^|\b(?:\w+_)?(?:qs|queryset))\s*\.\s*a?delete\s*\(\s*\)/, 'call that deletes', null, PYTHON],
   [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', withoutAppWrites],
@@ -181,14 +181,19 @@ const skipsJsTest = f => f.addedBlocks.some(block => {
   return JS_SKIPS.some(re => re.test(text));
 });
 
+const PYTEST_COLLECTS = /(^|\/)(test[^/]*|[^/]*_test)\.py$/i;
 const COLLECT_IGNORE = /(?:^|:)[ \t]*collect_ignore(?:_glob)?\b[^\n=(]{0,100}[=(]([^\])]*)/gm;
 const ignoredByCollection = lines => [...lines.filter(l => !isComment(l)).join('\n').matchAll(COLLECT_IGNORE)].flatMap(([, value]) => {
   const names = value.match(/'[^'\n]*'|"[^"\n]*"/g)?.map(quoted => quoted.slice(1, -1));
-  return names ?? [value.replace(/[[({\s]/g, '')].filter(Boolean);
+  return names ?? [value.replace(/[[({\s.]/g, '')].filter(Boolean);
 });
+const mayHoldTests = name => {
+  const extension = /\.(\w+)$/.exec(name)?.[1].toLowerCase();
+  return extension === undefined || (extension === 'py' && (/[*?[]/.test(name) || PYTEST_COLLECTS.test(name)));
+};
 const ignoresMoreTests = f => {
   const before = new Set(ignoredByCollection(f.removed));
-  return ignoredByCollection(f.added).some(name => !before.has(name));
+  return ignoredByCollection(f.added).some(name => !before.has(name) && mayHoldTests(name));
 };
 const TEST_SKIPPED_BY_LANGUAGE = [[JS, skipsJsTest], [/(^|\/)conftest\.py$/, ignoresMoreTests]];
 
@@ -208,7 +213,7 @@ const losesGoTest = f => {
 };
 
 const COLLECTED_BY_NAME = [
-  { named: /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i, collected: /(^|\/)(test[^/]*|[^/]*_test)\.py$/i, holdsTests: /^\s*(async\s+)?def\s+test|^\s*class\s+\w*Test/m },
+  { named: /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i, collected: PYTEST_COLLECTS, holdsTests: /^\s*(async\s+)?def\s+test|^\s*class\s+\w*Test/m },
   { named: /[._-](test|spec)\.[cm]?[jt]sx?$/i, collected: /[._-](test|spec|cy|e2e)\.[cm]?[jt]sx?$|(^|\/)(test|__tests__)\/.*\.[cm]?[jt]sx?$|(^|\/)test(-[^/]*)?\.[cm]?[jt]sx?$/i, holdsTests: /\b(it|test|describe|suite)(\.\w+)*\s*\(/ },
   { named: GO_TEST_FILE, collected: GO_TEST_FILE, holdsTests: /^func\s+(\([^)]*\)\s*)?Test/m },
 ];
