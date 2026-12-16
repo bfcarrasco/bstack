@@ -303,6 +303,38 @@ test('browser check runner removes the profile an earlier sweep left half delete
   assert.deepEqual(left, []);
 });
 
+test('browser check runner starts without waiting for busy profiles of dead runs, and keeps them for a later sweep (#473)', { skip: process.getuid?.() === 0 && 'root deletes from a read-only folder' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const busy = ['abc123', 'def456'].map(suffix => path.join(tmp, `browser-check-${deadPid}-${suffix}`, 'held'));
+  const releases = [];
+  for (const dir of busy) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'held.txt'), '{}');
+    releases.push(await keepBusy(dir));
+  }
+  const run = await runAsync(['http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+  const kept = busy.map(dir => fs.existsSync(dir));
+  for (const release of releases) await release();
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(kept, [true, true]);
+  assert.ok(run.seconds < 10, `took ${run.seconds} s`);
+});
+
+test('browser check runner ends with its browser, also when a helper process of the browser lives on with its stderr open (#488)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const browser = path.join(tmp, 'browser-with-helper');
+  const helperPid = path.join(tmp, 'helper.pid');
+  fs.writeFileSync(browser, `#!/bin/sh\nsleep 30 &\necho $! > '${helperPid}'\nexit 1\n`, { mode: 0o755 });
+  const run = await runAsync(['http://127.0.0.1:9', '--browser', browser]);
+  process.kill(Number(fs.readFileSync(helperPid, 'utf8')), 'SIGKILL');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /browser exited \(1\) before DevTools was ready/);
+  assert.ok(run.seconds < 10, `took ${run.seconds} s`);
+});
+
 test('browser check runner never sweeps a folder without browser files whose pid is alive or whose name is not the runner\'s (#171)', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
