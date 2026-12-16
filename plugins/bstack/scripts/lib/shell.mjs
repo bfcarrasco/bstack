@@ -201,6 +201,7 @@ function closingBrace(line, open, reading = READINGS.bash) {
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
 // Bash reads a closed ${...} as one word, so these do not end a command there; an unclosed one is a syntax error.
 const LITERAL_IN_PARAMETER = new Set([';', '|', '&', '(', '\n', '\r', '#']);
+const CALLS_AFTER = /(=|^\s*(return|throw))\s*$/i;
 const SUBSTITUTION_BEFORE_PAREN = new Set(['$', '<', '>']);
 
 // PowerShell's ${...} is a variable name: nothing nests or runs in it, and it ends at the first } a backtick does not escape.
@@ -307,8 +308,9 @@ function segmentsOf(line, dialect, reading) {
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
       const callOperator = cur.trim() === ''; // PowerShell
+      const calls = dialect === 'powershell' && CALLS_AFTER.test(cur);
       const detached = callOperator ? /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
-      if (detached && prev !== '<' && dialect !== 'cmd') detached.detached = true;
+      if (detached && !calls && prev !== '<' && dialect !== 'cmd') detached.detached = true;
       if (callOperator) { cur += ' '; wordStart = true; }
       continue;
     }
@@ -562,10 +564,8 @@ const POWERSHELL_BLOCK_COMMENT = /<#[\s\S]*?#>/g;
 // text, heredoc bodies and comments do not count.
 export function detaches(line, dialect = 'posix') {
   const code = dialect === 'powershell' ? line.replace(POWERSHELL_BLOCK_COMMENT, ' ') : withoutHeredocBodies(line);
-  return Object.values(READINGS).some(reading => {
-    const shells = { n: 0 };
-    return commandsIn(code, 0, dialect, '', shells, false, { ...reading, powershellComments: true }).some(startsJob) || Boolean(shells.detaches);
-  });
+  const shells = { n: 0 };
+  return commandsIn(code, 0, dialect, '', shells, false, { ...READINGS.bash, powershellComments: true }).some(startsJob) || Boolean(shells.detaches);
 }
 
 const runsGh = (segment, dialect, reading) => commandsIn(segment, MAX_NESTING, dialect, '', { n: 0 }, false, reading).at(-1)?.cmd === 'gh';
