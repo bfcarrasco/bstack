@@ -707,7 +707,8 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   const files = parseDiff(diff);
   const reasons = new Set();
   let tier = 0;
-  const raise = (t, why) => { if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
+  let reachedTier2;
+  const raise = (t, why) => { if (t === 2) reachedTier2 ??= why; if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
   const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
   const weakened = why => raise(1, WEAKENED + why);
   const extra = pathMatcher(extraPaths);
@@ -771,35 +772,33 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   }
   if (!files.length) reasons.add('empty diff');
   let others = 0;
-  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
+  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN || why === reachedTier2) };
 }
 
 const WEB_FILE = /\.(?:css|scss|sass|less|x?html?(?:\.(?:j2|jinja2?|njk|tera|hbs|mustache|liquid))?|png|jpe?g|gif|webp|avif|bmp|ico|svg|woff2?|ttf|otf|eot)$/i;
-const BROWSER_SCRIPT = /\.m?js$/i;
 const PROJECT = String.raw`^(?:(?:apps|crates|packages|projects|services|sites)\/[^/]+\/)?`;
-const SERVED_FOLDER = new RegExp(String.raw`${PROJECT}(?:(?:(?:client|frontend|site|ui|web|www)\/)?(?:static|public|wwwroot)|(?:app|src)\/static)\/`, 'i');
-const ORDINARY_SEGMENT = /^[\p{L}\d][^[\]()]*$/u;
+const WEB_FOLDER = String.raw`(?:(?:client|frontend|site|ui|web|www)\/)?`;
+const BROWSER_SCRIPT = new RegExp(String.raw`${PROJECT}(?:(?:${WEB_FOLDER}|(?:app|src)\/)static\/(?:js\/)?|${WEB_FOLDER}(?:public|wwwroot)\/js\/)([^/]+)\.m?js$`, 'i');
+const ORDINARY_NAME = /^[\p{L}\d][^[\]()]*$/u;
 const NOT_FOR_THE_BROWSER = new Set(['server', 'ssr', 'node', 'middleware', 'build', 'config', 'conf', 'gulpfile', 'gruntfile', 'webpack', 'rollup', 'vite', 'esbuild']);
-const wordsOf = segment => segment.replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase().split(/[^\p{L}\d]+/u);
+const wordsOf = name => name.replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase().split(/[^\p{L}\d]+/u);
 const SERVER_FILE_OF_AN_APP_FOLDER = new RegExp(String.raw`${PROJECT}app\/(?:.*\/)?(?:route|page|layout|template|default|loading|not-found|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image|actions?)\.m?js$`, 'i');
-const TEST_FOLDER = new RegExp(String.raw`${PROJECT}(?:tests?|spec)\/|(?:^|\/)__tests__\/`, 'i');
-const TEST_NAME = /(?:^|\/)test_[^/]+\.py$|_test\.(?:py|go|rs)$|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const TEST_FOLDER = new RegExp(String.raw`${PROJECT}tests?\/`, 'i');
 const TEST_CODE_OR_DATA = /\.(?:pyi?|rs|go|[cm]?[jt]sx?|java|kt|cs|rb|php|json|csv|txt|snap)$/i;
 const SETTINGS_FILE = /(?:^|\/)(?:package(?:-lock)?|npm-shrinkwrap|composer|deno|jsr|lerna|nx|turbo|[jt]sconfig[^/]*|[^/]*(?:config|settings))\.jsonc?$|(?:^|\/)(?:requirements|constraints)[^/]*\.txt$|(?:^|\/)(?:conf|setup|noxfile|tasks|build)\.(?:py|rs)$|[._-](?:config|conf|setup)\.(?:[cm]?[jt]s|py)$/i;
 const DOCS_IMAGE = /^docs\/.*\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 
-const servedToTheBrowser = p => {
-  const folder = SERVED_FOLDER.exec(p)?.[0];
-  if (!folder || SERVER_FILE_OF_AN_APP_FOLDER.test(p)) return false;
-  const segments = p.slice(folder.length).split('/');
-  return segments.every(s => ORDINARY_SEGMENT.test(s) && !wordsOf(s).some(word => NOT_FOR_THE_BROWSER.has(word)));
+const runsInTheBrowser = p => {
+  const name = BROWSER_SCRIPT.exec(p)?.[1];
+  return name !== undefined && ORDINARY_NAME.test(name) && !SERVER_FILE_OF_AN_APP_FOLDER.test(p) && !wordsOf(name).some(word => NOT_FOR_THE_BROWSER.has(word));
 };
 
 const UI_KINDS = [
   ['document', p => isDocs(p) || DOCS_IMAGE.test(p)],
   [null, p => p.includes('\\') || /(?:^|\/)\./.test(p) || CONFIG.test(p) || SETTINGS_FILE.test(p)],
-  ['test', p => TEST_NAME.test(p) || (TEST_FOLDER.test(p) && (TEST_CODE_OR_DATA.test(p) || WEB_FILE.test(p)))],
-  ['ui', p => WEB_FILE.test(p) || (BROWSER_SCRIPT.test(p) && servedToTheBrowser(p))],
+  ['test', p => TEST_FOLDER.test(p) && (TEST_CODE_OR_DATA.test(p) || WEB_FILE.test(p))],
+  [null, p => TEST_PATH.test(p)],
+  ['ui', p => WEB_FILE.test(p) || runsInTheBrowser(p)],
 ];
 const uiKind = p => UI_KINDS.find(([, matches]) => matches(p))?.[0] ?? null;
 
