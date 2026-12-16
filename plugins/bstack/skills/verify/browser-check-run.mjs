@@ -405,7 +405,8 @@ function isStale(dir, name) {
   return Date.now() - fs.statSync(dir).mtimeMs > LONGEST_RUN_MS;
 }
 
-const removeProfile = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+const removeOwnProfile = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+const removeUnlessBusy = dir => fs.rmSync(dir, { recursive: true, force: true });
 
 function removeStaleProfiles() {
   const tmp = os.tmpdir();
@@ -413,7 +414,7 @@ function removeStaleProfiles() {
     if (!entry.isDirectory()) continue;
     const dir = path.join(tmp, entry.name);
     try {
-      if (isStale(dir, entry.name)) removeProfile(dir);
+      if (isStale(dir, entry.name)) removeUnlessBusy(dir);
     } catch {}
   }
 }
@@ -435,7 +436,8 @@ async function main() {
   } finally {
     run.end();
     await closeBrowser(child, cdp);
-    removeProfile(profile);
+    stopWaitingForHelpers(child);
+    removeOwnProfile(profile);
   }
   process.exitCode = report.findings.length ? 1 : 0;
   process.stdout.on('error', error => {
@@ -458,6 +460,8 @@ async function closeBrowser(child, cdp) {
     await within(5000);
   }
 }
+
+const stopWaitingForHelpers = browser => browser.stderr.destroy();
 
 main().catch(error => {
   console.error(error.message);

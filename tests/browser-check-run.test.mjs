@@ -649,8 +649,16 @@ async function killRenderers(profile) {
   ws.send(JSON.stringify({ id: 1, method: 'SystemInfo.getProcessInfo' }));
   const [{ data }] = await reply;
   const { processInfo } = JSON.parse(data).result;
-  for (const { id } of processInfo.filter(p => p.type === 'renderer')) process.kill(id, 'SIGKILL');
+  for (const { id } of processInfo.filter(p => p.type === 'renderer')) killUnlessEnded(id);
   ws.close();
+}
+
+function killUnlessEnded(pid) {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
 }
 
 test('browser check runner ends at once when the page renderer crashes, exits 2 and removes its profile', { skip: noBrowser }, async () => {
