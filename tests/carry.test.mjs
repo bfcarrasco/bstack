@@ -222,7 +222,7 @@ test('#102: a file of the current head that cannot be read still raises its tier
 });
 
 test('#102: at the cap, an OK does not merge past a verdict whose head cannot be read', () => {
-  const comments = [verdict('FAIL', sha('a')), verdict('FAIL', sha('b')), verdict('FAIL'), { body: `bstack-user-ok sha=${MERGE}`, createdAt: '2026-11-25T12:00:00Z' }];
+  const comments = [verdict('FAIL'), interrogate(1, sha('a')), interrogate(1, sha('b')), interrogate(1), { body: `bstack-user-ok sha=${MERGE}`, createdAt: '2026-11-25T12:00:00Z' }];
   const opts = { diffs: onBothHeads(diffOf(codeFile(CODE), README)), files: README_MOVED_INTO_BLOCK, comments };
   assert.match(merge(fakeGitHub(opts)) ?? '', /latest verdict for 2222222 is FAIL/);
   assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', /no verdict for head 5555555\..*2222222 does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\)\./);
