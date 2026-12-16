@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, scriptCommands, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 
 test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('a && b || c; d | e'), ['a', 'b', 'c', 'd', 'e']);
@@ -587,4 +587,22 @@ const DETACHED = [
 test('#351: a line detaches a command only with a real background & or a job, never through text', () => {
   for (const [line, dialect] of FOREGROUND) assert.equal(detaches(line, dialect), false, line);
   for (const [line, dialect] of DETACHED) assert.equal(detaches(line, dialect), true, line);
+});
+
+test('#471: a script is read as its commands, without redirects, case patterns, block ends or comments', () => {
+  const read = (script, dialect) => scriptCommands(script, dialect).map(({ cmd, args }) => [cmd, ...args].join(' ').trim());
+  for (const [script, commands] of [
+    ["npm ci # don't\nnpm test # it's", ['npm ci', 'npm test']],
+    ['a>log 2>&1 b', ['a b']],
+    ['a 2>>"${LOG_DIR}/x y.log" b </dev/null c &>>"$log"', ['a b c']],
+    ['a >"$(b > c)" d', ['b', 'a d']],
+    ['a "2" > b \'>\' c', ['a 2 > c']],
+    ['a <<EOF | b\ntext\nEOF\nc <<< "$x" d', ['a', 'b', 'c d']],
+    ['case $1 in\n  x|y) a ;;\n  *)\n    b ;;\nesac', ['case $1 in', 'x', 'a', 'b']],
+    ['if a; then b; else c; fi\nwhile a; do b; done', ['a', 'b', 'c', 'a', 'b']],
+    ['diff <(a > b) c', ['a', 'diff <(a > b) c']],
+  ]) assert.deepEqual(read(script), commands, script);
+  assert.deepEqual(read("a # don't\nb > $null", 'powershell'), ['a', 'b']);
+  assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$(a)', y: '1' }]);
+  assert.deepEqual(scriptCommands('x=1').map(c => [c.cmd, c.env]), [['', { x: '1' }]]);
 });

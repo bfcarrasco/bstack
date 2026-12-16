@@ -767,6 +767,66 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
   return out;
 }
 
+const REDIRECT = /<<<|<<-?|<>|<&|>>|>&|>\||[<>]/y;
+const DESCRIPTOR_BEFORE_REDIRECT = /(?:(?<=^|\s)(?:\d+|\{\w+\})|&)$/;
+const LONGEST_DESCRIPTOR = 40;
+
+function quotedEnd(text, open, dialect, reading, closes) {
+  const quote = quoteAt(text, open, dialect, reading);
+  for (let i = open + 1; i < text.length; i++) {
+    const sub = quote === '"' ? quotedSubstitution(text, i, dialect, closes, reading) : null;
+    if (sub) i = sub.close;
+    else if (closesQuote(text[i], quote)) return i + 1;
+    else if (escapesInQuote(text[i], quote, dialect)) i++;
+  }
+  return text.length;
+}
+
+function unitEnd(text, i, dialect, reading, closes) {
+  const ch = text[i];
+  if (ch === ESCAPE[dialect]) return i + 2;
+  if (ch === '"' || ch === "'") return quotedEnd(text, i, dialect, reading, closes);
+  const close = quotedSubstitution(text, i, dialect, closes, reading)?.close
+    ?? (/[<>]/.test(ch) && text[i + 1] === '(' ? closingParen(text, i + 1, dialect, closes, reading)
+      : ch === '$' && text[i + 1] === '{' ? closingBrace(text, i + 1, reading, closes) : -1);
+  return close > 0 ? close + 1 : i + 1;
+}
+
+function withoutRedirects(segment, dialect, reading) {
+  const closes = new Map();
+  let kept = '';
+  let target = null;
+  for (let i = 0, end; i < segment.length; i = end) {
+    end = unitEnd(segment, i, dialect, reading, closes);
+    const unit = segment.slice(i, end);
+    REDIRECT.lastIndex = i;
+    const operator = unit.length === 1 && REDIRECT.exec(segment)?.[0];
+    if (operator) {
+      const descriptor = target ? '' : DESCRIPTOR_BEFORE_REDIRECT.exec(kept.slice(-LONGEST_DESCRIPTOR))?.[0] ?? '';
+      kept = `${kept.slice(0, kept.length - descriptor.length)} `;
+      target = 'awaited';
+      end = i + operator.length;
+    } else if (!target) kept += unit;
+    else if (!/^\s$/.test(unit)) target = 'started';
+    else if (target === 'started') { target = null; kept += unit; }
+  }
+  return kept;
+}
+
+const BLOCK_ENDS = new Set(['fi', 'done', 'esac']);
+const CASE_PATTERN = /^\(?[^\s()'"`\\]+\)(?=\s|$)/;
+
+// The commands of a script with only the words they run with: no redirects, case patterns or words that close a block.
+// env holds the assignments; a segment that only assigns has an empty cmd.
+export function scriptCommands(script, dialect = 'posix') {
+  const reading = { ...READINGS.exact, powershellComments: true };
+  return commandsIn(script, 0, dialect, '', { n: 0 }, false, reading).flatMap(({ text, env }) => {
+    const bare = withoutRedirects(text, dialect, reading).trim().replace(CASE_PATTERN, '');
+    const command = commandsIn(bare, MAX_NESTING, dialect, '', { n: 0 }, false, reading).at(-1);
+    return command && !BLOCK_ENDS.has(command.cmd) ? [{ cmd: command.cmd, args: command.args, env }] : [];
+  });
+}
+
 const JOB = /(?<![\w-])(start-(thread)?job|sajb|coproc|-asjob)(?![\w-])/i;
 const startsJob = c => c.cmd !== 'gh' && JOB.test(words(c.text, c.dialect, c.reading).map(w => w.unquoted).join(' '));
 const POWERSHELL_BLOCK_COMMENT = /<#[\s\S]*?#>/g;

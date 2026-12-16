@@ -11,6 +11,7 @@ import path from 'node:path';
 import { pathMatcher, policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { ASSIGNMENT, scriptCommands } from './lib/shell.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
@@ -336,6 +337,178 @@ const WORKFLOW = /(^|\/)\.github\/workflows\//;
 const STEP_TURNED_OFF = /^ ?(?:- )?if: ?(['"]?)(?:\$\{\{ ?)?false ?(?:&&[^#]*|\}\} ?)?\1 ?(?:#.*)?$/i;
 const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l.replace(/\s+/g, ' '))).length;
 
+function baseOf(f, headLines) {
+  const base = [];
+  let at = 0;
+  for (const [i, hunk] of f.hunks.entries()) {
+    const start = f.hunkStarts[i] - (hunk.some(([sign]) => sign !== '-') ? 1 : 0);
+    if (!(start >= at)) return null;
+    base.push(...headLines.slice(at, start));
+    at = start;
+    for (const [sign, text] of hunk) {
+      if (sign !== '-' && headLines[at++] !== text) return null;
+      if (sign !== '+') base.push(text);
+    }
+  }
+  return [...base, ...headLines.slice(at)];
+}
+
+const YAML_PREFIX = /^ *(?:- +)*/;
+const YAML_KEY = /^(["']?)([\w-]+)\1\s*:(?:\s+([^]*))?$/;
+const YAML_BLOCK = /^(?:&\S+\s+)?([|>])[-+\d]*\s*(?:#[^]*)?$/;
+const GITHUB_EXPRESSION = /\$\{\{((?:(?!\$\{\{|\}\})[^])*)\}\}/g;
+const asWord = (_, expression) => `GITHUB_${expression.trim().replace(/\W/g, c => `_${c.charCodeAt(0)}`)}`;
+const DIALECT_OF_STEP = { bash: 'posix', sh: 'posix', zsh: 'posix', pwsh: 'powershell', powershell: 'powershell', cmd: 'cmd' };
+
+function yamlLine(line) {
+  const prefix = YAML_PREFIX.exec(line)[0];
+  const [, , key, value = ''] = YAML_KEY.exec(line.slice(prefix.length)) ?? [];
+  return { column: prefix.length, item: prefix.includes('-'), key, value };
+}
+
+const nestedUnder = (lines, at, column) => {
+  let end = at + 1;
+  while (end < lines.length && (!lines[end].trim() || indent(lines[end]) > column)) end++;
+  return lines.slice(at + 1, end);
+};
+const dedented = lines => {
+  const by = indent(lines.find(l => l.trim()) ?? '');
+  return lines.map(l => l.slice(Math.min(by, indent(l))));
+};
+const folded = lines => lines.reduce((text, l, i) => text + (i && l.trim() && !/^\s/.test(l) && lines[i - 1].trim() && !/^\s/.test(lines[i - 1]) ? ' ' : '\n') + l, '');
+
+function yamlScalar(value) {
+  const text = value.trim();
+  if (/^'[^]*'$/.test(text)) return text.slice(1, -1).replace(/''/g, "'");
+  if (!/^"[^]*"$/.test(text)) return text;
+  try { return JSON.parse(text); } catch { return text.slice(1, -1); }
+}
+
+// Every script a workflow's run: keys hold. A part of a file may start inside a script: the lines above its first key are read as one.
+function runScripts(lines, whole) {
+  const scripts = [];
+  const mappings = [];
+  const firstKey = whole ? 0 : lines.findIndex(l => { const { key, item } = yamlLine(l); return key || item; });
+  const above = firstKey < 0 ? lines.length : firstKey;
+  if (above) scripts.push({ text: dedented(lines.slice(0, above)).join('\n').replace(GITHUB_EXPRESSION, asWord), step: {} });
+  for (let i = above; i < lines.length; i++) {
+    const { column, item, key, value } = yamlLine(lines[i]);
+    const block = YAML_BLOCK.exec(key ? value : lines[i].slice(column))?.[1];
+    if (!key && !(item && block)) continue;
+    while (mappings.length && (mappings.at(-1).column > column || (item && mappings.at(-1).column === column))) mappings.pop();
+    if (mappings.at(-1)?.column !== column) mappings.push({ column });
+    const step = mappings.at(-1);
+    if (key === 'shell') step.shell = yamlScalar(value.replace(/\s#[^]*/, ''));
+    if (key !== 'run' && !block) continue;
+    const body = nestedUnder(lines, i, key ? column : lines[i].lastIndexOf('-', column));
+    const holdsKeys = !value && yamlLine(body.find(l => l.trim()) ?? '').key;
+    if (holdsKeys) continue;
+    i += body.length;
+    if (key !== 'run') continue;
+    const text = block === '|' ? dedented(body).join('\n') : block ? folded(dedented(body)) : yamlScalar([value, ...body.map(l => l.trim())].join(' '));
+    scripts.push({ text: text.replace(GITHUB_EXPRESSION, asWord), step });
+  }
+  return scripts;
+}
+
+const programOfStep = shell => shell.trim().split(/\s/)[0].split('/').pop().replace(/\.exe$/i, '').toLowerCase();
+
+function commandsOfStep({ text, step: { shell = 'bash' } }) {
+  const dialect = shell.includes('${{') ? 'posix' : DIALECT_OF_STEP[programOfStep(shell)];
+  return dialect ? scriptCommands(text, dialect) : [];
+}
+
+const commandKey = ({ cmd, args }) => JSON.stringify([cmd, ...args]);
+
+function notIn(commands, others) {
+  const left = new Map();
+  for (const key of others.map(commandKey)) left.set(key, (left.get(key) ?? 0) + 1);
+  return commands.filter(c => {
+    const count = left.get(commandKey(c)) ?? 0;
+    left.set(commandKey(c), count - 1);
+    return count <= 0;
+  });
+}
+
+// The shell reader is quadratic in brackets that stay open, so a crafted line could hold the guard for minutes.
+const MOST_READING = 1e7;
+const readable = scripts => scripts.reduce((sum, { text }) => sum + text.length * (text.match(/[({`]/g)?.length ?? 0), 0) <= MOST_READING;
+
+// The scripts before and after the change: of the whole file when the head can be read and fits the diff, else of each hunk; null when they are too much to read.
+function scriptsOfChange(f, readHead, scriptsIn) {
+  const head = f.deleted ? null : readHead();
+  const after = typeof head === 'string' ? head.split(/\r?\n/) : null;
+  const before = after && baseOf(f, after);
+  const side = skipped => f.hunks.flatMap(hunk => scriptsIn(hunk.filter(([sign]) => sign !== skipped).map(([, text]) => text), false));
+  const ways = [() => before && [scriptsIn(before, true), scriptsIn(after, true)], () => [side('+'), side('-')]];
+  for (const way of ways) {
+    const scripts = way();
+    if (scripts?.every(readable)) return scripts;
+  }
+  return null;
+}
+
+// A command is kept when an equal one is left, or when a new one runs the same program with all its words and more.
+function losesRunCommand(f, readHead) {
+  const scripts = scriptsOfChange(f, readHead, runScripts);
+  if (!scripts) return f.removed.some(l => l.trim());
+  const [old, now] = scripts.map(side => side.flatMap(commandsOfStep).filter(c => c.cmd));
+  const added = notIn(now, old).map(({ cmd, args }) => ({ cmd, words: new Set(args) }));
+  return notIn(old, now).some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
+}
+
+const SHELL_SCRIPT = /\.(?:ba)?sh$/i;
+const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
+const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
+const MAKES_TEMP_DIR = /^(?:\$\(|`)\s*mktemp\b[^()`]*[)`]$/;
+const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
+const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git']);
+const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
+
+function variablesFromMktemp(commands) {
+  const assigned = commands.flatMap(({ cmd, args, env }) => [...Object.entries(env), ...(DECLARES.has(cmd) ? args.map(a => ASSIGNMENT.exec(a)?.slice(1)).filter(Boolean) : [])]);
+  const other = new Set(assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name));
+  return new Set(assigned.filter(([name, value]) => value && !other.has(name)).map(([name]) => name));
+}
+
+function codeInArguments({ cmd, args }) {
+  if (cmd === 'eval') return scriptCommands(args.join(' '));
+  return cmd === 'trap' ? scriptCommands(args.find(a => !a.startsWith('-')) ?? '') : [];
+}
+
+function rmArguments({ cmd, args }) {
+  if (cmd === 'rm') return args;
+  const at = NAMES_RM_WITHOUT_RUNNING_IT.has(cmd) ? -1 : args.findIndex(a => /^(?:\S*\/)?rm$/.test(a));
+  return at < 0 ? null : args.slice(at + 1);
+}
+
+function recursiveRemovals({ text }) {
+  const direct = scriptCommands(text);
+  const fromMktemp = variablesFromMktemp(direct);
+  const isTempDir = p => {
+    const [, plain, braced] = ONE_VARIABLE.exec(p) ?? [];
+    const name = plain ?? braced;
+    return name !== undefined && (namedTemp(name) || fromMktemp.has(name));
+  };
+  return direct.flatMap(c => [c, ...codeInArguments(c)]).filter(c => {
+    const args = rmArguments(c);
+    if (!args) return false;
+    const end = args.includes('--') ? args.indexOf('--') : args.length;
+    const isOption = (a, i) => i < end && /^-./.test(a);
+    if (!args.some((a, i) => isOption(a, i) && /^(?:--recursive$|-[a-z]*r)/i.test(a))) return false;
+    const paths = args.filter((a, i) => i !== end && !isOption(a, i));
+    return c.cmd !== 'rm' || !paths.length || !paths.every(isTempDir);
+  });
+}
+
+const RM_WORD = /\brm\b/;
+function addsRecursiveRemoval(f, readHead) {
+  const scripts = scriptsOfChange(f, readHead, lines => [{ text: lines.join('\n') }]);
+  if (!scripts) return f.added.some(l => RM_WORD.test(l));
+  const [before, after] = scripts.map(side => side.filter(({ text }) => RM_WORD.test(text)).flatMap(recursiveRemovals));
+  return notIn(after, before).length > 0;
+}
+
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
 const CLAUDE_CODE_FRONTMATTER = /^﻿?---\s*\n([\s\S]*?)---\s*\n?/d;
@@ -407,6 +580,7 @@ const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
 const HEAD = new RegExp(`^diff --git (${QUOTED}|a/.+?) (${QUOTED}|b/.+)$`);
 const SAME_HALVES = /^diff --git a\/(.+) b\/\1$/;
 const RENAME = /^rename (from|to) (.+)$/;
+const HUNK_START = /^@@ -[\d,]+ \+(\d+)/;
 const PATCH_SIDE = /^(---|\+\+\+) (.+?)\t?$/;
 
 const headerPaths = line => {
@@ -430,7 +604,7 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], hunkStarts: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
@@ -448,6 +622,7 @@ export function parseDiff(diff) {
     else if (line.startsWith('@@')) {
       f.inHunk = true;
       f.hunks.push([]);
+      f.hunkStarts.push(Number(HUNK_START.exec(line)?.[1]));
     }
     else if (line.startsWith('new file mode')) f.created = true;
     else if (line.startsWith('deleted file mode')) f.deleted = true;
@@ -535,11 +710,12 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
     if (WORKFLOW.test(p)) {
-      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) weakened(`CI step removed or changed: ${p}`);
+      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l)) || losesRunCommand(f, readHead)) weakened(`CI step removed or changed: ${p}`);
       if (stepsOff(f.added) > stepsOff(f.removed)) weakened(`CI step turned off: ${p}`);
     }
     if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
 
+    if (SHELL_SCRIPT.test(p) && !isTest && addsRecursiveRemoval(f, readHead)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
