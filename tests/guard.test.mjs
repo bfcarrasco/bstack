@@ -1264,6 +1264,20 @@ test('#445: an argument named after a shell, or text given to a script file, is 
   for (const line of [`bash tools/x.sh --body ${body}`, `bash -c 'gh issue create --body "$1"' _ ${body}`, `timeout 9 node x.mjs --shell bash --body ${body}`]) allowed(shell(line));
 });
 
+test('#445: text given to a program that is not known to be a shell is not read as commands', () => {
+  const body = `"$(${textTo('cat <<')}\n)"`;
+  for (const line of [
+    `docker run --rm my/llm ${body}`, `timeout 60 docker compose run app ${body}`, `claude -p ${body} | bash`, `export BODY=${body}`,
+    `{ ${textTo('gh pr create --body-file - <<')}\necho hi | bash; }`,
+    `gh pr create --title bash --body-file - <<E"OF"\n${ODD_TEXT}\nEOF`,
+  ]) allowed(shell(line));
+  for (const line of [
+    "ssh host '$HOME/bin/post.sh' <<", `bash -c '$HOME/bin/post.sh' <<`, `ssh host "$COMMAND" <<`, "bash -c 'gh issue create --body-file - | bash x.sh; echo hi | bash' <<",
+    '{ gh pr create --body-file -; echo hi | bash; bash < x.sh; } <<', 'while read -r t; do gh issue create --title "$t"; bash x.sh "$t"; done <<',
+    'pwsh ./x.ps1 a <<', 'su user x.sh <<', 'bash -C x.sh <<', 'gh pr create --body-file - << > >(bash)', 'node x.mjs << | bash',
+  ]) allowed(shell(textTo(line)));
+});
+
 test('#445: the text of a heredoc that a shell does receive is checked', () => {
   const push = "$'git' push --force origin main";
   for (const line of [
