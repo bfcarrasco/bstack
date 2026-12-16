@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { clean, start, taskFor, wait } from '../plugins/bstack/scripts/judge-away.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/judge-away.mjs', import.meta.url));
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judge-away-')));
+const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judge-away-')));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const MODELS = [{ id: 'claude-opus-5-5' }, { id: 'claude-haiku-5-5' }];
@@ -127,7 +127,8 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   const ended = new Promise(resolve => server.on('exit', resolve));
   await new Promise(resolve => server.on('spawn', resolve));
   git(own, 'branch', '-m', 'renamed-by-t3');
-  const out = clean(where);
+  let out;
+  try { out = clean(where); } finally { server.kill(); }
   await ended;
   assert.deepEqual(out.judges.map(j => [path.basename(j.dir), j.stopped, j.left]), [['agent-judge', 1, undefined]]);
   assert.deepEqual(fs.readdirSync(agents).sort(), ['agent-other', 'agent-stranger']);
