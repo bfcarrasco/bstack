@@ -155,7 +155,7 @@ test('old reviewer verdicts and adversary results still satisfy the gate on thei
 const resultRecords = comments => statusRecords(resultStatuses(comments, PR5).split('\n').filter(Boolean).map(l => JSON.parse(l)), PR5);
 
 test('a judge is not started twice on a judged head', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
   assert.match(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
   assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
@@ -344,7 +344,7 @@ test('PR 267 F1: a blocking result on a head closes the gate for that head, what
 });
 
 test('PR 267 F1: no judge is started on a head that already has a blocking result, old reviewer and adversary results included', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   for (const type of ['bstack:judge']) {
     for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
       assert.match(start(type, blocked) ?? '', /for head aaaaaaa, a blocking result.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
@@ -397,7 +397,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
 test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
   const { d, calls } = github({ diff: DATA_DIFF, exposure: 'internal\n', issues: { 12: ticket(1) } });
   for (const type of ['worker', 'judge', 'acme:worker', 'acme:judge', 'bstack:workers']) {
-    assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null, type);
+    assert.deepEqual(agentPlan({ agent: type, task: 'PR 5 in o/r, #12', model: 'haiku', cwd: '/repo' }, d), {}, type);
   }
   assert.deepEqual(calls, []);
   assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d), 'sonnet');

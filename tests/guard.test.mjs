@@ -1717,7 +1717,7 @@ test('#221: a docs-only merge writes the required bstack/judge status as a pass 
 });
 
 const PROMPT = 'PR 5 in o/r';
-const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt }, cwd: '/repo' });
+const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt, ...(subagent_type === 'bstack:judge' ? { model: 'opus' } : {}) }, cwd: '/repo' });
 function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
@@ -1936,10 +1936,10 @@ test('#221: an agent cannot write the owner-OK status itself', () => {
 test('#219: a judge may start again on a head whose verdict is UNPROVEN', () => {
   const statuses = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
   const gh = (_cwd, args) => (isStatusRead(args) ? statusNodes(statuses) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
+  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
   const passed = { [SHA]: [status('bstack/judge', 'PASS')] };
   const ghPassed = (_cwd, args) => (isStatusRead(args) ? statusNodes(passed) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
+  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
 });
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {

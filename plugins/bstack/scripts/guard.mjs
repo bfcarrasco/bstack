@@ -6,8 +6,9 @@
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
 // without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
-// Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
-// model from MODEL_TABLE.
+// Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
+// whose input changed after its review (#522). So a judge or worker that does not name the model from
+// MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, READINGS, UNRESOLVED, commandsIn, detaches, parseGit, redirectTargets } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
-import { postedOn, roundBrief } from './lib/rounds.mjs';
+import { BRIEFS_NAME, briefStore, postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -83,18 +84,39 @@ export function decide(input, deps) {
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
   if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
-  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
+  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps)) ?? modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (!SHELL_DIALECTS[tool]) return null;
   return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
 }
 
-export function agentInput(input, deps) {
-  const given = input.tool_input;
-  if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
-  const plan = agentPlan({ agent: given.subagent_type, task: given.prompt, model: given.model, cwd: input.cwd }, deps);
-  if (!plan.model && !plan.task) return null;
-  return { ...given, ...(plan.model ? { model: plan.model } : {}), ...(plan.task ? { prompt: plan.task } : {}) };
+// A judge names the table's model, and no other effort than the table's: without one the agent file gives
+// it. A worker names the table's model or, as a cost choice, any other.
+function modelRule({ subagent_type: type, prompt, model, effort }, cwd, deps) {
+  const role = roleOf(type);
+  if (!role || (role === 'worker' && model)) return null;
+  const row = agentRow(role, String(prompt ?? ''), cwd, deps);
+  const name = [
+    row?.model && model !== row.model && `model: "${row.model}"`,
+    row?.effort && effort && effort !== row.effort && `effort: "${row.effort}"`,
+  ].filter(Boolean).join(', ');
+  if (!name) return null;
+  const choice = role === 'worker' ? ' Another model named on purpose also starts.' : '';
+  return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.${choice}`;
+}
+
+// The fix-round text of a judge about to start waits here until the judge's own start, where
+// judgeBrief hands it over: SubagentStart gets no prompt, so every text says which PR it is for.
+export function saveJudgeBrief(input, deps) {
+  const { subagent_type: type, prompt } = input.tool_input ?? {};
+  const task = String(prompt ?? '');
+  const named = STARTS_SUBAGENT.has(input.tool_name) && roleOf(type) === 'judge' && singlePr(task);
+  if (named) deps.briefs.save(input.session_id, named, fixRound(task, input.cwd || process.cwd(), deps));
+}
+
+export function judgeBrief({ session_id: session, agent_type: type }, { briefs }) {
+  if (roleOf(type) !== 'judge') return '';
+  return briefs.list(session).map(({ pr, repo, text }) => `This is for PR ${pr} in ${repo} only; skip it when you judge another PR.\n${text}`).join('\n\n');
 }
 
 // A line that does not run keeps no merge lock: a refusal or a crash gives back each one its merges took.
@@ -427,12 +449,14 @@ const OK_LINES = [
 
 const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
 const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
-const HOOK_PATHS = [[hookPath(PENDING_NAME), SAVED_VERDICTS], [hookPath(MERGE_LOCK_NAME), MERGE_LOCKS]];
+const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about its fix round; it reads it from the posted verdicts when the judge starts.';
+const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
+const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 function pendingRule(c) {
   if (READ_ONLY.has(c.cmd)) return null;
   const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
-  return HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
+  return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
 // The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
@@ -719,7 +743,7 @@ function mcpRule(request, deps) {
 
 function writeRule(target) {
   const file = String(target ?? '');
-  return PENDING_NAME.test(file) ? SAVED_VERDICTS : MERGE_LOCK_NAME.test(file) ? MERGE_LOCKS : null;
+  return HOOK_PATHS.find(([name]) => name.test(file))?.[1] ?? null;
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
@@ -749,6 +773,7 @@ export const realDeps = {
   gh,
   pending: pendingStore(),
   mergeLock: mergeLock(),
+  briefs: briefStore(),
   postComment: (cwd, url, body) => {
     const file = path.join(os.tmpdir(), `bstack-saved-verdict-${process.pid}-${Date.now()}.md`);
     fs.writeFileSync(file, body, 'utf8');
@@ -770,14 +795,18 @@ async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw || '{}');
+  if (input.hook_event_name === 'SubagentStart') {
+    const additionalContext = judgeBrief(input, realDeps);
+    if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } }));
+    return;
+  }
   const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentStartDeps() : realDeps;
   const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
     process.exit(2);
   }
-  const updatedInput = agentInput(input, deps);
-  if (updatedInput) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }));
+  saveJudgeBrief(input, deps);
 }
 
 if (isMain(import.meta.url)) {
