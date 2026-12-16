@@ -47,6 +47,11 @@ for (const [name, more, why] of [
   });
 }
 
+test('#537: a machine at its cap of builders still takes a judge, which is no builder', () => {
+  const threads = [1, 2, 3, 4].map(n => ({ title: `o/r#${n} build`, status: 'running', providerInstanceId: 'acct' }));
+  assert.equal(start(input({ environments: [machine('home'), { ...machine('away'), threads }] }), ALLOW).judge, 'away');
+});
+
 test('a head the guard refuses a judge for gets none, on no machine', () => {
   const out = start(input(), { ...ALLOW, mayStart: () => ({ decision: 'deny', reason: 'already has the judge PASS' }) });
   assert.deepEqual(out, { judge: 'none', why: 'already has the judge PASS' });
