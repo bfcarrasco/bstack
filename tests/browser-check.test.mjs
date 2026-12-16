@@ -26,10 +26,19 @@ test('browser check rejects with the path and the cause when a page refuses fram
     remove() {},
   };
   const document = { createElement: () => frame, body: { append: f => setTimeout(() => f.onLoad()) } };
-  const check = vm.runInNewContext(source, { document });
+  const check = vm.runInNewContext(source, { document, fetch: async () => ({ ok: true, status: 200, type: 'basic' }) });
   await assert.rejects(check({ paths: ['/denied'] }), error => {
     assert.equal(error.constructor.name, 'Error');
     assert.match(error.message, /^\/denied refuses framing \(X-Frame-Options or CSP frame-ancestors\)/);
     return true;
   });
+});
+
+test('browser check rejects a page that redirects, answers 401 or 404, instead of passing it', async () => {
+  const answers = { '/login-wall': { type: 'opaqueredirect', status: 0, ok: false }, '/private': { type: 'basic', status: 401, ok: false }, '/missing': { type: 'basic', status: 404, ok: false } };
+  const document = { createElement() { throw new Error('framed a page that did not load'); } };
+  const check = vm.runInNewContext(source, { document, fetch: async path => answers[path] });
+  await assert.rejects(check({ paths: ['/login-wall'] }), /^Error: \/login-wall redirects .* without a page to check/);
+  await assert.rejects(check({ paths: ['/private'] }), /^Error: \/private answered 401 without a page to check/);
+  await assert.rejects(check({ paths: ['/missing'] }), /^Error: \/missing answered 404 without a page to check/);
 });

@@ -43,7 +43,14 @@
     return { doc: document, size: resize, close() {} };
   };
 
+  const assertLoads = async path => {
+    const answer = await fetch(path, { redirect: 'manual' });
+    if (answer.type === 'opaqueredirect') throw new Error(`${path} redirects (to a login, or elsewhere) without a page to check; pass the page it lands on, or run the headless check, which can sign in`);
+    if (!answer.ok) throw new Error(`${path} answered ${answer.status} without a page to check`);
+  };
+
   const openInFrame = async (path, width) => {
+    await assertLoads(path);
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
     frame.style.cssText = `position:fixed;left:-20000px;top:0;width:${width}px;height:${height}px;border:0;opacity:0;pointer-events:none`;
