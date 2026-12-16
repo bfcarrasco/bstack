@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countFiles, countSource, decodeSource } from '../plugins/bstack/scripts/comments.mjs';
+import { cpuTimeOf, workCounter } from './work-count.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtures = path.join(here, 'fixtures', 'comments');
@@ -97,23 +98,27 @@ test('a Rust char literal or raw string does not swallow the rest of the file', 
 });
 
 const LINEAR_INPUTS = {
-  'js strings': ['a.js', 'var a="x",b="y";'.repeat(90000), 0],
-  'py strings': ['a.py', 'a="x";b="""y""";'.repeat(90000), 0],
-  'js unclosed regex classes': ['a.js', `${'x=[/['.repeat(90000)}\n`, 0],
-  'py unclosed f-string fields': ['a.py', 'f"{'.repeat(90000), 0],
-  'js unclosed template fields': ['a.js', '`${'.repeat(90000), 0],
-  'sh arithmetic shifts': ['a.sh', 'a=$((b << c))\n'.repeat(75000), 0],
-  'sh heredocs without a delimiter line': ['a.sh', 'cat <<NOPE\n'.repeat(90000), 0],
-  'rs unclosed attributes': ['a.rs', '#[cfg_attr(a, b('.repeat(90000), 0],
-  'py licence header with narration': ['a.py', `# Copyright 2024 Acme\n${'# the software is provided as is\n'.repeat(5000)}`, 5000],
+  'js strings': ['a.js', 90000, n => 'var a="x",b="y";'.repeat(n)],
+  'py strings': ['a.py', 90000, n => 'a="x";b="""y""";'.repeat(n)],
+  'js unclosed regex classes': ['a.js', 90000, n => `${'x=[/['.repeat(n)}\n`],
+  'py unclosed f-string fields': ['a.py', 90000, n => 'f"{'.repeat(n)],
+  'js unclosed template fields': ['a.js', 90000, n => '`${'.repeat(n)],
+  'sh arithmetic shifts': ['a.sh', 75000, n => 'a=$((b << c))\n'.repeat(n)],
+  'sh heredocs without a delimiter line': ['a.sh', 90000, n => 'cat <<NOPE\n'.repeat(n)],
+  'rs unclosed attributes': ['a.rs', 90000, n => '#[cfg_attr(a, b('.repeat(n)],
+  'py licence header with narration': ['a.py', 5000, n => `# Copyright 2024 Acme\n${'# the software is provided as is\n'.repeat(n)}`, 5000],
 };
 
-for (const [name, [file, text, comments]] of Object.entries(LINEAR_INPUTS)) {
-  test(`a long input counts in linear time: ${name}`, () => {
-    const started = performance.now();
-    assert.deepEqual(countSource(file, text), { comments, suppressions: 0 }, name);
-    const took = performance.now() - started;
-    assert.ok(took < 2000, `${name} took ${Math.round(took)} ms`);
+for (const [name, [file, size, textOf, comments = 0]] of Object.entries(LINEAR_INPUTS)) {
+  test(`a long input counts in linear time: ${name}`, async () => {
+    const took = cpuTimeOf(() => assert.deepEqual(countSource(file, textOf(size)), { comments, suppressions: 0 }));
+    assert.ok(took < 2000, `${Math.round(took)} ms`);
+    const { counted, workOf, stop } = await workCounter(new URL('../plugins/bstack/scripts/comments.mjs', import.meta.url).href);
+    try {
+      const once = await workOf(() => counted.countSource(file, textOf(2000)));
+      const twice = await workOf(() => counted.countSource(file, textOf(4000)));
+      assert.ok(once > 0 && twice < 2.2 * once, `${once} steps, ${twice} for twice the length`);
+    } finally { stop(); }
   });
 }
 
