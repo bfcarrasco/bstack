@@ -28,10 +28,13 @@ const BINARY = /^(Binary files |GIT binary patch)/;
 const showsWhatChanged = f => f.added.length > 0 || f.removed.length > 0 || f.created || f.deleted || Boolean(f.oldPath);
 const docsChange = f => !f.unparsed && !f.binary && f.modes.every(m => m === PLAIN_FILE_MODE) && showsWhatChanged(f) && [f.path, f.oldPath].filter(Boolean).every(isDocs);
 const runnableTest = p => TEST_PATH.test(p) && CODE.test(p);
+const RUNNABLE_TEST_FAMILIES = [CODE, /\.(java|kt|cs|rb|php)$/i];
+const leavesSuite = (from, to) => TEST_PATH.test(from) && RUNNABLE_TEST_FAMILIES.some(family => family.test(from) && !(TEST_PATH.test(to) && family.test(to)));
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
 const STYLESHEET = /\.(css|scss|sass|less)$/i;
 
+export const DIFF_PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/'];
 export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
@@ -412,7 +415,7 @@ export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external
     let read;
     const readHead = () => (read ??= { text: readOrNull(readFile, p) }).text;
     if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
-    if (f.oldPath && runnableTest(paths[1]) && (!runnableTest(p) || leavesCollection(paths[1], p, readHead))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
+    if (f.oldPath && (leavesSuite(paths[1], p) || (runnableTest(paths[1]) && leavesCollection(paths[1], p, readHead)))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
     const go = GO_TEST_FILE.test(p);
     if (isTest && (f.removed.some(l => TEST_REMOVED.test(l)) || (go && losesGoTest(f)))) weakened(`test removed: ${p}`);
     if (isTest) {
@@ -468,7 +471,7 @@ function main() {
     if (!base) {
       try { base = run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim(); } catch { base = 'origin/main'; }
     }
-    const gitDiff = range => run('git', ['-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', 'diff', '--no-color', range]);
+    const gitDiff = range => run('git', ['diff', ...DIFF_PREFIXES, '--no-color', range]);
     diff = gitDiff(`${base}...HEAD`) + gitDiff('HEAD');
     const atBase = file => (run('git', ['ls-tree', '--full-tree', '--name-only', base, '--', file]).trim() ? run('git', ['show', `${base}:${file}`]) : '');
     policy = atBase(RISK_PATHS);
