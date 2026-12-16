@@ -13,6 +13,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | How or why does something work; no change | [investigate](playbooks/investigate.md) |
 | Something is broken | [bug-fix](playbooks/bug-fix.md) |
 | New behaviour | [feature](playbooks/feature.md) |
+| A request to change how a page looks, reads or is laid out, or several such tweaks | [ui-session](playbooks/ui-session.md) |
 | Same behaviour, better shape | [refactor](playbooks/refactor.md) |
 | Schema, stored data, or a file or payload format others read | [migration](playbooks/migration.md) |
 | An issue to build, or "the next ticket" | [ticket](playbooks/ticket.md) |
