@@ -329,12 +329,14 @@ test('#536: parseArgs reads machines and where running tickets are, and refuses 
 });
 
 const OFF = { machines: ['m1'], off: ['m2'] };
+const NO_ROOM = 'no machine has room: each is at its builder cap or already has a lane for an overlapping ticket';
 
 test('#537: a ticket on a machine that is off is named, not started, and takes no room on the others', () => {
   const tickets = [t(1, { state: 'running' }), t(2), t(3), t(4), t(5), t(6)];
   const out = plan(tickets, { ...OFF, placed: { 'o/r#1': 'm2', 'o/r#2': 'm2' } });
   assert.deepEqual(numbers(out), [3, 4, 5]);
-  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [1, 2].map(n => [`o/r#${n}`, 'its lane is on machine m2, which is off: state unknown, so it is not started again']));
+  const off = 'its lane is on machine m2, which is off: state unknown, so it is not started again';
+  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [['o/r#1', off], ['o/r#2', off], ['o/r#6', NO_ROOM]]);
   assert.deepEqual(out.lanes.slice(0, 3).map(l => [l.tickets[0].state, l.tickets[0].machine]), [['unknown', 'm2'], ['unknown', 'm2'], ['ready', undefined]]);
 });
 
@@ -342,7 +344,7 @@ test('#537: with only unknown lanes left the owner hears what they hold back', (
   const areas = areasFrom({ 1: ['a'], 2: ['a'] });
   const out = plan([t(1, { state: 'running' }), t(2)], { ...OFF, areas, placed: { 'o/r#1': 'm2' } });
   assert.deepEqual([out.running, out.start, out.end], [0, [], 'owner']);
-  assert.equal(out.waiting[1].for, 'held back by o/r#1, whose lane is on a machine that is off');
+  assert.equal(out.waiting[1].for, 'goes after o/r#1: they share files or one blocks the other');
   const back = plan([t(1, { state: 'running' }), t(2)], { ...TWO, areas, running: ['o/r#1'], on: { 'o/r#1': 'm2' } });
   assert.deepEqual([back.running, back.end], [1, null]);
 });
@@ -386,5 +388,16 @@ test('#537: lanes outside the queue take room, but do not keep a finished queue 
   const on = Object.fromEntries(outside.map((ref, i) => [ref, i ? 'm1' : 'm2']));
   assert.equal(plan([t(1, { labels: ['ready-for-human'] })], { ...TWO, running: outside, on }).end, 'owner');
   const full = plan([t(1)], { ...TWO, builders: 1, running: outside, on });
-  assert.deepEqual([full.start, full.end, full.waiting[0].for], [[], 'owner', 'held back by lanes outside this queue']);
+  assert.deepEqual([full.start, full.end, full.waiting[0].for], [[], 'owner', NO_ROOM]);
+});
+
+test('#537: a ready ticket that does not start is named with what holds it', () => {
+  const areas = areasFrom({ 1: ['a'], 2: ['a', 'b'], 3: ['.'] });
+  const why = opts => Object.fromEntries(plan(range(5), { areas, ...opts }).waiting.map(w => [w.ref, w.for]));
+  assert.deepEqual(why({ ...TWO, builders: 1 }), {
+    'o/r#2': 'goes after o/r#1: they share files or one blocks the other', 'o/r#3': 'goes after o/r#1: they share files or one blocks the other', 'o/r#5': NO_ROOM,
+  });
+  assert.deepEqual(Object.keys(why({ ...OFF, builders: 1 })), ['o/r#2', 'o/r#3', 'o/r#4', 'o/r#5']);
+  assert.deepEqual(plan([t(3), t(4)], { ...TWO, areas }).waiting.map(w => w.for), ['changes the whole repo, so it goes last']);
+  assert.deepEqual(plan(range(5), { areas, builders: 1 }).waiting, [], 'one machine: as before');
 });

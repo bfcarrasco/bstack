@@ -12,7 +12,8 @@
 // adds `machines` (running, free) and per start `notOn` (machines), `notWith` (tickets) and `overlaps` (tickets it
 // shares an area with). place.mjs pick reads all of it.
 // --off (#537) names the linked machines that do not answer. A ticket not in --running is looked up by the placement
-// line on it: on a machine that is off its state is unknown, so it is not started and stands in `waiting`.
+// line on it: on a machine that is off its state is unknown, so it is not started and stands in `waiting`. With several
+// machines, or one off, `waiting` also names each ready ticket that does not start now, with the reason.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { frontier } from './tracker.mjs';
@@ -194,6 +195,14 @@ function startPerLane(laneList, builders) {
   return { running, start };
 }
 
+function heldBackBy(t, laneList, going) {
+  const lane = laneList.find(l => l.tickets.some(x => x.ref === t.ref)).tickets.map(x => x.ref);
+  const before = going.filter(g => lane.includes(g.ref) || relation(t, g) === 'lane' || blocks(t, g) || blocks(g, t)).map(g => g.ref);
+  if (before.length) return `goes after ${before.join(', ')}: they share files or one blocks the other`;
+  if (isWholeRepo(t)) return 'changes the whole repo, so it goes last';
+  return 'no machine has room: each is at its builder cap or already has a lane for an overlapping ticket';
+}
+
 export function brokenBases(gh, repos) {
   const broken = {};
   for (const repo of new Set(repos)) {
@@ -247,11 +256,14 @@ export function plan(tickets, { areas = {}, running = [], builders = BUILDERS, b
   const reasons = {
     held: t => heldFor(t.ref, broken),
     unknown: t => `its lane is on ${machineName(on[t.ref])}, which is off: state unknown, so it is not started again`,
-    ready: () => (unknown.size ? `held back by ${[...unknown].join(', ')}, whose lane is on a machine that is off`
-      : 'held back by lanes outside this queue'),
+    ready: t => heldBackBy(touched.get(t.ref), laneList, going),
   };
-  const waits = ['owner', 'blocked', 'held', 'unknown', ...(end === 'owner' ? ['ready'] : [])];
-  const waiting = laneList.flatMap(l => l.tickets).filter(t => waits.includes(t.state))
+  const started = new Set(start.map(s => s.ref));
+  const touched = new Map(withAreas(tickets, areas).map(t => [t.ref, t]));
+  const going = [...touched.values()].filter(t => started.has(t.ref) || ['running', 'unknown'].includes(stateOf(t)));
+  const namesReady = severalMachines || off.length > 0;
+  const waits = ['owner', 'blocked', 'held', 'unknown', ...(namesReady ? ['ready'] : [])];
+  const waiting = laneList.flatMap(l => l.tickets).filter(t => waits.includes(t.state) && !started.has(t.ref))
     .map(t => ({ ref: t.ref, url: t.url, title: t.title, for: (reasons[t.state] ?? (() => waitsFor(all.get(t.ref), all)))(t) }));
   return { lanes: laneList, running: runningCount, ...perMachine, start, waiting, end };
 }
