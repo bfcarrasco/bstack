@@ -298,6 +298,39 @@ test('#351: text that only looks like a background merge does not keep a failed 
     assert.match(merge(shellCall(command, ENDED), 7), LOCK_HELD, command);
   }
 });
+test('#351: an & in a heredoc body, a comment or a closed descriptor is no background merge', () => {
+  for (const command of [
+    `${MERGE_5} --body "$(cat <<'EOF'\nSearch & filter (a) "b"\nEOF\n)"`,
+    `${MERGE_5} --body "$(cat <<EOF\nSearch & filter\nEOF\n)" --subject "a & b"`,
+    `${MERGE_5} <&-`,
+  ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
+  for (const command of [`# squash & delete\n${MERGE_5}`, `<# squash & delete #>\n${MERGE_5} # a & b`, `Write-Output 'Start-Job'; ${MERGE_5}`]) {
+    assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, command);
+  }
+  assert.match(merge(shellCall(`echo "$(cat <<'EOF'\na\nEOF\n)"; ${MERGE_5} &`, ENDED), 7), LOCK_HELD, 'the line after the heredoc is still read');
+});
+
+test('#351: a merge in a PowerShell job keeps the lock, however the job is started', () => {
+  for (const command of [
+    `$job = Start-Job { ${MERGE_5} }`, `$job=Start-ThreadJob { ${MERGE_5} }`, `$null = Start-Job -ScriptBlock { ${MERGE_5} }`,
+    `[void](Start-Job { ${MERGE_5} })`, `$jobs += @(sajb { ${MERGE_5} })`, `$j = Invoke-Command -ComputerName . -ScriptBlock { ${MERGE_5} } -AsJob`,
+  ]) assert.match(merge(shellCall(command, ENDED, 'PowerShell'), 7), LOCK_HELD, command);
+});
+
+test('#351: a takeover lock left by a crash, readable or not, is cleared after a few seconds', () => {
+  for (const left of ['', JSON.stringify({ token: 'gone', at: 0 })]) {
+    const dir = lockDir();
+    const lock = mergeLock(dir);
+    lock.take('o/r', { pr: 'p5', head: 'h' }, () => false);
+    const takeover = path.join(dir, 'o_r.lock.takeover');
+    fs.writeFileSync(takeover, left);
+    fs.utimesSync(takeover, new Date(0), new Date(0));
+    const script = `import { mergeLock } from ${JSON.stringify(new URL('../plugins/bstack/scripts/lib/merge-lock.mjs', import.meta.url).href)};
+      process.exit(mergeLock(${JSON.stringify(dir)}).take('o/r', { pr: 'p7', head: 'h' }, () => true).held ? 0 : 3);`;
+    assert.equal(spawnSync(process.execPath, ['--input-type=module', '-e', script], { timeout: 20000 }).status, 0, JSON.stringify(left));
+  }
+});
+
 test('#349: an agent cannot write or remove a merge lock', () => {
   const lockFile = path.join(os.homedir(), '.claude', 'bstack', 'merge-locks', 'o_r.lock');
   for (const command of [`rm -f "${lockFile}"`, `echo {} > "${lockFile}"`]) {
