@@ -105,7 +105,7 @@ test('refs read as owner/repo#n, URLs, or #n with a repo', () => {
 
 test('parseArgs reads refs, areas, running and builders, and refuses what it cannot use', () => {
   assert.deepEqual(parseArgs(['318', '-R', 'o/r', '--areas', 'a.json', '--running', '#4,o/s#5', '--builders', '2']),
-    { refs: ['o/r#318'], repo: 'o/r', areas: 'a.json', running: ['o/r#4', 'o/s#5'], builders: 2 });
+    { refs: ['o/r#318'], repo: 'o/r', areas: 'a.json', running: ['o/r#4', 'o/s#5'], machines: [], on: {}, builders: 2 });
   assert.throws(() => parseArgs([]), /usage/);
   assert.throws(() => parseArgs(['1', '-R', 'o/r', '--builders', '0']), /whole number/);
   assert.throws(() => parseArgs(['1', '--areas']), /needs a value/);
@@ -119,6 +119,7 @@ test('#450: parseArgs refuses a repeated single-use flag by name, and --running 
     ['--repo', ['-R', 'o/a', '--repo', 'o/b']],
     ['--areas', ['-R', 'o/a', '--areas', 'a.json', '--areas', 'b.json']],
     ['--builders', ['-R', 'o/a', '--builders', '1', '--builders', '3']],
+    ['--machines', ['-R', 'o/a', '--machines', 'm1', '--machines', 'm2']],
   ];
   for (const [flag, argv] of repeats) {
     assert.throws(() => parseArgs(['1', ...argv]), e => e.message.startsWith(`${flag} is repeated\nusage: queue.mjs `), argv.join(' '));
@@ -209,4 +210,118 @@ test('#421: brokenBases asks each repo once for open broken-base issues', async 
     'issue list -R o/r --state open --label broken-base --json url',
     'issue list -R o/s --state open --label broken-base --json url',
   ]);
+});
+
+const TWO = { machines: ['m1', 'm2'] };
+const numbers = out => out.start.map(s => s.number);
+const range = n => Array.from({ length: n }, (_, i) => t(i + 1));
+const areasFrom = lists => Object.fromEntries(Object.entries(lists).map(([n, list]) => [`o/r#${n}`, list]));
+
+test('#536: one known machine gives the output of a run without machines', () => {
+  const tickets = [t(1, { state: 'running' }), t(2), t(3), t(4), t(5), t(6, { state: 'blocked', blockedBy: [2] })];
+  const opts = { areas: areasFrom({ 1: ['a', 'b'], 2: ['b', 'c'], 3: ['c', 'd'], 4: ['.'] }), running: ['o/r#5'] };
+  for (const areas of [opts.areas, areasFrom({ 1: ['a', 'b'], 2: ['b', 'c'] })]) {
+    const today = plan(tickets, { ...opts, areas });
+    assert.deepEqual(plan(tickets, { ...opts, areas, machines: ['m1'] }), today);
+    assert.deepEqual(plan(tickets, { ...opts, areas, machines: ['m1'], on: { 'o/r#1': 'm1', 'o/r#5': 'm1' } }), today);
+    assert.deepEqual(Object.keys(today), ['lanes', 'running', 'start', 'waiting', 'end']);
+    assert.ok(today.start.every(s => !('notOn' in s)));
+  }
+});
+
+test('#536: two machines start six unrelated tickets, three each, and a machine at its cap gets none', () => {
+  const out = plan(range(8), TWO);
+  assert.deepEqual(numbers(out), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(out.machines, [{ machine: 'm1', running: 0, free: 3 }, { machine: 'm2', running: 0, free: 3 }]);
+  assert.ok(out.start.every(s => !s.overlaps.length && !s.notOn.length && !s.notWith.length));
+  const full = plan(range(8), { ...TWO, running: ['o/r#1', 'o/r#2', 'o/r#3'], on: { 'o/r#1': 'm1', 'o/r#2': 'm1', 'o/r#3': 'm1' } });
+  assert.deepEqual(numbers(full), [4, 5, 6]);
+  assert.ok(full.start.every(s => s.notOn.join() === 'm1'));
+  assert.deepEqual(full.machines[0], { machine: 'm1', running: 3, free: 0 });
+});
+
+test('#536: a running ticket on an unknown machine counts on each, one on an unreachable machine on none', () => {
+  const running = ['o/r#1', 'o/r#2', 'x/y#9'];
+  assert.deepEqual(numbers(plan(range(8), { ...TWO, running })), []);
+  assert.equal(plan(range(8), { ...TWO, running }).end, null);
+  const off = { 'o/r#1': 'm2', 'o/r#2': 'm2', 'x/y#9': 'm2' };
+  assert.deepEqual(numbers(plan(range(8), { machines: ['m1'], running, on: off })), [3, 4, 5]);
+});
+
+test('#536: tickets that overlap in part both start, each kept off the machine of the other', () => {
+  const areas = areasFrom({ 1: ['page.html', 'a'], 2: ['page.html', 'b'] });
+  const out = plan(range(2), { ...TWO, areas });
+  assert.deepEqual(out.start.map(s => [s.number, s.overlaps, s.notWith, s.notOn]), [[1, ['o/r#2'], ['o/r#2'], []], [2, ['o/r#1'], ['o/r#1'], []]]);
+  assert.notEqual(out.start[0].lane, out.start[1].lane);
+  const later = plan(range(2), { ...TWO, areas, running: ['o/r#1'], on: { 'o/r#1': 'm1' } });
+  assert.deepEqual(later.start.map(s => [s.number, s.overlaps, s.notOn]), [[2, ['o/r#1'], ['m1']]]);
+  assert.deepEqual(numbers(plan(range(2), { ...TWO, areas, running: ['o/r#1'] })), [], 'the machine of the running ticket is unknown');
+});
+
+test('#536: equal areas, areas inside the other and the whole repo stay in one lane', () => {
+  for (const [one, two] of [[['a', 'b'], ['b', 'a']], [['a'], ['a', 'b']], [['src'], ['src/x.js', 'src/y.js']], [['src'], ['src/x.js', 'lib']], [['a'], ['.']]]) {
+    const areas = areasFrom({ 1: one, 2: two });
+    const out = plan(range(2), { ...TWO, areas });
+    assert.deepEqual(numbers(out), [1], JSON.stringify([one, two]));
+    assert.equal(out.lanes.length, 1);
+    assert.deepEqual(numbers(plan(range(2), { ...TWO, areas, running: ['o/r#1'], on: { 'o/r#1': 'm1' } })), []);
+  }
+  const ordered = plan([t(1, { state: 'blocked', blockedBy: [2] }), t(2)], { ...TWO, areas: areasFrom({ 1: ['a'], 2: ['a'] }) });
+  assert.deepEqual(refsOf(ordered.lanes[0]), [2, 1]);
+  assert.deepEqual(numbers(ordered), [2]);
+});
+
+test('#536: a whole-repo ticket starts only when nothing else in its repo runs or is ready', () => {
+  const areas = areasFrom({ 1: ['.'], 2: ['a'], 3: ['b'] });
+  assert.deepEqual(numbers(plan(range(4), { ...TWO, areas })), [2, 3, 4], 'ticket 4 has no areas and goes first too');
+  assert.deepEqual(numbers(plan([t(1), t(4, { state: 'running' })], { ...TWO, areas })), []);
+  const alone = [t(1), t(2, { state: 'blocked', blockedBy: [1] }), t(3, { labels: ['ready-for-human'] }), t(1, { repo: 'o/s' })];
+  assert.deepEqual(plan(alone, { ...TWO, areas }).start.map(s => s.ref), ['o/s#1', 'o/r#1']);
+  assert.deepEqual(numbers(plan(range(2), { ...TWO, areas: areasFrom({ 1: ['.'], 2: ['.'] }) })), [1], 'two whole-repo tickets do not wait for each other');
+});
+
+test('#536: overlap does not pass through a third ticket', () => {
+  const inPart = areasFrom({ 1: ['a', 'x'], 2: ['x', 'y'], 3: ['y', 'c'] });
+  const out = plan([t(1), t(2, { state: 'blocked', blockedBy: [9] }), t(3)], { ...TWO, areas: inPart });
+  assert.deepEqual(out.start.map(s => [s.number, s.overlaps, s.notWith]), [[1, [], []], [3, [], []]]);
+  const three = plan(range(3), { machines: ['m1', 'm2', 'm3'], areas: inPart });
+  assert.deepEqual(three.start.map(s => [s.number, s.overlaps]), [[1, ['o/r#2']], [2, ['o/r#1', 'o/r#3']], [3, ['o/r#2']]]);
+  const inside = plan(range(3), { ...TWO, areas: areasFrom({ 1: ['a'], 2: ['a', 'b'], 3: ['b'] }) });
+  assert.deepEqual(numbers(inside), [1, 3]);
+});
+
+test('#536: a blocker never starts beside the ticket it blocks', () => {
+  const tickets = [t(1), t(2, { state: 'blocked', blockedBy: [1] })];
+  assert.deepEqual(numbers(plan(tickets, TWO)), [1]);
+  assert.deepEqual(numbers(plan(tickets, { ...TWO, running: ['o/r#2'], on: { 'o/r#2': 'm1' } })), []);
+  const issues = { 'o/r#1': issue('o/r', 1), 'o/r#2': issue('o/r', 2, { assignees: ['me'], blockedBy: [['o/r#1', 'OPEN']] }) };
+  const collected = collect(fakeGh(issues).gh, ['o/r#1', 'o/r#2'], { has: () => true });
+  assert.deepEqual(numbers(plan(collected, TWO)), []);
+  assert.deepEqual(numbers(plan(collected)), [1], 'one machine: as before');
+});
+
+test('#536: a machine takes one overlapping lane at a time, also counting running ones', () => {
+  const areas = areasFrom({ 1: ['p', 'a'], 2: ['p', 'b'], 3: ['q', 'c'], 4: ['q', 'd'] });
+  const fresh = plan(range(5), { ...TWO, areas });
+  assert.deepEqual(fresh.start.map(s => [s.number, s.overlaps.length]), [[1, 1], [2, 1], [3, 0], [5, 0]]);
+  const on = { 'o/r#1': 'm1', 'o/r#2': 'm2', 'o/r#3': 'm1' };
+  assert.deepEqual(numbers(plan(range(5), { ...TWO, areas, running: Object.keys(on), on })), [5]);
+  const third = plan(range(5), { machines: ['m1', 'm2', 'm3'], areas, running: Object.keys(on), on });
+  assert.deepEqual(third.start.map(s => [s.number, s.notOn]), [[4, ['m1', 'm2']], [5, []]]);
+});
+
+test('#536: a broken base holds back everything but its fix on all machines', () => {
+  const out = plan(range(4), { ...TWO, broken: { 'o/r': ['o/r#2'] } });
+  assert.deepEqual(numbers(out), [2]);
+  assert.deepEqual(out.waiting.map(w => w.ref), ['o/r#1', 'o/r#3', 'o/r#4']);
+});
+
+test('#536: parseArgs reads machines and where running tickets are, and refuses half of it', () => {
+  const read = parseArgs(['1', '-R', 'o/r', '--running', '#4@m1,o/s#5', '--running', 'https://github.com/o/r/issues/6@m 2', '--machines', 'm1, m 2,m1']);
+  assert.deepEqual([read.running, read.on, read.machines], [['o/r#4', 'o/s#5', 'o/r#6'], { 'o/r#4': 'm1', 'o/r#6': 'm 2' }, ['m1', 'm 2']]);
+  const refuses = (argv, message) => assert.throws(() => parseArgs(['1', '-R', 'o/r', ...argv]), message);
+  refuses(['--running', '#4@m1'], /--machines is needed/);
+  refuses(['--machines', 'm1', '--running', '#4@'], /names no machine/);
+  refuses(['--machines', 'm1,m2', '--running', '#4@m1,#4@m2'], /on two machines/);
+  refuses(['--machines', ','], /at least one machine/);
 });
