@@ -230,14 +230,16 @@ async function watchRest(cdp, sessionId) {
       requests.clear();
       quietFrom = 0;
     },
-    async atRest(ended) {
+    async atRest(run) {
       const limit = Date.now() + REST_LIMIT_MS;
-      while (!ended.aborted && Date.now() < limit) {
+      run.extend(REST_LIMIT_MS);
+      while (!run.ended.aborted && Date.now() < limit) {
         const busy = requests.size > 0 || await isBusy(limit - Date.now());
         if (busy) settleAgain();
-        else if (!requests.size && Date.now() >= quietFrom) return;
+        else if (!requests.size && Date.now() >= quietFrom) break;
         await new Promise(resolve => setTimeout(resolve, LOOK_EVERY_MS));
       }
+      run.extend(-Math.max(0, limit - Date.now()));
     },
   };
 }
@@ -476,7 +478,7 @@ async function runCheck(cdp, args, check, run) {
     await setWidth(cdp, sessionId, width);
     rest.newPage();
     await visit(cdp, sessionId, pages[i], paths[i], run);
-    await rest.atRest(run.ended);
+    await rest.atRest(run);
     const landed = await landedOn(cdp, sessionId, pages[i]);
     if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], site);
   };
@@ -520,9 +522,15 @@ function startRun(seconds, devToolsOpen) {
     return `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`;
   };
   let timer;
+  let endsAt = Date.now();
+  run.extend = ms => {
+    endsAt += ms;
+    clearTimeout(timer);
+    if (!run.ended.aborted) timer = setTimeout(() => run.stop(new Error(timedOut())), endsAt - Date.now());
+  };
   run.stopped = new Promise((_, reject) => {
     run.stop = reject;
-    timer = setTimeout(() => reject(new Error(timedOut())), seconds * 1000);
+    run.extend(seconds * 1000);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => reject(new Error(`stopped by ${signal}`)));
   });
   run.end = () => {

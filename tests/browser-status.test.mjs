@@ -209,6 +209,8 @@ sites.head['/late-data'] = page(`<h1>Late</h1><script>setTimeout(async () => { c
 sites.head['/late-idle'] = page(`<h1>Late</h1><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => { ${LATE} })))</script>`);
 sites.head['/too-late'] = page(`<h1>Late</h1><script>setTimeout(() => { ${LATE} }, 5000)</script>`);
 sites.head['/busy'] = page('<h1>Busy</h1><script>const again = () => setTimeout(again, 20); again(); fetch("/never")</script>');
+for (const n of [1, 2]) sites.head[`/polls-${n}`] = page('<h1>Polls</h1><script>setInterval(() => fetch("/slow"), 1800)</script>');
+sites.head['/stuck'] = page('<h1>Stuck</h1><script>addEventListener("load", () => setTimeout(() => { for (;;); }, 100))</script>');
 sites.head['/leaves'] = page('<h1>Leaves</h1><script>setTimeout(() => { location.href = "/clean"; }, 300)</script>');
 sites.head['/slow'] = page('slow');
 const servers = {};
@@ -334,6 +336,14 @@ test('#559: in a browser, what a page adds shortly after loading is found at eve
 test('#559: in a browser, a page that never rests or adds content too late is still checked', { skip }, async () => {
   const run = await runner('/busy', '/too-late', '--pr', '12');
   assert.equal(run.code, 0, run.stdout + run.stderr);
+});
+
+test('#559: in a browser, the wait for pages that keep polling does not use up --timeout, and a page that hangs in it still does', { skip }, async () => {
+  const polls = await runner('/polls-1', '/polls-2', '--timeout', '10', '--pr', '12');
+  assert.equal(polls.code, 0, polls.stdout + polls.stderr);
+  const stuck = await runner('/stuck', '--timeout', '5', '--pr', '12');
+  assert.equal(stuck.code, 2, stuck.stdout);
+  assert.match(stuck.stderr, /no result within 5 s/);
 });
 
 test('#559: in a browser, a page that leaves for another one shortly after loading is no success', { skip }, async () => {
