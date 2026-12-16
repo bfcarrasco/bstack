@@ -9,7 +9,7 @@ import { dayRange } from './transcripts.mjs';
 export const CODE = /^(feat|fix|refactor|perf)(\(|!|:)/i;
 const FIX = /^fix(\(|!|:)/i;
 const REVERT = /^revert/i;
-const INTRODUCED_BY = /^Introduced-by:\s*#(\d+)\s*$/gim;
+export const INTRODUCED_BY = /^Introduced-by:\s*#(\d+)\s*$/gim;
 const LOG_FORMAT = '--format=%x1e%h%x1f%cI%x1f%s%x1f%b';
 
 export function parseLog(raw) {
