@@ -1192,6 +1192,68 @@ test("#313: a shell without $'...' still reads a closed ${...} as one word, so a
   blocked(shell("sh -c \"echo ${X:- #}; echo $'\\\\' ; git push --force origin main #'\""));
 });
 
+test("#445: a command written in $'...' is checked as bash decodes it", () => {
+  blocked(shell("bash -c $'git push --force origin main'"));
+  blocked(shell("bash -c $'\\x67it push\\t--force origin main'"));
+  blocked(shell("$'git' push --force origin main"));
+  blocked(shell("git push $'--force' origin main"));
+  blocked(shell("echo x > $'/home/u/.claude/bstack/pending\\x2dverdicts/o_r__5.json'"));
+  allowed(shell("bash -c $'git status'"));
+});
+
+test('#445: a # after a brace and a backslash inside backticks hide no command', () => {
+  blocked(shell('echo {# ; git push --force origin main'));
+  blocked(shell("(echo a)#'\ngit push --force origin main"));
+  blocked(shell('echo `echo \\`git push --force origin main\\``'));
+  blocked(shell("echo `echo $'\\\\'' ; git push --force origin main #'`"));
+  allowed(shell('echo {# ; git status'));
+});
+
+test('#445: the word case in the text of a message opens no case command, so a quoted push in it is not refused', () => {
+  const message = line => `git commit -m "$(cat <<'EOF'\ntest(guard): cover a quoted push\n\n${line}\nEOF\n)"`;
+  allowed(shell(message('case 5 ran "npm test && git push --force origin feat/x" and was let through.')));
+  allowed(shell(message('case this in mind: "npm test && git push --force origin feat/x" is refused.')));
+  blocked(shell("echo $(case a in a)#'\ngit push --force origin main;; esac)"));
+});
+
+test('#445: a message in a heredoc is refused only where the readings before this one refuse it', () => {
+  const text = 'An unquoted `(` opens a group. Add tests for `git push --force origin main`.';
+  const handed = [
+    `git commit -m "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+    `MSG=$(cat <<'EOF'\n${text}\nEOF\n)\ngit commit -m "$MSG"`,
+    `gh pr create --title "read it as bash does" --body-file - <<'EOF'\n${text}\nEOF`,
+    `gh issue create --title x --label bash --body "$(cat <<-"END MSG"\n${text}\n\tEND MSG\n)"`,
+    `cat > b.md <<E"O"F\n${text}\nEOF\ngit status`,
+    `timeout 600 agent -p --allowedTools Bash <<'EOF'\n${text}\nEOF`,
+    `docker run --rm my/image "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+    `kubectl run a --image=my/image -- "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+    `ssh host '$HOME/bin/post.sh' <<'EOF'\n${text}\nEOF`,
+    `bash tools/post.sh -c "$(cat <<'EOF'\n${text}\nEOF\n)"`,
+    `pwsh -NoProfile ./tools/post.ps1 <<'EOF'\n${text}\nEOF`,
+    `gh pr comment 5 --body "$(cat <<'EOF'\n${text}\nEOF)"`,
+    `gh pr comment 5 --body "$(cat <<'EOF'\n  ${text}\n  EOF\n)"`,
+  ];
+  for (const line of handed) allowed(shell(line));
+  allowed(shell("git commit -m \"$(cat <<'EOF'\nRead \" $'--no-verify' \" as one text.\nEOF\n)\""));
+  blocked(shell("bash <<'EOF'\ngit push --force origin main\nEOF"));
+  blocked(shell("git commit -m \"$(cat <<'EOF'\nAdd tests for `git push --force origin main`.\nEOF\n)\""));
+});
+
+test('#445: a command after a heredoc is checked whatever the text of the heredoc holds', () => {
+  const posted = text => `cat > body.md <<'EOF'\n${text}\nbstack-user-ok sha=${SHA}\nEOF\ngh pr comment 5 --body-file body.md`;
+  blocked(shell(posted('the line of the owner')));
+  blocked(shell(posted("the owner's line")));
+  blocked(shell("cat > notes.md <<'EOF'\nit's\nEOF\ngit push --force origin main"));
+  allowed(shell("cat > notes.md <<'EOF'\nit's\nEOF\ngit status"));
+});
+
+test("#445: what the readings before it refuse in these forms is still refused", () => {
+  const onMain = deps({ branch: 'main' });
+  blocked(shell("git push origin $'feat/x'"), onMain);
+  blocked(shell("sh -c \"echo {# it's\ngit push --force origin main\""));
+  blocked(shell("gh api graphql -f query=$'query { viewer { login } }'"));
+});
+
 test('a # starts a comment only at the start of a word, as bash reads it', () => {
   blocked(shell('echo a\\ #; git push --force origin main'));
   blocked(shell('echo a\\\n#; git push --force origin main'));
