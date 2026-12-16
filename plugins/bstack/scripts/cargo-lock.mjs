@@ -40,6 +40,7 @@ const COPY_IN_USE = /^(EBUSY|ETXTBSY|EPERM|EACCES)$/;
 const MAX_COPIES = 64;
 const CHILD_RECORD_WAIT_MS = 1000;
 const POLL_MS = 250;
+const UNREADABLE_WAIT_MS = 2000;
 const WORKSPACE_SOURCES = ['src', 'tests', 'benches', 'examples', 'build.rs', 'Cargo.toml'];
 const say = msg => process.stderr.write(`bstack cargo-lock: ${msg}\n`);
 
@@ -47,16 +48,27 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
+// null when the file is gone or cannot be opened, [] when what it holds names no process.
 function ownersOf(file) {
   try {
-    const pids = fs.readFileSync(file, 'utf8').trim().split(/\s+/).map(Number).filter(Number.isInteger);
-    return pids.length ? pids : null;
+    return fs.readFileSync(file, 'utf8').split(/\s+/).filter(word => /^[1-9]\d{0,9}$/.test(word)).map(Number);
   } catch {
     return null;
   }
 }
 
-const deadOwners = owners => owners !== null && !owners.some(alive);
+const unreadableSince = new Map();
+
+// Why nobody holds this lock, or null. One that names no process may still be changing, so it counts only after a wait.
+function staleReason(file) {
+  const owners = ownersOf(file);
+  if (owners?.length !== 0) {
+    unreadableSince.delete(file);
+    return owners && !owners.some(alive) ? ` from process ${owners.join(' and ')}, which is no longer running` : null;
+  }
+  if (!unreadableSince.has(file)) unreadableSince.set(file, performance.now());
+  return performance.now() - unreadableSince.get(file) >= UNREADABLE_WAIT_MS ? `, unreadable for ${UNREADABLE_WAIT_MS / 1000} s: it names no process` : null;
+}
 
 // A hard link appears atomically with the owner's pid already in it, so no reader sees an empty lock.
 function claim(file) {
@@ -84,31 +96,38 @@ function recordChild(file, childPid) {
   }
 }
 
-// Only the holder of the takeover lock may delete a lock it did not create, and only after it read dead
-// owners while holding it; so a lock taken over by a live process is never deleted by a second waiter.
-function removeDead(file) {
+function removeIfStale(file) {
+  const reason = staleReason(file);
+  if (!reason) return;
+  say(`taking over ${file}${reason}`);
+  fs.rmSync(file, { force: true });
+}
+
+// Only the holder of the takeover lock may delete a lock it did not create, and only after it read it as
+// stale while holding it; so a lock taken over by a live process is never deleted by a second waiter.
+// Returns the lock that stands in the way.
+function takeOver(file) {
   const takeover = `${file}.takeover`;
   if (!claim(takeover)) {
-    if (deadOwners(ownersOf(takeover))) fs.rmSync(takeover, { force: true });
-    return;
+    removeIfStale(takeover);
+    return takeover;
   }
   try {
-    if (deadOwners(ownersOf(file))) fs.rmSync(file, { force: true });
+    removeIfStale(file);
   } finally {
     fs.rmSync(takeover, { force: true });
   }
+  return file;
 }
 
 async function acquire(file) {
-  let told = false;
+  const told = new Set();
   while (!claim(file)) {
-    const owners = ownersOf(file);
-    if (deadOwners(owners)) {
-      say(`taking over ${file} from process ${owners.join(' and ')}, which is no longer running`);
-      removeDead(file);
-    } else if (owners && !told) {
-      say(`waiting for ${file}, held by process ${owners.join(' and ')}`);
-      told = true;
+    const held = staleReason(file) ? takeOver(file) : file;
+    const owners = ownersOf(held);
+    if (owners?.length && !told.has(held)) {
+      say(`waiting for ${held}, held by process ${owners.join(' and ')}`);
+      told.add(held);
     }
     await sleep(POLL_MS);
   }
@@ -141,23 +160,47 @@ function workspaceOf(program, args) {
   return { root: root ?? null, members: packages.map(p => path.dirname(p.manifest_path)) };
 }
 
-function touch(entry, now) {
-  const stat = fs.statSync(entry, { throwIfNoEntry: false });
-  if (stat?.isDirectory()) for (const name of fs.readdirSync(entry)) touch(path.join(entry, name), now);
-  else if (stat) fs.utimesSync(entry, now, now);
+function statOrNull(entry) {
+  try {
+    return fs.statSync(entry, { throwIfNoEntry: false }) ?? null;
+  } catch (e) {
+    if (e.code === 'ELOOP') return null;
+    throw e;
+  }
 }
 
-function touchSources(members) {
+// external: only the native call tells one directory under two spellings (Windows drive or case), and it fails on RAM disks.
+function realDir(dir) {
+  try { return fs.realpathSync.native(dir); } catch { return fs.realpathSync(dir); }
+}
+
+function touch(entry, now, visited) {
+  const stat = statOrNull(entry);
+  if (!stat) return;
+  if (!stat.isDirectory()) {
+    fs.utimesSync(entry, now, now);
+    return;
+  }
+  const dir = realDir(entry);
+  if (visited.has(dir)) return;
+  visited.add(dir);
+  for (const name of fs.readdirSync(dir)) touch(path.join(dir, name), now, visited);
+}
+
+// Links are followed, as cargo compiles what is behind them. Artifacts marked as new as the sources would count as built
+// from them, so the walk skips the target dir.
+function touchSources(members, target) {
   const now = new Date();
+  const visited = new Set([realDir(target)]);
   for (const member of members) {
-    for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now);
+    for (const name of WORKSPACE_SOURCES) touch(path.join(member, name), now, visited);
   }
 }
 
 function markSourcesChanged({ root, members }, target) {
   const lastBuilder = path.join(target, LAST_BUILDER_NAME);
   if (root && readOrNull(lastBuilder) === root) return;
-  touchSources(members);
+  touchSources(members, target);
   if (root) fs.writeFileSync(lastBuilder, root);
   else fs.rmSync(lastBuilder, { force: true });
 }
@@ -210,7 +253,7 @@ function ownBuild(program, args, target) {
     const wrapper = wraps ? slotWrapper(target, slot.index) : null;
     if (slot.taken) {
       if (slot.from) say(`build slot ${slot.index} goes from ${slot.from} to ${workspace.root}, whose sources are marked as changed`);
-      touchSources(workspace.members);
+      touchSources(workspace.members, target);
     }
     if (wrapper) return { args, env: { ...env, RUSTC_WORKSPACE_WRAPPER: wrapper } };
     if (!wraps) return { args: clippyInSlot(args, slot.index), env };

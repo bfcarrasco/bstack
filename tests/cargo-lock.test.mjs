@@ -111,6 +111,57 @@ test('a lock whose wrapper died while its cargo still runs is waited for, not ta
   assert.doesNotMatch(run.stderr, /taking over/);
 });
 
+for (const [name, text] of [['an empty', ''], ['a garbage', 'not a pid']]) {
+  test(`#176: ${name} lock is taken over after the delay its message names, and the command runs`, async () => {
+    const target = tempDir('target');
+    fs.writeFileSync(path.join(target, LOCK_NAME), text);
+    const started = Date.now();
+    const run = await wrapped([process.execPath, '-e', 'console.log("ran")'], { cwd: target, targetDir: target });
+    assert.deepEqual([run.code, run.stdout.trim()], [0, 'ran'], run.stderr);
+    const [, seconds] = /taking over .*\.bstack-cargo\.lock, unreadable for (\d+) s: it names no process/.exec(run.stderr) ?? [];
+    assert.ok(seconds > 0 && Date.now() - started >= seconds * 1000, run.stderr);
+    assert.deepEqual(fs.readdirSync(target), []);
+  });
+
+  test(`#176: ${name} takeover lock does not keep a dead process's lock in place`, async () => {
+    const target = tempDir('target');
+    const lock = path.join(target, LOCK_NAME);
+    const dead = spawnSync(process.execPath, ['-e', '']).pid;
+    fs.writeFileSync(lock, String(dead));
+    fs.writeFileSync(`${lock}.takeover`, text);
+    const run = await wrapped([process.execPath, '-e', 'console.log("ran")'], { cwd: target, targetDir: target });
+    assert.deepEqual([run.code, run.stdout.trim()], [0, 'ran'], run.stderr);
+    assert.match(run.stderr, /taking over .*\.takeover, unreadable for \d+ s: it names no process/);
+    assert.equal(run.stderr.match(new RegExp(`from process ${dead}, which is no longer running`, 'g')).length, 1);
+    assert.deepEqual(fs.readdirSync(target), []);
+  });
+}
+
+test('#176: a takeover lock held by a running process is waited for, with a message that names it', async () => {
+  const target = tempDir('target');
+  const lock = path.join(target, LOCK_NAME);
+  fs.writeFileSync(lock, String(spawnSync(process.execPath, ['-e', '']).pid));
+  fs.writeFileSync(`${lock}.takeover`, String(process.pid));
+  let released = false;
+  const releaseOnWait = stderr => { if (!released && /waiting for/.test(stderr)) { released = true; setTimeout(() => fs.rmSync(`${lock}.takeover`), 500); } };
+  const run = await wrapped([process.execPath, '-e', 'console.log("ran")'], { cwd: target, targetDir: target, onStderr: releaseOnWait });
+  assert.deepEqual([run.code, run.stdout.trim()], [0, 'ran'], run.stderr);
+  assert.equal(run.stderr.match(new RegExp(`waiting for .*\\.takeover, held by process ${process.pid}`, 'g')).length, 1);
+});
+
+test('#176: a lock that names a running process before the delay is over is waited for', async () => {
+  const target = tempDir('target');
+  const lock = path.join(target, LOCK_NAME);
+  fs.writeFileSync(lock, '');
+  setTimeout(() => fs.writeFileSync(lock, String(process.pid)), 400);
+  let released = false;
+  const releaseOnWait = stderr => { if (!released && /waiting for/.test(stderr)) { released = true; setTimeout(() => fs.rmSync(lock), 2500); } };
+  const run = await wrapped([process.execPath, '-e', 'console.log("ran")'], { cwd: target, targetDir: target, onStderr: releaseOnWait });
+  assert.deepEqual([run.code, run.stdout.trim()], [0, 'ran'], run.stderr);
+  assert.match(run.stderr, new RegExp(`waiting for .*, held by process ${process.pid}`));
+  assert.doesNotMatch(run.stderr, /taking over/);
+});
+
 // The wrapper can only write the command's pid into the lock once the command has started, so the command
 // reads the lock until it names two processes (or 10 s pass) instead of racing that write (#182).
 const PRINT_LOCK_ONCE_IT_NAMES_TWO = `
@@ -191,6 +242,60 @@ test('real cargo: with every slot in use, the worktree unused longest gives its 
   assert.ok(libTime(failing) > written);
   assert.match(second.stderr, /build slot 0 goes from .* to .*, whose sources are marked as changed/);
   assert.deepEqual([second, third].map(compiled), [true, true]);
+});
+
+function linkInto(dir, name, to) {
+  fs.symlinkSync(to, path.join(dir, name), 'junction');
+}
+
+function moveBehindLink(dir, name) {
+  fs.renameSync(path.join(dir, name), path.join(dir, 'real'));
+  linkInto(dir, name, path.join(dir, 'real'));
+}
+
+test('#176 real cargo: looping links end, and the files behind links are marked like the ones next to them', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const mine = crateWorktree('ok');
+  const outside = tempDir('outside');
+  const files = [path.join(outside, 'shared.rs'), ...['src/lib.rs', 'tests/own.rs'].map(file => path.join(mine, file))];
+  fs.writeFileSync(files[0], '');
+  const old = new Date('2020-01-01T00:00:00Z');
+  for (const file of files) fs.utimesSync(file, old, old);
+  for (const [name, to] of [['up', '.'], ['across', 'tests'], ['itself', 'src/itself'], ['gone', 'nowhere']]) linkInto(path.join(mine, 'src'), name, path.join(mine, to));
+  linkInto(path.join(mine, 'tests'), 'back', path.join(mine, 'src'));
+  linkInto(path.join(mine, 'tests'), 'outside', outside);
+  const run = await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: tempDir('cargo-target') });
+  assert.equal(run.code, 0, run.stderr);
+  for (const file of files) assert.ok(fs.statSync(file).mtimeMs > old.getTime(), file);
+});
+
+test('#176 real cargo: a worktree whose code is behind links tests its own code, also when a link leads to the target dir', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const layouts = {
+    src: dir => moveBehindLink(dir, 'src'),
+    tests: dir => moveBehindLink(dir, 'tests'),
+    'a helper crate': (dir, says) => {
+      const helper = path.join(dir, 'helper');
+      fs.mkdirSync(path.join(helper, 'src'), { recursive: true });
+      fs.writeFileSync(path.join(helper, 'Cargo.toml'), '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n');
+      fs.writeFileSync(path.join(helper, 'src', 'lib.rs'), `pub fn status() -> &'static str { "${says}" }\n`);
+      fs.appendFileSync(path.join(dir, 'Cargo.toml'), '[dev-dependencies]\nhelper = { path = "tests/helper" }\n');
+      fs.writeFileSync(path.join(dir, 'src', 'lib.rs'), '');
+      fs.writeFileSync(path.join(dir, 'tests', 'own.rs'), '#[test]\nfn status_is_ok() { assert_eq!(helper::status(), "ok"); }\n');
+      linkInto(path.join(dir, 'tests'), 'helper', helper);
+    },
+    'the target dir': dir => linkInto(path.join(dir, 'src'), 'up', dir),
+  };
+  for (const [layout, change] of Object.entries(layouts)) {
+    const [passing, failing] = ['ok', 'broken'].map(says => {
+      const dir = crateWorktree(says);
+      change(dir, says);
+      return dir;
+    });
+    const target = path.join(failing, 'target');
+    const targetDir = process.platform === 'win32' ? target.toUpperCase() : target;
+    const runs = [];
+    for (const cwd of [passing, failing, failing, passing]) runs.push(await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd, targetDir, env: { BSTACK_CARGO_SLOTS: '1' } }));
+    assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], `${layout}\n${runs.map(r => r.stdout + r.stderr).join('\n')}`);
+  }
 });
 
 test('real cargo: a command outside the slots marks sources only when another worktree built last, and cargo fmt never does', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
