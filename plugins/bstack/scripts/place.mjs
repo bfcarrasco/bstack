@@ -109,7 +109,7 @@ export function machines(round, repos, currentName = name => name) {
 
 function slotsOf({ repo, environments, quota: q = {}, now, currentName }) {
   const accountIds = [...new Set(environments.flatMap(e => (e.capabilities?.providers ?? [])
-    .filter(p => p.driverKind === CLAUDE_DRIVER).map(p => p.providerInstanceId)))].sort();
+    .filter(p => p.driverKind === CLAUDE_DRIVER && p.canRunChildTask).map(p => p.providerInstanceId)))].sort();
   const accountName = id => `account ${accountIds.indexOf(id) + 1}`;
   const slots = [];
   const skipped = [];

@@ -76,6 +76,7 @@ test('a rejected account without a numeric reset gets no lanes', () => {
 test('only Claude accounts that can run a child task are slots', () => {
   const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [env('mach1', { providers: [claude('acctA', false), claude('acctB')] })], quota: OPEN, now: NOW });
   assert.deepEqual(placed.map(p => p.providerInstanceId), ['acctB', 'acctB']);
+  assert.match(placed[0].line, /^Placement: machine mach1, account 1\./, 'a disabled account gets no number');
   assert.throws(() => pick({ repo: 'o/r', tickets: [1], environments: [env('mach1', { providers: [] })], quota: OPEN, now: NOW }), /no Claude account can run a child task/);
   assert.throws(() => pick({ repo: 'o/r', tickets: [], environments: [] }), /needs repo, tickets and environments/);
 });
