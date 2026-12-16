@@ -17,7 +17,7 @@ claude plugin install bstack@bstack
 
 Then, in a Claude Code session, run `/bstack:setup`, in every Claude config dir you use (`~/.claude` and any other set through `CLAUDE_CONFIG_DIR`). It turns on auto-update for this marketplace (off by default for third-party marketplaces, so an install without it stays on the commit it was installed at), turns off AI attribution, and checks node, git and gh. Updates then arrive on their own after each merge to `main`. The plugin has no `version` on purpose, so installs track commits.
 
-Run in a repo with a web UI, setup also adds [a launcher](plugins/bstack/skills/setup/preview.mjs) and a `t3.json`, and registers its script in [T3 Code](https://t3.codes) on each linked machine. Every new worktree thread there then has the app running on fixture data, on a port of its own, until the thread settles. The launcher reads `.claude/launch.json` and writes `.preview/server.json` (`{ url, port, pid }`) when the app answers.
+Run in a repo with a web UI, setup also adds [a launcher](plugins/bstack/skills/setup/preview.mjs) and a `t3.json`, and registers its script in [T3 Code](https://t3.codes) on each linked machine. Every new worktree thread there then starts the app on fixture data, on a port of its own, until the thread settles; an app that needs installed packages has to install them in its start command. The launcher reads `.claude/launch.json` and writes `.preview/server.json` (`{ url, port, pid }`) when the app answers.
 
 To see whether a machine is current, run `node <plugin dir>/scripts/install-status.mjs <config dir>...`. It prints the installed commit against `main`, whether auto-update is on, and the command that updates a profile that is behind.
 

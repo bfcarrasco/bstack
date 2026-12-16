@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Runs this worktree's app on fixture data, on a port of its own, so several worktrees run side by side.
 // bstack:setup copies this file into a repo and replaces it when it changes: edit it in bstack, not here.
-//   node .claude/preview.mjs start [--timeout <seconds>]   runs until the app ends or is stopped; default 120 s to answer
+//   node .claude/preview.mjs start [--timeout <seconds>]   runs until the app ends or is stopped; default 120 s to answer, and as long to seed
 //   node .claude/preview.mjs stop                          ends the app and its child processes from any shell
 // Command, port and environment come from the first configuration in .claude/launch.json. Its extra key `seed`, a
 // list like ["python", "tools/seed.py"], runs once per data folder with PREVIEW_URL set. When the app answers and the
@@ -24,6 +24,7 @@ const DEFAULT_DATA_DIR = '.preview/data';
 
 const sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 const say = text => console.log(`preview: ${text}`);
+const expand = (text, root) => String(text).replaceAll('${workspaceFolder}', () => root);
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const BOM = String.fromCharCode(0xfeff);
 export const parseJson = text => JSON.parse(text.startsWith(BOM) ? text.slice(1) : text);
@@ -50,24 +51,24 @@ export function readConfig(root) {
   if (!isObject(env)) bad('env must be an object');
   if (!runtimeExecutable && !program) bad('the first configuration has no runtimeExecutable');
   if (!Number.isInteger(port) || port < 1 || port > 65535) bad('the first configuration has no port');
-  const expand = text => String(text).replaceAll('${workspaceFolder}', () => root);
-  const folder = path.resolve(root, expand(cwd));
-  const dataDir = path.resolve(folder, expand(env.DATA_DIR ?? path.join(root, DEFAULT_DATA_DIR)));
+  const folder = path.resolve(root, expand(cwd, root));
+  const dataDir = path.resolve(folder, expand(env.DATA_DIR ?? path.join(root, DEFAULT_DATA_DIR), root));
   const inside = path.relative(root, dataDir);
   if (!inside || inside.split(path.sep)[0] === '..' || path.isAbsolute(inside)) bad('DATA_DIR must be a folder inside the repo, so each worktree has its own');
   return {
+    root,
     port,
     cwd: folder,
     dataDir,
-    command: [runtimeExecutable ?? 'node', ...runtimeArgs, ...(program ? [program] : []), ...args].map(expand),
-    seed: seed.map(expand),
-    env: Object.fromEntries(Object.entries(env).map(([key, value]) => [key, expand(value)])),
+    command: [runtimeExecutable ?? 'node', ...runtimeArgs, ...(program ? [program] : []), ...args],
+    seed,
+    env,
   };
 }
 
 export function onPort(config, port) {
   const written = new RegExp(`(?<!\\d|\\d\\.)${config.port}(?!\\d|\\.\\d)`, 'g');
-  const move = text => text.replace(written, String(port));
+  const move = text => expand(String(text).replace(written, String(port)), config.root);
   const env = Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, move(value)]));
   return {
     ...config,
@@ -323,7 +324,7 @@ async function start(root, seconds) {
     const mark = path.join(app.dataDir, SEED_MARK);
     if (app.seed.length && !fs.existsSync(mark)) {
       const seed = begin(app.seed, { ...app.env, PREVIEW_URL: answer.url }, app.cwd);
-      const seeded = await Promise.race([gone, seed.ended]);
+      const seeded = await Promise.race([gone, seed.ended, sleep(seconds * 1000).then(() => ({ ok: false, how: `did not finish within ${seconds} seconds` }))]);
       if (seeded.why || seeded.asked) return seeded;
       if (seeded.ok) fs.writeFileSync(mark, '');
       else say(`the seed ${seeded.how}; the app runs on, and the next start seeds again`);

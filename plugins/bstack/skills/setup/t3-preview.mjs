@@ -23,16 +23,17 @@ const EXAMPLE = JSON.stringify({
 });
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const isPreview = ({ command }) => command === SCRIPT.command || String(command).startsWith(`${SCRIPT.command} `);
 const isScripts = value => Array.isArray(value) && value.every(isObject);
 
 function mergeScripts(scripts, entry = SCRIPT) {
-  const at = scripts.findIndex(s => s.command === SCRIPT.command);
+  const at = scripts.findIndex(isPreview);
   const merged = at < 0 ? [...scripts, entry] : scripts.map((s, i) => (i === at ? { ...s, ...FLAGS } : s));
   const first = merged.find(s => s.runOnWorktreeCreate);
   return {
     scripts: merged,
     changed: JSON.stringify(merged) !== JSON.stringify(scripts),
-    blockedBy: first.command === SCRIPT.command ? null : first.name,
+    blockedBy: isPreview(first) ? null : first.name,
   };
 }
 
@@ -70,7 +71,7 @@ function placeLauncher(root) {
   return was === null ? 'added' : 'updated';
 }
 
-const blocked = name => `warning: T3 Code runs only the first script marked "runOnWorktreeCreate", and that is "${name}". The preview does not start by itself until that mark is removed`;
+const blocked = name => `warning: T3 Code runs only the first script marked "runOnWorktreeCreate", and that is "${name}". The preview starts by itself only when that mark is gone. If the app needs what that script does, such as installing packages, make it part of the command in .claude/launch.json first`;
 
 function setUp(root) {
   const config = readConfig(root);

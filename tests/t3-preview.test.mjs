@@ -61,6 +61,14 @@ test('a preview script with old flags gets the new ones and keeps its own name a
   assert.deepEqual(JSON.parse(t3Text(root)).scripts, [{ name: 'Dev', command: SCRIPT.command, icon: 'debug', stopOnSettle: true, runOnWorktreeCreate: true, async: true }]);
 });
 
+test('a preview script with a longer time limit is the preview script', () => {
+  const command = `${SCRIPT.command} --timeout 300`;
+  const root = repo('slow', { t3: JSON.stringify({ scripts: [{ ...SCRIPT, command }] }) });
+  const result = run(root);
+  assert.match(result.stdout, /t3\.json: unchanged/);
+  assert.doesNotMatch(result.stdout, /warning/);
+});
+
 test('a script that T3 Code runs instead is named', () => {
   const root = repo('first', { t3: JSON.stringify({ scripts: [{ name: 'Install', command: 'npm ci', runOnWorktreeCreate: true }] }) });
   assert.match(run(root).stdout, /warning: T3 Code runs only the first script.*"Install"/);
