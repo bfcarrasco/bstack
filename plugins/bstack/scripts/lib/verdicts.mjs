@@ -283,6 +283,7 @@ function stampOf(text, createdAt) {
 }
 
 export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'docs only (tier 0), no judge needed');
+export const fastLaneStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'fast lane (UI files only), judged after the merge');
 
 // The owner's or the orchestrator's OK on a head whose judge result is not a PASS. The text keeps that
 // result after `judge=`, so the gate and the rounds reader read the head as they did before.

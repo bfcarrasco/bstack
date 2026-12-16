@@ -2,7 +2,8 @@
 // The batch that judges what the fast lane merged without a verdict. GitHub is its only memory: a merged
 // PR labelled `fast-lane` and not `fast-lane-judged` waits.
 //   waiting [-R owner/repo]                        the PRs waiting, oldest merge first, each with its merge
-//                                                  commit and the issues already filed against it
+//                                                  commit and the issues already filed against it; also what
+//                                                  a deploy would put live before anyone judged it
 //   file <report> [-R owner/repo] [--dry-run]      one issue per blocking finding of the batch judge's report,
 //                                                  then the label on each PR judged; --dry-run only checks it
 //   schedule [-R owner/repo]                       the T3 Code schedule for a repo its default branch marks internal
@@ -18,12 +19,12 @@ import { ensureLabels } from './tracker.mjs';
 import { withoutMachinePaths } from './verdict.mjs';
 import { readBasePolicy } from './lib/base-policy.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { FAST_LANE, FAST_LANE_JUDGED } from './lib/merge-gate.mjs';
 import { OUTCOME_VALUES, blocks, readFindings } from './lib/verdicts.mjs';
 
-const WAITS = 'fast-lane';
-const JUDGED = 'fast-lane-judged';
 const FINDING_LABELS = ['bug', 'ready-for-agent'];
-const PR_LIMIT = 200;
+// Not gh pr list: with a label it asks the search index, which misses a PR merged seconds ago.
+const MERGED_QUERY = `query($owner:String!,$name:String!,$base:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:MERGED,baseRefName:$base,labels:[$label],first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{number title url mergedAt mergeCommit{oid} labels(first:100){nodes{name}}}}}}`;
 
 const jsonLines = text => String(text).split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
 const introducedBy = body => [...String(body ?? '').matchAll(INTRODUCED_BY)].map(m => Number(m[1]));
@@ -41,16 +42,17 @@ function filedIssues(gh, repo, since) {
 
 export function waiting(gh, named) {
   const { repo, branch } = repoInfo(gh, named);
-  const listed = JSON.parse(gh(['pr', 'list', '-R', repo, '--state', 'merged', '--base', branch, '--label', WAITS, '--search', `-label:${JUDGED} sort:created-asc`,
-    '--limit', String(PR_LIMIT), '--json', 'number,title,url,labels,mergedAt,mergeCommit']));
-  const open = listed.filter(p => !p.labels.some(l => l.name === JUDGED))
+  const [owner, name] = repo.split('/');
+  const listed = jsonLines(gh(['api', 'graphql', '--paginate', '--jq', '.data.repository.pullRequests.nodes[] | .labels = .labels.nodes',
+    '-f', `query=${MERGED_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-f', `base=${branch}`, '-f', `label=${FAST_LANE}`]));
+  const open = listed.filter(p => !p.labels.some(l => l.name === FAST_LANE_JUDGED))
     .sort((a, b) => byCodePoint(a.mergedAt, b.mergedAt) || a.number - b.number);
   const issues = open.length ? filedIssues(gh, repo, open[0].mergedAt) : [];
   const prs = open.map(({ number, title, url, mergedAt, mergeCommit }) => ({
     number, title, url, mergedAt, mergeCommit: mergeCommit.oid,
     filed: issues.filter(i => introducedBy(i.body).includes(number)),
   }));
-  return { repo, branch, prs, ...(listed.length >= PR_LIMIT ? { truncated: true } : {}) };
+  return { repo, branch, prs };
 }
 
 // The report is a judge's: prose, then one `json bstack-findings` block, then one result line per PR.
@@ -147,7 +149,7 @@ export function fileReport(gh, text, { repo: named, dryRun = false } = {}) {
   for (const { number, filed } of prs.filter(p => results.some(r => r.pr === p.number))) {
     for (const f of findings.filter(x => x.pr === number)) out.issues.push(fileFinding(gh, f, filed, { repo, branch, tip, report, dryRun }));
     if (out.unproven.some(u => u.pr === number)) continue;
-    if (!dryRun) gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${JUDGED}`]);
+    if (!dryRun) gh(['api', '-X', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${FAST_LANE_JUDGED}`]);
     out.judged.push(number);
   }
   return { ...(dryRun ? { dryRun } : {}), ...out };
