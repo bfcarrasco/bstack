@@ -7,11 +7,15 @@
 // list like ["python", "tools/seed.py"], runs once per data folder with PREVIEW_URL set. When the app answers and the
 // seed is done, .preview/server.json holds { url, port, pid }; pid is this launcher, which lives as long as the app.
 // A launcher killed outright leaves the file with a dead pid, until the next start or stop removes it.
+// A configuration that says `cargo run` is built first, under the lock of bstack's cargo-lock.mjs when bstack is on the
+// machine, and a copy in .preview/app runs: worktrees that share a target dir build every app at one path. Only the
+// program is copied, not what lies beside it. The time limit counts from the copy, so a cold build may take as long as it needs.
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -21,6 +25,9 @@ const PORTS = 20000;
 const LOOPBACK = [{ host: '127.0.0.1', name: '127.0.0.1' }, { host: '::1', name: 'localhost' }];
 const SEED_MARK = '.preview-seeded';
 const DEFAULT_DATA_DIR = '.preview/data';
+const KEEP_APP = 'keep-built-app';
+const APP_RUNNER = 'BSTACK_APP_RUNNER';
+const CARGO_VALUED_OPTIONS = new Set(['--color', '--config', '--manifest-path', '-Z', '-C']);
 
 const sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); });
 const say = text => console.log(`preview: ${text}`);
@@ -108,13 +115,84 @@ async function freePort(root) {
   throw new Error(`no free port from ${FIRST_PORT} to ${FIRST_PORT + PORTS - 1}`);
 }
 
-function mergedEnv(extra) {
-  if (!WINDOWS) return { ...process.env, ...extra };
+function mergedEnv(extra, base = process.env) {
+  if (!WINDOWS) return { ...base, ...extra };
   const own = new Set(Object.keys(extra).map(key => key.toUpperCase()));
-  return { ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !own.has(key.toUpperCase()))), ...extra };
+  return { ...Object.fromEntries(Object.entries(base).filter(([key]) => !own.has(key.toUpperCase()))), ...extra };
 }
 
 const valueOf = (env, name) => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1] ?? '';
+
+export const isCargo = ([program]) => /^cargo(\.exe)?$/i.test(path.basename(program));
+
+// Where `run` stands in a command that says `cargo run`, else -1.
+export function cargoRunAt(command) {
+  if (!isCargo(command)) return -1;
+  let at = 1;
+  while (/^[-+]/.test(command[at] ?? '')) at += CARGO_VALUED_OPTIONS.has(command[at]) ? 2 : 1;
+  return /^(run|r)$/.test(command[at] ?? '') ? at : -1;
+}
+
+// cargo-lock.mjs of an installed bstack that hands over the app it built; one from before #528 would run the app itself.
+function cargoLock() {
+  const profiles = [process.env.CLAUDE_CONFIG_DIR].filter(Boolean);
+  try {
+    const home = os.homedir();
+    profiles.push(...fs.readdirSync(home).filter(name => name.startsWith('.claude')).map(name => path.join(home, name)));
+  } catch { say('the home folder cannot be read'); }
+  for (const dir of profiles) {
+    try {
+      for (const install of readJson(path.join(dir, 'plugins', 'installed_plugins.json')).plugins['bstack@bstack']) {
+        const file = path.join(String(install?.installPath), 'scripts', 'cargo-lock.mjs');
+        if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').includes(APP_RUNNER)) return file;
+      }
+    } catch { continue; }
+  }
+  return null;
+}
+
+// external: cargo ignores every --config before the subcommand when one follows it (cargo 1.100), so those are repeated after it.
+function withRunner(command, at, runner) {
+  const before = command.slice(1, at).flatMap((arg, i, args) => (arg === '--config' ? [arg, args[i + 1]] : arg.startsWith('--config=') ? [arg] : []));
+  return [...command.slice(0, at + 1), ...before, '--config', `target."cfg(not(any()))".runner=${JSON.stringify(runner)}`, ...command.slice(at + 1)];
+}
+
+const handoverOf = dir => `${dir}.json`;
+
+// What cargo starts in place of the app it built, while the build lock is held.
+function keepBuiltApp([dir, built, ...args]) {
+  const file = path.join(dir, path.basename(built));
+  fs.copyFileSync(built, file, fs.constants.COPYFILE_FICLONE);
+  fs.writeFileSync(handoverOf(dir), JSON.stringify({ file, args: args.length, env: process.env }), { mode: 0o600 });
+  return 0;
+}
+
+// The command and environment that build the app into `dir`, and what then starts it as `cargo run` would.
+function cargoBuild(config, at, dir) {
+  const { command, env } = onPort(config, config.port);
+  const runner = [process.execPath, fileURLToPath(import.meta.url), KEEP_APP, dir];
+  const handover = handoverOf(dir);
+  const lock = cargoLock();
+  if (!lock) say('no bstack with a build lock to share on this machine: building with only cargo\'s own lock, so a build in another worktree at the same moment can replace this app before it is copied');
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  remove(handover);
+  fs.mkdirSync(dir, { recursive: true });
+  const buildEnv = { ...env, [APP_RUNNER]: JSON.stringify(runner) };
+  return {
+    command: lock ? [process.execPath, lock, ...command] : withRunner(command, at, runner),
+    env: buildEnv,
+    isKept: () => fs.existsSync(handover),
+    appOnPort(port) {
+      const kept = readJson(handover);
+      remove(handover);
+      const nameOf = key => (WINDOWS ? key.toUpperCase() : key);
+      const given = new Map(Object.entries(mergedEnv(buildEnv)).map(([key, value]) => [nameOf(key), value]));
+      const fromCargo = Object.fromEntries(Object.entries(kept.env).filter(([key, value]) => value !== given.get(nameOf(key))));
+      const app = onPort({ ...config, command: config.command.slice(config.command.length - kept.args) }, port);
+      return { ...app, command: [kept.file, ...app.command], env: mergedEnv(fromCargo, app.env) };
+    },
+  };
+}
 
 // npm and npx are .cmd files on Windows, which Node only starts through cmd.exe.
 function batchFile(file, env, cwd) {
@@ -307,8 +385,20 @@ async function start(root, seconds) {
 
   const runApp = async () => {
     remove(files.server);
-    const app = onPort(config, await freePort(root));
-    fs.mkdirSync(app.dataDir, { recursive: true });
+    fs.mkdirSync(config.dataDir, { recursive: true });
+    const runAt = cargoRunAt(config.command);
+    const build = runAt < 0 ? null : cargoBuild(config, runAt, path.join(files.dir, 'app'));
+    if (build) {
+      const cargo = begin(build.command, build.env, config.cwd);
+      const built = await Promise.race([asked, cargo.ended]);
+      if (built.asked) return built;
+      if (!built.ok) return { why: `the build ${built.how}` };
+      if (!build.isKept()) return { why: 'cargo did not hand over the app it built; a runner in the cargo configuration may have taken it' };
+      run.roots = [];
+      record();
+    }
+    const port = await freePort(root);
+    const app = build ? build.appOnPort(port) : onPort(config, port);
     const child = begin(app.command, app.env, app.cwd);
     const gone = Promise.race([asked, child.ended.then(({ how }) => ({ why: `the app ${how}` }))]);
 
@@ -354,6 +444,7 @@ async function start(root, seconds) {
 async function main(args) {
   const root = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), '..');
   const [verb, flag, value] = args;
+  if (verb === KEEP_APP) return keepBuiltApp(args.slice(1));
   if (verb === 'stop' && args.length === 1) return stop(root);
   const seconds = args.length === 1 ? 120 : Number(value);
   if (verb === 'start' && (args.length === 1 || (flag === '--timeout' && args.length === 3)) && seconds > 0 && seconds <= 86400) return start(root, seconds);

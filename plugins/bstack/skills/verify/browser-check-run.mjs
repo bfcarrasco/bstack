@@ -72,16 +72,22 @@ function recordingArgs(args) {
     if (!URL.canParse(args.base) || !/^https?:\/\/[^/?#]+\/?$/.test(args.base)) refuse('--base takes an origin, such as http://localhost:4001');
     if (serverOf(new URL(args.base)) === serverOf(head)) refuse('--base is the same server as the one under test');
   }
-  return { ...args, keys: true, paths: [...new Set(pages.map(pathOf))].map(p => head.origin + p) };
+  return { ...args, keys: true, paths: [...new Set(pages.map(pathOf))].map(p => addressOf(head) + p) };
 }
+
+const hasCredentials = url => url.username !== '' || url.password !== '';
+const addressOf = url => `${url.protocol}//${hasCredentials(url) ? `${url.username}:${url.password}@` : ''}${url.host}`;
 
 const pathOf = url => url.pathname + url.search + url.hash;
 
 function onBase(args) {
-  const { origin } = new URL(args.base);
+  const head = new URL(args.origin);
+  const base = new URL(args.base);
+  if (!hasCredentials(base)) Object.assign(base, { username: head.username, password: head.password });
+  const origin = addressOf(base);
   const moved = address => {
-    const url = new URL(address, args.origin);
-    return url.origin === new URL(args.origin).origin ? origin + pathOf(url) : url.href;
+    const url = new URL(address, head);
+    return url.origin === head.origin ? origin + pathOf(url) : url.href;
   };
   return { ...args, origin, paths: args.paths.map(moved), login: args.login && moved(args.login), skipMissing: true };
 }
@@ -168,6 +174,76 @@ const RESIZE_BINDING = '__browserCheckResize';
 const RESIZED = '__browserCheckResized';
 const RESIZE_IN_PAGE = `width => new Promise(done => { globalThis.${RESIZED} = done; globalThis.${RESIZE_BINDING}(String(width)); })`;
 
+const REST_LIMIT_MS = 2000;
+const QUIET_MS = 50;
+const LOOK_EVERY_MS = 10;
+const IDLE_WAIT_MS = 200;
+const DRAWS_WHEN_ANSWERED = ['Fetch', 'XHR', 'Script'];
+const STREAMS = ['EventSource', 'WebSocket', 'Ping'];
+const TIMERS_DUE = '__browserCheckTimersDue';
+
+const RECORD_TIMERS = `(() => {
+  const due = new Map();
+  const { setTimeout, requestAnimationFrame, requestIdleCallback } = globalThis;
+  const idle = () => new Promise(done => {
+    setTimeout(done, ${IDLE_WAIT_MS});
+    requestAnimationFrame(() => requestAnimationFrame(() => requestIdleCallback(done)));
+  });
+  for (const name of ['setTimeout', 'setInterval']) {
+    const start = globalThis[name];
+    globalThis[name] = function (...args) {
+      const id = Reflect.apply(start, this, args);
+      due.set(id, performance.now() + (Number(args[1]) || 0));
+      return id;
+    };
+  }
+  for (const name of ['clearTimeout', 'clearInterval']) {
+    const clear = globalThis[name];
+    globalThis[name] = function (...args) {
+      due.delete(args[0]);
+      return Reflect.apply(clear, this, args);
+    };
+  }
+  Object.defineProperty(globalThis, '${TIMERS_DUE}', { value: async within => {
+    await idle();
+    const now = performance.now();
+    for (const [id, at] of due) if (at <= now) due.delete(id);
+    return [...due.values()].some(at => at <= now + within);
+  } });
+})()`;
+
+async function watchRest(cdp, sessionId) {
+  const requests = new Map();
+  let quietFrom = 0;
+  const settleAgain = () => { quietFrom = Date.now() + QUIET_MS; };
+  const here = handler => msg => msg.sessionId === sessionId && handler(msg.params);
+  cdp.on('Network.requestWillBeSent', here(({ requestId, type }) => STREAMS.includes(type) || requests.set(requestId, type)));
+  for (const end of ['Network.loadingFinished', 'Network.loadingFailed']) cdp.on(end, here(({ requestId }) => {
+    if (DRAWS_WHEN_ANSWERED.includes(requests.get(requestId))) settleAgain();
+    requests.delete(requestId);
+  }));
+  await cdp.send('Network.enable', {}, sessionId);
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: RECORD_TIMERS }, sessionId);
+  const isBusy = within => evaluate(cdp, sessionId, `document.readyState !== 'complete' || globalThis.${TIMERS_DUE}(${within})`).catch(() => true);
+  return {
+    newPage() {
+      requests.clear();
+      quietFrom = 0;
+    },
+    async atRest(run) {
+      const limit = Date.now() + REST_LIMIT_MS;
+      run.extend(REST_LIMIT_MS);
+      while (!run.ended.aborted && Date.now() < limit) {
+        const busy = requests.size > 0 || await isBusy(limit - Date.now());
+        if (busy) settleAgain();
+        else if (!requests.size && Date.now() >= quietFrom) break;
+        await new Promise(resolve => setTimeout(resolve, LOOK_EVERY_MS));
+      }
+      run.extend(-Math.max(0, limit - Date.now()));
+    },
+  };
+}
+
 async function openTab(cdp, paths, { stop }) {
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
@@ -188,13 +264,38 @@ async function openTab(cdp, paths, { stop }) {
 
 const setWidth = (cdp, sessionId, width) => cdp.send('Emulation.setDeviceMetricsOverride', { width, height: HEIGHT, deviceScaleFactor: 1, mobile: false }, sessionId);
 
+function withoutCredentials(url) {
+  const bare = new URL(url);
+  bare.username = bare.password = '';
+  return bare;
+}
+
+async function answerLoginPrompts(cdp, sessionId, urls) {
+  const logins = new Map(urls.filter(hasCredentials).map(url => [url.origin, { username: decodeURIComponent(url.username), password: decodeURIComponent(url.password) }]));
+  if (!logins.size) return;
+  const answered = new Set();
+  const here = handler => msg => msg.sessionId === sessionId && handler(msg.params).catch(() => {});
+  cdp.on('Fetch.requestPaused', here(({ requestId }) => cdp.send('Fetch.continueRequest', { requestId }, sessionId)));
+  cdp.on('Fetch.authRequired', here(({ requestId, authChallenge }) => {
+    const login = !answered.has(requestId) && logins.get(authChallenge.origin);
+    answered.add(requestId);
+    const authChallengeResponse = login ? { response: 'ProvideCredentials', ...login } : { response: 'CancelAuth' };
+    return cdp.send('Fetch.continueWithAuth', { requestId, authChallengeResponse }, sessionId);
+  }));
+  await cdp.send('Fetch.enable', { handleAuthRequests: true, patterns: [...logins.keys()].map(origin => ({ urlPattern: `${origin}/*` })) }, sessionId);
+}
+
 async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
-  run.unanswered = url.href;
-  const { errorText } = await cdp.send('Page.navigate', { url: url.href }, sessionId);
+  run.unanswered = withoutCredentials(url).href;
+  const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
+  return landedOn(cdp, sessionId, url);
+}
+
+async function landedOn(cdp, sessionId, url) {
   const landed = new URL(await evaluate(cdp, sessionId, 'location.href'));
   if (!/^https?:$/.test(landed.protocol)) throw new Error(`could not open ${url.href}; is the app running?`);
   return landed;
@@ -335,7 +436,7 @@ async function navigationError(start, startPath, errorText, ended) {
 }
 
 function redirectError(redirects, { origin, login }) {
-  const shown = href => (new URL(href).origin === origin ? href.slice(origin.length) : href);
+  const shown = href => (new URL(href).origin === origin ? pathOf(new URL(href)) : href);
   const list = redirects.map(([requested, landed]) => `${shown(requested)} redirected to ${shown(landed)}`).join(', ');
   const signIn = login ? 'check --user and --password' : 'sign in first with --login <path> --user <name> --password <secret> or --cookie <name>=<value>';
   return new Error(`${list}; pass the path it lands on, or ${signIn}`);
@@ -366,14 +467,19 @@ async function runCheck(cdp, args, check, run) {
   const sameOriginPath = url => (url.origin === start.origin ? pathOf(url) : url.href);
   let paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
+  await answerLoginPrompts(cdp, sessionId, [...pages, new URL(args.login ?? '', args.origin)]);
   await signIn(cdp, sessionId, args, run);
   if (args.skipMissing) {
     pages = await withoutMissing(cdp, sessionId, pages, paths, run.ended);
     paths = pages.map(sameOriginPath);
   }
+  const rest = await watchRest(cdp, sessionId);
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
-    const landed = await visit(cdp, sessionId, pages[i], paths[i], run);
+    rest.newPage();
+    await visit(cdp, sessionId, pages[i], paths[i], run);
+    await rest.atRest(run);
+    const landed = await landedOn(cdp, sessionId, pages[i]);
     if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], site);
   };
   const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(args.keys ? { ...options, keys: true } : options)}, resize: ${RESIZE_IN_PAGE} })`);
@@ -416,9 +522,15 @@ function startRun(seconds, devToolsOpen) {
     return `no result within ${seconds} s; a page or one of its resources may never finish loading (raise --timeout for a slow app)`;
   };
   let timer;
+  let endsAt = Date.now();
+  run.extend = ms => {
+    endsAt += ms;
+    clearTimeout(timer);
+    if (!run.ended.aborted) timer = setTimeout(() => run.stop(new Error(timedOut())), endsAt - Date.now());
+  };
   run.stopped = new Promise((_, reject) => {
     run.stop = reject;
-    timer = setTimeout(() => reject(new Error(timedOut())), seconds * 1000);
+    run.extend(seconds * 1000);
     for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => reject(new Error(`stopped by ${signal}`)));
   });
   run.end = () => {

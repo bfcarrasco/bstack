@@ -17,6 +17,21 @@ test('browser check fixtures exist', () => {
   }
 });
 
+const location = { href: 'http://app.test/start' };
+
+const framed = ({ landedAt, status }) => {
+  const frame = {
+    style: {},
+    contentDocument: { readyState: 'complete' },
+    contentWindow: { location: { href: landedAt }, performance: { getEntriesByType: () => [{ responseStatus: status }] } },
+    setAttribute() {},
+    addEventListener(_, onLoad) { this.onLoad = onLoad; },
+    remove() {},
+  };
+  const document = { createElement: () => frame, body: { append: f => setTimeout(() => f.onLoad()) } };
+  return vm.runInNewContext(source, { document, location, URL, setTimeout });
+};
+
 test('browser check rejects with the path and the cause when a page refuses framing', async () => {
   const frame = {
     style: {},
@@ -26,10 +41,26 @@ test('browser check rejects with the path and the cause when a page refuses fram
     remove() {},
   };
   const document = { createElement: () => frame, body: { append: f => setTimeout(() => f.onLoad()) } };
-  const check = vm.runInNewContext(source, { document });
+  const check = vm.runInNewContext(source, { document, location, URL, setTimeout });
   await assert.rejects(check({ paths: ['/denied'] }), error => {
     assert.equal(error.constructor.name, 'Error');
     assert.match(error.message, /^\/denied refuses framing \(X-Frame-Options or CSP frame-ancestors\)/);
     return true;
   });
 });
+
+
+const ways = {
+  'a redirect by script, meta refresh or client route to a login': [{ landedAt: 'http://app.test/login', status: 200 }, /^Error: \/page redirected to \/login; pass the page it lands on/],
+  'a redirect to another path with a query': [{ landedAt: 'http://app.test/other?next=%2Fpage', status: 200 }, /^Error: \/page redirected to \/other\?next=%2Fpage/],
+  '401': [{ landedAt: 'http://app.test/page', status: 401 }, /^Error: \/page answered 401 without a page to check/],
+  '404': [{ landedAt: 'http://app.test/page', status: 404 }, /^Error: \/page answered 404 without a page to check/],
+  '500': [{ landedAt: 'http://app.test/page', status: 500 }, /^Error: \/page answered 500 without a page to check/],
+  'a status the browser does not tell': [{ landedAt: 'http://app.test/page', status: 0 }, /^Error: \/page did not tell its status to the browser/],
+};
+
+for (const [way, [page, message]] of Object.entries(ways)) {
+  test(`browser check rejects a page that ends in , never an empty result`, async () => {
+    await assert.rejects(framed(page)({ paths: ['/page'] }), message);
+  });
+}
