@@ -56,7 +56,7 @@ function parseArgs(argv) {
   return args;
 }
 
-const LOOPBACK = /^(localhost|127\.0\.0\.1|\[::1\])$/;
+const LOOPBACK = /^(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1?\])$/;
 const serverOf = url => [LOOPBACK.test(url.hostname) ? 'loopback' : url.hostname, url.port || url.protocol].join();
 
 function recordingArgs(args) {

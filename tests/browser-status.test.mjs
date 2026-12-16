@@ -129,6 +129,7 @@ test('#531: the runner refuses a PR run that could not prove the change', () => 
     [[origin, '/', '--base', 'http://127.0.0.1:10'], /--base needs --pr/],
     [[origin, '/', '--pr', '12', '--base', origin], /same server/],
     [[origin, '/', '--pr', '12', '--base', 'http://localhost:9'], /same server/],
+    [[origin, '/', '--pr', '12', '--base', 'http://0.0.0.0:9'], /same server/],
     [[origin, '/', '--pr', '12', '--base', 'http://127.0.0.1:10/app'], /takes an origin/],
     [[origin, '/', '--pr', '12', '--widths', '1280'], /leave --widths out/],
     [[origin, '//elsewhere.test/', '--pr', '12'], /elsewhere\.test/],
@@ -145,6 +146,25 @@ const sites = {
   base: { '/moved': page(`<main>${LINK}<input name="mail"><p>{{ title }}</p><div class="wide"></div></main>`), '/twice': page(LINK), '/swapped': page('<input name="mail">'), '/ids': page('<i id="a">1</i><i id="a">2</i>') },
   head: { '/moved': page(`<h1>New</h1><section><p><input name="mail" class="field"></p><h2>{{ title }}</h2><div><div class="wide"></div></div><a class="button" href="#">Save</a></section>`), '/twice': page(LINK + LINK), '/swapped': page('<input name="phone">'), '/ids': page('<i id="a">1</i><i id="a">2</i><i id="a">3</i>'), '/added': page(LINK), '/clean': page('<h1>Clean</h1>'), '/never': null },
 };
+const long = letter => letter.repeat(400);
+const form = (name, field) => `<form class="${name}" style="inline-size: 2000px"><input type="hidden" name="${field}"><b>Go</b><script>document.querySelector('[name=id]').self = document.querySelector('[name=id]')</script></form>`;
+const OVERFLOWS = {
+  'another text': [`<p>${long('a')}</p>`, `<h2>${long('b')}</h2>`, 3],
+  'a text beside the old one': [`<p>${long('a')}</p>`, `<p>${long('a')}</p><h2>${long('b')}</h2>`, 3],
+  'a text in an inline link': [`<p><a class="x" href="/">${long('a')}</a></p>`, `<p><a class="x" href="/">${long('b')}</a></p>`, 3],
+  'a text out of an old wide box': ['<main class="wide"></main>', `<main class="wide"><p>${long('b')}</p></main>`, 3],
+  'another bare box': ['<div style="inline-size: 2000px">a<i></i></div>', '<div style="inline-size: 2500px">b<i></i></div>', 3],
+  'a pseudo-element': [`<p>${long('a')}</p>`, `<style>h1::after { content: ""; display: block; inline-size: 9000px; block-size: 1px }</style><h1>T</h1><p>${long('a')}</p>`, 3],
+  'another form with a field named id': [form('search', 'id'), form('checkout', 'id'), 3],
+  'the same form with a field named id': [form('search', 'id'), `<section>${form('search', 'id')}</section>`, 0],
+  'the same text, moved': [`<p>${long('a')}</p>`, `<h1>New</h1><section><div>${long('a')}</div></section>`, 0],
+  'a longer text in a scroller': [`<p>${long('a')}</p><div style="overflow-x: auto"><b>${long('c')}</b></div>`, `<p>${long('a')}</p><div style="overflow-x: auto"><b>${long('d')}</b></div>`, 0],
+  'the same pseudo-element': ['<style>h1::after { content: ""; display: block; inline-size: 9000px; block-size: 1px }</style><h1>T</h1>', '<style>h1::after { content: ""; display: block; inline-size: 9000px; block-size: 1px }</style><p>New</p><h1>T</h1>', 0],
+};
+for (const [i, [base, head]] of Object.values(OVERFLOWS).entries()) {
+  sites.base[`/overflow-${i}`] = page(base);
+  sites.head[`/overflow-${i}`] = page(head);
+}
 const servers = {};
 for (const [name, routes] of Object.entries(sites)) {
   const server = http.createServer((req, res) => {
@@ -206,6 +226,17 @@ test('#531: in a browser, a second equal finding, another input, a third duplica
   assert.equal(run.code, 1, run.stderr);
   assert.match(run.post, /state=failure .*4 pages checked, 4 new findings/);
   assert.deepEqual(JSON.parse(run.stdout).newFindings.map(f => f.path), ['/twice', '/swapped', '/ids', '/added']);
+});
+
+test('#531: in a browser, sideways overflow is new unless the base has the same cause of it', { skip }, async () => {
+  const run = await runner(...Object.keys(OVERFLOWS).map((_, i) => `/overflow-${i}`), '--pr', '12', '--base', originOf('base'));
+  assert.equal(run.code, 1, run.stderr);
+  const { newFindings: added, findings } = JSON.parse(run.stdout);
+  const count = (list, i) => list.filter(f => f.path === `/overflow-${i}`).length;
+  for (const [i, [name, [, , expected]]] of Object.entries(OVERFLOWS).entries()) {
+    assert.equal(count(findings, i), 3, name);
+    assert.equal(count(added, i), expected, name);
+  }
 });
 
 test('#531: in a browser, a page that does not load, a page that never answers and a base that is down post failure', { skip }, async () => {

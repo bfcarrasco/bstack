@@ -16,17 +16,68 @@
     return chain.join(' > ');
   };
 
+  const oneLine = text => text.replace(/\s+/g, ' ').trim();
+
+  const isClipped = (el, root) => {
+    for (let e = el; e && e !== root && e !== el.ownerDocument.body; e = e.parentElement) {
+      if (getComputedStyle(e).overflowX !== 'visible') return true;
+    }
+    return false;
+  };
+
+  const isInline = el => getComputedStyle(el).display === 'inline' && !el.matches('img, svg, video, canvas, iframe, input, select, textarea, button, object, embed');
+
+  const boxOf = el => {
+    let box = el;
+    while (box.parentElement && isInline(box)) box = box.parentElement;
+    return box;
+  };
+
+  const rightOf = node => {
+    const range = node.ownerDocument.createRange();
+    range.selectNodeContents(node);
+    return range.getBoundingClientRect().right;
+  };
+
+  const elementKey = (el, right) => {
+    const id = el.getAttribute('id');
+    const classes = (el.getAttribute('class') ?? '').split(/\s+/).filter(Boolean).sort();
+    const size = id || classes.length ? null : Math.round(right - el.getBoundingClientRect().left);
+    return [el.localName, id, classes, size, el.childElementCount ? null : oneLine(el.textContent)];
+  };
+
+  const overflowKeys = doc => {
+    const root = doc.documentElement;
+    const sticksOut = (right, parent) => right > Math.max(root.clientWidth, parent.getBoundingClientRect().right) + 0.5;
+    const reasons = [];
+    for (const el of doc.body.querySelectorAll('*')) {
+      if (ignored(el) || isInline(el)) continue;
+      const { right } = el.getBoundingClientRect();
+      const parent = boxOf(el.parentElement);
+      if (sticksOut(right, parent) && !isClipped(el.parentElement, root)) reasons.push({ right, key: elementKey(el, right) });
+    }
+    const texts = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+      if (!node.textContent.trim() || ignored(node.parentElement)) continue;
+      const right = rightOf(node);
+      if (sticksOut(right, boxOf(node.parentElement)) && !isClipped(node.parentElement, root)) reasons.push({ right, key: ['text', oneLine(node.textContent)] });
+    }
+    const explained = Math.max(0, ...reasons.map(r => r.right));
+    const unexplained = root.scrollWidth > explained + 1 ? [['page', root.scrollWidth]] : [];
+    return [...reasons.map(r => r.key), ...unexplained];
+  };
+
   const FINDING_KEYS = {
-    overflow: ({ width, culprits }) => (culprits.length ? culprits : [null]).map(el => [width, el && (el.id || [el.tagName, ...[...el.classList].sort()])]),
+    overflow: ({ width, doc }) => overflowKeys(doc).map(key => [width, ...key]),
     'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
     'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
-    'href-hash': ({ el, text }) => [[text.replace(/\s+/g, ' '), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[oneLine(text), ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
     'template-placeholder': ({ text }) => [[text]],
   };
 
-  const finding = ({ culprits, el, ...shown }) => ({
+  const finding = ({ doc, el, ...shown }) => ({
     ...shown,
-    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, culprits, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, doc, el }).map(key => JSON.stringify([shown.check, shown.path, ...key])) }),
   });
 
   const freeze = doc => {
@@ -66,8 +117,10 @@
     if (root.scrollWidth <= root.clientWidth) return null;
     const edge = root.clientWidth + 0.5;
     const culprits = [...doc.body.querySelectorAll('*')]
-      .filter(el => !ignored(el) && el.getBoundingClientRect().right > edge && !(el.parentElement.getBoundingClientRect().right > edge));
-    return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth, elements: culprits.slice(0, 5).map(describe), culprits };
+      .filter(el => !ignored(el) && el.getBoundingClientRect().right > edge && !(el.parentElement.getBoundingClientRect().right > edge))
+      .slice(0, 5)
+      .map(describe);
+    return { scrollWidth: root.scrollWidth, clientWidth: root.clientWidth, elements: culprits };
   };
 
   const labelled = el => el.labels?.length > 0
@@ -162,7 +215,7 @@
     for (const [n, width] of widths.entries()) {
       const view = await open(path, width);
       const over = overflow(view.doc);
-      if (over) findings.push(finding({ check: 'overflow', path, width, ...over }));
+      if (over) findings.push(finding({ check: 'overflow', path, width, ...over, doc: view.doc }));
       if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => finding({ path, ...f })));
       view.close();
     }
