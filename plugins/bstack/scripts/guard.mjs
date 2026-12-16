@@ -39,14 +39,14 @@ const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision:
 const DIALECTS = new Set(['posix', 'powershell']);
 
 // { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session, provider, call }
-// | { kind: 'write', path } | { kind: 'mcp', tool, input }. backgroundOption names the agent's own
+// | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session, provider, call }. backgroundOption names the agent's own
 // way to run a call in the background, for the reason text; session, the asking session's id when its hook
 // names one, for the merge gate; provider, the agent asking when it is not Claude Code; call, the id the
 // agent's hook gets again when this call is over, which then frees the merge lock (merge-ended.mjs). A
 // request it cannot read is denied: it is an adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
-  if (kind === 'mcp') return verdictOf(mcpRule(String(request.tool ?? ''), request.input ?? {}));
+  if (kind === 'mcp') return verdictOf(mcpRule(request, deps));
   if (kind === 'write') return verdictOf(writeRule(request.path));
   if (kind === 'shell' && DIALECTS.has(request.dialect ?? 'posix')) return verdictOf(shellRule(request, deps));
   return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and a shell dialect posix or powershell (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
@@ -82,7 +82,7 @@ export function decide(input, deps) {
   const given = input.tool_input ?? {};
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
-  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given }, deps));
+  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
   if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (!SHELL_DIALECTS[tool]) return null;
@@ -685,9 +685,31 @@ function apiRule(args, filled = []) {
 export { ciState };
 
 // --- MCP and file writes ----------------------------------------------------------------------------
-function mcpRule(tool, input) {
+const T3_MERGE_TOOL = 'mcp__t3-code__pull_request_merge';
+const T3_MERGE_FORM = 'Call pull_request_merge with number, repository: "owner/repo", method: "squash" and expectedHeadSha: the full SHA of the PR\'s head.';
+const T3_MERGE_INPUT = [
+  [({ auto }) => !auto, 'auto is blocked: it would merge later without the verdict check. Leave auto out and merge once CI and the verdict are in.'],
+  [({ stack }) => !stack, 'stack is blocked: it merges PRs the gate did not check. Leave stack out and merge one PR at a time.'],
+  [({ url, host }) => url === undefined && (host === undefined || host === 'github.com'), 'url, and a host other than github.com, are blocked: they can name another PR than the one the gate reads. Leave url out, and send host: "github.com" if T3 Code asks for a host.'],
+  [({ method }) => method === 'squash', 'Squash merge only: send method: "squash".'],
+  [({ number }) => Number.isInteger(number) && number > 0, 'number is missing or no PR number, so the gate cannot tell which PR merges.'],
+  [({ repository }) => typeof repository === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repository), 'repository is missing or not owner/repo, so the gate cannot tell which PR merges.'],
+  [({ expectedHeadSha }) => typeof expectedHeadSha === 'string' && /^[0-9a-f]{40}$/.test(expectedHeadSha), 'expectedHeadSha is missing or no full commit SHA, so the merge is not tied to the head the gate checks.'],
+];
+
+function t3MergeRule({ input, cwd, session, provider, call }, deps) {
+  const refused = T3_MERGE_INPUT.find(([holds]) => !holds(input))?.[1];
+  if (refused) return `${refused} ${T3_MERGE_FORM}`;
+  const { number: pr, repository: repo, expectedHeadSha: expectedHead } = input;
+  return mergeRule({ pr, repo, expectedHead, cwd: cwd || process.cwd(), session, provider }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
+}
+
+function mcpRule(request, deps) {
+  const tool = String(request.tool ?? '');
+  const input = request.input ?? {};
   if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
   if (ORCHESTRATOR_OK_MARKER.test(JSON.stringify(input))) return ORCHESTRATOR_OK_BY_HAND;
+  if (tool === T3_MERGE_TOOL) return t3MergeRule({ ...request, input }, deps);
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
@@ -701,7 +723,8 @@ function writeRule(target) {
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
-// hooks.json gives the shell guard 300 s: the PR read, the diff and one saved-verdict post at 30 + 60 s each.
+// hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and one
+// saved-verdict post at 30 + 60 s each.
 export function retryOnTimeout(run, timeouts = [30000, 60000]) {
   return (cwd, args) => {
     try {
