@@ -173,7 +173,7 @@ test('#403: the built plugin has a judge skill made from the judge agent, ending
   for (const line of agentBody(agent).split('\n').filter(l => l && !/CLAUDE_PLUGIN_ROOT|never commit, push or post|As a subagent/.test(l))) {
     assert.ok(skill.includes(line), `the judge agent's line is in the skill: ${line}`);
   }
-  assert.doesNotMatch(skill, /CLAUDE_PLUGIN_ROOT|a hook posts|the guard picks/);
+  assert.doesNotMatch(skill, /CLAUDE_PLUGIN_ROOT|a hook posts|name the model/);
   const [command] = /node "<bstack scripts>\/verdict\.mjs" post .*$/m.exec(skill);
   const paragraphs = skill.trimEnd().split('\n\n');
   assert.match(paragraphs.at(-1), /^When it refuses, it exits 1 and nothing is posted: .*Correct the report file and run the same command again, in this session/);

@@ -32,8 +32,9 @@ const POLL_MS = 60000;
 
 export const taskFor = (pr, repo) => `${TASK_MARK}. Change, review, fix and post nothing yourself.
 
-1. Start the Agent tool once, in the foreground (run_in_background: false), with subagent_type "${JUDGE}" and exactly this prompt: PR ${pr} in ${repo}
-   Name no model: the guard adds it from its table. When the call is refused because a hook changed its input, make it once more with exactly the input that message quotes.
+1. Run: node "<bstack scripts>/model.mjs" judge ${pr} -R ${repo}
+   Then start the Agent tool once, in the foreground (run_in_background: false), with subagent_type "${JUDGE}", the model that command printed, and exactly this prompt: PR ${pr} in ${repo}
+   When the guard refuses the call and names a model, make it once more with that model.
    Once a judge has run, never start a second one, whatever it answered.
 2. When it has ended, with or without a verdict, run: node "<bstack scripts>/judge-away.mjs" clean
    <bstack scripts> is the folder your session rules name. This removes the worktree you stand in, so run nothing after it.
