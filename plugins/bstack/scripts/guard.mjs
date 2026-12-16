@@ -688,6 +688,7 @@ const T3_MERGE_FORM = 'Call pull_request_merge with number, repository: "owner/r
 const T3_MERGE_INPUT = [
   [({ auto }) => !auto, 'auto is blocked: it would merge later without the verdict check. Leave auto out and merge once CI and the verdict are in.'],
   [({ stack }) => !stack, 'stack is blocked: it merges PRs the gate did not check. Leave stack out and merge one PR at a time.'],
+  [({ url, host }) => url === undefined && (host === undefined || host === 'github.com'), 'url, and a host other than github.com, are blocked: they can name another PR than the one the gate reads. Leave url out, and send host: "github.com" if T3 Code asks for a host.'],
   [({ method }) => method === 'squash', 'Squash merge only: send method: "squash".'],
   [({ number }) => Number.isInteger(number) && number > 0, 'number is missing or no PR number, so the gate cannot tell which PR merges.'],
   [({ repository }) => typeof repository === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repository), 'repository is missing or not owner/repo, so the gate cannot tell which PR merges.'],

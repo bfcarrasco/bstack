@@ -96,6 +96,7 @@ test('#525: an input the gate cannot vouch for is refused with what to send inst
   for (const [changes, why] of [
     [{ auto: true }, /Leave auto out/],
     [{ stack: true }, /Leave stack out/],
+    ...[{ url: 'https://github.com/o/r/pull/7' }, { url: '' }, { host: 'gitlab.com' }, { host: ['github.com'] }].map(changes => [changes, /^url, and a host other than github\.com, are blocked/]),
     ...['merge', 'rebase', 'fast-forward', 'Squash', undefined].map(method => [{ method }, /send method: "squash"/]),
     ...[undefined, 0, -5, 5.5, '5', 'main', 'https://github.com/o/r/pull/7', [5]].map(number => [{ number }, /^number is missing or no PR number/]),
     ...[undefined, '', 'r', 'o/r/x', 'https://github.com/o/r', '$REPO', 'o/r\n', ['o/r']].map(repository => [{ repository }, /^repository is missing or not owner\/repo/]),
@@ -106,7 +107,7 @@ test('#525: an input the gate cannot vouch for is refused with what to send inst
     assert.match(reason ?? '', why, JSON.stringify(changes));
     assert.match(reason, FORM);
   }
-  assert.equal(viaTool(github(), { auto: false, stack: false }), null);
+  assert.equal(viaTool(github(), { auto: false, stack: false, host: 'github.com' }), null);
 });
 
 test('#525: an expectedHeadSha that is not the head the gate read is refused with the head, on a closed PR too', () => {
