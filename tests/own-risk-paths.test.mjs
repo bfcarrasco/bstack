@@ -16,6 +16,9 @@ const gateFiles = [
   `${LIB}/verdicts.mjs`,
   'plugins/bstack/scripts/risk-tier.mjs',
   'plugins/bstack/hooks/hooks.json',
+  'plugins/bstack/skills/verify/browser-check-run.mjs',
+  'plugins/bstack/skills/verify/browser-check.js',
+  'plugins/bstack/skills/verify/browser-status.mjs',
 ];
 const decidesNothing = ['cache.mjs', 'cargo.mjs', 'doc-position.mjs', 'lane-share.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
 const listed = pathMatcher(extraPaths);
