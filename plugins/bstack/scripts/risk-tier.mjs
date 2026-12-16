@@ -34,6 +34,7 @@ const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
 const STYLESHEET = /\.(css|scss|sass|less)$/i;
 
+export const DIFF_PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/'];
 export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
@@ -470,7 +471,7 @@ function main() {
     if (!base) {
       try { base = run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim(); } catch { base = 'origin/main'; }
     }
-    const gitDiff = range => run('git', ['-c', 'diff.mnemonicPrefix=false', '-c', 'diff.noprefix=false', 'diff', '--no-color', range]);
+    const gitDiff = range => run('git', ['diff', ...DIFF_PREFIXES, '--no-color', range]);
     diff = gitDiff(`${base}...HEAD`) + gitDiff('HEAD');
     const atBase = file => (run('git', ['ls-tree', '--full-tree', '--name-only', base, '--', file]).trim() ? run('git', ['show', `${base}:${file}`]) : '');
     policy = atBase(RISK_PATHS);
