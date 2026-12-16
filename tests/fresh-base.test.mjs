@@ -284,7 +284,7 @@ test('#351: calls on one lock at the same moment each leave it, and none is lost
     execFile(process.execPath, ['--input-type=module', '-e', script], { timeout: 60000 }, (error, _out, stderr) => done(error ? stderr || String(error) : ''));
   })));
   assert.deepEqual(results, ['', '', '', '']);
-  assert.deepEqual(fs.readdirSync(dir), []);
+  assert.deepEqual(fs.readdirSync(dir), ['repos']);
 });
 
 test('#495: a call frees its lock when the folder listing misses it, as it can while another call replaces the record', t => {
