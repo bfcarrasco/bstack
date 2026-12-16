@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The orchestrator's queue (#324): which tickets of one or more specs start now, and in which lane.
-//   queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--builders <n>]
+//   queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--off <id,...>] [--builders <n>]
 // Refs are owner/repo#n, issue URLs, or #n with -R. Open tickets come from tracker.mjs next; --areas is a JSON
 // object from ticket ref to the paths it is likely to touch. Tickets of one repo whose areas overlap form one
 // lane, in blocker order, and a lane runs one ticket at a time. Running: claimed tickets plus --running (lanes
@@ -10,13 +10,17 @@
 // --machines (#536) names the reachable machines and ref@machine where a running ticket is. With two or more known,
 // --builders caps each machine, and tickets that overlap only in part may start on different ones. The output then
 // adds `machines` (running, free) and per start `notOn` (machines), `notWith` (tickets) and `overlaps` (tickets it
-// shares an area with). Starts with `overlaps` have the fewest machines open to them: place them first.
+// shares an area with). place.mjs pick reads all of it.
+// --off (#537) names the linked machines that do not answer. A ticket not in --running is looked up by the placement
+// line on it: on a machine that is off its state is unknown, so it is not started and stands in `waiting`. With several
+// machines, or one off, `waiting` also names each ready ticket that does not start now, with the reason.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { frontier } from './tracker.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { machineName, placedOn } from './lib/lane-threads.mjs';
 
-const USAGE = 'usage: queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--builders <n>]';
+const USAGE = 'usage: queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--off <id,...>] [--builders <n>]';
 export const BUILDERS = 3;
 export const BROKEN_BASE = 'broken-base';
 const OWNER_LABELS = {
@@ -160,7 +164,7 @@ function startOnMachines(tickets, { areas, running, builders, machines, on, stat
   const queued = withAreas(tickets, areas);
   const inQueue = new Set(tickets.map(t => t.ref));
   const outside = withAreas([...new Set(running)].filter(ref => !inQueue.has(ref)).map(ref => ({ ref })), areas);
-  const alive = [...queued.filter(t => stateOf(t) === 'running'), ...outside].map(t => ({ ...t, machine: on[t.ref] }));
+  const alive = [...queued.filter(t => ['running', 'unknown'].includes(stateOf(t))), ...outside].map(t => ({ ...t, machine: on[t.ref] }));
   const ready = queued.filter(t => stateOf(t) === 'ready');
   const starts = [];
   for (const t of wholeRepoLast(blockerOrder(ready))) {
@@ -191,6 +195,14 @@ function startPerLane(laneList, builders) {
   return { running, start };
 }
 
+function heldBackBy(t, laneList, going) {
+  const lane = laneList.find(l => l.tickets.some(x => x.ref === t.ref)).tickets.map(x => x.ref);
+  const before = going.filter(g => lane.includes(g.ref) || relation(t, g) === 'lane' || blocks(t, g) || blocks(g, t)).map(g => g.ref);
+  if (before.length) return `goes after ${before.join(', ')}: they share files or one blocks the other`;
+  if (isWholeRepo(t)) return 'changes the whole repo, so it goes last';
+  return 'no machine has room: each is at its builder cap or already has a lane for an overlapping ticket';
+}
+
 export function brokenBases(gh, repos) {
   const broken = {};
   for (const repo of new Set(repos)) {
@@ -198,6 +210,14 @@ export function brokenBases(gh, repos) {
     if (open.length) broken[repo] = open.map(i => toRef(i.url));
   }
   return broken;
+}
+
+export function placements(gh, tickets, { machines = [], off = [], on = {} } = {}) {
+  const read = tickets.filter(t => !on[t.ref] && (off.length || t.state === 'running'));
+  return Object.fromEntries(read.map(t => {
+    const { comments } = JSON.parse(gh(['issue', 'view', issueArg(t.ref), '--json', 'comments']));
+    return [t.ref, placedOn(comments, [...machines, ...off])];
+  }).filter(([, machine]) => machine));
 }
 
 const heldFor = (ref, broken) => `the base of ${repoOf(ref)} is broken: waits for the fix in ${broken[repoOf(ref)].join(', ')}`;
@@ -209,31 +229,47 @@ function waitsFor(t, all) {
   return `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
 }
 
-export function plan(tickets, { areas = {}, running = [], builders = BUILDERS, broken = {}, machines = [], on = {} } = {}) {
+export function plan(tickets, { areas = {}, running = [], builders = BUILDERS, broken = {}, machines = [], off = [], on: live = {}, placed = {} } = {}) {
   const alive = new Set(running);
+  const isClaimed = t => t.state === 'running';
+  const onOff = t => off.includes(placed[t.ref]) && !alive.has(t.ref) && (isClaimed(t) || !labels(t).some(l => OWNER_LABELS[l]));
+  const unknown = new Set(tickets.filter(onOff).map(t => t.ref));
+  const on = { ...Object.fromEntries(tickets.filter(t => placed[t.ref] && (isClaimed(t) || onOff(t))).map(t => [t.ref, placed[t.ref]])), ...live };
   const all = new Map(tickets.map(t => [t.ref, t]));
   const heldByBase = t => (broken[repoOf(t.ref)] ?? []).length > 0 && !broken[repoOf(t.ref)].includes(t.ref);
-  const stateOf = t => (alive.has(t.ref) ? 'running'
+  const stateOf = t => (unknown.has(t.ref) ? 'unknown' : alive.has(t.ref) ? 'running'
     : t.state === 'ready' && labels(t).some(l => OWNER_LABELS[l]) ? 'owner'
       : t.state === 'ready' && heldByBase(t) ? 'held' : t.state);
   const severalMachines = new Set([...machines, ...Object.values(on)]).size > 1;
   const laneList = (severalMachines ? lanesPerPair : lanes)(tickets, areas).map((lane, i) => ({
     lane: i + 1, repo: lane.repo, areas: lane.areas,
-    tickets: lane.tickets.map(t => ({ ref: t.ref, number: t.number, title: t.title, url: t.url, state: stateOf(t) })),
+    tickets: lane.tickets.map(t => ({ ref: t.ref, number: t.number, title: t.title, url: t.url, state: stateOf(t), ...(severalMachines && on[t.ref] ? { machine: on[t.ref] } : {}) })),
   }));
-  const { running: runningCount, start: chosen, ...perMachine } = severalMachines
+  const { running: occupied, start: chosen, ...perMachine } = severalMachines
     ? startOnMachines(tickets, { areas, running, builders, machines, on, stateOf })
     : startPerLane(laneList, builders);
   const listed = new Map(laneList.flatMap(l => l.tickets.map(t => [t.ref, { ...t, lane: l.lane }])));
   const start = chosen.map(({ ref, ...placing }) => ({ ...listed.get(ref), ...placing }));
-  const waiting = laneList.flatMap(l => l.tickets).filter(t => ['owner', 'blocked', 'held'].includes(t.state))
-    .map(t => ({ ref: t.ref, url: t.url, title: t.title, for: t.state === 'held' ? heldFor(t.ref, broken) : waitsFor(all.get(t.ref), all) }));
-  const end = !tickets.length ? 'done' : !runningCount && !start.length ? 'owner' : null;
+  const runningCount = occupied - unknown.size;
+  const ownRunning = tickets.some(t => stateOf(t) === 'running');
+  const end = !tickets.length ? 'done' : !ownRunning && !start.length ? 'owner' : null;
+  const reasons = {
+    held: t => heldFor(t.ref, broken),
+    unknown: t => `its lane is on ${machineName(on[t.ref])}, which is off: state unknown, so it is not started again`,
+    ready: t => heldBackBy(touched.get(t.ref), laneList, going),
+  };
+  const started = new Set(start.map(s => s.ref));
+  const touched = new Map(withAreas(tickets, areas).map(t => [t.ref, t]));
+  const going = [...touched.values()].filter(t => started.has(t.ref) || ['running', 'unknown'].includes(stateOf(t)));
+  const namesReady = severalMachines || off.length > 0;
+  const waits = ['owner', 'blocked', 'held', 'unknown', ...(namesReady ? ['ready'] : [])];
+  const waiting = laneList.flatMap(l => l.tickets).filter(t => waits.includes(t.state) && !started.has(t.ref))
+    .map(t => ({ ref: t.ref, url: t.url, title: t.title, for: (reasons[t.state] ?? (() => waitsFor(all.get(t.ref), all)))(t) }));
   return { lanes: laneList, running: runningCount, ...perMachine, start, waiting, end };
 }
 
 export function parseArgs(argv) {
-  const out = { refs: [], repo: null, areas: null, running: [], machines: [], on: {}, builders: BUILDERS };
+  const out = { refs: [], repo: null, areas: null, running: [], machines: [], off: [], on: {}, builders: BUILDERS };
   const used = new Set();
   const value = (flag, v) => {
     const option = flag === '--repo' ? '-R' : flag;
@@ -248,9 +284,10 @@ export function parseArgs(argv) {
     if (a === '-R' || a === '--repo') out.repo = value(a, argv[++i]);
     else if (a === '--areas') out.areas = value(a, argv[++i]);
     else if (a === '--running') out.running.push(...value(a, argv[++i]).split(',').filter(Boolean));
-    else if (a === '--machines') {
-      out.machines = [...new Set(value(a, argv[++i]).split(',').map(m => m.trim()).filter(Boolean))];
-      if (!out.machines.length) throw new Error(`--machines needs at least one machine\n${USAGE}`);
+    else if (a === '--machines' || a === '--off') {
+      const ids = [...new Set(value(a, argv[++i]).split(',').map(m => m.trim()).filter(Boolean))];
+      if (!ids.length) throw new Error(`${a} needs at least one machine\n${USAGE}`);
+      out[a.slice(2)] = ids;
     } else if (a === '--builders') {
       out.builders = Number(value(a, argv[++i]));
       if (!Number.isInteger(out.builders) || out.builders < 1) throw new Error(`--builders needs a whole number above 0\n${USAGE}`);
@@ -258,6 +295,9 @@ export function parseArgs(argv) {
     else raw.push(a);
   }
   if (!raw.length) throw new Error(USAGE);
+  if (out.off.length && !out.machines.length) throw new Error(`--off needs --machines\n${USAGE}`);
+  const both = out.off.find(id => out.machines.includes(id));
+  if (both) throw new Error(`${both} is in --machines and --off\n${USAGE}`);
   out.refs = raw.map(r => toRef(r, out.repo));
   out.running = out.running.map(entry => {
     const [, ticket, machine] = /^([^@]*)(?:@(.*))?$/.exec(entry.trim());
@@ -280,7 +320,8 @@ if (isMain(import.meta.url)) {
     const areas = args.areas ? JSON.parse(fs.readFileSync(args.areas, 'utf8').replace(/^﻿/, '')) : {};
     const tickets = collect(realGh, args.refs);
     const broken = brokenBases(realGh, tickets.map(t => repoOf(t.ref)));
-    const result = plan(tickets, { areas, running: args.running, builders: args.builders, broken, machines: args.machines, on: args.on });
+    const placed = args.machines.length ? placements(realGh, tickets, args) : {};
+    const result = plan(tickets, { ...args, areas, broken, placed });
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (e) {
     process.stderr.write(`queue: ${String(e.stderr || e.message || e).trim()}\n`);

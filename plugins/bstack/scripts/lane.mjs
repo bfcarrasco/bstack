@@ -5,13 +5,13 @@
 //   lane.mjs result < the lane's last message
 //   lane.mjs lanes [<earlier orchestrator thread id> ...] < t3_thread_list output, one page or an array of pages
 // `result` prints the lane result as compact JSON when it matches lane-result.schema.json, else exits 1
-// with what did not fit. `lanes` keeps the threads whose parent is the orchestrator and whose title starts
-// with `<owner/repo>#<n>`, and prints them with the repos and the `-R` arguments for `tracker.mjs board`.
+// with what did not fit. `lanes` keeps the threads the orchestrator started, here or on a linked machine, whose title
+// starts with `<owner/repo>#<n>`, and prints them with the repos and the `-R` arguments for `tracker.mjs board`.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './lib/is-main.mjs';
-import { HOLDS_A_PROCESS } from './place.mjs';
+import { laneOf } from './lib/lane-threads.mjs';
 
 const USAGE = 'usage: lane.mjs brief|result|lanes [<earlier orchestrator thread id> ...] < input';
 export const SCHEMA_FILE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'orchestrator', 'lane-result.schema.json');
@@ -84,9 +84,8 @@ export function result(text) {
   return JSON.stringify(value);
 }
 
-const LANE_TITLE = /^([\w.-]+\/[\w.-]+)#(\d+)\b/;
-const FINISHED = new Set(['idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back']);
-const runningOf = status => (HOLDS_A_PROCESS.has(status) ? true : FINISHED.has(status) ? false : null);
+const startedBy = t => t.parentThreadId ?? t.delegatedFrom?.threadId;
+const machineOf = t => /t3-thread:\/\/v2\/([^/]+)\//.exec(t.link ?? '')?.[1] ?? null;
 
 export function lanes(pages, parents = []) {
   const list = [pages].flat();
@@ -94,10 +93,10 @@ export function lanes(pages, parents = []) {
   const own = new Set([current, ...parents].filter(Boolean));
   if (!own.size) throw new Error('no currentThreadId in the thread list; pass the orchestrator thread id');
   const found = list.flatMap(p => p.threads ?? [])
-    .filter(t => own.has(t.parentThreadId))
-    .map(t => ({ t, m: LANE_TITLE.exec(t.title ?? '') }))
-    .filter(({ m }) => m)
-    .map(({ t, m }) => ({ repo: m[1], ticket: Number(m[2]), thread: t.threadId, status: t.status, running: runningOf(t.status), link: t.link }));
+    .filter(t => own.has(startedBy(t)))
+    .map(t => ({ t, lane: laneOf(t) }))
+    .filter(({ lane }) => lane)
+    .map(({ t, lane }) => ({ ...lane, thread: t.threadId, machine: machineOf(t), status: t.status, link: t.link }));
   const repos = [...new Set(found.map(l => l.repo))].sort();
   return { orchestrator: [...own], lanes: found, repos, board: repos.flatMap(r => ['-R', r]).join(' ') };
 }
