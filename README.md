@@ -153,7 +153,7 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 
 ### Fast lane
 
-A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and is judged afterwards. The guard computes this from the PR at each merge, through every merge command it accepts; nobody asks for it, and no label or text in the PR turns it on.
+A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and is judged afterwards. Its body needs only the request and the proof. The guard computes this from the PR at each merge, through every merge command it accepts; nobody asks for it, and no label or text in the PR turns it on.
 
 - What stays: green checks, a successful `bstack/browser` on the head itself, a head that contains the tip of its base branch, squash only, one merge at a time. The refusal names what is missing.
 - What closes it: the base branch is not the default branch (the batch lists only that one), a judge result on any commit of the PR that is not a PASS, or anything the guard cannot read. Then the PR needs a verdict as any other. A PASS on the head merges the PR through the normal gate.

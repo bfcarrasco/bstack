@@ -209,7 +209,9 @@ test("risk-tier.mjs prints uiOnly and the reason beside today's fields", () => i
   commit(repo, { '.github/bstack-exposure.txt': 'internal\n', [CSS]: 'a\n', 'app/main.py': 'a\n' });
   assert.deepEqual(output(), { ...today, tier: 0, reasons: ['empty diff'], steps: [], uiOnly: false, notUiOnly: 'empty or unparsed diff' });
   write(repo, { [CSS]: 'b\n' });
-  assert.deepEqual(output(), { ...today, ...YES });
+  const lane = output();
+  assert.deepEqual({ ...lane, steps: today.steps }, { ...today, ...YES });
+  assert.match(lane.steps.join('; '), /^checks green; bstack\/browser success on the head; no verdict/);
   write(repo, { 'app/main.py': 'b\n' });
   assert.deepEqual(output(), { ...today, uiOnly: false, notUiOnly: 'not a UI file, a test or a document: app/main.py' });
   commit(repo, { '.github/bstack-exposure.txt': null });
