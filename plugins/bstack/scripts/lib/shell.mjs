@@ -11,6 +11,10 @@ export const READINGS = Object.freeze({
   exact: Object.freeze({ parameters: true, ansiC: true, exact: true }),
 });
 
+// Text with a bracket that never closes, or nested this deep, is searched again from every bracket in it. An outline stops there with a RangeError.
+const DEEPEST_NESTING = 30;
+const stopOutline = (reading, unreadable) => { if (reading.outline && unreadable) throw new RangeError('a bracket never closes or is nested too deeply'); };
+
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
 const PREFIXES = new Set(['&', 'env', 'command', 'builtin', 'exec', 'time', 'nohup', 'sudo', 'call',
   'if', 'then', 'elif', 'else', 'elseif', 'while', 'until', 'do', '!']);
@@ -75,6 +79,7 @@ function hereString(text, i) {
   return { body: text.slice(bodyStart, close).replace(/\r$/, ''), end: close + 3 };
 }
 
+const LONGEST_HEAD = 200;
 const CLOSER = { '(': ')', '{': '}' };
 const BRACKETS = new Set(['(', ')', '{', '}']);
 // gh's {owner} inside a path or value. Only a gh command keeps it: another program's line is still cut there, which shows the command xargs runs.
@@ -87,7 +92,7 @@ function opensGroup(textBefore) {
 }
 
 function isArgument(textBefore, dialect, reading) {
-  const first = words(textBefore, dialect, reading)[0]?.text;
+  const first = (reading.outline ? words(textBefore.trimStart().slice(0, LONGEST_HEAD), dialect, READINGS.exact) : words(textBefore, dialect, reading))[0]?.text;
   return first !== undefined && !PREFIXES.has(first.toLowerCase());
 }
 
@@ -109,7 +114,7 @@ function quotedSubstitution(line, i, dialect, closes, reading) {
   const dollar = line.startsWith('$(', i);
   if (!dollar && (line[i] !== '`' || dialect !== 'posix')) return null;
   const open = dollar ? i + 1 : i;
-  const close = dollar ? closingParen(line, open, dialect, closes, reading) : closingBacktick(line, open);
+  const close = dollar ? closingParen(line, open, dialect, closes, reading) : closingBacktick(line, open, reading);
   return close > 0 ? { open, close } : null;
 }
 
@@ -120,11 +125,56 @@ function substitutedText(line, open, close, dialect, reading, closes, where = 'u
   const inner = line.slice(open + 1, close);
   if (!readsExactly(dialect, reading)) return inner;
   if (line[open] === '`') return inner.replace(ESCAPED_IN_BACKTICKS[where], '$1');
-  return arithmeticClose(line, open, closes) === close ? line.slice(open, close + 1) : inner;
+  return arithmeticClose(line, open, closes, reading) === close ? line.slice(open, close + 1) : inner;
 }
+
+// What runs inside a ( ) or backticks. An outline takes an arithmetic (( )) as a value, in which only substitutions run.
+function innerSegments(line, open, close, dialect, reading, closes, where) {
+  if (!reading.outline) return segmentsOf(substitutedText(line, open, close, dialect, reading, closes, where), dialect, reading);
+  stopOutline(reading, reading.outline.depth >= DEEPEST_NESTING);
+  const inside = { ...reading, outline: { depth: reading.outline.depth + 1 } };
+  if (arithmeticClose(line, open, closes, reading) === close) return segmentsInData(line, open, close, dialect, inside, closes, false);
+  return segmentsOf(substitutedText(line, open, close, dialect, reading, closes, where), dialect, inside);
+}
+
+// The commands of the substitutions between two brackets whose other text is data.
+function segmentsInData(line, open, end, dialect, reading, closes, hasComments) {
+  const segments = [];
+  let quote = null;
+  let wordStart = true;
+  for (let i = open + 1; i < end; i++) {
+    const ch = line[i];
+    const atWordStart = wordStart;
+    wordStart = !quote && /\s/.test(ch);
+    const sub = quote && quote !== '"' ? null : quotedSubstitution(line, i, dialect, closes, reading)
+      ?? (!quote && hasComments && /[<>]/.test(ch) && line[i + 1] === '(' ? { open: i + 1, close: closingParen(line, i + 1, dialect, closes, reading) } : null);
+    if (sub?.close > 0) {
+      segments.push(...innerSegments(line, sub.open, sub.close, dialect, reading, closes, quote ? 'quoted' : 'unquoted'));
+      i = sub.close;
+    } else if (quote) {
+      if (closesQuote(ch, quote)) quote = null;
+      else if (escapesInQuote(ch, quote, dialect)) i++;
+    } else if (escapesUnquoted(ch, dialect)) i++;
+    else if (hasComments && startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? end : eol) - 1; }
+    else if (ch === '"' || ch === "'") quote = quoteAt(line, i, dialect, reading);
+  }
+  return segments;
+}
+
+// An outline lists what a substitution runs as commands of their own, so the command around it keeps only the brackets. A lone mktemp
+// keeps its name: what holds its output is a temp dir. A value keeps its text.
+function outlined(line, open, close, inner, closes, reading) {
+  if (arithmeticClose(line, open, closes, reading) === close) return line.slice(open, close + 1);
+  const kept = inner.length === 1 && /^mktemp(?:\s|$)/.test(inner[0].text) ? 'mktemp' : '';
+  return line[open] === '`' ? `$(${kept})` : `(${kept})`;
+}
+
+const ARRAY_HEAD = /(?:^|\s)[A-Za-z_]\w*\+?=$/;
+const FUNCTION_HEAD = /(?:^|\s)(?:[^\s()$<>=]+\s*\(\s*\)|function\s+[^\s()]+)\s*$/;
 
 function closingParen(line, open, dialect = 'posix', closes = new Map(), reading = READINGS.bash) {
   if (!closes.has(open)) closes.set(open, (readsExactly(dialect, reading) ? exactClosingParen : scanToClosingParen)(line, open, dialect, closes, reading));
+  stopOutline(reading, closes.get(open) < 0);
   return closes.get(open);
 }
 
@@ -189,9 +239,10 @@ function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCa
       wordStart = true;
       continue;
     }
-    const whole = ch === '`' ? closingBacktick(line, i)
+    stopOutline(reading, opens.length > DEEPEST_NESTING);
+    const whole = ch === '`' ? closingBacktick(line, i, reading)
       : ch === '{' && opensParameter(line, i, dialect, reading) ? closingBrace(line, i, reading, closes)
-        : ch === '(' ? arithmeticClose(line, i, closes) : -1;
+        : ch === '(' ? arithmeticClose(line, i, closes, reading) : -1;
     if (whole > 0) { if (i === open) return whole; i = whole; continue; }
     if (readsCase && atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
     if (ch === '(') opens.push({ at: i, cases: 0 });
@@ -204,14 +255,14 @@ function scanExactlyToClosingParen(line, open, dialect, closes, reading, readsCa
 }
 
 // The ) that ends an arithmetic ((...)), where # is no comment; -1 when the inner ( closes earlier, as in ((a); b).
-function arithmeticClose(line, open, closes) {
-  if (line[open + 1] !== '(') return -1;
+function arithmeticClose(line, open, closes, reading) {
+  if (!line.startsWith('((', open)) return -1;
   const key = `arithmetic ${open}`;
-  if (!closes.has(key)) closes.set(key, scanToArithmeticClose(line, open));
+  if (!closes.has(key)) closes.set(key, scanToArithmeticClose(line, open, reading));
   return closes.get(key);
 }
 
-function scanToArithmeticClose(line, open) {
+function scanToArithmeticClose(line, open, reading) {
   let depth = 0;
   let quote = null;
   for (let i = open; i < line.length; i++) {
@@ -221,9 +272,10 @@ function scanToArithmeticClose(line, open) {
       else if (escapesInQuote(ch, quote, 'posix')) i++;
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === '(') depth++;
+    else if (ch === '(') stopOutline(reading, ++depth > DEEPEST_NESTING);
     else if (ch === ')' && --depth === 1) return line[i + 1] === ')' ? i + 1 : -1;
   }
+  stopOutline(reading, true);
   return -1;
 }
 
@@ -268,11 +320,11 @@ const CASE_OR_ESAC = /(case|esac)(?![^\s;|&()<>])/y;
 const COMMAND_POSITION = /(^|[;&|`\n]|(?<!=)\(|(^|[\s;&|(`])(do|then|else|elif|if|while|until|time|!|\{))\s*$/;
 
 // How a word that starts here changes the number of open case commands, whose patterns end in a ) that closes nothing.
-function caseChange(line, i, openCases) {
+function caseChange(line, i, openCases, commandSoFar = null) {
   CASE_OR_ESAC.lastIndex = i;
   const word = CASE_OR_ESAC.exec(line)?.[1];
   if (word === 'esac') return openCases ? -1 : 0;
-  return word === 'case' && COMMAND_POSITION.test(line.slice(Math.max(0, i - 20), i)) ? 1 : 0;
+  return word === 'case' && (commandSoFar?.trim() === '' || COMMAND_POSITION.test(line.slice(Math.max(0, i - 20), i))) ? 1 : 0;
 }
 
 const PAREN_IN_WORD = /[$<>=@?*+]/;
@@ -286,11 +338,12 @@ function wordContinuesAfter(line, open, close) {
   return line.slice(open + 1, close).trim() !== '';
 }
 
-function closingBacktick(line, open) {
+function closingBacktick(line, open, reading = READINGS.bash) {
   for (let i = open + 1; i < line.length; i++) {
     if (line[i] === '\\') i++;
     else if (line[i] === '`') return i;
   }
+  stopOutline(reading, true);
   return -1;
 }
 
@@ -337,10 +390,11 @@ function closingBrace(line, open, reading = READINGS.bash, closes = new Map()) {
       else if (escapesInQuote(ch, quote, 'posix')) i++;
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', reading);
-    else if (ch === '{' && opensParameter(line, i, 'posix', reading)) depth++;
+    else if (ch === '{' && opensParameter(line, i, 'posix', reading)) stopOutline(reading, ++depth > DEEPEST_NESTING);
     else if (reading.exact && ch === '(' && (/[<>]/.test(line[i - 1]) || followsLiveDollar(line, i))) i = Math.max(i, closingParen(line, i, 'posix', closes, reading));
     else if (ch === '}' && --depth === 0) return i;
   }
+  stopOutline(reading, true);
   return -1;
 }
 
@@ -375,8 +429,10 @@ function segmentsOf(line, dialect, reading) {
   const closes = new Map();
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
+  const outerCases = [];
+  const openCases = () => (groups.length ? groups.at(-1).cases : outerCases);
   const emit = () => {
-    const text = cur.trim();
+    const text = openCases().at(-1)?.awaitsPattern ? '' : cur.trim();
     cur = '';
     wordStart = true;
     inGh = false;
@@ -391,8 +447,9 @@ function segmentsOf(line, dialect, reading) {
     if (quote) {
       const sub = quote === '"' ? quotedSubstitution(line, i, dialect, closes, reading) : null;
       if (sub) {
-        segments.push(...segmentsOf(substitutedText(line, sub.open, sub.close, dialect, reading, closes, 'quoted'), dialect, reading));
-        cur += line.slice(i, sub.close + 1);
+        const inner = innerSegments(line, sub.open, sub.close, dialect, reading, closes, 'quoted');
+        segments.push(...inner);
+        cur += reading.outline ? line.slice(i, sub.open) + outlined(line, sub.open, sub.close, inner, closes, reading) : line.slice(i, sub.close + 1);
         i = sub.close;
         continue;
       }
@@ -406,7 +463,7 @@ function segmentsOf(line, dialect, reading) {
       wordStart = false;
       continue;
     }
-    const here = hereString(line, i);
+    const here = reading.outline ? null : hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
     const heredoc = exact && !groups.some(g => g.arithmetic || g.parameter) ? heredocAt(line, i) : null;
@@ -422,11 +479,33 @@ function segmentsOf(line, dialect, reading) {
     if (startsComment(ch, dialect, atWordStart, reading) && !groups.some(g => g.arithmetic)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); cur += ch; continue; }
     if (!exact && ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
-    const close = ch === '(' && (!opensGroup(cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
-      : ch === '`' && dialect === 'posix' ? closingBacktick(line, i) : -1;
+    if (reading.outline) {
+      const cases = openCases();
+      const change = atWordStart ? caseChange(line, i, cases.length, cur) : 0;
+      if (change > 0) cases.push({ awaitsPattern: true });
+      if (change < 0) cases.pop();
+      const branch = cases.at(-1);
+      if (branch && ch === ';' && /[;&]/.test(line[i + 1])) { emit(); branch.awaitsPattern = true; i++; continue; }
+      if (branch?.awaitsPattern) {
+        if (ch === '|' || (ch === '(' && /(?:^|\sin)\s*$/.test(cur.slice(-LONGEST_HEAD)))) { cur += ' '; continue; }
+        if (ch === ')') { cur = ''; branch.awaitsPattern = false; wordStart = true; continue; }
+      }
+      if (ch === ')' && !groups.some(g => g.closer === ')' || g.parameter)) { emit(); continue; }
+      if (ch === '(' && ARRAY_HEAD.test(cur.slice(-LONGEST_HEAD)) && closingParen(line, i, dialect, closes, reading) > 0) {
+        const end = closes.get(i);
+        segments.push(...segmentsInData(line, i, end, dialect, reading, closes, true));
+        cur += '()';
+        i = end;
+        continue;
+      }
+    }
+    const opensBody = reading.outline && ch === '(' && FUNCTION_HEAD.test(cur.slice(-LONGEST_HEAD));
+    const close = ch === '(' && !opensBody && (!opensGroup(reading.outline ? cur.slice(-LONGEST_HEAD) : cur) || isArgument(cur, dialect, reading)) ? closingParen(line, i, dialect, closes, reading)
+      : ch === '`' && dialect === 'posix' ? closingBacktick(line, i, reading) : -1;
     if (close > 0) {
-      segments.push(...segmentsOf(substitutedText(line, i, close, dialect, reading, closes), dialect, reading));
-      cur += line.slice(i, close + 1);
+      const inner = innerSegments(line, i, close, dialect, reading, closes);
+      segments.push(...inner);
+      cur += reading.outline ? outlined(line, i, close, inner, closes, reading) : line.slice(i, close + 1);
       wordStart = exact && ch === '(' && !wordContinuesAfter(line, i, close);
       i = close;
       continue;
@@ -442,7 +521,8 @@ function segmentsOf(line, dialect, reading) {
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
       const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
-      groups.push({ closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes) > 0 });
+      groups.push({ cases: [], closer: CLOSER[ch], splits, parameter, literal: reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0, open: i, arithmetic: exact && ch === '(' && arithmeticClose(line, i, closes, reading) > 0 });
+      stopOutline(reading, groups.length > DEEPEST_NESTING);
       if (!splits) { cur += ch; continue; }
       const intoGroup = !cur.trim() && pipedFrom;
       emit();
@@ -456,6 +536,7 @@ function segmentsOf(line, dialect, reading) {
       continue;
     }
     if (ch === '\n' || ch === '\r' || ch === ';') { emit(); continue; }
+    if (ch === '|' && reading.outline && line[i - 1] === '>' && line[i - 2] !== '\\') { cur += ch; continue; } // >|
     if (ch === '|') {
       const pipe = line[i + 1] !== '|';
       if (!pipe) i++;
@@ -469,9 +550,9 @@ function segmentsOf(line, dialect, reading) {
       if (line[i + 1] === '&') { i++; emit(); continue; }
       const callOperator = cur.trim() === ''; // PowerShell
       const calls = dialect === 'powershell' && CALLS_AFTER.test(cur);
-      const detached = callOperator ? /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
+      const detached = callOperator ? !reading.outline && /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
       if (detached && !calls && prev !== '<' && dialect !== 'cmd') detached.detached = true;
-      if (callOperator) { cur += ' '; wordStart = true; }
+      if (callOperator) { cur = reading.outline ? '' : `${cur} `; wordStart = true; }
       continue;
     }
     cur += ch;
@@ -539,9 +620,10 @@ export function words(segment, dialect, reading = READINGS.bash) {
   let expression = false;
   let expands = false;
   let depth = 0;
-  const end = () => { out.push({ text: cur, unquoted, expression, expands }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
+  let onlyAssignments = true;
+  const end = () => { onlyAssignments &&= ASSIGNMENT_NAME.test(unquoted); out.push({ text: cur, unquoted, expression, expands }); cur = ''; unquoted = ''; started = false; expression = false; expands = false; depth = 0; };
   const addQuoted = text => { cur += text; unquoted += QUOTED_CHAR.repeat(text.length); };
-  const inPrefixAssignment = () => ASSIGNMENT_NAME.test(unquoted) && out.every(w => ASSIGNMENT_NAME.test(w.unquoted));
+  const inPrefixAssignment = () => ASSIGNMENT_NAME.test(unquoted) && onlyAssignments;
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i];
     if (quote) {
@@ -554,7 +636,7 @@ export function words(segment, dialect, reading = READINGS.bash) {
       addQuoted(ch);
       continue;
     }
-    const here = hereString(segment, i);
+    const here = reading.outline ? null : hereString(segment, i);
     if (here) { expands ||= segment[i + 1] === '"' && /\$[\w{(]/.test(here.body); addQuoted(here.body); started = true; i = here.end - 1; continue; }
     if (ch === '\\' && dialect === 'posix' && i + 1 < segment.length) {
       if (segment[++i] !== '\n') { addQuoted(segment[i]); started = true; }
@@ -573,11 +655,13 @@ export function words(segment, dialect, reading = READINGS.bash) {
       i = close;
       continue;
     }
-    const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i) : -1;
+    const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i, reading) : -1;
     const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1, 'posix', reading) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1, reading) : -1;
-    const substitution = ch === '(' && readsExactly(dialect, reading) && SUBSTITUTION_BEFORE_PAREN.has(segment[i - 1]) ? closingParen(segment, i, dialect, closes, reading) : -1;
+    const value = reading.outline && segment.startsWith('((', i);
+    const substitution = ch === '(' && readsExactly(dialect, reading) && (value || SUBSTITUTION_BEFORE_PAREN.has(segment[i - 1])) ? closingParen(segment, i, dialect, closes, reading) : -1;
     if (substitution > 0) expression = true;
     const verbatimEnd = Math.max(backtick, brace, substitution);
+    if (verbatimEnd > 0 && value) { addQuoted(segment.slice(i, verbatimEnd + 1)); started = true; i = verbatimEnd; continue; }
     if (verbatimEnd > 0) { cur += segment.slice(i, verbatimEnd + 1); unquoted += segment.slice(i, verbatimEnd + 1); started = true; i = verbatimEnd; continue; }
     if (/\s/.test(ch) && depth === 0) { if (started) end(); continue; }
     if (ch === '(') { expression = true; depth++; }
@@ -713,6 +797,24 @@ export const UNRESOLVED = /[$%`]/;
 
 const MAX_NESTING = 3;
 
+const REDIRECT = /(?:^(?:\d+|\{\w+\})|&)?(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>])(?!\()/;
+const APPENDED_OR_INDEXED = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=/;
+
+// The words a command of an outline runs with: no redirects, and x+=1 and x[0]=1 as the assignments they are.
+function outlineWords(parsed) {
+  const out = [];
+  let targetNext = false;
+  for (const word of parsed) {
+    const { text, unquoted } = word;
+    if (targetNext && !REDIRECT.test(unquoted)) { targetNext = false; continue; }
+    const at = REDIRECT.exec(unquoted);
+    if (!at) { out.push({ ...word, text: APPENDED_OR_INDEXED.test(unquoted) ? text.replace(APPENDED_OR_INDEXED, '$1=') : text }); continue; }
+    if (at.index && !targetNext) out.push({ ...word, text: text.slice(0, at.index), unquoted: unquoted.slice(0, at.index) });
+    targetNext = /(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>])$/.test(unquoted);
+  }
+  return out;
+}
+
 // Every simple command in a line, including commands nested in bash -c, pwsh -Command and cmd /c.
 export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.exact) {
   const out = [];
@@ -721,22 +823,26 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     const segment = part.text;
     shellCount.detaches ||= Boolean(part.detached);
     let parsed = words(segment, dialect, reading);
+    if (reading.outline) parsed = outlineWords(parsed);
     const env = {};
     let movesDir = underDirWrapper;
     let redirected = false;
     let hidden = null;
-    while (parsed.length && !hidden) {
-      const first = parsed[0].text;
+    let at = 0;
+    while (at < parsed.length) {
+      const first = parsed[at].text;
       const set = ASSIGNMENT.exec(first);
-      if (set) { env[set[1]] = set[2]; parsed = parsed.slice(1); continue; }
-      if (LEADING_REDIRECT.test(first)) { redirected = true; parsed = parsed.slice(BARE_REDIRECT.test(first) ? 2 : 1); continue; }
+      if (set) { env[set[1]] = set[2]; at++; continue; }
+      if (LEADING_REDIRECT.test(first)) { redirected = true; at += BARE_REDIRECT.test(first) ? 2 : 1; continue; }
       const wrapper = programName(first);
       if (!PREFIXES.has(wrapper)) break;
-      const flags = wrapperFlags(wrapper, parsed.slice(1));
+      if (!WRAPPER_FLAGS[wrapper]) { at++; continue; }
+      const flags = wrapperFlags(wrapper, parsed.slice(at + 1));
       if (flags.hidden) { hidden = flags.hidden; break; }
       movesDir ||= flags.movesDir;
-      parsed = flags.rest;
+      at = parsed.length - flags.rest.length;
     }
+    parsed = parsed.slice(at);
     if (!parsed.length) {
       if (Object.keys(env).length || redirected) out.push({ cmd: '', args: [], expressions: new Set(), expands: new Set(), text: segment, dialect, reading, env, scope });
       continue;
@@ -765,6 +871,15 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     out.push(command);
   }
   return out;
+}
+
+const OUTLINE = Object.freeze({ ...READINGS.exact, outline: { depth: 0 } });
+const BLOCK_ENDS = new Set(['fi', 'done', 'esac']);
+
+// The commands of a bash, sh or zsh script with only the words they run with: without redirects, case patterns, words that close a
+// block, and the text of their substitutions, whose commands are listed too. One that only assigns has an empty cmd and its names in env.
+export function scriptCommands(script) {
+  return commandsIn(script, 0, 'posix', '', { n: 0 }, false, OUTLINE).filter(c => !BLOCK_ENDS.has(c.cmd));
 }
 
 const JOB = /(?<![\w-])(start-(thread)?job|sajb|coproc|-asjob)(?![\w-])/i;
