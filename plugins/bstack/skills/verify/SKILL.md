@@ -17,7 +17,7 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 ## Find the surface
 
 - HTTP apps: list the routes (FastAPI's `/openapi.json`, or the router in source).
-- UI: the browser check, not a preview pane or shared tab; else fetch the page and its APIs.
+- UI: the browser check ([UI changes](#ui-changes)); else fetch the page and its APIs.
 - CLI and jobs: run them with fixture input.
 - MCP endpoints: list the tools and call the read-only ones.
 
@@ -30,6 +30,16 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 When the diff touches HTML, CSS, templates or client JS, run [browser-check-run.mjs](browser-check-run.mjs), next to this skill file: `node "<this skill's folder>/browser-check-run.mjs" <origin> /changed /other` (Node 22, Chrome or Edge). It loads pages top-level. Behind a login add `--login /login --user <u> --password <p>` or `--cookie <name>=<value>`; seed data via its forms with `curl -F` on localhost. With only browser tools, evaluate [browser-check.js](browser-check.js) then `({ paths: ['/changed'] })` on a same-origin page. It returns JSON:
 - `findings`: overflow per width, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
 - `breakpoints`: each grid or flex-wrap switch from 320 to 1600 px with its narrowest column in ch. A report, not a gate.
+
+### In T3's preview browser
+
+The owner asks for this as a standing request for every UI change: they want to see the change as it is made, and a mention of a browser is not needed. It applies only where this thread has T3's `preview_*` tools, and never to the judge, who runs the headless check above, as does an agent without those tools or whose preview fails.
+
+1. The app's address is `port` in `.preview/server.json` (`{ url, port, pid }`). Without that file, start the app as under Start safely, on fixture data only; the rules there hold unchanged.
+2. `preview_status` first. Open the tab with `preview_open` and `target: { kind: "environment-port", port, path: "/changed" }`, so it shows the changed page with the change visible. Use the tab you opened; a tab the owner drives (`control.owner` not `agent`) is not yours: open a new one.
+3. Run the check in that tab: `preview_evaluate` with the text of [browser-check.js](browser-check.js) followed by `({ paths: ['/changed', '/other'] }).then(r => JSON.stringify(r))`, once for the whole list of changed pages. It frames each page off screen, so the tab is not resized. If the tab was resized meanwhile, end with `preview_resize` `{ mode: "fill" }`, so it shows the page at its normal size.
+4. The result is the same JSON as the headless run. On the clean and defect pages in `tests/fixtures/browser-check` both runs give the same findings and breakpoints. They differ only in how a page loads: the headless run loads each page top-level and signs in with `--login` or `--cookie`, the preview check frames it, so a page that refuses framing, or one that needs a login the tab lacks, fails there with a message. The headless run counts then.
+5. Close the tab you opened (`t3_preview_close`) when the work ends, and leave the owner's tabs alone.
 
 ## Verdict language
 
