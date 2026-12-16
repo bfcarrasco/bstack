@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { accounts, pick, quota, quotaOf } from '../plugins/bstack/scripts/place.mjs';
+import { accounts, machines, pick as pickRound, quota, quotaOf } from '../plugins/bstack/scripts/place.mjs';
+import { plan } from '../plugins/bstack/scripts/queue.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = path.join(ROOT, 'plugins', 'bstack', 'scripts', 'place.mjs');
@@ -21,6 +22,7 @@ const env = (environmentId, { projects = [project(`p-${environmentId}`, 'github.
   environmentId, capabilities: { providers: [...providers, { providerInstanceId: 'other', driverKind: 'codex', canRunChildTask: true }] }, projects, threads: running,
 });
 const OPEN = { acctA: { status: 'allowed', left: 0.5, resetsAt: RESET }, acctB: { status: 'allowed', left: 0.8, resetsAt: RESET } };
+const pick = input => pickRound(input).placed;
 const slotOf = p => `${p.environmentId}/${p.providerInstanceId}`;
 
 test('four lanes started at once land on both machines and both accounts', () => {
@@ -74,6 +76,7 @@ test('a rejected account without a numeric reset gets no lanes', () => {
 test('only Claude accounts that can run a child task are slots', () => {
   const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [env('mach1', { providers: [claude('acctA', false), claude('acctB')] })], quota: OPEN, now: NOW });
   assert.deepEqual(placed.map(p => p.providerInstanceId), ['acctB', 'acctB']);
+  assert.match(placed[0].line, /^Placement: machine mach1, account 1\./, 'a disabled account gets no number');
   assert.throws(() => pick({ repo: 'o/r', tickets: [1], environments: [env('mach1', { providers: [] })], quota: OPEN, now: NOW }), /no Claude account can run a child task/);
   assert.throws(() => pick({ repo: 'o/r', tickets: [], environments: [] }), /needs repo, tickets and environments/);
 });
@@ -128,7 +131,7 @@ test('the command prints placements as JSON or exits 1 with the reason', () => {
   const input = JSON.stringify({ repo: 'o/r', tickets: [5], environments: [env('mach1')], quota: OPEN, now: NOW });
   const ok = spawnSync(process.execPath, [SCRIPT, 'pick'], { input: `\uFEFF${input}`, encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(JSON.parse(ok.stdout)[0].providerInstanceId, 'acctB');
+  assert.equal(JSON.parse(ok.stdout).placed[0].providerInstanceId, 'acctB');
   const none = spawnSync(process.execPath, [SCRIPT, 'pick'], { input: JSON.stringify({ repo: 'o/r', tickets: [5], environments: [] }), encoding: 'utf8' });
   assert.equal(none.status, 1);
   assert.equal(spawnSync(process.execPath, [SCRIPT, 'nope'], { encoding: 'utf8' }).status, 2);
@@ -137,5 +140,130 @@ test('the command prints placements as JSON or exits 1 with the reason', () => {
 
 test('the skill runs placement before every lane and posts its line', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
-  for (const cmd of ['<bstack scripts>/place.mjs" quota', '<bstack scripts>/place.mjs" pick']) assert.ok(skill.includes(cmd), cmd);
+  for (const cmd of ['<bstack scripts>/place.mjs" quota', '<bstack scripts>/place.mjs" machines', '<bstack scripts>/place.mjs" pick']) assert.ok(skill.includes(cmd), cmd);
+});
+
+// #537: a round runs on every machine that answers, under the limits queue.mjs names.
+const lane = (title, status = 'running', more = {}) => ({ title, status, providerInstanceId: 'acctA', ...more });
+const link = (environmentId, status = 'reachable', more = {}) => ({ environmentId, label: `box-${environmentId}`, status, lastError: null, ...more });
+const round = (environments, links = [link('mach2')]) => ({ links: { environmentId: 'mach1', links }, environments, quota: OPEN, now: NOW });
+const ticket = (n, more = {}) => ({ ref: `o/r#${n}`, number: n, title: `ticket ${n}`, url: `https://github.com/o/r/issues/${n}`, state: 'ready', labels: [], blockedBy: [], ...more });
+const machineOf = out => Object.fromEntries(out.placed.map(p => [p.ticket, p.environmentId]));
+
+test('#537: a round names every machine that answers and has the repo, and where its lanes run', () => {
+  const out = machines(round([
+    env('mach1', { running: [lane('o/r#1 a'), lane('o/r#2 b', 'waiting'), lane('o/r#3 c', 'completed'), lane('Judge PR 4'), lane('O/R#1 a again', 'queued')] }),
+    env('mach2', { running: [lane('x/y#9 z'), lane('o/r#5 e', 'running', { settled: true })] }),
+  ]), ['o/r']);
+  assert.deepEqual(out, {
+    machines: ['mach1', 'mach2'], off: [], running: ['o/r#1@mach1', 'o/r#2@mach1', 'x/y#9@mach2'], skipped: [],
+    args: '--machines "mach1,mach2" --running "o/r#1@mach1,o/r#2@mach1,x/y#9@mach2"',
+  });
+});
+
+test('#537: a machine that is off, expired, silent or without the repo is skipped with one line, and used again when it is back', () => {
+  const cases = [
+    [[env('mach1')], link('mach2', 'unreachable', { lastError: 'timed out' }), 'machine mach2 (box-mach2) is off: link unreachable, timed out'],
+    [[env('mach1'), env('mach2')], link('mach2', 'expired'), 'machine mach2 (box-mach2) is off: link expired'],
+    [[env('mach1'), { environmentId: 'mach2', error: 'no answer' }], link('mach2'), 'machine mach2 (box-mach2) is off: it did not answer: no answer'],
+    [[env('mach1')], link('mach2'), 'machine mach2 (box-mach2) is off: it was not read'],
+  ];
+  for (const [environments, linked, line] of cases) {
+    const input = round(environments, [linked]);
+    const out = machines(input, ['o/r']);
+    assert.deepEqual([out.machines, out.off, out.skipped], [['mach1'], ['mach2'], [line]]);
+    assert.deepEqual(new Set(pick({ ...input, repo: 'o/r', tickets: [1, 2, 3] }).map(p => p.environmentId)), new Set(['mach1']));
+  }
+  const bare = machines(round([env('mach1'), env('mach2', { projects: [] })]), ['o/r']);
+  assert.deepEqual([bare.machines, bare.off, bare.skipped], [['mach1'], [], ['machine mach2 (box-mach2) has no clone of o/r']]);
+  assert.deepEqual(machines(round([env('mach1'), env('mach2')]), ['o/r']).machines, ['mach1', 'mach2']);
+  assert.throws(() => machines({ environments: [] }, ['o/r']), /needs links/);
+  assert.throws(() => machines(round([env('mach1')], []), ['o/none']), /no machine can take a lane for o\/none: machine mach1 has no clone of o\/none/);
+});
+
+test('#537: a repo T3 still shows under its old owner on one machine is found on both', () => {
+  const moved = env('mach2', { projects: [project('other', 'github.com/o/else'), project('moved', 'github.com/old/r')] });
+  const asked = [];
+  const currentName = name => { asked.push(name); return name === 'old/r' ? 'O/R' : name; };
+  assert.deepEqual(machines(round([env('mach1'), moved]), ['o/r'], currentName).machines, ['mach1', 'mach2']);
+  assert.deepEqual(asked, ['old/r']);
+  const out = pickRound({ ...round([env('mach1'), moved]), start: [{ ref: 'o/r#1' }, { ref: 'o/r#2' }] }, currentName);
+  assert.deepEqual(out.placed.map(p => p.projectId), ['p-mach1', 'moved']);
+});
+
+test('#537: overlapping tickets never share a machine, also when one has the fewest lanes and most quota', () => {
+  const busy = [...threads('acctA', 9), ...threads('acctB', 9)];
+  const input = round([env('mach1', { running: busy }), env('mach2')]);
+  const areas = { 'o/r#1': ['p', 'a'], 'o/r#2': ['p', 'b'], 'o/r#3': ['c'], 'o/r#4': ['d'] };
+  const queue = plan([4, 3, 2, 1].map(n => ticket(n)), { areas, machines: ['mach1', 'mach2'] });
+  const out = pickRound({ ...input, start: queue.start, machines: queue.machines });
+  const at = machineOf(out);
+  assert.equal(out.placed.length, 4);
+  assert.notEqual(at['o/r#1'], at['o/r#2']);
+  assert.equal(at['o/r#3'], 'mach2');
+  const byTicket = Object.fromEntries(out.placed.map(p => [p.ticket, p]));
+  assert.match(byTicket['o/r#1'].line, /Reason: apart from o\/r#2, which shares files with it; /);
+  assert.match(byTicket['o/r#1'].constraints.join(), /label `overlap-lane` on the PR/);
+  assert.deepEqual(byTicket['o/r#3'].constraints, []);
+});
+
+test('#537: an overlapping ticket stays off the machine of the running one, and waits when no other has room', () => {
+  const areas = { 'o/r#1': ['p', 'a'], 'o/r#2': ['p', 'b'] };
+  const at1 = [lane('o/r#1 x')];
+  const tickets = [ticket(1, { state: 'running' }), ticket(2)];
+  const queue = plan(tickets, { areas, machines: ['mach1', 'mach2'], running: ['o/r#1'], on: { 'o/r#1': 'mach1' } });
+  const free = { start: queue.start, machines: queue.machines };
+  assert.deepEqual(machineOf(pickRound({ ...round([env('mach1', { running: at1 }), env('mach2', { running: threads('acctA', 8) })]), ...free })), { 'o/r#2': 'mach2' });
+  const full = env('mach2', { running: [6, 7, 8].map(n => lane(`x/y#${n} other`)) });
+  const held = pickRound({ ...round([env('mach1', { running: at1 }), full]), ...free });
+  assert.deepEqual(held, { placed: [], waiting: [{ ticket: 'o/r#2', for: 'machine mach1 already has a lane for an overlapping ticket; machine mach2 is at its cap of 3 builders' }] });
+});
+
+test('#537: no machine goes above its cap, from its lane threads or from the queue, and the rest waits by name', () => {
+  const start = [1, 2, 3, 4, 5, 6].map(n => ({ ref: `o/r#${n}` }));
+  const out = pickRound({ ...round([env('mach1', { running: [lane('x/y#1 other', 'waiting'), lane('x/y#2 other')] }), env('mach2')]), start, machines: [{ machine: 'mach1', free: 3 }, { machine: 'mach2', free: 2 }] });
+  const count = id => out.placed.filter(p => p.environmentId === id).length;
+  assert.deepEqual([count('mach1'), count('mach2')], [1, 2]);
+  assert.deepEqual(out.waiting.map(w => w.ticket), ['o/r#4', 'o/r#5', 'o/r#6']);
+  assert.equal(out.waiting[0].for, 'machine mach1 is at its cap of 3 builders; machine mach2 is at its cap of 3 builders');
+  assert.equal(pickRound({ ...round([env('mach1'), env('mach2')]), start, builders: 1 }).placed.length, 2);
+});
+
+test('#537: a ticket only one machine can take is placed before those that fit anywhere', () => {
+  const both = [project('r', 'github.com/o/r'), project('s', 'github.com/o/s')];
+  const out = pickRound({ ...round([env('mach1', { projects: both }), env('mach2')]), builders: 1, start: [{ ref: 'o/r#1' }, { ref: 'o/s#2' }] });
+  assert.deepEqual(machineOf(out), { 'o/r#1': 'mach2', 'o/s#2': 'mach1' });
+});
+
+test('#537: work the owner looks at runs on the named machine or waits for it', () => {
+  const busy = env('mach1', { running: threads('acctA', 5) });
+  const start = [{ ref: 'o/r#1' }, { ref: 'o/r#2' }];
+  const out = pickRound({ ...round([busy, env('mach2')]), start, pin: { 'O/R#1': 'mach1' } });
+  assert.deepEqual(machineOf(out), { 'o/r#1': 'mach1', 'o/r#2': 'mach2' });
+  assert.equal(pick({ ...round([busy, env('mach2')]), repo: 'o/r', tickets: [1], pin: { 'o/r#1': 'mach1' } })[0].environmentId, 'mach1');
+  const full = env('mach1', { running: [7, 8, 9].map(n => lane(`o/r#${n} x`)) });
+  const held = pickRound({ ...round([full, env('mach2')]), start, pin: { 'o/r#1': 'mach1' } });
+  assert.deepEqual(held.waiting.map(w => w.ticket), ['o/r#1']);
+  assert.match(held.waiting[0].for, /machine mach1 is at its cap of 3 builders; it must run on machine mach1/);
+});
+
+test('#537: one repo without a slot waits by name while the others are placed; an empty start list places nothing', () => {
+  const out = pickRound({ ...round([env('mach1'), env('mach2')]), start: [{ ref: 'o/r#1' }, { ref: 'o/none#2' }] });
+  assert.deepEqual(out.placed.map(p => p.ticket), ['o/r#1']);
+  assert.deepEqual(out.waiting, [{ ticket: 'o/none#2', for: 'machine mach1 has no clone of the repo; machine mach2 has no clone of the repo' }]);
+  assert.deepEqual(pickRound({ ...round([env('mach1')]), start: [] }), { placed: [], waiting: [] });
+});
+
+test('#537: the commands read the round and the queue from files and refuse what they cannot use', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'place-'));
+  const file = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
+  const roundFile = file('round.json', round([env('mach1'), env('mach2')]));
+  const queueFile = file('queue.json', { start: [{ ref: 'o/r#1', notOn: ['mach1'] }], machines: [{ machine: 'mach1', free: 1 }, { machine: 'mach2', free: 1 }] });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+  assert.equal(JSON.parse(run('machines', 'o/r', '--round', roundFile).stdout).args, '--machines "mach1,mach2"');
+  assert.equal(JSON.parse(run('pick', '--round', roundFile, '--queue', queueFile).stdout).placed[0].environmentId, 'mach2');
+  for (const bad of [['machines', '--round', roundFile], ['machines', 'o/r', '--queue', queueFile], ['pick', '--round', roundFile, '--builders', '0'], ['pick', '--round'], ['pick', 'x', '--round', roundFile]]) {
+    assert.equal(run(...bad).status, 1, bad.join(' '));
+  }
+  fs.rmSync(dir, { recursive: true });
 });
