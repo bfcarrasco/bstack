@@ -11,6 +11,7 @@
 // cannot use a slot, when another worktree built last.
 // The app of a `cargo run` may run for hours and cargo builds every worktree's app at one path, so cargo starts this script as
 // its runner: under the lock it starts a copy of the app just built, then releases the lock.
+// With BSTACK_APP_RUNNER, a command as a JSON list, cargo hands the app to that command under the lock instead (the preview launcher, #528).
 // Without a target dir, or for a cargo command that builds nothing, it only runs the command.
 // Usage: node cargo-lock.mjs cargo test --workspace --locked
 import { spawn, spawnSync } from 'node:child_process';
@@ -286,7 +287,8 @@ function cargoConfig(program, args) {
 
 const hostTriple = program => /^host: (\S+)/m.exec(spawnSync(program, ['-vV'], { encoding: 'utf8' }).stdout ?? '')?.[1];
 
-const runnerSetting = lock => `target."cfg(not(any()))".runner=${JSON.stringify([process.execPath, fileURLToPath(import.meta.url), RUN_BUILT_APP, lock, String(process.pid)])}`;
+const ownAppRunner = lock => JSON.stringify([process.execPath, fileURLToPath(import.meta.url), RUN_BUILT_APP, lock, String(process.pid)]);
+const runnerSetting = runner => `target."cfg(not(any()))".runner=${runner}`;
 
 // A copy next to the app, under the first name no running app has, so it finds the files beside it and is never overwritten while it runs.
 function copyOfApp(app) {
@@ -316,10 +318,9 @@ async function main([program, ...args]) {
     return 2;
   }
   const target = isCargo(program) ? cargoTargetDir(args, process.env) : process.env.CARGO_TARGET_DIR;
-  if (!target || (isCargo(program) && buildsNothing(cargoSubcommand(args)))) return run(program, args);
-  const lock = path.join(path.resolve(target), LOCK_NAME);
-  fs.mkdirSync(path.dirname(lock), { recursive: true });
   const startsApp = isCargo(program) && runsApp(cargoSubcommand(args));
+  const givenRunner = startsApp ? process.env.BSTACK_APP_RUNNER : undefined;
+  if ((!target && !givenRunner) || (isCargo(program) && buildsNothing(cargoSubcommand(args)))) return run(program, args);
   const config = startsApp ? cargoConfig(program, args) : {};
   const runner = startsApp && ownRunner(args, process.env, config, () => hostTriple(program));
   if (runner) {
@@ -327,9 +328,12 @@ async function main([program, ...args]) {
     return 2;
   }
   for (const name of cfgRunners(config)) say(`cargo refuses this run if ${name} applies to it, as the wrapper needs the runner to start this worktree's own app`);
+  if (!target) return run(program, withConfig(args, runnerSetting(givenRunner)));
+  const lock = path.join(path.resolve(target), LOCK_NAME);
+  fs.mkdirSync(path.dirname(lock), { recursive: true });
   await acquire(lock);
   try {
-    const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(lock)) : args, path.dirname(lock)) : { args, env: process.env };
+    const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(givenRunner || ownAppRunner(lock))) : args, path.dirname(lock)) : { args, env: process.env };
     return await run(program, own.args, childPid => recordChild(lock, childPid), own.env);
   } finally {
     release(lock);

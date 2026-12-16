@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../../scripts/lib/is-main.mjs';
-import { parseJson, readConfig } from './preview.mjs';
+import { cargoRunAt, isCargo, parseJson, readConfig } from './preview.mjs';
 
 const LAUNCHER = fileURLToPath(new URL('./preview.mjs', import.meta.url));
 const FLAGS = { runOnWorktreeCreate: true, stopOnSettle: true, async: true };
@@ -76,7 +76,7 @@ const blocked = name => `warning: T3 Code runs only the first script marked "run
 function setUp(root) {
   const config = readConfig(root);
   if (!config) return [`no .claude/launch.json, so no preview and no t3.json. A repo with a web UI needs one that starts the app on fixture data, for example: ${EXAMPLE}`];
-  if (/^cargo(\.exe)?$/i.test(path.basename(config.command[0]))) return ['a Cargo app: the preview does not build those yet, so no t3.json was written'];
+  if (isCargo(config.command) && cargoRunAt(config.command) < 0) return ['a cargo command other than `cargo run`: the preview can only build and copy what `cargo run` starts, so no t3.json was written'];
   const t3 = readT3File(path.join(root, 't3.json'));
   const { scripts, changed, blockedBy } = mergeScripts(t3.value.scripts ?? []);
   const lines = [`.claude/preview.mjs: ${placeLauncher(root)}`];

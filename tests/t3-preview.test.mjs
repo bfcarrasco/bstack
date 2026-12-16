@@ -86,8 +86,12 @@ test('an invalid t3.json is reported and nothing is written', () => {
   }
 });
 
-test('no launch configuration, or a Cargo app: no t3.json, and why', () => {
-  for (const [name, app, why] of [['none', null, /no \.claude\/launch\.json.*"runtimeExecutable"/], ['cargo', { ...APP, runtimeExecutable: 'cargo' }, /a Cargo app/]]) {
+test('an app that cargo run starts gets a preview', () => {
+  assert.match(run(repo('cargo-run', { app: { ...APP, runtimeExecutable: 'cargo', runtimeArgs: ['+stable', '--color', 'never', 'run', '-p', 'web'] } })).stdout, /t3\.json: added/);
+});
+
+test('no launch configuration, or another cargo command: no t3.json, and why', () => {
+  for (const [name, app, why] of [['none', null, /no \.claude\/launch\.json.*"runtimeExecutable"/], ['cargo', { ...APP, runtimeExecutable: 'cargo', runtimeArgs: ['watch', '-x', 'run'] }, /a cargo command other than/]]) {
     const root = repo(name, { app });
     const result = run(root);
     assert.equal(result.status, 0);
