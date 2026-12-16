@@ -37,7 +37,7 @@ Run from such a repo, setup also makes every new T3 Code worktree thread start t
 3. **Register**, once the files are on the default branch: T3 Code runs the scripts saved in its project on each machine, not `t3.json`. On this machine, and on each one `t3_environment_links` lists as reachable (pass its `environmentId`):
    - Find the repo's project with `t3_project_list` by `repositoryIdentity` (a remote with an old owner name is the same repo when `gh repo view` says so). No project there: say so, add none.
    - Write the `scripts` list `t3_project_read` gives to a temp file and run `node "${CLAUDE_PLUGIN_ROOT}/skills/setup/t3-preview.mjs" --saved <file>`. `unchanged`: nothing to do. Else pass the whole printed list as `scripts` to `t3_project_update`, which replaces the saved list, and read it back.
-   - Name each machine that was off. T3 Code refuses `t3_project_update` from a thread without full access. Then, or without these tools, say that the script has to be imported by hand from `t3.json`, in the project's scripts in T3 Code on each machine.
+   - Name each machine that was off. T3 Code refuses `t3_project_update` with `capability_denied` from a thread without full access, and on a linked machine whose `access` in `t3_environment_links` is below full: run setup in a thread on that machine instead. Where that is not possible, or without these tools, say that the script has to be imported by hand from `t3.json`, in the project's scripts in T3 Code on each machine.
 
 ## A repo marked internal
 
