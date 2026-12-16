@@ -1275,3 +1275,22 @@ test('#202: a long hostile line or block is read in linear time', () => {
   outcome('pkg/a_test.go', { del: Array(20000).fill('func TestA(t *testing.T) {'), add: Array(20000).fill('func TestB(t *testing.T) {') });
   assert.ok(Date.now() - start < 20000, `${Date.now() - start} ms`);
 });
+
+test('PR 483 F1: a Map or Set whose name only ends in Repo is not a repository', () => {
+  for (const line of ['pendingByRepo.delete(repo);', 'cache.byRepo.delete(name);', 'this.locksPerRepo.delete(id);', 'monorepo.delete(key);', 'by_repo.delete(key);']) {
+    for (const exposure of ['external', 'internal']) assert.deepEqual(riskTier(file('src/queue.ts', { add: [line] }), { exposure }), { tier: 1, reasons: [] }, `${exposure}: ${line}`);
+  }
+  for (const line of ['repo.delete(x);', 'await this.repo.delete(id);', 'await repo?.delete(id);', 'repository.delete(x);', 'await UserRepository.delete(id);', 'await orders_repository.delete(id);']) {
+    assert.deepEqual(outcome('src/users.ts', { add: [line] }), { tier: 2, reasons: [`${CALL_DELETES}: src/users.ts`] }, line);
+  }
+});
+
+test('PR 483 F2: collect_ignore counts for a path pytest could collect tests from, not for another .py file', () => {
+  const p = 'conftest.py';
+  for (const add of [['collect_ignore = ["setup.py"]'], ['collect_ignore = ["setup.py", "docs/conf.py"]'], ['collect_ignore.append("examples/demo.py")'], ['collect_ignore = [os.path.join(HERE, "setup.py")]']]) {
+    assert.deepEqual(reasonsOf(p, { add }), [], add.join(' '));
+  }
+  for (const add of [['collect_ignore = ["setup.py", "tests/test_slow.py"]'], ['collect_ignore = ["api_test.py"]'], ['collect_ignore = ["tests/legacy"]'], ['collect_ignore_glob = ["*_py2.py"]'], ['collect_ignore = SLOW']]) {
+    assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], add.join(' '));
+  }
+});
