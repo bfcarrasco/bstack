@@ -1,4 +1,4 @@
-// #527: the preview launcher runs one app per worktree, on a port and data folder of its own, and leaves nothing
+// #527, #528: the preview launcher runs one app per worktree, on a port and data folder of its own, and leaves nothing
 // behind. Each test starts real processes in a fixture repo whose path has a space in it.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,7 +68,8 @@ function scriptRepo(name, runtimeArgs) {
   return root;
 }
 
-const run = (root, ...args) => spawnSync(process.execPath, [launcherIn(root), ...args], { cwd: temp, encoding: 'utf8', timeout: 60000 });
+const envs = new Map();
+const run = (root, ...args) => spawnSync(process.execPath, [launcherIn(root), ...args], { cwd: temp, env: envs.get(root), encoding: 'utf8', timeout: 60000 });
 const serverFile = root => path.join(root, '.preview', 'server.json');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const lines = file => fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l));
@@ -82,7 +83,7 @@ async function until(what, check) {
 }
 
 function start(root, ...args) {
-  const child = spawn(process.execPath, [launcherIn(root), 'start', ...args], { cwd: temp, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [launcherIn(root), 'start', ...args], { cwd: temp, env: envs.get(root), stdio: ['ignore', 'pipe', 'pipe'] });
   const started = { child, output: '', code: undefined };
   for (const stream of [child.stdout, child.stderr]) stream.on('data', d => { started.output += d; });
   child.once('close', (code, signal) => { started.code = code ?? signal; });
@@ -356,4 +357,147 @@ test('a launch configuration that cannot give a preview is refused with the reas
   assert.match(run(root, 'start').stderr, /there is no \.claude\/launch\.json/);
   assert.equal(run(root, 'start', '--timeout', 'x').status, 2);
   assert.equal(run(root).status, 2);
+});
+
+const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
+const CARGO_LOCK = path.join(PLUGIN, 'scripts', 'cargo-lock.mjs');
+const noCargo = { skip: spawnSync('cargo', ['--version']).status !== 0 && 'cargo is not on PATH' };
+const rustApp = says => `use std::io::{Read, Write};
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let port = std::env::var("PORT").unwrap();
+    let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let var = |name: &str| std::env::var(name).unwrap_or_default();
+        let body = [${JSON.stringify(says)}.to_string(), env!("CARGO_BIN_NAME").to_string(), cfg!(debug_assertions).to_string(), var("CARGO_PKG_NAME"), var("FROM_CARGO"),
+            std::env::current_exe().unwrap().display().to_string(), args.join("|"),
+            format!("{:?} {:?}", std::env::var("EMPTY"), std::env::var("CARGO_PKG_DESCRIPTION"))].join("\\n");
+        let _ = write!(stream, "HTTP/1.1 200 OK\\r\\nContent-Length: {}\\r\\nConnection: close\\r\\n\\r\\n{}", body.len(), body);
+    }
+}
+`;
+
+function home(name, installPath) {
+  const dir = path.join(temp, name);
+  fs.mkdirSync(path.join(dir, '.claude', 'plugins'), { recursive: true });
+  if (installPath) fs.writeFileSync(path.join(dir, '.claude', 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'bstack@bstack': [{ installPath }] } }));
+  return dir;
+}
+
+function cargoRepo(name, { target = path.join(temp, 'shared target'), bstack = PLUGIN, runtimeArgs = ['run', '--offline', '-p', 'web', '--bin', 'web'] } = {}) {
+  const root = repo(name, { runtimeExecutable: 'cargo', runtimeArgs });
+  fs.mkdirSync(path.join(root, 'web', 'src', 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(root, '.cargo'));
+  fs.writeFileSync(path.join(root, '.cargo', 'config.toml'), '[env]\nFROM_CARGO = "set"\nEMPTY = ""\n');
+  fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\nmembers = ["web"]\nresolver = "2"\n[profile.quick]\ninherits = "dev"\ndebug-assertions = false\n');
+  fs.writeFileSync(path.join(root, 'web', 'Cargo.toml'), '[package]\nname = "web"\nversion = "0.1.0"\nedition = "2021"\n');
+  for (const file of ['main.rs', 'bin/other.rs']) fs.writeFileSync(path.join(root, 'web', 'src', file), rustApp(name));
+  const { CLAUDE_CONFIG_DIR, CARGO_TARGET_DIR, ...env } = process.env;
+  const user = home(`home of ${name}`, bstack);
+  envs.set(root, {
+    ...env, HOME: user, USERPROFILE: user,
+    CARGO_HOME: env.CARGO_HOME ?? path.join(os.homedir(), '.cargo'), RUSTUP_HOME: env.RUSTUP_HOME ?? path.join(os.homedir(), '.rustup'),
+    ...(target && { CARGO_TARGET_DIR: target }),
+  });
+  return root;
+}
+
+const page = async url => (await (await fetch(url)).text()).split('\n');
+const buildIn = (root, ...command) => spawnSync(command[0], [...command.slice(1), 'build', '--offline'], { cwd: root, env: envs.get(root), encoding: 'utf8' });
+const isLocked = root => fs.existsSync(path.join(envs.get(root).CARGO_TARGET_DIR, '.bstack-cargo.lock'));
+
+test('cargo: two worktrees that share a target dir each serve their own code, and leave the target free to build in', noCargo, async () => {
+  const [one, two, three] = ['cargo one', 'cargo two', 'cargo three'].map(name => cargoRepo(name));
+  const runs = [start(one), start(two)];
+  const servers = await Promise.all(runs.map(r => r.server()));
+  const pages = await Promise.all(servers.map(s => page(s.url)));
+  assert.deepEqual(pages.map(([says]) => says), ['cargo one', 'cargo two']);
+  for (const [i, root] of [one, two].entries()) assert.equal(path.dirname(pages[i][5]), path.join(root, '.preview', 'app'));
+  assert.equal(isLocked(one), false);
+
+  fs.writeFileSync(path.join(one, 'web', 'src', 'main.rs'), rustApp('changed'));
+  for (const root of [three, one]) {
+    for (const command of [[process.execPath, CARGO_LOCK, 'cargo'], ['cargo']]) {
+      const built = buildIn(root, ...command);
+      assert.equal(built.status, 0, built.stderr);
+    }
+  }
+  assert.equal((await page(servers[0].url))[0], 'cargo one');
+  for (const root of [one, two]) assert.equal(run(root, 'stop').status, 0);
+  await Promise.all(runs.map(r => r.ended()));
+
+  const again = start(one);
+  assert.equal((await page((await again.server()).url))[0], 'changed');
+  run(one, 'stop');
+  await again.ended();
+});
+
+test('cargo: package, binary, profile, program arguments and what cargo run sets are kept, with a target dir or without, and with a bstack too old to hand the app over', noCargo, async () => {
+  const old = path.join(temp, 'old bstack');
+  fs.mkdirSync(path.join(old, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(old, 'scripts', 'cargo-lock.mjs'), 'process.exit(9);\n');
+  const runtimeArgs = ['--config', 'profile.quick.opt-level=1', 'run', '--offline', '-p', 'web', '--bin', 'other', '--profile', 'quick', '--', '--port=8765', '--', 'a b'];
+  for (const [name, options] of [['kept-8765', {}], ['kept-own-target', { target: null }], ['kept-old-bstack', { bstack: old }]]) {
+    const root = cargoRepo(name, { ...options, runtimeArgs });
+    const started = start(root);
+    const { url, port } = await started.server();
+    const [says, bin, debug, pkg, fromCargo, exe, args, empty] = await page(url);
+    assert.deepEqual([says, bin, debug, pkg, fromCargo, args], [name, 'other', 'false', 'web', 'set', `--port=${port}|--|a b`]);
+    assert.equal(empty, 'Ok("") Ok("")');
+    assert.equal(path.dirname(exe), path.join(root, '.preview', 'app'));
+    assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')), [path.basename(exe)]);
+    assert.equal(fs.existsSync(path.join(root, '.preview', 'app.json')), false);
+    assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-old-bstack');
+    if (name === 'kept-old-bstack') {
+      fs.appendFileSync(path.join(root, 'web', 'src', 'bin', 'other.rs'), '// changed\n');
+      assert.equal(buildIn(root, 'cargo').status, 0);
+    }
+    run(root, 'stop');
+    await started.ended();
+  }
+});
+
+test('cargo: a home folder that is not there, or a bstack entry without a path, counts as no bstack', noCargo, () => {
+  for (const name of ['no home', 'no path']) {
+    const root = cargoRepo(name, { bstack: null });
+    fs.writeFileSync(path.join(root, 'web', 'src', 'main.rs'), 'fn main() { missing(); }\n');
+    const env = envs.get(root);
+    if (name === 'no home') fs.rmSync(env.HOME, { recursive: true });
+    else fs.writeFileSync(path.join(env.HOME, '.claude', 'plugins', 'installed_plugins.json'), '{"plugins":{"bstack@bstack":[{},null]}}');
+    const result = run(root, 'start');
+    assert.match(result.stdout, /no bstack with a build lock/);
+    assert.match(result.stderr, /cannot find function `missing`/);
+  }
+});
+
+test('cargo: a failed build prints cargo\'s error, frees the lock and exits non-zero', noCargo, () => {
+  for (const bstack of [PLUGIN, null]) {
+    const root = cargoRepo(`broken ${Boolean(bstack)}`, { bstack });
+    fs.writeFileSync(path.join(root, 'web', 'src', 'main.rs'), 'fn main() { missing(); }\n');
+    const failed = run(root, 'start');
+    assert.equal(failed.status, 1);
+    assert.equal(/no bstack with a build lock/.test(failed.stdout), !bstack);
+    assert.match(failed.stderr, /cannot find function `missing`[^]*preview: the build exited with code 101/);
+    assert.equal(isLocked(root), false);
+    assert.equal(fs.existsSync(serverFile(root)), false);
+  }
+});
+
+test('cargo: the time limit does not count the build, and stop during it ends it and leaves the lock to the next build', noCargo, async () => {
+  const root = cargoRepo('stopped-build');
+  const buildScript = path.join(root, 'web', 'build.rs');
+  fs.writeFileSync(buildScript, 'fn main() { std::fs::write("building", "").unwrap(); std::thread::sleep(std::time::Duration::from_secs(50)); }\n');
+  const started = start(root, '--timeout', '1');
+  await until('the build', () => fs.existsSync(path.join(root, 'web', 'building')));
+  await new Promise(r => { setTimeout(r, 1500); });
+  assert.equal(started.code, undefined);
+  assert.equal(isLocked(root), true);
+  assert.equal(run(root, 'stop').status, 0);
+  await started.ended();
+  fs.rmSync(buildScript);
+  const built = buildIn(root, process.execPath, CARGO_LOCK, 'cargo');
+  assert.equal(built.status, 0, built.stderr);
+  assert.equal(isLocked(root), false);
 });
