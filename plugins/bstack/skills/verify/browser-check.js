@@ -1,4 +1,4 @@
-(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true } = {}) => {
+(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true, keys = false } = {}) => {
   const IGNORED = '[hidden], [aria-hidden="true"], dialog:not([open]), template';
   const PLACEHOLDER = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}/g;
   const CONTROLS = 'input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea';
@@ -15,6 +15,20 @@
     }
     return chain.join(' > ');
   };
+
+  const oneLine = text => text?.replace(/\s+/g, ' ').trim();
+
+  const FINDING_KEYS = {
+    'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['id', 'name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, ...['id', 'title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'template-placeholder': ({ text }) => [[text]],
+  };
+
+  const staticFinding = ({ el, ...shown }) => ({
+    ...shown,
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, el }).map(key => JSON.stringify([shown.check, shown.path, ...key.map(oneLine)])) }),
+  });
 
   const freeze = doc => {
     const style = doc.createElement('style');
@@ -71,8 +85,8 @@
       seen.set(el.id, [...(seen.get(el.id) ?? []), el]);
     }
     for (const [id, els] of seen) if (els.length > 1) found.push({ check: 'duplicate-id', id, count: els.length });
-    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el) });
-    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim() });
+    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el), el });
+    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim(), el });
     const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -152,7 +166,7 @@
       const view = await open(path, width);
       const over = overflow(view.doc);
       if (over) findings.push({ check: 'overflow', path, width, ...over });
-      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => ({ path, ...f })));
+      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => staticFinding({ path, ...f })));
       view.close();
     }
     if (sweep) report.push(...await breakpoints(path));

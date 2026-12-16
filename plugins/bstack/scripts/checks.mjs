@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
-import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
+import { CHECKS_CONTEXT, ghFirstLine as firstLine, headState, postBlocker } from './lib/checks-context.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { BASELINE } from './comments.mjs';
 import { isMain } from './lib/is-main.mjs';
@@ -21,12 +21,10 @@ import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
 const DESCRIPTION_MAX = 140;
-const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,baseRefOid,state';
 const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
 const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
 
-const firstLine = err => String(err?.stderr || err?.message || err).trim().split(/\r?\n/)[0];
 const short = sha => String(sha).slice(0, 7);
 
 export const commandsOf = text => text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
@@ -76,23 +74,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   for (const [file, set] of [[CHECKS_FILE, list => { commands = list; }], [FAST_CHECKS_FILE, list => { fastCommands = list; }]]) {
     try { set(listed(file)); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${file}: ${firstLine(err)}`); return 2; } }
   }
-  const snapshot = () => {
-    const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
-    try {
-      state.pr = JSON.parse(gh(['pr', 'view', ...(opts.pr ? [opts.pr] : []), ...(opts.repo ? ['-R', opts.repo] : []), '--json', PR_FIELDS]));
-    } catch (err) {
-      state.prError = firstLine(err);
-    }
-    return state;
-  };
-  const blocker = ({ head, dirty, pr, prError }) => {
-    if (!pr) return `no PR (${prError})`;
-    if (pr.state !== 'OPEN') return `no open PR (#${pr.number} is ${String(pr.state).toLowerCase()})`;
-    if (!repoOfUrl(pr.url)) return `no repo in the PR url ${pr.url}`;
-    if (head !== pr.headRefOid) return `head ${short(head)} differs from the PR head ${short(pr.headRefOid)}`;
-    if (dirty) return 'uncommitted or untracked changes';
-    return null;
-  };
+  const snapshot = () => headState(opts, { git, gh });
 
   const mergeBase = pr => { try { return git(['merge-base', 'HEAD', pr.baseRefOid || `origin/${pr.baseRefName}`]).trim(); } catch { return null; } };
 
@@ -112,7 +94,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (base) childEnv.BSTACK_BASE_SHA = base;
   }
 
-  const fastOn = fastCommands.length && !opts.full && !blocker(before) ? fastBasis(before.pr, gh, log) : null;
+  const fastOn = fastCommands.length && !opts.full && !postBlocker(before) ? fastBasis(before.pr, gh, log) : null;
   if (fastOn) commands = fastCommands;
 
   const results = [];
@@ -135,7 +117,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   log(`${CONTEXT}: ${description}`);
 
   const after = snapshot();
-  const reason = blocker(before) ?? (after.dirty ? 'a check changed the tree' : blocker(after));
+  const reason = postBlocker(before) ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
   if (reason) {
     log(`not posted: ${reason}`);
     return passed ? 0 : 1;
