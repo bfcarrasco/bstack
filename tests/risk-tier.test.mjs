@@ -934,8 +934,8 @@ test('#197: any exposure but internal is external', () => {
 test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixes in git config', () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-prefix-'));
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
-  const cli = (key, value) => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], {
-    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: value },
+  const cli = config => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: String(config.length), ...Object.fromEntries(config.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]])) },
   }));
   try {
     git('init', '-q', '-b', 'main');
@@ -945,13 +945,17 @@ test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixe
     git('commit', '-q', '-m', 'base');
     git('checkout', '-q', '-b', 'feat');
     fs.writeFileSync(path.join(repo, 'app', 'db.py'), 'conn.execute("DELETE FROM orders")\n');
-    git('commit', '-q', '-am', 'delete');
+    fs.writeFileSync(path.join(repo, 'drop.sql'), 'DROP TABLE t;\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'delete');
     fs.writeFileSync(path.join(repo, 'app', 'new.py'), 'os.remove(p)\n');
     git('add', '.');
-    for (const [key, value] of [['diff.mnemonicPrefix', 'true'], ['diff.noprefix', 'true']]) {
-      const r = cli(key, value);
-      assert.deepEqual(r.reasons, ['SQL that deletes data: app/db.py', 'code that removes files: app/new.py'], key);
-      assert.equal(r.tier, 2, key);
+    for (const config of [[['diff.mnemonicPrefix', 'true']], [['diff.noprefix', 'true']], [['diff.srcPrefix', 'X/'], ['diff.dstPrefix', 'Y/']]]) {
+      const r = cli(config);
+      assert.deepEqual(r.reasons, [
+        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'code that removes files: app/new.py',
+      ], String(config));
+      assert.equal(r.tier, 2, String(config));
     }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
