@@ -23,7 +23,7 @@ A PR in the fast lane (below) needs only **Request** and **Verification**: the a
 
 Reads in a minute: one term per thing, no sentence that fits any project, numbers true on the commit that lands them. No AI attribution.
 
-Then run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` and do what its `next` says. It computes the tier, pushes, opens or updates the PR, starts the checks and prints the judge call. Run again, it goes on from where the PR is.
+Run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` and do what its `next` says: it pushes, opens or updates the PR, starts the checks and prints the judge call. Run it again at any point.
 
 ## Land
 
