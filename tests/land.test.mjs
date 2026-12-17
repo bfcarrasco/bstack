@@ -74,7 +74,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
       const { handle } = runs.started.at(-1);
       const run = runs.states[handle];
       fs.mkdirSync(path.dirname(run.log), { recursive: true });
-      fs.writeFileSync(run.log, log);
+      fs.writeFileSync(run.log, `${log}${description ? `bstack/checks: ${description}\n` : ''}`);
       Object.assign(run, { running: false, code: state === 'success' ? 0 : 1 });
       if (description) post(head, state, description);
     },
@@ -191,7 +191,7 @@ test('failed checks give the failed command, its decisive lines and whose failur
   assert.match(answer.failed[0].base, /^CHANGE: /);
   assert.equal(w.runs.started.length, 1);
 
-  fs.writeFileSync(w.runs.states[w.runs.started[0].handle].log, 'Error: old\nFAILED (exit 1): npm test\nBASE BROKEN: npm test fails on main abc too, so the base broke it, not this change.\n');
+  fs.writeFileSync(w.runs.states[w.runs.started[0].handle].log, 'Error: old\nFAILED (exit 1): npm test\nBASE BROKEN: npm test fails on main abc too, so the base broke it, not this change.\nbstack/checks: 1 of 1 failed: npm test\n');
   ({ answer } = await w.land());
   assert.equal(answer.state, 'base-broken');
   assert.match(answer.failed[0].base, /^BASE BROKEN: npm test fails on main/);
@@ -207,8 +207,30 @@ test('checks that ended without a status on the head are a fix with the reason, 
   w.end('failure', null, 'could not post bstack/checks: HTTP 403\n');
   const { answer } = await w.land();
   assert.equal(answer.state, 'checks-not-posted');
-  assert.match(answer.failed[0].lines.join('\n'), /HTTP 403/);
+  assert.match(answer.lines.join('\n'), /HTTP 403/);
+  assert.match(answer.command, /checks\.mjs" --pr 1 -R o\/r$/);
   assert.equal(w.runs.started.length, 1);
+});
+
+test('a commit made while the checks run leads to land, with the check that failed when one did', async () => {
+  for (const [log, state, failed] of [['bstack/checks: 1 command passed\n', 'head-moved'], ['FAILED (exit 1): npm test\nbstack/checks: 1 of 1 failed: npm test\n', 'checks-failed', 'npm test']]) {
+    const { w } = await opened();
+    const first = w.head();
+    w.commit('more', { 'c.js': 'export const c = 3;\n' });
+    w.end('failure', null, log);
+    const { answer } = await w.land('wait', '1', first);
+    assert.deepEqual([answer.next, answer.state, answer.failed?.[0].command], ['fix', state, failed]);
+    assert.match(answer.command, /land\.mjs"$/);
+    assert.equal((await w.land()).answer.next, 'judge');
+  }
+});
+
+test('a rerun by hand that fails elsewhere is reported by its own result, not by the log of the first run', async () => {
+  const { w } = await opened();
+  w.end('failure', '1 of 2 failed: npm test', 'FAILED (exit 1): npm test\nCHANGE: npm test passes on main abc, so this change broke it.\n');
+  w.post(w.head(), 'failure', '1 of 2 failed: npm run types');
+  const { failed } = (await w.land()).answer;
+  assert.deepEqual([failed.length, failed[0].command, failed[0].base], [1, 'npm run types', undefined]);
 });
 
 test('failing fast checks stop before the push', async () => {

@@ -311,8 +311,13 @@ function decisiveIn(text) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-function ownFailure(run) {
-  const text = run.log ? fs.readFileSync(run.log, 'utf8') : '';
+const resultIn = text => linesOf(text).findLast(line => line.startsWith(`${CHECKS_CONTEXT}: `))?.slice(CHECKS_CONTEXT.length + 2) ?? '';
+
+// The log of the run land started says nothing about a later run by hand, whose result the head then has.
+function ownFailure(posted) {
+  const started = posted.log ? fs.readFileSync(posted.log, 'utf8') : '';
+  const run = resultIn(started) === posted.description ? posted : { ...posted, log: null };
+  const text = run.log ? started : '';
   const said = linesOf(text).map(line => /^(BASE BROKEN|CHANGE): /.exec(line) && line).filter(Boolean);
   const commands = linesOf(text).map(line => /^FAILED \(exit \d+\): (.+)$/.exec(line)?.[1]).filter(Boolean);
   if (!commands.length) commands.push(/ failed: (.+?)(?:; \d+ of \d+ fails? on .+ too)?$/.exec(run.description)?.[1] ?? `node "${CHECKS_SCRIPT}"`);
@@ -322,7 +327,7 @@ function ownFailure(run) {
     const note = / fails? on (\S+ [0-9a-f]{7}) too$/.exec(run.description)?.[1];
     return note && !text ? { base: `BASE BROKEN: it fails on ${note} too` } : {};
   };
-  return commands.map(command => ({ command, ...base(command) })).map((f, i) => (i ? f : { ...f, lines: run.log ? decisiveLines(run.log, { failed: true }) : [run.description, `the full log is on the machine ${run.on ?? 'that ran them'}`] }));
+  return commands.map(command => ({ command, ...base(command) })).map((f, i) => (i ? f : { ...f, lines: run.log ? decisiveLines(run.log, { failed: true }) : [run.description, 'the full log is with whoever ran these checks'] }));
 }
 
 function workflowFailures({ repo, base }, checks, { gh, git }) {
@@ -381,8 +386,13 @@ function failedAnswer(ctx, checks, verdict, deps) {
   return { state: broken ? 'base-broken' : 'checks-failed', next: 'fix', failed, ...(verdict.findings ? { findings: verdict.findings } : {}) };
 }
 
-function unposted(ctx, run) {
-  return { state: 'checks-not-posted', next: 'fix', failed: [{ command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: decisiveLines(run.log, { failed: true }) }], why: 'the checks ended without a status on the head: run this command once the reason is gone' };
+// The checks ended and the head has no result: a commit made meanwhile, or GitHub refused it.
+function unposted(ctx, run, { git }) {
+  const description = resultIn(fs.readFileSync(run.log, 'utf8'));
+  const failed = / failed: /.test(description) ? { failed: ownFailure({ ...run, description }) } : {};
+  const now = git(['rev-parse', 'HEAD']).trim();
+  if (now !== ctx.head) return { state: failed.failed ? 'checks-failed' : 'head-moved', next: 'fix', ...failed, command: `node "${SELF}"`, why: `the worktree is at ${short(now)}, so the checks of ${short(ctx.head)} posted no result: land pushes and checks the new commit` };
+  return { state: 'checks-not-posted', next: 'fix', ...failed, command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: decisiveLines(run.log, { failed: true }), why: 'the checks ended without a status on the head: run this command once the reason is gone' };
 }
 
 function greenAnswer(ctx, view, verdict) {
@@ -397,7 +407,7 @@ function answerFor(ctx, view, checks, verdict, deps) {
   if (view.mergeable === 'CONFLICTING') return { state: 'conflict', next: 'fix', ...conflictAnswer(ctx.baseName) };
   if (verdict.owner && !verdict.result) return verdict.owner;
   if (checks.status === 'ungated') return { state: 'no-checks', next: 'fix', why: `nothing can gate this PR: add ${CHECKS_FILE} with the commands that gate it, or a workflow` };
-  if (checks.status === 'unposted') return unposted(ctx, checks.own);
+  if (checks.status === 'unposted') return unposted(ctx, checks.own, deps);
   if (checks.status === 'failed') return failedAnswer(ctx, checks, verdict, deps);
   const judge = () => ({ agent: 'bstack:judge', prompt: `PR ${ctx.pr} in ${ctx.repo}`, model: deps.judgeModel(ctx.pr, ctx.repo) });
   const once = 'start it once; a judge already started on this head is the one to wait for';
