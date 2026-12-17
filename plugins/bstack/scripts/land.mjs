@@ -34,7 +34,7 @@ import { askGate, askGateInTurn, mergeMembers, patiently, settled, squash, unrea
 import { askingSessions, blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
-import { handOver, handedOver, judgedByOneOf } from './lib/train.mjs';
+import { handOver, handedOver, judgedByOneOf, runningTrain } from './lib/train.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
 import { realDeps as trainDeps, runTrain, shellRunner } from './train.mjs';
@@ -232,7 +232,7 @@ function prOfBranch({ repo, branch, head }, wantedBase, { gh, git }) {
   const facts = { pr: last.number, url: last.url, head };
   if (last.state === 'CLOSED') throw new Stop(askOwner('pr-closed', `PR #${last.number} of this branch was closed without a merge. Reopen it (gh pr reopen ${last.number}, then land again), or drop the branch?`, facts));
   if (!isAncestor(git, head, last.headRefOid)) attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${last.number}/head`]));
-  if (isAncestor(git, head, last.headRefOid)) return last;
+  if (isAncestor(git, head, last.headRefOid) || addsOnlyBase(git, `origin/${last.baseRefName}`, last.headRefOid, head)) return last;
   return fix('merged-before', { ...facts, why: `the branch was merged as #${last.number}, and it has commits after that: put them on a fresh branch from ${last.baseRefName}` });
 }
 
@@ -252,13 +252,22 @@ function openOrUpdate({ repo, branch, baseName }, before, { title, body }, { gh 
   return before.number;
 }
 
+const chainOf = (git, base, head) => mergeInChain(linesOf(git(['rev-list', '--parents', `${base}..${head}`])).filter(Boolean).map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents })), head);
+
+// Whether a tip holds nothing the merged head lacks but merges of the base branch, as when a train merged the PR while its own
+// lane was getting a fresh base.
+const addsOnlyBase = (git, base, merged, tip) => attempt(() => {
+  if (!chainOf(git, base, tip).includes(merged)) return false;
+  const left = diffOf(git, base, tip);
+  return !left.trim() || sameChange(diffOf(git, base, merged), left, () => false).same;
+}, false);
+
 // --- the verdict ----------------------------------------------------------------------------------------------------
 // The commit whose result the head has, of those `has` names: itself, or an earlier head that only merges of the base branch
 // follow with the same PR diff, as the merge gate carries one.
 function carriedFrom({ base, head, risk }, has, { git }) {
   if (has(head)) return head;
-  const commits = linesOf(git(['rev-list', '--parents', `${base}..${head}`])).filter(Boolean).map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents }));
-  const from = mergeInChain(commits, head).find(has);
+  const from = chainOf(git, base, head).find(has);
   if (!from) return null;
   const change = sameChange(diffOf(git, base, from), diffOf(git, base, head), tierZeroDocs(risk.extraPaths));
   return change.same && !(risk.tier === 2 && change.overlap.length) ? from : null;
@@ -485,6 +494,7 @@ const hasBaseTip = (ctx, { git }) => isAncestor(git, ctx.base, ctx.head);
 
 async function freshBase(ctx, opts, deps) {
   const { git } = deps;
+  if (viewPr(ctx, deps).state === 'MERGED') return clean(ctx, deps);
   needFreeTree(ctx, deps);
   try { git(['merge', '-q', '--no-edit', ctx.base]); } catch (e) {
     const files = linesOf(attempt(() => git(['diff', '--name-only', '--diff-filter=U']), '')).filter(Boolean);
@@ -507,19 +517,28 @@ function mayRide(ctx, verdict, deps) {
 }
 
 // Lands this PR in a train with the others that were handed over, or waits while another lane's train does. Null: the
-// fresh-base path, for a PR that is alone, whose train was red, or that the train left out.
+// fresh-base path, for a PR that is alone, whose train was red, or that the train left out. A handed-over PR is not alone
+// while a train runs, also when the members before it have merged and it is the last one marked.
 async function byTrain(ctx, opts, verdict, deps) {
   if (!mayRide(ctx, verdict, deps)) return null;
   const from = deps.now();
   for (let first = true; ; first = false) {
+    // Read before the marks: the PR of a train that ended in between is no longer among them.
+    const running = runningTrain(deps.git, ctx.baseName, deps.now());
     const marked = handedOver(deps.gh, ctx.repo, ctx.baseName);
     const own = marked.some(m => m.pr === ctx.pr);
     const alone = marked.length === Number(own);
-    if ((alone && hasBaseTip(ctx, deps)) || dissolved(ctx, deps)) return null;
+    const aboard = own && running;
+    if ((alone && !aboard && hasBaseTip(ctx, deps)) || dissolved(ctx, deps)) return null;
     const renew = own && first && ctx.risk.tier === 2;
-    if (!own || renew) handOver(deps.gh, ctx.repo, ctx.pr, { again: renew });
-    if (alone) return null;
-    const train = await deps.train(ctx.baseName);
+    if (!own || renew) {
+      try { handOver(deps.gh, ctx.repo, ctx.pr, { again: renew }); } catch (e) {
+        if (viewPr(ctx, deps).state !== 'MERGED') throw e;
+        return clean(ctx, deps);
+      }
+    }
+    if (alone && !aboard) return null;
+    const train = aboard ? { state: 'busy', holder: running } : await deps.train(ctx.baseName);
     if (train.merged?.some(m => m.pr === ctx.pr)) return afterTrain(await clean(ctx, deps), train);
     if (train.baseChecks?.issue) return afterTrain(factsOf(ctx), train);
     const unreached = train.members?.some(m => m.pr === ctx.pr) && (train.stopped ?? train.differs) && train.stopped?.pr !== ctx.pr;
@@ -583,7 +602,8 @@ async function clean({ repo, pr }, deps) {
   const tickets = await ticketsOf(view, repo, deps);
   const usedBy = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number,isCrossRepository'])).filter(p => !p.isCrossRepository).map(p => p.number);
   fetchBase(baseName, deps);
-  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy }, deps);
+  attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]));
+  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy, holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
   const [closed, open] = [true, false].map(is => tickets.filter(t => t.closed === is));
   const done = { ...facts, commit: view.mergeCommit?.oid ?? null, tickets: closed.map(t => t.name), ...cleaned };
   if (!left.length && !open.length) return { state: 'merged', next: 'done', ...done };

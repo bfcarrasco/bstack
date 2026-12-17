@@ -107,7 +107,7 @@ export function memoryRepo() {
     'merge-base': ([, older, newer]) => { if (!past(resolve(newer)).has(resolve(older))) throw Object.assign(failed(''), { status: 1 }); return ''; },
     'ls-remote': ([, ref]) => { const sha = origin[ref.replace('refs/heads/', '')]; return sha ? `${sha}\t${ref}\n` : ''; },
     'rev-list': args => { const list = only(...args.at(-1).split('..').map(resolve)); return args.includes('--count') ? String(list.length) : list.map(sha => [sha, ...commits.get(sha).parents].join(' ')).join('\n'); },
-    fetch: args => { const branch = /refs\/heads\/([^:]+):/.exec(args.at(-1))[1]; tracking[branch] = origin[branch]; return ''; },
+    fetch: args => { const branch = /refs\/heads\/([^:]+):/.exec(args.at(-1))?.[1]; if (!branch) return ''; tracking[branch] = origin[branch]; return ''; },
     push: args => {
       const [from, to] = args.at(-1).split(':');
       const branch = to.replace('refs/heads/', '');

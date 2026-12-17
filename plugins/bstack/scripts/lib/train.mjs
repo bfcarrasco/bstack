@@ -147,11 +147,17 @@ function readJsonCommit(git, ref) {
 
 const ageText = ms => `${Math.max(0, Math.round(ms / 60000))} min`;
 
+const inUse = (holder, now) => (holder && now - holder.at <= CLAIM_LIMIT_MS ? { ...holder, age: ageText(now - holder.at), limit: ageText(CLAIM_LIMIT_MS) } : null);
+
+// The train that has the base branch now, or null.
+export const runningTrain = (git, base, now = Date.now()) => inUse(readJsonCommit(git, claimRef(base)), now);
+
 // Takes the base branch for one train: { held } or { busy: holder }. A claim older than CLAIM_LIMIT_MS is replaced.
 export function claimTrain(git, base, who, now = Date.now()) {
   const ref = claimRef(base);
   const holder = readJsonCommit(git, ref);
-  if (holder && now - holder.at <= CLAIM_LIMIT_MS) return { busy: { ...holder, age: ageText(now - holder.at), limit: ageText(CLAIM_LIMIT_MS) } };
+  const busy = inUse(holder, now);
+  if (busy) return { busy };
   const held = jsonCommit(git, who);
   try { moveRefs(git, [{ ref, was: holder?.sha, now: held }]); }
   catch (e) {
