@@ -200,3 +200,46 @@ export function takeMarksOff(gh, repo, members) {
     catch (e) { return /HTTP 404/.test(`${e?.message}\n${e?.stderr}`) ? [] : [{ pr, error: gitError(e) }]; }
   });
 }
+
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|^(?!FAILED\b|E {2,}).*\bPASSED\b/;
+const FILE_HEADING = /^(?:[A-Za-z]:)?[^:]*[\\/][^:]*\.\w+$/;
+const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|●|not ok\b|(?:--- )?FAIL\b|ERROR\b|[Ee]rror\b|E {2,}\S|\d+:\d+\s+error\b)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
+const LOCATION = /[\w/\\-]\.\w+[:(]\d+|\bline \d+\b|^\[(?:warn|error)\]|^Diff in /;
+const FAILURE_WORD = /\b(?:errors?|fail(?:ed|ing|ures?)?|exception|assert\w*|cannot|not found)\b/i;
+const NO_FAILURE = /\b0 (?:errors?|fail(?:ed|ures?)?)\b|\bfail(?:ed)? 0\b/i;
+const WHOLE_LINES = 60;
+const LINE_WIDTH = 200;
+
+// Which lines of long output to keep: the first and the last `each` that match, with lines around them.
+const PICKS = [
+  { match: l => FAILURE_MARK.test(l) && !NO_FAILURE.test(l), each: 8, before: 2, after: 3 },
+  { match: l => LOCATION.test(l), each: 5, before: 1, after: 0 },
+  { match: l => FAILURE_WORD.test(l) && !NO_FAILURE.test(l), each: 5, before: 0, after: 0 },
+  { match: () => true, each: 10, before: 0, after: 0 },
+];
+
+// ESLint prints a file once, above all of its messages, so a kept message can stand far below the file it is in.
+function headingAbove(lines, at) {
+  let above = at;
+  while (above > 0 && /^\s/.test(lines[above])) above--;
+  return FILE_HEADING.test(lines[above]) ? above : at;
+}
+
+// What a failed command's output says about the failure. Tools differ in how they name it, so short output is
+// kept whole but for its passed tests; of longer output the failures, the places in files, the start and the end,
+// with … where lines are left out.
+export function decisiveLines(output) {
+  const lines = String(output).replace(ANSI, '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim() && !PASSED_LINE.test(l)).map(l => l.slice(0, LINE_WIDTH));
+  if (lines.length <= WHOLE_LINES) return lines;
+  const keep = new Set();
+  for (const { match, each, before, after } of PICKS) {
+    const hits = lines.flatMap((l, i) => (match(l) ? [i] : []));
+    for (const hit of [...hits.slice(0, each), ...hits.slice(-each)]) {
+      for (let i = Math.max(0, hit - before); i <= Math.min(lines.length - 1, hit + after); i++) keep.add(i);
+    }
+  }
+  for (const at of [...keep]) if (FAILURE_MARK.test(lines[at])) keep.add(headingAbove(lines, at));
+  const kept = [...keep].sort((a, b) => a - b);
+  return kept.flatMap((at, i) => (i && at > kept[i - 1] + 1 ? ['…', lines[at]] : [lines[at]]));
+}

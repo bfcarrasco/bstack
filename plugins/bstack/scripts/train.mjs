@@ -16,10 +16,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CHECKS_FILE, commandsOf, describe, underTargetLock } from './checks.mjs';
 import { machineId } from './friction-share.mjs';
 import { withoutMachinePaths } from './verdict.mjs';
-import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { buildCandidate, claimTrain, fetchHeads, handOver, handedOver, postStatuses, pushRecord, readyMembers, releaseTrain, takeMarksOff } from './lib/train.mjs';
+import { buildCandidate, claimTrain, decisiveLines, fetchHeads, handOver, handedOver, postStatuses, pushRecord, readyMembers, releaseTrain, takeMarksOff } from './lib/train.mjs';
 import { sessionKey } from './lib/verdicts.mjs';
 
 const USAGE = 'usage: train.mjs hand-over <pr>... [-R owner/repo] | ready [--base <branch>] [-R owner/repo] | run [--base <branch>]';
@@ -56,23 +55,22 @@ function commandList(dir) {
 
 // Every command, also after one fails, as checks.mjs does. A command that changes the tree fails: the next one
 // would check something else than the candidate.
-async function runChecks(dir, log, { git, run, env }) {
+async function runChecks(dir, { git, run, env }) {
   const { tier, commands } = commandList(dir);
   const childEnv = { ...env };
   for (const name of PR_VARS) delete childEnv[name];
   const results = [];
   for (const command of commands) {
     const { status, output } = await run(command, { cwd: dir, env: childEnv });
-    if (status) fs.writeFileSync(log, output);
     const changed = git(['-C', dir, 'status', '--porcelain']).trim();
-    const lines = [...(status ? decisiveLines(log, { failed: true }) : []), ...(changed ? ['it changed the tree:', ...changed.split('\n').slice(0, 5)] : [])];
+    const lines = [...(status ? decisiveLines(output) : []), ...(changed ? ['it changed the tree:', ...changed.split('\n').slice(0, 5)] : [])];
     results.push({ command, status: status || (changed ? 1 : 0), lines: lines.map(l => withoutMachinePaths(l)) });
     if (changed) break;
   }
   return { tier, results };
 }
 
-// What trains that were killed left; a train never runs this long.
+// Worktrees of trains that were killed; a train never runs this long.
 function sweep(worktrees, git, now) {
   if (!fs.existsSync(worktrees)) return;
   for (const name of fs.readdirSync(worktrees)) {
@@ -85,13 +83,11 @@ function sweep(worktrees, git, now) {
 async function checkCandidate(candidate, token, { git, run, env, worktrees, now, log }) {
   sweep(worktrees, git, now());
   const dir = path.join(worktrees, token);
-  const output = `${dir}.log`;
   fs.mkdirSync(worktrees, { recursive: true });
   try {
     git(['worktree', 'add', '-q', '--detach', dir, candidate.commit]);
-    return await runChecks(dir, output, { git, run, env });
+    return await runChecks(dir, { git, run, env });
   } finally {
-    fs.rmSync(output, { force: true });
     try { git(['worktree', 'remove', '--force', dir]); } catch (e) { log(`could not remove the worktree ${dir}: ${String(e.stderr || e.message).trim()}`); }
   }
 }
