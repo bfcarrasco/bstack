@@ -52,6 +52,14 @@ test('#537: a machine at its cap of builders still takes a judge, which is no bu
   assert.equal(start(input({ environments: [machine('home'), { ...machine('away'), threads }] }), ALLOW).judge, 'away');
 });
 
+test('#601: the judge\'s thread gets the lean profile where the other machine has one', () => {
+  const away = machine('away');
+  const [normal] = away.capabilities.providers;
+  away.capabilities.providers.push({ ...normal, providerInstanceId: 'acct-lean' });
+  const { target } = start(input({ environments: [machine('home'), away] }), ALLOW).delegate;
+  assert.deepEqual([target.providerInstanceId, target.model], ['acct-lean', 'claude-haiku-5-5']);
+});
+
 test('a head the guard refuses a judge for gets none, on no machine', () => {
   const out = start(input(), { ...ALLOW, mayStart: () => ({ decision: 'deny', reason: 'already has the judge PASS' }) });
   assert.deepEqual(out, { judge: 'none', why: 'already has the judge PASS' });
