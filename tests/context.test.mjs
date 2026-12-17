@@ -55,3 +55,9 @@ test('#399: the Claude Code hook prints what context.text returns for its own sc
   }
   assert.equal(hook('session').additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts') }).text);
 });
+
+test('#602: the main session and a subagent both start with the line on batched reads', () => {
+  for (const start of ['session', 'subagent']) {
+    assert.match(hook(start).additionalContext, /^- Independent reads and commands go in one request; read files whole, not in slices\.$/m, start);
+  }
+});
