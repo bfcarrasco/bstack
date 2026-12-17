@@ -36,14 +36,16 @@ const commentText = (repo, id, login, gh) => {
 // newest judge status says which comment holds its findings. The guard and the stop hook both read
 // posted findings through this; `pr` is `gh pr view` with number, url and headRefOid. A report another
 // account wrote is unreadable. Throws when the posting account cannot be read.
-export function postedOn(pr, repo, gh, head = pr.headRefOid) {
+export const postedOn = (pr, repo, gh, head = pr.headRefOid) => postedFindings(postedReports(pr, repo, gh), head);
+
+export function postedReports(pr, repo, gh) {
   const newest = new Map();
   for (const r of judgedResults(pr, repo, gh)) {
     const sha = shaOf('judge', r.body);
     if (sha && !(Date.parse(newest.get(sha)?.createdAt) >= Date.parse(r.createdAt))) newest.set(sha, r);
   }
   const login = [...newest.values()].some(r => r.comment) ? postingAccount(gh) : null;
-  return postedFindings([...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, login, gh) : '' })), head);
+  return [...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, login, gh) : '' }));
 }
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 
