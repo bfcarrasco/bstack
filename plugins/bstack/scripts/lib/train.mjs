@@ -205,6 +205,7 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|\bPASSED\b/;
 const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|●|not ok\b|(?:--- )?FAIL\b|ERROR\b|[Ee]rror\b|E {2,}\S|\d+:\d+\s+error\b)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
 const LOCATION = /[\w/\\-]\.\w+[:(]\d+|\bline \d+\b|^\[(?:warn|error)\]|^Diff in /;
+const FAILURE_WORD = /\b(?:errors?|fail(?:ed|ing|ures?)?|exception|assert\w*|cannot|not found)\b/i;
 const NO_FAILURE = /\b0 (?:errors?|fail(?:ed|ures?)?)\b|\bfail(?:ed)? 0\b/i;
 const WHOLE_LINES = 60;
 const LINE_WIDTH = 200;
@@ -213,6 +214,7 @@ const LINE_WIDTH = 200;
 const PICKS = [
   { match: l => FAILURE_MARK.test(l) && !NO_FAILURE.test(l), each: 8, before: 2, after: 3 },
   { match: l => LOCATION.test(l), each: 5, before: 1, after: 0 },
+  { match: l => FAILURE_WORD.test(l) && !NO_FAILURE.test(l), each: 5, before: 0, after: 0 },
   { match: () => true, each: 10, before: 0, after: 0 },
 ];
 
