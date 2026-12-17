@@ -31,6 +31,7 @@ const JUDGE_AGENT = 'agents/judge.md';
 const JUDGE_SKILL = 'skills/judge/SKILL.md';
 const JUDGE_WORDING = [
   ['Fixes nothing; a hook posts its verdict. Give it only `PR <n> in owner/repo`, and name the model `model.mjs judge <n> -R owner/repo` prints.', 'Fixes nothing; ends by posting its verdict with the verdict command. Use it in a fresh session given only `PR <n> in owner/repo`.'],
+  ['`node "${CLAUDE_PLUGIN_ROOT}/scripts/judge-packet.mjs"', '`node "<bstack scripts>/judge-packet.mjs"'],
   ['`${CLAUDE_PLUGIN_ROOT}/skills/verify/SKILL.md`', 'the verify skill'],
   ['never commit, push or post.', 'never commit, push or post anything but the verdict command at the end.'],
   ['Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/', 'Anything over a minute goes through `node "<bstack scripts>/'],
