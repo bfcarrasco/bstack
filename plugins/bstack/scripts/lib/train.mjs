@@ -1,11 +1,11 @@
 // A merge train (#599): the ready PRs of a base branch, squashed in order onto its tip in one candidate
 // that is checked once. What the train leaves on GitHub is a claim ref (one train per base branch, on all
 // machines), a record ref whose newest commit holds the last result as JSON, and the status `bstack/train`
-// on the head of every member, which links its record commit.
+// on the head of every member, which links its record commit. The merge gate reads the record (docs/adr/0002).
 import { PLAIN_BRANCH } from './carry.mjs';
 import { TRAIN_CONTEXT } from './checks-context.mjs';
-import { carrier, ciState, judgedResults, openBlocking, prRisk } from './merge-gate.mjs';
-import { commentsBy, postingAccount } from './verdicts.mjs';
+import { carrier, ciState, judgedResults, openBlocking, prRisk, recordRef } from './merge-gate.mjs';
+import { commentsBy, postingAccount, shaOf } from './verdicts.mjs';
 
 export const TRAIN_LABEL = 'merge-train';
 // Longer than a check run may take: a train that still runs after it can lose its claim, and then records nothing.
@@ -16,11 +16,15 @@ const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,state,isDraft,statusC
 const MARKED_QUERY = `query($owner:String!,$name:String!,$base:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,baseRefName:$base,labels:[$label],first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{number headRefOid timelineItems(itemTypes:[LABELED_EVENT],last:100){nodes{...on LabeledEvent{createdAt label{name}}}}}}}}`;
 
 export const claimRef = base => `refs/bstack/train/${encodeURIComponent(base)}`;
-export const recordRef = base => `refs/bstack/train-record/${encodeURIComponent(base)}`;
 
-export function handOver(gh, repo, number) {
+// Whether one of these sessions judged the PR. The gate refuses its merge to that session only, so a train of another lane
+// would merge it: such a PR is not handed over.
+export const judgedByOneOf = (sessions, pr, repo, gh) => sessions.length > 0 && judgedResults(pr, repo, gh).some(r => shaOf('verdict', r.body) && sessions.includes(r.author?.session));
+
+export function handOver(gh, repo, number, sessions = []) {
   const pr = JSON.parse(gh(['pr', 'view', String(number), '-R', repo, '--json', 'number,url,state,headRefOid,baseRefName']));
   if (pr.state !== 'OPEN') throw new Error(`#${number} is ${String(pr.state).toLowerCase()}, so it cannot be handed to the train`);
+  if (judgedByOneOf(sessions, pr, repo, gh)) throw new Error(`#${number} was judged from this session, so it cannot be handed to the train: start bstack:judge as a fresh session`);
   gh(['api', '-X', 'POST', `repos/${repo}/issues/${pr.number}/labels`, '-f', `labels[]=${TRAIN_LABEL}`]);
   return { pr: pr.number, head: pr.headRefOid, base: pr.baseRefName };
 }
@@ -124,7 +128,7 @@ function moveRefs(git, changes) {
   git(['push', '-q', '--no-verify', '--atomic', ...parts.map(p => p[0]), 'origin', ...parts.map(p => p[1])]);
 }
 
-const remoteRef = (git, ref) => git(['ls-remote', 'origin', ref]).split('\t')[0] || null;
+export const remoteRef = (git, ref) => git(['ls-remote', 'origin', ref]).split('\t')[0] || null;
 
 function readJsonCommit(git, ref) {
   const sha = remoteRef(git, ref);

@@ -111,7 +111,7 @@ test('PRs handed over in one command get marks of different seconds', async t =>
   for (const n of [4, 5, 6]) w.open(n, { [`${n}.mjs`]: 'x\n' }, { marked: false });
   const steps = [];
   const gh = args => { if (args.includes('POST')) steps.push('mark'); return w.gh(args); };
-  await handOverAll(gh, REPO, [5, 4, 6], async () => { steps.push('pause'); });
+  await handOverAll(gh, REPO, [5, 4, 6], { pause: async () => { steps.push('pause'); } });
   assert.deepEqual(steps, ['mark', 'pause', 'mark', 'pause', 'mark']);
 });
 
