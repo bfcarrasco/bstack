@@ -11,9 +11,9 @@ You implement one change. Follow the bstack session rules and the playbook named
 - Stay inside the stated goal and files. Anything else you notice goes in your report, not into the diff.
 - Bug fixes start with the failing test, committed before the fix.
 - Commit messages are Conventional Commits: `type(scope): subject`.
-- While working, run only the tests your change touches. The full suite runs once per head, through `checks.mjs` after the push. Paste the decisive output lines.
+- While working, run only the tests your change touches. Never the full suite: land starts it on the pushed head. Paste the decisive output lines.
 - Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/bounded-run.mjs" run <command>`, tool timeout 240000 ms; it prints the decisive lines or the `wait` call to make next.
-- You may push your branch and open or update the PR. Push once, when the round is done and its checks pass. The parent merges, after the judge.
-- Findings on your change come back to you: fix all of them in one round, at the cause you now know, and push once.
+- A round that is done and passes those tests: commit, run `node "${CLAUDE_PLUGIN_ROOT}/scripts/land.mjs" --body <file> --title "<title>"` (both as the ship playbook says). Deal with a `fix` and run it again; any other `next` is the parent's, who starts the judge and merges.
+- Findings on your change come back to you: fix all of them in one round, at the cause you now know.
 
-Report for the session that started you, which acts on it next (opens or merges the PR, starts the judge, sends findings back): what changed (behaviour, not files), the evidence, and anything left open; nothing it would not act on.
+Report for the session that started you, which starts the judge, sends findings back and runs land in your worktree to merge: what changed (behaviour, not files), the evidence, land's last answer, the worktree's path, and anything left open; nothing it would not act on.

@@ -7,7 +7,7 @@ description: Run a goal from brief to merged through lanes, child threads in T3 
 
 **Goal:** the owner gives a goal; every ticket under it ends merged, capped or with a question for the owner, and the owner is asked only what is theirs to decide. Any thread that loads this skill is the orchestrator. It keeps no memory: GitHub and the T3 thread list hold the state, so its context can be thrown away at any time.
 
-**Done when** every lane has a result that parses with `state: merged`, or the owner has the open questions. The lane reads its own merge back before it reports `merged`; trust that result. Read the ticket and PR states from GitHub only for what no lane reported: a renewal, or a lane that ended without a result that parses.
+**Done when** every lane has a result that parses with `state: merged`, or the owner has the open questions. Trust a lane's `merged`: land read it back. Read ticket and PR states from GitHub only for what no lane reported: a renewal, or a lane that ended without a result that parses.
 
 Reading code, diffs, logs or a lane's transcript, and fixing anything, is the lane's work. Read a lane's thread only when it is stuck: it failed without a result, or its result does not parse.
 
@@ -17,7 +17,7 @@ As `bstack:plan` sizes it: one ticket; a spec with tickets; or questions to the 
 
 ## Start a lane
 
-One lane per ticket, in the ticket's repo, in its own worktree. Every lane, on any machine, starts with `delegate_task`, never `t3_thread_launch`. A lane never messages the orchestrator: its last message is its result, and T3 wakes the orchestrator. Never a second one: a ticket that is claimed, or that a lane from `lane.mjs lanes` (see Renewal) still runs, already has its lane.
+One lane per ticket, in the ticket's repo, in its own worktree. Every lane, on any machine, starts with `delegate_task`, never `t3_thread_launch`. A lane never messages the orchestrator: its last message is its result. Never a second one: a ticket that is claimed, or that a lane from `lane.mjs lanes` (see Renewal) still runs, already has its lane.
 1. Model: `node "<bstack scripts>/model.mjs" lane build <n> -R <owner/repo>` prints `{ model, effort }` (`research` or `mechanical` for those kinds; `--failed <n>` after failed lanes). Map the family to the provider's model id from `orchestrator_capabilities`; `session` means the orchestrator's own model.
 2. Brief: `node "<bstack scripts>/lane.mjs" brief` with `{ "goal", "done", "constraints": [...] }` on stdin. It prints Goal, Done when, Constraints and Result form, in English; it refuses numbered steps, because a brief says what, never how. An open task (research, a question) gets `{ "goal", "done", "open": true }`: a goal and a done-when only.
 3. Slot: a machine and a Claude account, from the [round](#the-machines-of-a-round): `node "<bstack scripts>/place.mjs" pick --round <file>`, with `--queue <the queue's output file>` in a queue, else with `"repo"` and `"tickets"` in the round file. One call places every ticket of a round, so they spread; never place by hand.
@@ -31,8 +31,7 @@ One lane per ticket, in the ticket's repo, in its own worktree. Every lane, on a
 
 Constraints every build brief carries:
 - Build issue <url> in <owner/repo> through the bstack ticket and ship playbooks; a `bstack:judge` you start judges.
-- Done means the PR that says `Closes #<n>` is squash-merged with green checks and a verdict for its head (none in the fast lane of the ship playbook), read back as merged, the issue is closed, and the branch and worktree are removed.
-- Fresh base and fast check before merge: merge the default branch in right before merging and run `checks.mjs` on that head (the ship playbook; #349 is why).
+- Done means land (`land.mjs`, the ship playbook) answers `done` for the PR that says `Closes #<n>`: from the committed branch on, run it and do what its `next` says.
 - Start from the default branch on origin.
 - No deploys. A question on the stop list of the session rules: do not ask anyone; stop and report it in `questions` with state `needs_owner`.
 - Three rounds with blocking findings: stop with state `capped`, the PR, its head and its open findings; ask no one.
@@ -66,28 +65,27 @@ When the owner answers, remove the label and send the answer to the lane, or sta
 
 A lane on another machine is read, answered and settled with that machine's `environmentId`.
 
-Pipe the lane's last message to `node "<bstack scripts>/lane.mjs" result`. It prints the result as JSON matching [lane-result.schema.json](lane-result.schema.json), or what did not fit. A result that does not fit goes back to the lane with `t3_thread_send` and `outputSchema` set to the schema file; that is not reading its work.
+`node "<bstack scripts>/lane.mjs" result` with the lane's last message on stdin prints the result as JSON matching [lane-result.schema.json](lane-result.schema.json), or what did not fit. Send one that does not fit back with `t3_thread_send` and `outputSchema` set to the schema file.
 
-- `merged`: the lane read the merge back; do not read GitHub again for it.
 - A lane nothing waits on any more (merged, or closed at the cap) gets its thread settled (`t3_thread_organize`); a lane with an open question stays unsettled, so a renewal still finds it.
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): sort each question.
   - **Technical** (how to build, which tool, a test approach, and any reversible choice inside the ticket's scope, even one that shapes behaviour): answer it yourself, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (`gh issue comment`: the question, the answer, why).
   - **The owner's**: on the stop list of the session rules, or about goal, scope, priority or a product choice no experiment can settle. Collect it; the other lanes go on.
 - `capped`: see [At the cap](#at-the-cap).
-- `harness_problems` (where bstack itself got in the lane's way): pass them on as the lane wrote them in the report under that lane's ticket. `bstack:correct` gets every one from `friction-report.mjs`, which reads each `lane.mjs result` output in the transcripts, across renewals. You file them, since a lane does not: one `report-defect.mjs` run per problem that is a defect by the session rules, with the lane's `kind`, the script, rule or tool it names as `command`, and its `detail` as `answer` and, where it says so, `why` (else "The lane did not say."). Put the URL beside the problem in the report. A report that is not filed goes there as the script's message; it stops no lane.
+- `harness_problems` (where bstack itself got in the lane's way): pass them on as the lane wrote them in the report under that lane's ticket. `bstack:correct` finds them in the transcripts. A lane files none, so you do: one `report-defect.mjs` run per problem that is a defect by the session rules, with the lane's `kind`, the script, rule or tool it names as `command`, and its `detail` as `answer` and, where it says so, `why` (else "The lane did not say."). Put the URL beside the problem in the report. When filing fails, put the script's message there; it stops no lane.
 - A judge verdict UNPROVEN (the lane reports what proof could not run where it is): the gate stays shut. Start a fresh judge where that proof can run, as a lane on a machine that has it (`t3_environment_links`), with the goal "Run bstack:judge on PR <n> in <owner/repo>" and done when its verdict for the head is posted. Only when no machine has it is it the owner's: the OK line the gate names.
 - A lane that failed on the account limit (its result starts with `Claude API rate limit reached`): start the lane again through `place.mjs pick` in a new round, whose `quota` reads that account as `rejected` until its reset. Its brief adds the constraint "Continue from the pushed branch <branch> and its PR; do not start over", with the branch from `gh pr list -R <repo> --search "Closes #<n> in:body" --json number,headRefName` or the ticket's status comment. No pushed branch: start from the default branch.
 
-Before ending a turn with owner questions, ask them all at once, each with your recommended answer, and record each on the issue it is about: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`, so a renewal finds it on the board and does not ask it again. When the owner answers, send the answer to the lane that asked, comment it on the issue and remove the label.
+Ask owner questions all at once at the end of the turn, each with your recommended answer. First record each on its issue, so a renewal does not ask it again: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`. The owner's answer goes to the lane that asked and as a comment on the issue; then remove the label.
 
 ## At the cap
 
 A `capped` lane hands over its PR, head and open findings. Choose one:
 - **Another approach**: the findings show the approach is wrong. Close the PR with a comment naming the open findings, and start a fresh lane on the ticket (`model.mjs lane build <n> --failed <lanes so far>`) with a constraint naming the approach that failed.
-- **Merge with follow-up issues**: the open findings are real but smaller than what the change is worth. File one issue per open finding in the PR's repo, its body naming the PR URL and the finding id. Then, from outside the PR's checkout, run `node "<bstack scripts>/cap-ok.mjs" <pr> -R <owner/repo> --follow-up <id>=<issue> ...`. It posts the orchestrator's OK for the head only when the rounds reached the cap, the checks are green, the PR changes no policy file, a revert undoes it (tier below 2, or an internal repo and no schema change or deletion of data), and every open finding has its issue; otherwise it prints each condition that failed. Then send the lane: merge and clean up.
+- **Merge with follow-up issues**: the open findings are real but smaller than what the change is worth. File one issue per open finding in the PR's repo, its body naming the PR URL and the finding id. Then, from outside the PR's checkout, run `node "<bstack scripts>/cap-ok.mjs" <pr> -R <owner/repo> --follow-up <id>=<issue> ...`. It posts the orchestrator's OK for the head only when the rounds reached the cap, the checks are green, the PR changes no policy file, a revert undoes it, and every open finding has its issue; otherwise it prints each condition that failed. Then send the lane: run land again.
 - **Close the PR**: the change is not worth having.
 
-Never merge over an open finding about data loss, security or access: that goes to the owner, as does a refused OK that another approach cannot fix. A ticket whose acceptance criterion still fails stays open: before the merge, the lane replaces `Closes #<n>` in the PR body with `Part of #<n>`, and the ticket gets a comment naming the follow-up issues.
+Never merge over an open finding about data loss, security or access: that goes to the owner, as does a refused OK that another approach cannot fix. A ticket whose acceptance criterion still fails stays open: before the merge, the lane replaces `Closes #<n>` in the PR body with `Part of #<n>` (`gh pr edit`; land puts a lost `Closes` back), and the ticket gets a comment naming the follow-up issues.
 
 ## Renewal
 
