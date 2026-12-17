@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collect, lanes, parseArgs, placements, plan, sharedBuilds, toRef } from '../plugins/bstack/scripts/queue.mjs';
+import { batchable, collect, lanes, parseArgs, placements, plan, sharedBuilds, toRef } from '../plugins/bstack/scripts/queue.mjs';
 
 const url = (repo, n) => `https://github.com/${repo}/issues/${n}`;
 const t = (n, { repo = 'o/r', state = 'ready', blockedBy = [], labels = [], reason } = {}) => ({
@@ -481,4 +481,108 @@ test('#589: a repo that cannot be read counts as shared, and the reason says so'
 
 test('#589: parseArgs leaves the cap open without --builders, so cargo lanes get their own', () => {
   assert.equal(parseArgs(['1', '-R', 'o/r']).builders, null);
+});
+
+// #603: in an internal repo one lane may build up to four overlapping tickets of one spec in one PR.
+const SPEC = 90;
+const ticketIssue = (n, { repo = 'o/r', spec = SPEC, tier = 1, surface = 'node', ...more } = {}) => ({
+  ...issue(repo, n, more), parent: spec && { url: url(repo, spec) }, body: `Expected tier: ${tier}\nProof surface: ${surface}\n`,
+});
+const shareOne = (...ns) => Object.fromEntries(ns.map(n => [`o/r#${n}`, ['src/a.js', `src/${n}.js`]]));
+
+function queueOf(list, { areas = shareOne(...list.map(i => i.number)), exposure = 'internal', specLabels = ['plan:spec'], ...opts } = {}) {
+  const byUrl = new Map(list.map(i => [i.url, i]));
+  const calls = [];
+  const gh = args => {
+    calls.push(args.join(' '));
+    if (args[0] === 'api') {
+      if (args.at(-1).endsWith('/contents/.github/bstack-exposure.txt') && exposure) return exposure;
+      throw Object.assign(new Error('failed'), { stderr: 'gh: Not Found (HTTP 404)' });
+    }
+    return JSON.stringify(byUrl.get(args[2]) ?? { labels: specLabels.map(name => ({ name })) });
+  };
+  const has = cmd => cmd === 'node';
+  const tickets = collect(gh, list.map(i => toRef(i.url)), { has });
+  return { ...plan(tickets, { ...opts, areas, specs: batchable(gh, tickets, { areas, has }) }), calls };
+}
+const batches = out => out.start.map(s => s.batch?.map(ref => Number(ref.split('#')[1])) ?? s.number);
+const ready = (...ns) => ns.map(n => ticketIssue(n));
+
+test('#603: two overlapping tickets of one spec start as one batch, also on several machines', () => {
+  const out = queueOf(ready(1, 2));
+  assert.deepEqual(batches(out), [[1, 2]]);
+  assert.deepEqual([out.start[0].ref, out.start[0].batch], ['o/r#1', ['o/r#1', 'o/r#2']]);
+  const two = queueOf(ready(1, 2), TWO);
+  assert.deepEqual(two.start.map(s => [s.batch, s.overlaps, s.notWith, s.notOn]), [[['o/r#1', 'o/r#2'], [], [], []]]);
+  assert.deepEqual(two.waiting, []);
+});
+
+test('#603: a batch has at most four tickets, and a fifth overlapping one waits for it', () => {
+  assert.deepEqual(batches(queueOf(ready(1, 2, 3, 4))), [[1, 2, 3, 4]]);
+  assert.deepEqual(batches(queueOf(ready(1, 2, 3, 4, 5))), [[1, 2, 3, 4]]);
+  const areas = areasFrom(Object.fromEntries([1, 2, 3, 4, 5].map(n => [n, ['a']])));
+  const two = queueOf(ready(1, 2, 3, 4, 5), { ...TWO, areas });
+  assert.deepEqual(batches(two), [[1, 2, 3, 4]]);
+  assert.deepEqual(two.waiting.map(w => [w.ref, w.for]), [['o/r#5', 'goes after o/r#1, o/r#2, o/r#3, o/r#4: they share files or one blocks the other']]);
+});
+
+test('#603: a ticket of expected tier 2, or without a tier, stays out of the batch', () => {
+  assert.deepEqual(batches(queueOf([ticketIssue(1), ticketIssue(2, { tier: 2 }), ticketIssue(3, { tier: 0 })])), [[1, 3]]);
+  assert.deepEqual(batches(queueOf([ticketIssue(1, { tier: 2 }), ticketIssue(2), ticketIssue(3)])), [1]);
+  for (const tier of ['0|1|2', '', '10']) assert.deepEqual(batches(queueOf([ticketIssue(1), ticketIssue(2, { tier })])), [1], tier);
+});
+
+test('#603: a repo that is not marked internal starts one ticket, and none of its tickets is read again', () => {
+  for (const exposure of [null, 'external', 'internal\nexternal']) {
+    const out = queueOf(ready(1, 2), { exposure });
+    assert.deepEqual(batches(out), [1], String(exposure));
+    assert.ok(out.calls.every(call => !call.includes('parent')), String(exposure));
+  }
+});
+
+test('#603: tickets of two specs, of none, or of a map never share a batch', () => {
+  assert.deepEqual(batches(queueOf([ticketIssue(1), ticketIssue(2, { spec: 91 }), ticketIssue(3)])), [[1, 3]]);
+  assert.deepEqual(batches(queueOf([ticketIssue(1, { spec: null }), ticketIssue(2, { spec: null })])), [1]);
+  assert.deepEqual(batches(queueOf(ready(1, 2), { specLabels: ['plan:map'] })), [1]);
+});
+
+test('#603: every pair in a batch shares an area, so tickets apart start in lanes of their own', () => {
+  const chain = areasFrom({ 1: ['a', 'x'], 2: ['x', 'y'], 3: ['y', 'b'] });
+  assert.deepEqual(batches(queueOf(ready(1, 2, 3), { areas: chain })), [[1, 2]]);
+  assert.deepEqual(batches(queueOf(ready(1, 2), { areas: areasFrom({ 1: ['a'], 2: ['b'] }) })), [1, 2]);
+  assert.deepEqual(batches(queueOf(ready(1, 2), { areas: areasFrom({ 1: ['a'], 2: ['.'] }) })), [1], 'the whole repo goes alone');
+});
+
+test('#603: a ticket blocked only from inside the batch joins after its blocker, one blocked from outside does not', () => {
+  const blocked = (n, by, more) => ticketIssue(n, { blockedBy: by.map(b => [`o/r#${b}`, 'OPEN']), ...more });
+  for (const opts of [{}, TWO]) {
+    assert.deepEqual(batches(queueOf([blocked(1, [2]), ticketIssue(2), blocked(3, [1])], opts)), [[2, 1, 3]]);
+    const out = queueOf([ticketIssue(1), blocked(2, [1, 70]), blocked(3, [2])], opts);
+    assert.deepEqual([batches(out), out.waiting.map(w => w.ref)], [[1], ['o/r#2', 'o/r#3']]);
+  }
+  assert.deepEqual(batches(queueOf([ticketIssue(1), blocked(2, [1], { surface: 'nosuchtool' })])), [1], 'its proof cannot run here');
+});
+
+test('#603: a ticket for a person, a broken base and a claimed ticket stay out of a batch', () => {
+  assert.deepEqual(batches(queueOf([ticketIssue(1), ticketIssue(2, { labels: ['ready-for-human'] }), ticketIssue(3)])), [[1, 3]]);
+  const fix = [ticketIssue(1, { labels: ['broken-base'] }), ticketIssue(2)];
+  assert.deepEqual(batches(queueOf(fix, { broken: { 'o/r': ['o/r#1'] } })), [1]);
+  assert.deepEqual(batches(queueOf([ticketIssue(1, { assignees: ['me'] }), ticketIssue(2), ticketIssue(3)])), []);
+});
+
+test('#603: a running batch is one builder, claimed or named in --running, and holds back what overlaps', () => {
+  const claimed = [1, 2, 3].map(n => ticketIssue(n, { assignees: ['me'] }));
+  const areas = { ...shareOne(1, 2, 3), 'o/r#4': ['src/a.js'] };
+  const one = queueOf([...claimed, ...ready(4, 5, 6, 7)], { areas });
+  assert.deepEqual([one.running, batches(one)], [1, [5, 6]]);
+  const named = parseArgs(['1', '-R', 'o/r', '--running', '#1+2+3@m1', '--machines', 'm1,m2']);
+  assert.deepEqual([named.running, named.on], [['o/r#1+2+3'], { 'o/r#1': 'm1', 'o/r#2': 'm1', 'o/r#3': 'm1' }]);
+  const opts = { areas, machines: named.machines, running: named.running, on: named.on };
+  for (const list of [claimed, ready(1, 2, 3)]) {
+    const out = queueOf([...list, ...ready(4, 5)], opts);
+    assert.deepEqual([out.running, batches(out), out.machines[0]], [1, [5], { machine: 'm1', running: 1, free: 2 }]);
+  }
+  assert.equal(plan([t(8)], { running: ['x/y#1+2+3'], machines: ['m1', 'm2'], on: { 'x/y#1': 'm1', 'x/y#2': 'm1', 'x/y#3': 'm1' } }).machines[0].running, 1, 'also from outside the queue');
+  assert.throws(() => parseArgs(['1', '-R', 'o/r', '--running', 'o/r#1+o/s#2']), /two repos in one lane/);
+  assert.throws(() => parseArgs(['1', '-R', 'o/r', '--running', '#1+x']), /cannot read ticket ref x/);
 });

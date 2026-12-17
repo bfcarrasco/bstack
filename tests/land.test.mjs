@@ -31,10 +31,10 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   repo.branch('feat/it');
   let head = repo.commit('change', Object.keys(files).length ? files : { 'b.js': 'export const b = 2;\n' });
 
-  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: true, merges: 0 };
-  const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: [{ number: 5, url: `https://github.com/${REPO}/issues/5` }], mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
+  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0 };
+  const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
   // What GitHub does when PR `n` merges at `sha`.
-  const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); if (hub.closes) hub.tickets[5] = 'CLOSED'; };
+  const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); for (const ticket of hub.closes) hub.tickets[ticket] = 'CLOSED'; };
   const baseTip = () => repo.remote('main');
   const open = fields => hub.prs.push({ number: hub.prs.length + 1, url: `https://github.com/${REPO}/pull/${hub.prs.length + 1}`, state: 'OPEN', baseRefName: 'main', ...fields });
   const judged = [];
@@ -582,9 +582,21 @@ test('a branch another open PR comes from stays', async () => {
 
 test('a ticket GitHub left open is a fix, after the clean-up', async () => {
   const w = await ready();
-  w.hub.closes = false;
+  w.hub.closes = [];
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, answer.open, answer.command, answer.removed.length], ['fix', 'ticket-open', ['#5'], 'gh issue close 5 -R o/r', 3]);
+});
+
+test('#603: every ticket a PR closes is read back, and one GitHub left open is named', async () => {
+  const closing = async closes => {
+    const w = await ready();
+    Object.assign(w.hub, { tickets: { 5: 'OPEN', 6: 'OPEN', 7: 'OPEN' }, closes });
+    return (await w.land()).answer;
+  };
+  const all = await closing([5, 6, 7]);
+  assert.deepEqual([all.next, all.tickets], ['done', ['#5', '#6', '#7']]);
+  const some = await closing([5, 7]);
+  assert.deepEqual([some.state, some.tickets, some.open, some.command], ['ticket-open', ['#5', '#7'], ['#6'], 'gh issue close 6 -R o/r']);
 });
 
 test('a tier 2 change merges on the builder\'s word that a revert undoes it, or the owner\'s OK, also one carried over a fresh base', async () => {

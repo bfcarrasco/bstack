@@ -175,3 +175,15 @@ test('#537: lanes on a linked machine are found by who delegated them, each with
   const out = lanes([{ currentThreadId: ME, threads: [near] }, { currentThreadId: null, threads: [far('o/r#8 far', ME), far('o/r#9 other', 'thread:other')] }]);
   assert.deepEqual(out.lanes.map(l => [l.ticket, l.machine]), [[7, 'mach1'], [8, 'mach2']]);
 });
+
+// #603: a lane that builds several tickets in one PR names them all, in its title and in its result.
+test('#603: the title of a batch lane names its tickets, and its result each ticket\'s PR and state', () => {
+  const [batch, one] = lanes({ currentThreadId: ME, threads: [thread('o/r#7+9+12 Three in one', 'running'), thread('o/r#8 3+4 is 7', 'running')] }).lanes;
+  assert.deepEqual([batch.ticket, batch.tickets, one.ticket, one.tickets], [7, [7, 9, 12], 8, undefined]);
+  const row = (ticket, pr, state) => ({ ticket, pr, state });
+  const done = { ...MERGED, batch: [row(7, 9, 'merged'), row(8, 10, 'merged'), row(11, null, 'released')] };
+  assert.equal(result(JSON.stringify(done)), JSON.stringify(done));
+  assert.throws(() => result(JSON.stringify({ ...done, batch: [row(7, 9, 'merged'), row(8, 10, 'capped')] })), /state merged needs #8 merged or released, not capped/);
+  assert.deepEqual(check({ ...MERGED, batch: [{ ticket: 7, state: 'merged' }] }), ['result.batch[0]: missing pr']);
+  assert.match(brief(BUILD), /^Optional: batch\. Only from a lane with several tickets/m);
+});

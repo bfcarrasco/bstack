@@ -17,11 +17,15 @@
 // A repo that builds into a shared target dir (#589; sharedBuilds reads it from the repo, and counts one it cannot read
 // as shared) takes one builder per machine, across repos, however many tickets are ready: --builders raises it.
 // The command prints `shared` (repo to the reason it counts) for place.mjs pick.
+// A start with `batch` (#603) is one lane that builds those tickets, in that order, in one PR: up to four of one spec in
+// an internal repo, each pair sharing an area, each with expected tier 0 or 1 and no open blocker outside the batch.
+// --running names such a lane as owner/repo#1+2+3.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { frontier } from './tracker.mjs';
+import { frontier, missingTools } from './tracker.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { capsOf, machineName, placedOn, plural, repoOfRef } from './lib/lane-threads.mjs';
+import { capsOf, laneRef, machineName, placedOn, plural, repoOfRef, ticketsIn } from './lib/lane-threads.mjs';
+import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 
 const USAGE = 'usage: queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--off <id,...>] [--builders <n>]';
 export const BROKEN_BASE = 'broken-base';
@@ -138,7 +142,39 @@ export function lanesPerPair(tickets, areas = {}) {
   return groups.map(g => ({ repo: repoOf(g[0].ref), areas: [...new Set(g.flatMap(t => t.areas))].sort(), tickets: blockerOrder(g) }));
 }
 
-const blocks = (a, b) => [...(b.blockedBy ?? []), ...(b.startedBefore ?? [])].includes(a.ref);
+const refsOf = t => t.batch ?? [t.ref];
+const blocks = (a, b) => refsOf(a).some(ref => [...(b.blockedBy ?? []), ...(b.startedBefore ?? [])].includes(ref));
+
+const MAX_BATCH = 4;
+
+// Tickets one lane builds, seen as one ticket.
+function asOne(members) {
+  if (members.length === 1) return members[0];
+  const batch = members.map(t => t.ref);
+  const all = key => [...new Set(members.flatMap(t => t[key] ?? []))].filter(ref => !batch.includes(ref));
+  return { ...members[0], batch, areas: all('areas'), blockedBy: all('blockedBy'), startedBefore: all('startedBefore') };
+}
+
+function batchFrom(first, candidates, mayShare) {
+  const batch = [first];
+  const inBatch = ref => batch.some(t => t.ref === ref);
+  const fits = t => !inBatch(t.ref) && t.blockedBy.every(inBatch) && batch.every(other => mayShare(t, other));
+  while (batch.length < MAX_BATCH) {
+    const next = candidates.find(fits);
+    if (!next) break;
+    batch.push(next);
+  }
+  return asOne(batch);
+}
+
+function buildersOf(alive, together) {
+  let groups = [];
+  for (const t of alive) {
+    const own = groups.filter(g => g.some(other => together(t, other)));
+    groups = [...groups.filter(g => !own.includes(g)), [...own.flat(), t]];
+  }
+  return groups.map(asOne);
+}
 
 function mayStartBeside(t, going, ready) {
   if (going.some(g => relation(t, g) === 'lane' || blocks(t, g) || blocks(g, t))) return false;
@@ -147,6 +183,7 @@ function mayStartBeside(t, going, ready) {
   return !going.some(sameRepo) && !ready.some(r => sameRepo(r) && !isWholeRepo(r));
 }
 
+const startOf = t => ({ ref: t.ref, ...(t.batch ? { batch: t.batch } : {}) });
 const overlapsOf = (t, going) => going.filter(g => g.ref !== t.ref && relation(t, g) === 'part').map(g => g.ref);
 
 function roomFor(starts, running, machines, { caps, isShared }) {
@@ -166,15 +203,16 @@ function roomFor(starts, running, machines, { caps, isShared }) {
   return { fits, slots, overlapping, going };
 }
 
-function startOnMachines(tickets, { areas, running, caps, isShared, machines, on, stateOf }) {
-  const queued = withAreas(tickets, areas);
-  const inQueue = new Set(tickets.map(t => t.ref));
-  const outside = withAreas([...new Set(running)].filter(ref => !inQueue.has(ref)).map(ref => ({ ref })), areas);
-  const alive = [...queued.filter(t => ['running', 'unknown'].includes(stateOf(t))), ...outside].map(t => ({ ...t, machine: on[t.ref] }));
+function startOnMachines(queued, { outside, caps, isShared, machines, on, stateOf, together, mayShare, candidates }) {
+  const alive = buildersOf([...queued.filter(t => ['running', 'unknown'].includes(stateOf(t))), ...outside].map(t => ({ ...t, machine: on[t.ref] })), together);
   const ready = queued.filter(t => stateOf(t) === 'ready');
   const starts = [];
+  const free = t => !starts.some(s => refsOf(s).includes(t.ref));
+  const canStart = t => mayStartBeside(t, [...alive, ...starts], ready) && roomFor([...starts, t], alive, machines, { caps, isShared }).fits;
   for (const t of wholeRepoLast(blockerOrder(ready))) {
-    if (mayStartBeside(t, [...alive, ...starts], ready) && roomFor([...starts, t], alive, machines, { caps, isShared }).fits) starts.push(t);
+    if (!free(t)) continue;
+    const start = [batchFrom(t, candidates.filter(free), mayShare), t].find(canStart);
+    if (start) starts.push(start);
   }
   const { slots, overlapping, going } = roomFor(starts, alive, machines, { caps, isShared });
   const building = [...alive, ...starts].filter(t => isShared(t.ref)).map(t => t.ref);
@@ -182,29 +220,33 @@ function startOnMachines(tickets, { areas, running, caps, isShared, machines, on
   const start = starts.map(t => {
     const overlap = overlapping.includes(t);
     return {
-      ref: t.ref,
+      ...startOf(t),
       notOn: slots.filter(s => (overlap ? !s.takesOverlap : !s.free) || (isShared(t.ref) && !s.sharedFree)).map(s => s.machine),
       notWith: overlap ? overlapping.filter(o => o !== t).map(o => o.ref) : [],
       overlaps: overlapsOf(t, going),
     };
   });
-  return { running: alive.length, start, machines: slots.map(({ machine, running: count, free }) => ({ machine, running: count, free })),
+  return { running: alive.filter(t => stateOf(t) !== 'unknown').length, start, machines: slots.map(({ machine, running: count, free }) => ({ machine, running: count, free })),
     building: sharedLeft <= 0 ? [...new Set(building)] : null };
 }
 
-function startPerLane(laneList, caps, { isShared, outside }) {
-  const claimed = laneList.flatMap(l => l.tickets).filter(t => t.state === 'running').map(t => t.ref);
-  const building = [...new Set([...claimed, ...outside])].filter(isShared);
+function startPerLane(queued, { laneList, outside, caps, isShared, stateOf, together, mayShare, candidates }) {
+  const byRef = new Map(queued.map(t => [t.ref, t]));
+  const ticketsOf = lane => lane.tickets.map(t => byRef.get(t.ref));
+  const isRunning = t => stateOf(t) === 'running';
+  const builders = buildersOf([...laneList.flatMap(ticketsOf).filter(isRunning), ...outside], together);
+  const running = builders.filter(b => refsOf(b).some(ref => byRef.has(ref))).length;
+  const building = builders.map(b => b.ref).filter(isShared);
   const start = [];
-  for (const l of laneList) {
-    if (claimed.length + start.length >= caps.all) break;
-    if (l.tickets.some(t => t.state === 'running')) continue;
-    const next = l.tickets.find(t => t.state === 'ready');
+  for (const lane of laneList.map(ticketsOf)) {
+    if (running + start.length >= caps.all) break;
+    if (lane.some(isRunning)) continue;
+    const next = lane.find(t => stateOf(t) === 'ready');
     if (!next || (isShared(next.ref) && building.length >= caps.shared)) continue;
-    start.push({ ref: next.ref });
+    start.push(startOf(batchFrom(next, candidates.filter(t => lane.includes(t)), mayShare)));
     if (isShared(next.ref)) building.push(next.ref);
   }
-  return { running: claimed.length, start, building: building.length >= caps.shared ? building : null };
+  return { running, start, building: building.length >= caps.shared ? building : null };
 }
 
 function heldBackBy(t, laneList, going, sharedWhy) {
@@ -265,6 +307,32 @@ export function sharedBuilds(gh, repos) {
   return shared;
 }
 
+const EXPECTED_TIER_0_OR_1 = /^Expected tier:[ \t]*[01](?![\d|])/m;
+const needsOwnPr = t => labels(t).some(l => OWNER_LABELS[l] || l.startsWith('plan:') || l === BROKEN_BASE);
+
+function isInternal(gh, repo) {
+  try { return exposureOf(fileOnDefaultBranch(gh, repo, EXPOSURE) ?? '') === 'internal'; } catch { return false; }
+}
+
+function cached(read) {
+  const known = new Map();
+  return key => (known.has(key) ? known.get(key) : known.set(key, read(key)).get(key));
+}
+
+// The spec of each ticket that may share a PR with another one, read only where two tickets of an internal repo overlap.
+export function batchable(gh, tickets, { areas = {}, has } = {}) {
+  const internal = cached(repo => isInternal(gh, repo));
+  const isSpec = cached(url => labels(JSON.parse(gh(['issue', 'view', url, '--json', 'labels']))).includes('plan:spec'));
+  const listed = withAreas(tickets, areas);
+  const sharesAnArea = t => listed.some(other => other.ref !== t.ref && relation(t, other) !== 'apart');
+  const read = listed.filter(t => t.state !== 'owner' && !needsOwnPr(t) && !isWholeRepo(t) && sharesAnArea(t) && internal(repoOf(t.ref)));
+  return Object.fromEntries(read.flatMap(t => {
+    const { body, parent } = JSON.parse(gh(['issue', 'view', issueArg(t.ref), '--json', 'body,parent']));
+    const fits = EXPECTED_TIER_0_OR_1.test(body ?? '') && !missingTools(body, has).length && parent && isSpec(parent.url);
+    return fits ? [[t.ref, toRef(parent.url)]] : [];
+  }));
+}
+
 const heldFor = (ref, broken) => `the base of ${repoOf(ref)} is broken: waits for the fix in ${broken[repoOf(ref)].join(', ')}`;
 
 function waitsFor(t, all) {
@@ -274,11 +342,12 @@ function waitsFor(t, all) {
   return `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
 }
 
-export function plan(tickets, { areas = {}, running = [], builders = null, broken = {}, machines = [], off = [], on: live = {}, placed = {}, shared = {} } = {}) {
+export function plan(tickets, { areas = {}, running = [], builders = null, broken = {}, machines = [], off = [], on: live = {}, placed = {}, shared = {}, specs = {} } = {}) {
   const caps = capsOf(builders);
   const sharedBy = new Map(Object.entries(shared).map(([repo, why]) => [repo.toLowerCase(), why]));
   const isShared = ref => sharedBy.has(repoOfRef(ref));
-  const alive = new Set(running);
+  const liveLanes = running.map(ticketsIn);
+  const alive = new Set(liveLanes.flat());
   const isClaimed = t => t.state === 'running';
   const onOff = t => off.includes(placed[t.ref]) && !alive.has(t.ref) && (isClaimed(t) || !labels(t).some(l => OWNER_LABELS[l]));
   const unknown = new Set(tickets.filter(onOff).map(t => t.ref));
@@ -294,16 +363,24 @@ export function plan(tickets, { areas = {}, running = [], builders = null, broke
     tickets: lane.tickets.map(t => ({ ref: t.ref, number: t.number, title: t.title, url: t.url, state: stateOf(t), ...(severalMachines && on[t.ref] ? { machine: on[t.ref] } : {}) })),
   }));
   const inQueue = new Set(tickets.map(t => t.ref));
-  const { running: occupied, start: chosen, building, ...perMachine } = severalMachines
-    ? startOnMachines(tickets, { areas, running, caps, isShared, machines, on, stateOf })
-    : startPerLane(laneList, caps, { isShared, outside: running.filter(ref => !inQueue.has(ref)) });
+  const queued = withAreas(tickets, areas);
+  const mayShare = (a, b) => Boolean(specs[a.ref]) && specs[a.ref] === specs[b.ref] && relation(a, b) !== 'apart';
+  const liveLaneOf = t => liveLanes.find(refs => refs.includes(t.ref));
+  // Two overlapping lanes never run on one machine, so claimed tickets there that may share a PR are one builder.
+  const together = (a, b) => (liveLaneOf(a) && liveLaneOf(b) ? liveLaneOf(a) === liveLaneOf(b) : a.machine === b.machine && mayShare(a, b));
+  const choice = {
+    outside: withAreas([...alive].filter(ref => !inQueue.has(ref)).map(ref => ({ ref })), areas),
+    candidates: queued.filter(t => ['ready', 'blocked'].includes(stateOf(t))), caps, isShared, stateOf, together, mayShare,
+  };
+  const { running: runningCount, start: chosen, building, ...perMachine } = severalMachines
+    ? startOnMachines(queued, { ...choice, machines, on })
+    : startPerLane(queued, { ...choice, laneList });
   const only = machines[0] ?? Object.values(on)[0];
   const place = severalMachines ? 'every machine' : only ? machineName(only) : 'this machine';
   const sharedWhy = t => building && isShared(t.ref)
     && `its repo builds into a shared target dir (${sharedBy.get(repoOfRef(t.ref))}): ${place} holds ${plural(caps.shared, 'such builder')} at a time, now ${building.join(', ')}`;
   const listed = new Map(laneList.flatMap(l => l.tickets.map(t => [t.ref, { ...t, lane: l.lane }])));
   const start = chosen.map(({ ref, ...placing }) => ({ ...listed.get(ref), ...placing }));
-  const runningCount = occupied - unknown.size;
   const ownRunning = tickets.some(t => stateOf(t) === 'running');
   const end = !tickets.length ? 'done' : !ownRunning && !start.length ? 'owner' : null;
   const reasons = {
@@ -311,8 +388,8 @@ export function plan(tickets, { areas = {}, running = [], builders = null, broke
     unknown: t => `its lane is on ${machineName(on[t.ref])}, which is off: state unknown, so it is not started again`,
     ready: t => heldBackBy(touched.get(t.ref), laneList, going, sharedWhy(t)),
   };
-  const started = new Set(start.map(s => s.ref));
-  const touched = new Map(withAreas(tickets, areas).map(t => [t.ref, t]));
+  const started = new Set(start.flatMap(refsOf));
+  const touched = new Map(queued.map(t => [t.ref, t]));
   const going = [...touched.values()].filter(t => started.has(t.ref) || ['running', 'unknown'].includes(stateOf(t)));
   const namesReady = severalMachines || off.length > 0;
   const waits = ['owner', 'blocked', 'held', 'unknown', ...(namesReady ? ['ready'] : [])];
@@ -355,12 +432,18 @@ export function parseArgs(argv) {
   out.refs = raw.map(r => toRef(r, out.repo));
   out.running = out.running.map(entry => {
     const [, ticket, machine] = /^([^@]*)(?:@(.*))?$/.exec(entry.trim());
-    const ref = toRef(ticket, out.repo);
+    const [first, ...more] = ticket.split('+');
+    const head = toRef(first, out.repo);
+    const tickets = [head, ...more.map(n => toRef(n, repoOf(head)))];
+    if (tickets.some(ref => repoOf(ref) !== repoOf(head))) throw new Error(`--running ${entry} names two repos in one lane\n${USAGE}`);
+    const ref = laneRef(tickets);
     if (machine === undefined) return ref;
     if (!machine) throw new Error(`--running ${entry} names no machine after @\n${USAGE}`);
     if (!out.machines.length) throw new Error(`--running ${entry} names a machine, so --machines is needed\n${USAGE}`);
-    if ((out.on[ref] ?? machine) !== machine) throw new Error(`--running puts ${ref} on two machines\n${USAGE}`);
-    out.on[ref] = machine;
+    for (const one of tickets) {
+      if ((out.on[one] ?? machine) !== machine) throw new Error(`--running puts ${one} on two machines\n${USAGE}`);
+      out.on[one] = machine;
+    }
     return ref;
   });
   return out;
@@ -376,7 +459,8 @@ if (isMain(import.meta.url)) {
     const broken = brokenBases(realGh, tickets.map(t => repoOf(t.ref)));
     const placed = args.machines.length ? placements(realGh, tickets, args) : {};
     const shared = sharedBuilds(realGh, [...tickets.map(t => repoOf(t.ref)), ...args.running.map(repoOf)]);
-    const result = { ...plan(tickets, { ...args, areas, broken, placed, shared }), shared };
+    const specs = batchable(realGh, tickets, { areas });
+    const result = { ...plan(tickets, { ...args, areas, broken, placed, shared, specs }), shared };
     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   } catch (e) {
     process.stderr.write(`queue: ${String(e.stderr || e.message || e).trim()}\n`);

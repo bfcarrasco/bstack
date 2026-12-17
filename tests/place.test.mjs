@@ -379,3 +379,20 @@ test('#601: an account with two profiles is probed once, under its normal id', (
   assert.deepEqual(accounts({ providerInstances: both }), [{ id: 'main', configDir: '/c' }]);
   assert.deepEqual(accounts({ providerInstances: { ...both, main: instance('/c', false) } }), [{ id: 'main', configDir: '/c-lean' }]);
 });
+
+// #603: a batch of the queue is one lane.
+test('#603: a batch takes one slot and names its lane and its tickets; a running one is read back as one', () => {
+  const batch = ['o/r#1', 'o/r#2', 'o/r#3'];
+  const start = [{ ref: 'o/r#1', batch }, { ref: 'o/r#4' }];
+  const out = pickRound({ environments: [env('mach1')], quota: OPEN, now: NOW, start, shared: {} }).placed;
+  assert.deepEqual(out.map(p => [p.ticket, p.batch, p.lane]), [['o/r#1', batch, 'o/r#1+2+3'], ['o/r#4', undefined, undefined]]);
+  assert.match(out[0].constraints.join(), /^Build o\/r#1, o\/r#2, o\/r#3 in this order in one PR/);
+  const pinned = pickRound({ environments: [env('mach1'), env('mach2')], quota: OPEN, now: NOW, start, shared: {}, pin: { 'o/r#3': 'mach2' } }).placed;
+  assert.equal(pinned[0].environmentId, 'mach2', 'a pin on any of its tickets holds');
+  const busy = round([env('mach1', { running: [lane('o/r#1+2+3 Three in one'), lane('o/r#5 x')] }), env('mach2', { running: [lane('o/r#2 old', 'waiting')] })]);
+  const { args, running } = machines(busy, ['o/r']);
+  assert.deepEqual(running, ['o/r#1+2+3@mach1', 'o/r#5@mach1']);
+  assert.match(args, /--running "o\/r#1\+2\+3@mach1,o\/r#5@mach1"/);
+  const next = pickRound({ ...busy, start: [{ ref: 'o/r#6' }, { ref: 'o/r#7' }], links: undefined, environments: busy.environments.slice(0, 1), shared: {} });
+  assert.deepEqual([next.placed.length, next.waiting.length], [1, 1], 'the batch counts as one of the three');
+});
