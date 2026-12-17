@@ -2,7 +2,8 @@
 // Creates or updates the lean Claude profile build threads start from (#601): bstack, what a repo itself declares, and
 // nothing personal. It only writes in <normal config dir>-lean, then reads back what a session there starts with.
 // Usage: node lean-profile.mjs <normal config dir>
-// Exits 1 when the profile cannot be made or still carries something personal, which it names and never deletes.
+// Exits 1 when the profile cannot be made or still carries something personal, which it names and never deletes. Settings
+// beside its own, such as hooks or permission rules, may be there on purpose: it names them and exits 0.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -50,9 +51,10 @@ function writeSettings(lean) {
   const file = path.join(lean, 'settings.json');
   const before = readJson(file);
   const after = { ...before, ...SETTINGS, extraKnownMarketplaces: MARKETPLACES };
-  if (isDeepStrictEqual(before, after)) return false;
-  fs.writeFileSync(file, `${JSON.stringify(after, null, 2)}\n`);
-  return true;
+  const added = Object.keys(before).filter(key => !(key in SETTINGS) && key !== 'extraKnownMarketplaces');
+  const wrote = !isDeepStrictEqual(before, after);
+  if (wrote) fs.writeFileSync(file, `${JSON.stringify(after, null, 2)}\n`);
+  return { wrote, added };
 }
 
 function installPlugin(lean, claude) {
@@ -97,18 +99,19 @@ const realClaude = (args, configDir, options = {}) => spawnSync('claude', args, 
 
 export function setUp(normalDir, claude = realClaude) {
   const lean = ownDir(path.resolve(normalDir));
-  const wrote = writeSettings(lean);
+  const { wrote, added } = writeSettings(lean);
   const installed = installPlugin(lean, claude);
   const start = probe(lean, claude);
   if (!start.hasJudge) throw new Error(`a session on ${lean} starts without bstack`);
-  return { lean, changed: wrote || installed, start, personal: personalIn(lean, start), signedIn: signedIn(claude(['auth', 'status'], lean)) };
+  return { lean, changed: wrote || installed, added, start, personal: personalIn(lean, start), signedIn: signedIn(claude(['auth', 'status'], lean)) };
 }
 
-export function report({ lean, changed, start, personal, signedIn: ready }) {
+export function report({ lean, changed, added, start, personal, signedIn: ready }) {
   const list = names => names.join(', ') || 'none';
   return [
     `${lean}: ${changed ? 'updated' : 'unchanged'}`,
     `  a session there starts with plugins ${list(start.plugins)}; connectors ${list(start.connectors)}; skills beside bstack's ${list(start.skills)}`,
+    ...(added.length ? [`  settings beside bstack's, kept: ${list(added)}; remove what is personal`] : []),
     ...personal.map(item => `  personal, remove it: ${item}`),
     ...(ready ? ['  signed in'] : [
       '  not signed in; the owner runs one of these:',

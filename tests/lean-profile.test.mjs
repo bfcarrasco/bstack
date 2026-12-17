@@ -69,10 +69,12 @@ test('a second run changes nothing and installs nothing; a drifted setting is pu
   assert.ok(second.calls.every(c => !c.line.startsWith('plugin')));
   assert.match(report(state), /unchanged[\s\S]*signed in$/);
   const file = path.join(lean, 'settings.json');
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(before['settings.json']), theme: 'dark', enabledPlugins: { 'bstack@bstack': true, 'own@own': true } }));
-  assert.equal(setUp(normal, fakeClaude().claude).changed, true);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(before['settings.json']), hooks: { Stop: [] }, permissions: { allow: ['Bash(x)'] }, enabledPlugins: { 'bstack@bstack': true, 'own@own': true } }));
+  const drifted = setUp(normal, fakeClaude().claude);
+  assert.deepEqual([drifted.changed, drifted.added], [true, ['hooks', 'permissions']]);
+  assert.match(report(drifted), /settings beside bstack's, kept: hooks, permissions; remove what is personal/);
   const fixed = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.deepEqual([fixed.theme, fixed.enabledPlugins], ['dark', { 'bstack@bstack': true }]);
+  assert.deepEqual([fixed.permissions.allow, fixed.enabledPlugins], [['Bash(x)'], { 'bstack@bstack': true }]);
 });
 
 test('personal content that reached the lean profile is named and left in place', () => {
