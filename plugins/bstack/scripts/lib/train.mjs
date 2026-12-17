@@ -5,7 +5,7 @@
 import { PLAIN_BRANCH } from './carry.mjs';
 import { TRAIN_CONTEXT } from './checks-context.mjs';
 import { carrier, ciState, judgedResults, openBlocking, prRisk, recordRef } from './merge-gate.mjs';
-import { commentsBy, postingAccount, shaOf } from './verdicts.mjs';
+import { commentsBy, postingAccount, shaOf, timeOf } from './verdicts.mjs';
 
 export const TRAIN_LABEL = 'merge-train';
 // Longer than a check run may take: a train that still runs after it can lose its claim, and then records nothing.
@@ -21,10 +21,12 @@ export const claimRef = base => `refs/bstack/train/${encodeURIComponent(base)}`;
 // would merge it: such a PR is not handed over.
 export const judgedByOneOf = (sessions, pr, repo, gh) => sessions.length > 0 && judgedResults(pr, repo, gh).some(r => shaOf('verdict', r.body) && sessions.includes(r.author?.session));
 
-export function handOver(gh, repo, number, sessions = []) {
+// again: a new mark for a PR that carries one, so that it dates from now.
+export function handOver(gh, repo, number, { sessions = [], again = false } = {}) {
   const pr = JSON.parse(gh(['pr', 'view', String(number), '-R', repo, '--json', 'number,url,state,headRefOid,baseRefName']));
   if (pr.state !== 'OPEN') throw new Error(`#${number} is ${String(pr.state).toLowerCase()}, so it cannot be handed to the train`);
   if (judgedByOneOf(sessions, pr, repo, gh)) throw new Error(`#${number} was judged from this session, so it cannot be handed to the train: start bstack:judge as a fresh session`);
+  if (again) takeMarksOff(gh, repo, [{ pr: pr.number }]);
   gh(['api', '-X', 'POST', `repos/${repo}/issues/${pr.number}/labels`, '-f', `labels[]=${TRAIN_LABEL}`]);
   return { pr: pr.number, head: pr.headRefOid, base: pr.baseRefName };
 }
@@ -42,8 +44,9 @@ export function handedOver(gh, repo, base) {
 }
 
 // Why a PR cannot be a member yet, or null: its head needs green checks and a passing verdict, its own or
-// one the merge gate carries to it, with no blocking result still open.
-function notReady(pr, repo, deps) {
+// one the merge gate carries to it, with no blocking result still open. Land asks whether a revert undoes a tier 2 change
+// before it hands the PR over, so one that was judged after that has changed since, and its lane has to hand it over again.
+function notReady(pr, at, repo, deps) {
   if (pr.isDraft) return 'it is a draft';
   if (!PLAIN_BRANCH.test(pr.baseRefName)) return `the base branch name ${JSON.stringify(pr.baseRefName)} cannot go into a GitHub API path as it is`;
   const ci = ciState(pr.statusCheckRollup);
@@ -57,6 +60,8 @@ function notReady(pr, repo, deps) {
   const context = { cwd: null, deps, repo, extraPaths, exposure };
   const verdict = carrier(pr, risk, context)('verdict');
   if (!/^PASS/.test(verdict.result?.result ?? '')) return verdict.result ? `its verdict is ${verdict.result.result}` : `its head has no verdict${verdict.note ? `:${verdict.note}` : ''}`;
+  const judgedAt = Math.max(...pr.results.filter(r => shaOf('verdict', r.body) === verdict.from).map(timeOf));
+  if (risk.tier === 2 && !(Date.parse(at) >= judgedAt)) return 'it is a tier 2 change judged after it was handed over, so its lane has to hand it over again';
   const open = openBlocking(pr, context);
   return open ? `the ${open.label} on ${open.on.slice(0, 7)} is still open` : null;
 }
@@ -66,10 +71,10 @@ export function readyMembers(gh, repo, base) {
   const deps = { gh: (_cwd, args) => gh(args) };
   const members = [];
   const leftOut = [];
-  for (const { pr: number } of handedOver(gh, repo, base)) {
+  for (const { pr: number, at } of handedOver(gh, repo, base)) {
     const pr = JSON.parse(gh(['pr', 'view', String(number), '-R', repo, '--json', PR_FIELDS]));
     const entry = { pr: number, head: pr.headRefOid };
-    const reason = notReady(pr, repo, deps);
+    const reason = notReady(pr, at, repo, deps);
     if (reason) leftOut.push({ ...entry, reason });
     else members.push({ ...entry, title: pr.title });
   }

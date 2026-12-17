@@ -511,12 +511,13 @@ function mayRide(ctx, verdict, deps) {
 async function byTrain(ctx, opts, verdict, deps) {
   if (!mayRide(ctx, verdict, deps)) return null;
   const from = deps.now();
-  for (;;) {
+  for (let first = true; ; first = false) {
     const marked = handedOver(deps.gh, ctx.repo, ctx.baseName);
     const own = marked.some(m => m.pr === ctx.pr);
     const alone = marked.length === Number(own);
     if ((alone && hasBaseTip(ctx, deps)) || dissolved(ctx, deps)) return null;
-    if (!own) handOver(deps.gh, ctx.repo, ctx.pr);
+    const renew = own && first && ctx.risk.tier === 2;
+    if (!own || renew) handOver(deps.gh, ctx.repo, ctx.pr, { again: renew });
     if (alone) return null;
     const train = await deps.train(ctx.baseName);
     if (train.merged?.some(m => m.pr === ctx.pr)) return afterTrain(await clean(ctx, deps), train);

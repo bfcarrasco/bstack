@@ -58,6 +58,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     if (call.startsWith('api user')) return 'me\n';
     if (args.includes('label=merge-train')) return hub.prs.filter(pr => pr.state === 'OPEN' && pr.marked).map(pr => JSON.stringify({ number: pr.number, headRefOid: shaped(pr).headRefOid, timelineItems: { nodes: [{ createdAt: pr.marked, label: { name: 'merge-train' } }] } })).join('\n');
     if (call.startsWith('api graphql')) return judged.map(j => JSON.stringify(j)).join('\n');
+    if (call.includes('DELETE') && call.endsWith('/labels/merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = null; return '[]'; }
     if (call.includes('labels[]=merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = new Date(clock).toISOString(); return '[]'; }
     if (call.startsWith('api -X POST') && call.includes('/labels')) return '["fast-lane"]';
     if (call.startsWith('api -X POST')) { const { title, body: text } = JSON.parse(input); open({ title, body: text }); return JSON.stringify({ number: hub.prs.length }); }
@@ -650,6 +651,20 @@ test('with another PR handed over, land hands this one over, runs the train and 
     assert.deepEqual([answer.next, answer.state, answer.train, answer.tickets], ['done', 'merged', { merged: [2, 1], checked: 'fast', record: 'd'.repeat(40) }, ['#5']]);
     assert.deepEqual([w.asked, w.hub.pushes, w.hub.calls.filter(c => MARK.test(c)).length, w.hub.calls.filter(c => c.startsWith('pr merge')).length], [['main'], 2, 1, 0]);
   }
+});
+
+test('a tier 2 PR is handed over only after the question whether a revert undoes it, with a mark of its own time', async () => {
+  const { w } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } });
+  w.judge('PASS tier=2');
+  w.end('success', '1 command passed');
+  const old = '2026-12-17T10:00:00Z';
+  w.hub.prs[0].marked = old;
+  w.hub.prs.push({ number: 2, state: 'OPEN', baseRefName: 'main', url: 'https://github.com/o/r/pull/2', merged: '2'.repeat(40), marked: '2026-12-17T11:00:00Z', elsewhere: true });
+  w.deps.train = async () => { w.merged(1, w.head()); return { ...GREEN_TRAIN, merged: [{ pr: 1 }] }; };
+  assert.equal((await w.land()).answer.state, 'revert-unknown');
+  assert.equal(w.hub.prs[0].marked, old);
+  assert.deepEqual(brief(await w.land('--revert-undoes')), ['done', 'merged']);
+  assert.notEqual(w.hub.prs[0].marked, old);
 });
 
 test('alone, land takes the fresh-base path, and leaves its mark for the next lane', async () => {

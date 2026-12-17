@@ -96,8 +96,8 @@ test('a PR judged from the session that hands it over is not handed over: anothe
   const w = world(t);
   w.open(1, { '1.mjs': 'x\n' }, { marked: false });
   const judged = args => { const out = w.gh(args); return args.includes('graphql') && out ? JSON.stringify({ ...JSON.parse(out), description: `${JSON.parse(out).description} by=x/y/builder` }) : out; };
-  assert.throws(() => handOver(judged, REPO, 1, ['builder']), /#1 was judged from this session/);
+  assert.throws(() => handOver(judged, REPO, 1, { sessions: ['builder'] }), /#1 was judged from this session/);
   assert.deepEqual(w.state.prs.get(1).labels, []);
-  handOver(judged, REPO, 1, ['other']);
+  handOver(judged, REPO, 1, { sessions: ['other'] });
   assert.deepEqual(w.state.prs.get(1).labels, ['merge-train']);
 });

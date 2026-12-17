@@ -47,7 +47,7 @@ function repoInfo(gh, named) {
 }
 
 const FAST_FIRST = [['fast', FAST_CHECKS_FILE], ['full', CHECKS_FILE]];
-const FULL_FIRST = FAST_FIRST.toReversed();
+const FULL_FIRST = [...FAST_FIRST].reverse();
 
 function commandList(dir, lists) {
   for (const [tier, file] of lists) {
@@ -193,7 +193,7 @@ export async function handOverAll(gh, repo, prs, { sessions = [], pause = () => 
   const handed = [];
   for (const pr of prs) {
     if (handed.length) await pause();
-    handed.push(handOver(gh, repo, pr, sessions));
+    handed.push(handOver(gh, repo, pr, { sessions, again: true }));
   }
   return handed;
 }
