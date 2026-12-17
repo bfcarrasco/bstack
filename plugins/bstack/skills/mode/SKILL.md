@@ -53,7 +53,7 @@ Delegate when it pays: independent pieces that can run in parallel (a `bstack:wo
 
 - The judge is never optional: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- A new ticket gets a fresh worker when a worker builds it. At most three builders at once where builds share a target dir (`CARGO_TARGET_DIR`): more only queue on its lock.
+- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos: their checks queue on one cargo lock, and each merge by another lane sends the rest back to a fresh base and a full check run. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
 - Parallel work in one repo uses one worktree per agent.
 
 ## Gates

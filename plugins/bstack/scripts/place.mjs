@@ -8,14 +8,17 @@
 // to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
 // own { repo, tickets }, and prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
 // on it and extra constraints for its brief; per waiting ticket why no machine may take it now. `pin` maps a ticket to
-// the only machine it may run on. A machine's cap counts every lane thread on it.
+// the only machine it may run on. A machine's cap counts every lane thread on it. A lane of a repo that builds into a
+// shared target dir (#589) also counts against the cap of one such builder per machine, across repos, unless
+// --builders raises it. `shared` (repo to why, queue.mjs prints it) names those repos; without it the command reads
+// them from the repos of the round, and a repo it cannot read counts as shared.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './lib/is-main.mjs';
-import { HOLDS_A_PROCESS, laneOf, machineName } from './lib/lane-threads.mjs';
-import { BUILDERS } from './queue.mjs';
+import { capsOf, HOLDS_A_PROCESS, laneOf, machineName, plural, repoOfRef } from './lib/lane-threads.mjs';
+import { realGh, sharedBuilds } from './queue.mjs';
 
 const USAGE = 'usage: place.mjs quota [--settings <file>] | machines <owner/repo>... [--round <file>] | pick [--round <file>] [--queue <file>] [--builders <n>]';
 const CLAUDE_DRIVER = 'claudeAgent';
@@ -149,7 +152,11 @@ function reasonFor(best, slots, skipped) {
 const OVERLAP_CONSTRAINT = 'Put the label `overlap-lane` on the PR when you open it: `gh pr edit <pr> --add-label overlap-lane`. '
   + 'When the repo lacks the label, `node "<bstack scripts>/tracker.mjs" labels -R <owner/repo>` creates it.';
 
-function boardOf({ environments, quota, now, builders, machines: queued = [], currentName }) {
+function boardOf({ environments, quota, now, builders, shared = {}, machines: queued = [], currentName }) {
+  const caps = capsOf(builders);
+  const sharedBy = new Set(Object.keys(shared).map(repo => repo.toLowerCase()));
+  const isShared = ref => sharedBy.has(repoOfRef(ref));
+  const refOf = ({ ref, repo }) => (String(ref).includes('#') ? String(ref) : `${repo}#${ref}`).toLowerCase();
   const keyOf = s => `${s.environmentId} ${s.providerInstanceId}`;
   const load = new Map();
   for (const { environmentId, threads = [] } of environments) {
@@ -158,8 +165,9 @@ function boardOf({ environments, quota, now, builders, machines: queued = [], cu
       load.set(key, (load.get(key) ?? 0) + 1);
     }
   }
-  const queueFree = id => queued.find(m => m.machine === id)?.free ?? builders;
-  const free = new Map(environments.map(env => [env.environmentId, Math.max(0, Math.min(builders - lanesOn(env).length, queueFree(env.environmentId)))]));
+  const queueFree = id => queued.find(m => m.machine === id)?.free ?? caps.all;
+  const free = new Map(environments.map(env => [env.environmentId, Math.max(0, Math.min(caps.all - lanesOn(env).length, queueFree(env.environmentId)))]));
+  const building = new Map(environments.map(env => [env.environmentId, lanesOn(env).filter(isShared)]));
   const perRepo = new Map();
   const placedAt = new Map();
   return {
@@ -171,7 +179,10 @@ function boardOf({ environments, quota, now, builders, machines: queued = [], cu
     closedTo(start, machine) {
       const beside = (start.notWith ?? []).find(ref => placedAt.get(ref) === machine);
       if (start.pin && start.pin !== machine) return `it must run on ${machineName(start.pin)}`;
-      if (free.get(machine) === 0) return `${machineName(machine)} is at its cap of ${builders} builders`;
+      if (free.get(machine) === 0) return `${machineName(machine)} is at its cap of ${caps.all} builders`;
+      if (isShared(refOf(start)) && building.get(machine).length >= caps.shared) {
+        return `${machineName(machine)} is at its cap of ${plural(caps.shared, 'builder')} in a shared target dir: ${building.get(machine).join(', ')} build${building.get(machine).length === 1 ? 's' : ''} there`;
+      }
       if (beside) return `${machineName(machine)} takes ${beside}, also an overlapping ticket`;
       if ((start.notOn ?? []).includes(machine)) return `${machineName(machine)} already has a lane for an overlapping ticket`;
       return null;
@@ -179,6 +190,7 @@ function boardOf({ environments, quota, now, builders, machines: queued = [], cu
     take(start, slot) {
       placedAt.set(start.ref, slot.environmentId);
       free.set(slot.environmentId, free.get(slot.environmentId) - 1);
+      if (isShared(refOf(start))) building.get(slot.environmentId).push(refOf(start));
       load.set(keyOf(slot), slot.running + 1);
     },
   };
@@ -208,7 +220,7 @@ export function pick(input, currentName = name => name) {
     throw new Error('pick needs repo, tickets and environments, or environments and the start list of queue.mjs');
   }
   const environments = machinesOf(input).filter(m => !m.off).map(m => m.env);
-  const board = boardOf({ ...input, environments, builders: input.builders ?? BUILDERS, now: input.now ?? Math.floor(Date.now() / 1000), currentName });
+  const board = boardOf({ ...input, environments, builders: input.builders, now: input.now ?? Math.floor(Date.now() / 1000), currentName });
   const placed = new Map();
   const waiting = new Map();
   for (let left = starts; left.length;) {
@@ -272,15 +284,21 @@ function currentNameOnGithub() {
   };
 }
 
+function reposOf(input) {
+  const laneRepos = (input.environments ?? []).flatMap(env => lanesOn(env).map(repoOfRef));
+  return [...startsOf(input).map(s => s.repo), ...laneRepos];
+}
+
 function pickCommand(args) {
   const { round = STDIN, queue, builders, rest } = roundArgs(args, ['round', 'queue', 'builders']);
   if (rest.length) throw new Error(USAGE);
   const input = readJson(round);
   if (queue) {
-    const { start, machines: caps } = readJson(queue);
-    Object.assign(input, { start, machines: caps });
+    const { start, machines: caps, shared } = readJson(queue);
+    Object.assign(input, { start, machines: caps, shared });
   }
   if (builders) input.builders = Number(builders);
+  input.shared ??= sharedBuilds(realGh, reposOf(input));
   return pick(input, currentNameOnGithub());
 }
 

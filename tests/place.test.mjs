@@ -128,11 +128,11 @@ test('each enabled Claude account in T3 settings is probed with its own config d
 });
 
 test('the command prints placements as JSON or exits 1 with the reason', () => {
-  const input = JSON.stringify({ repo: 'o/r', tickets: [5], environments: [env('mach1')], quota: OPEN, now: NOW });
+  const input = JSON.stringify({ repo: 'o/r', tickets: [5], environments: [env('mach1')], quota: OPEN, now: NOW, shared: {} });
   const ok = spawnSync(process.execPath, [SCRIPT, 'pick'], { input: `\uFEFF${input}`, encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(JSON.parse(ok.stdout).placed[0].providerInstanceId, 'acctB');
-  const none = spawnSync(process.execPath, [SCRIPT, 'pick'], { input: JSON.stringify({ repo: 'o/r', tickets: [5], environments: [] }), encoding: 'utf8' });
+  const none = spawnSync(process.execPath, [SCRIPT, 'pick'], { input: JSON.stringify({ repo: 'o/r', tickets: [5], environments: [], shared: {} }), encoding: 'utf8' });
   assert.equal(none.status, 1);
   assert.equal(spawnSync(process.execPath, [SCRIPT, 'nope'], { encoding: 'utf8' }).status, 2);
   assert.equal(spawnSync(process.execPath, [SCRIPT, 'quota', '--bad'], { encoding: 'utf8' }).status, 1);
@@ -258,7 +258,7 @@ test('#537: the commands read the round and the queue from files and refuse what
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'place-'));
   const file = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
   const roundFile = file('round.json', round([env('mach1'), env('mach2')]));
-  const queueFile = file('queue.json', { start: [{ ref: 'o/r#1', notOn: ['mach1'] }], machines: [{ machine: 'mach1', free: 1 }, { machine: 'mach2', free: 1 }] });
+  const queueFile = file('queue.json', { start: [{ ref: 'o/r#1', notOn: ['mach1'] }], machines: [{ machine: 'mach1', free: 1 }, { machine: 'mach2', free: 1 }], shared: {} });
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
   assert.equal(JSON.parse(run('machines', 'o/r', '--round', roundFile).stdout).args, '--machines "mach1,mach2"');
   assert.equal(JSON.parse(run('pick', '--round', roundFile, '--queue', queueFile).stdout).placed[0].environmentId, 'mach2');
@@ -266,4 +266,83 @@ test('#537: the commands read the round and the queue from files and refuse what
     assert.equal(run(...bad).status, 1, bad.join(' '));
   }
   fs.rmSync(dir, { recursive: true });
+});
+
+// #589: lanes that build into one shared target dir take one builder per machine, across repos.
+const CARGO = { 'o/r': 'a Cargo.toml on its default branch' };
+const BOTH = [project('r', 'github.com/o/r'), project('s', 'github.com/o/s'), project('t', 'github.com/o/t')];
+const withBoth = (name, running = []) => env(name, { projects: BOTH, running });
+const where = out => Object.fromEntries(out.placed.map(p => [p.ticket, p.environmentId]));
+
+test('#589: a machine with a cargo lane running places nothing more of a cargo repo and names the machine and the lane', () => {
+  const out = pickRound({ ...round([env('mach1', { running: [lane('o/r#1 a')] })], []), repo: 'o/r', tickets: [2], shared: CARGO });
+  assert.deepEqual(out, { placed: [], waiting: [{ ticket: 2, for: 'machine mach1 is at its cap of 1 builder in a shared target dir: o/r#1 builds there' }] });
+});
+
+test('#589: two machines and three unrelated cargo tickets start one on each machine, and one waits', () => {
+  const out = pickRound({ ...round([env('mach1'), env('mach2')]), repo: 'o/r', tickets: [1, 2, 3], shared: CARGO });
+  assert.deepEqual(new Set(out.placed.map(p => p.environmentId)), new Set(['mach1', 'mach2']));
+  assert.equal(out.placed.length, 2);
+  assert.deepEqual(out.waiting.map(w => w.ticket), [3]);
+  assert.match(out.waiting[0].for, /machine mach1 is at its cap of 1 builder in a shared target dir: o\/r#\d builds there; machine mach2 is at its cap of 1 builder in a shared target dir: o\/r#\d builds there/);
+});
+
+test('#589: two cargo repos with one lane each never share a machine', () => {
+  const shared = { ...CARGO, 'o/s': 'a cargo command in .github/bstack-checks.txt: cargo test' };
+  const one = pickRound({ ...round([withBoth('mach1', [lane('o/r#1 a')]), withBoth('mach2')]), start: [{ ref: 'o/s#2' }], shared });
+  assert.deepEqual(where(one), { 'o/s#2': 'mach2' });
+  const alone = pickRound({ ...round([withBoth('mach1', [lane('o/r#1 a')])], []), start: [{ ref: 'o/s#2' }], shared });
+  assert.deepEqual(alone, { placed: [], waiting: [{ ticket: 'o/s#2', for: 'machine mach1 is at its cap of 1 builder in a shared target dir: o/r#1 builds there' }] });
+  const both = pickRound({ ...round([withBoth('mach1'), withBoth('mach2')]), start: [{ ref: 'o/r#1' }, { ref: 'o/s#2' }, { ref: 'o/t#3' }], shared: { ...shared, 'o/t': 'it could not be read (HTTP 500), so it counts as shared' } });
+  assert.equal(both.placed.length, 2);
+  assert.notEqual(...both.placed.map(p => p.environmentId));
+  assert.equal(both.waiting.length, 1);
+});
+
+test('#589: a repo without a shared build keeps three lanes on a machine and starts beside a cargo lane', () => {
+  const start = [1, 2, 3, 4].map(n => ({ ref: `o/s#${n}` }));
+  const three = pickRound({ ...round([withBoth('mach1')], []), start, shared: CARGO });
+  assert.equal(three.placed.length, 3);
+  assert.equal(three.waiting.length, 1);
+  assert.match(three.waiting[0].for, /machine mach1 is at its cap of 3 builders/);
+  const beside = pickRound({ ...round([withBoth('mach1', [lane('o/r#1 a')])], []), start: start.slice(0, 2), shared: CARGO });
+  assert.equal(beside.placed.length, 2);
+  const cargoAfter = pickRound({ ...round([withBoth('mach1', [lane('o/s#9 a')])], []), start: [{ ref: 'o/r#1' }], shared: CARGO });
+  assert.deepEqual(where(cargoAfter), { 'o/r#1': 'mach1' }, 'a lane without a shared build holds no shared builder');
+  const capped = pickRound({ ...round([withBoth('mach1', [lane('o/s#8 a'), lane('o/s#9 b'), lane('o/t#7 c')])], []), start: [{ ref: 'o/r#1' }], shared: CARGO });
+  assert.match(capped.waiting[0].for, /is at its cap of 3 builders$/);
+});
+
+test('#589: a pinned cargo ticket whose machine is taken waits; it is neither moved nor started', () => {
+  const out = pickRound({ ...round([withBoth('mach1', [lane('o/r#1 a')]), withBoth('mach2')]), start: [{ ref: 'o/r#2' }], shared: CARGO, pin: { 'o/r#2': 'mach1' } });
+  assert.deepEqual(out.placed, []);
+  assert.deepEqual(out.waiting, [{ ticket: 'o/r#2', for: 'machine mach1 is at its cap of 1 builder in a shared target dir: o/r#1 builds there; it must run on machine mach1' }]);
+});
+
+test('#589: --builders 2 starts two lanes of a cargo repo on one machine, and a third waits', () => {
+  const out = pickRound({ ...round([env('mach1')], []), repo: 'o/r', tickets: [1, 2, 3], shared: CARGO, builders: 2 });
+  assert.equal(out.placed.length, 2);
+  assert.deepEqual(out.waiting, [{ ticket: 3, for: 'machine mach1 is at its cap of 2 builders' }]);
+  const shared = pickRound({ ...round([env('mach1', { running: [lane('o/r#1 a'), lane('o/r#2 b')] })], []), repo: 'o/r', tickets: [3], shared: CARGO, builders: 3 });
+  assert.equal(shared.placed.length, 1, 'a named cap raises the shared cap too');
+});
+
+test('#589: a finished lane, a lane waiting for the owner and a judge hold no shared builder', () => {
+  for (const status of ['idle', 'completed', 'interrupted']) {
+    const out = pickRound({ ...round([env('mach1', { running: [lane('o/r#1 a', status)] })], []), repo: 'o/r', tickets: [2], shared: CARGO });
+    assert.deepEqual(out.placed.map(p => p.ticket), [2], status);
+  }
+  const settled = pickRound({ ...round([env('mach1', { running: [lane('o/r#1 a', 'running', { settled: true })] })], []), repo: 'o/r', tickets: [2], shared: CARGO });
+  assert.equal(settled.placed.length, 1);
+  const judge = pickRound({ ...round([env('mach1', { running: [lane('Judge PR 4 in o/r'), lane('o/r#1 a', 'completed')] })], []), repo: 'o/r', tickets: [2], shared: CARGO });
+  assert.equal(judge.placed.length, 1);
+});
+
+test('#589: the queue and pick agree: the queue starts one cargo ticket a machine and pick places what it names', () => {
+  const tickets = [1, 2, 3, 4].map(n => ticket(n));
+  const queue = plan(tickets, { machines: ['mach1', 'mach2'], shared: CARGO });
+  assert.equal(queue.start.length, 2);
+  const out = pickRound({ ...round([env('mach1'), env('mach2')]), start: queue.start, machines: queue.machines, shared: CARGO });
+  assert.equal(out.placed.length, 2);
+  assert.notEqual(...out.placed.map(p => p.environmentId));
 });

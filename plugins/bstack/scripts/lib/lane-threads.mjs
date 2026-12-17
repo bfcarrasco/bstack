@@ -10,6 +10,14 @@ export function laneOf(thread) {
   return m && { repo: m[1], ticket: Number(m[2]), running: runningOf(thread.status) };
 }
 
+// Lanes that build into one shared target dir (CARGO_TARGET_DIR) wait on one lock and on each other's fresh base, so a
+// machine takes one of them unless a person or the orchestrator names --builders, which then raises both caps.
+export const BUILDERS = 3;
+export const SHARED_BUILDERS = 1;
+export const capsOf = builders => ({ all: builders ?? BUILDERS, shared: builders ?? SHARED_BUILDERS });
+export const repoOfRef = ref => ref.slice(0, ref.lastIndexOf('#')).toLowerCase();
+export const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
 const MACHINE_ID_CHARS = 8;
 export const machineName = environmentId => `machine ${environmentId.slice(0, MACHINE_ID_CHARS)}`;
 
