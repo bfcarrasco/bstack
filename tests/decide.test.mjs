@@ -51,7 +51,7 @@ test('#397: each entry point runs as a command with a JSON request on stdin and 
     assert.deepEqual(run('guard.check', { kind: 'shell', command: 'git status', dialect: 'powershell', cwd }), { decision: 'allow' });
     const wait = run('guard.check', { kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd, timeoutMs: 600000 });
     assert.equal(wait.decision, 'deny');
-    assert.match(wait.reason, /Run it in the background and poll/);
+    assert.match(wait.reason, /Run it in the background or through node ".*bounded-run\.mjs" run/);
     const merge = run('merge.check', { pr: 5, repo: 'o/r', cwd }, noGh);
     assert.equal(merge.decision, 'deny');
     assert.match(merge.reason, /could not read the PR.*fails closed/);
