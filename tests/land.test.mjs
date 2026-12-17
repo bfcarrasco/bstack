@@ -401,6 +401,14 @@ test('a detached HEAD with other work never touches the PR of the branch before 
   }
 });
 
+test('another base than the open PR has is refused, not a second PR', async () => {
+  const { w } = await opened();
+  const { answer, code } = await w.land('--base', 'release');
+  assert.equal(code, 2);
+  assert.match(answer.problems[0], /PR #1 of feat\/it goes into main, not release/);
+  assert.equal(w.hub.prs.length, 1);
+});
+
 test('the title and the sections of a body', () => {
   assert.deepEqual(titleProblems('feat(a b)!: x'), []);
   assert.equal(titleProblems(`feat: ${'x'.repeat(67)}`).length, 1);

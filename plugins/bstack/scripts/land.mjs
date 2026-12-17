@@ -196,7 +196,7 @@ function conflicts({ base, head }, { git }) {
   }
 }
 
-const conflictAnswer = (baseName, files) => ({ command: `git fetch origin ${baseName} && git merge origin/${baseName}`, why: `the branch conflicts with ${baseName}`, ...(files?.length ? { files } : {}) });
+const conflictAnswer = (baseName, files) => ({ command: `git pull --no-rebase origin ${baseName}`, why: `the branch conflicts with ${baseName}`, ...(files?.length ? { files } : {}) });
 
 // --- GitHub ---------------------------------------------------------------------------------------------------------
 const viewPr = ({ repo, pr }, { gh }) => JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', PR_FIELDS]));
@@ -208,8 +208,10 @@ function repoHere({ gh }) {
 
 function prOfBranch({ repo, branch, head }, wantedBase, { gh, git }) {
   const all = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,url,title,body,state,headRefOid,baseRefName,isCrossRepository']))
-    .filter(pr => !pr.isCrossRepository && (!wantedBase || pr.baseRefName === wantedBase)).sort((a, b) => b.number - a.number);
-  const open = all.filter(pr => pr.state === 'OPEN');
+    .filter(pr => !pr.isCrossRepository).sort((a, b) => b.number - a.number);
+  const everyOpen = all.filter(pr => pr.state === 'OPEN');
+  const open = everyOpen.length > 1 && wantedBase ? everyOpen.filter(pr => pr.baseRefName === wantedBase) : everyOpen;
+  if (open.length === 1 && wantedBase && open[0].baseRefName !== wantedBase) refuse(`PR #${open[0].number} of ${branch} goes into ${open[0].baseRefName}, not ${wantedBase}: change it first with gh pr edit ${open[0].number} --base ${wantedBase}`);
   if (open.length > 1) refuse(`${branch} has several open PRs (${open.map(pr => `#${pr.number} into ${pr.baseRefName}`).join(', ')}): name one with --base`);
   const [last] = open.length ? open : all;
   if (!last || last.state === 'OPEN') return last ?? null;
@@ -480,6 +482,7 @@ async function ship(opts, deps) {
     needFreeTree(ctx, deps);
     if (needed && ctx.checks.fast.length && !ctx.checks.shared) {
       runFast(ctx.checks.fast, deps);
+      needCleanTree(deps);
       ctx.fastPassed = true;
     }
   }
