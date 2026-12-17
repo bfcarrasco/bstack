@@ -6,18 +6,19 @@
 //   ready [--base <branch>] [-R owner/repo]     the members of the next train, in order, and who is left out and why
 //   run [--base <branch>]                       one train, from a clone whose origin is the repo
 // Prints JSON on stdout; the commands' own output goes to stderr. Exit 0: green, or no PR ready. Exit 1: red. Exit 2:
-// another train holds the base branch, or nothing could be recorded. A red train takes the mark off its members.
+// another train holds the base branch, or GitHub did not take all of the result. A red train takes the mark off its members.
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { CHECKS_FILE, commandsOf, describe, underTargetLock } from './checks.mjs';
 import { machineId } from './friction-share.mjs';
 import { withoutMachinePaths } from './verdict.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { buildCandidate, claimTrain, decisiveLines, fetchHeads, handOver, handedOver, postStatuses, pushRecord, readyMembers, releaseTrain, takeMarkOff } from './lib/train.mjs';
+import { buildCandidate, claimTrain, decisiveLines, fetchHeads, handOver, handedOver, postStatuses, pushRecord, readyMembers, releaseTrain, takeMarksOff } from './lib/train.mjs';
 import { sessionKey } from './lib/verdicts.mjs';
 
 const USAGE = 'usage: train.mjs hand-over <pr>... [-R owner/repo] | ready [--base <branch>] [-R owner/repo] | run [--base <branch>]';
@@ -112,9 +113,9 @@ async function trainUnder(claim, { repo, base, token }, deps) {
   };
   const commit = pushRecord(git, base, claim, record);
   const unposted = postStatuses(gh, repo, record, commit, describe(results));
-  if (failures.length) for (const { pr } of record.members) takeMarkOff(gh, repo, pr);
+  const stillMarked = failures.length ? takeMarksOff(gh, repo, record.members) : [];
   const gone = failures.length ? [] : moved(gh, repo, base, record.members);
-  return { ...record, record: commit, ...(gone.length ? { moved: gone } : {}), ...(unposted.length ? { unposted } : {}) };
+  return { ...record, record: commit, ...(gone.length ? { moved: gone } : {}), ...(unposted.length ? { unposted } : {}), ...(stillMarked.length ? { stillMarked } : {}) };
 }
 
 // One train for a base branch: what it recorded, or { state: 'busy', holder } when another one has the branch.
@@ -169,6 +170,16 @@ export function realDeps() {
   };
 }
 
+// GitHub keeps the time of a mark in whole seconds, and that time is the order of the train.
+export async function handOverAll(gh, repo, prs, pause = () => sleep(1100)) {
+  const handed = [];
+  for (const pr of prs) {
+    if (handed.length) await pause();
+    handed.push(handOver(gh, repo, pr));
+  }
+  return handed;
+}
+
 const EXIT = { green: 0, empty: 0, red: 1, busy: 2 };
 
 async function main(argv) {
@@ -178,10 +189,10 @@ async function main(argv) {
     const shell = shellRunner();
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => shell.stop(signal));
     const result = await runTrain({ ...deps, run: shell.run }, opts);
-    return [result, result.unposted ? 2 : EXIT[result.state]];
+    return [result, result.unposted || result.stillMarked ? 2 : EXIT[result.state]];
   }
   const { repo, branch } = repoInfo(deps.gh, opts.repo);
-  if (opts.command === 'hand-over') return [{ repo, handedOver: opts.prs.map(pr => handOver(deps.gh, repo, pr)) }, 0];
+  if (opts.command === 'hand-over') return [{ repo, handedOver: await handOverAll(deps.gh, repo, opts.prs) }, 0];
   return [{ repo, base: opts.base ?? branch, ...readyMembers(deps.gh, repo, opts.base ?? branch) }, 0];
 }
 

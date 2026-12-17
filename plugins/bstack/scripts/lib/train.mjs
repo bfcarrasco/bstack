@@ -193,19 +193,29 @@ export function postStatuses(gh, repo, record, commit, outcome) {
   });
 }
 
-export function takeMarkOff(gh, repo, number) {
-  try { gh(['api', '-X', 'DELETE', `repos/${repo}/issues/${number}/labels/${TRAIN_LABEL}`]); }
-  catch (e) { if (!/HTTP 404/.test(`${e?.message}\n${e?.stderr}`)) throw e; }
+// Returns the members GitHub did not take the mark off, which the next train would take again.
+export function takeMarksOff(gh, repo, members) {
+  return members.flatMap(({ pr }) => {
+    try { gh(['api', '-X', 'DELETE', `repos/${repo}/issues/${pr}/labels/${TRAIN_LABEL}`]); return []; }
+    catch (e) { return /HTTP 404/.test(`${e?.message}\n${e?.stderr}`) ? [] : [{ pr, error: gitError(e) }]; }
+  });
 }
 
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
-const FAILURE_LINE = /\b(error|errors|fail|failed|failure|failing|not ok|panicked|exception|assert\w*|cannot|not found)\b|✖|✗/i;
-const NO_FAILURE = /\b0 (errors?|fail(ed|ures?)?)\b|\bfail(ed)? 0\b/i;
+const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|\bPASSED\b/;
+const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|not ok\b|FAIL\b|[Ee]rror\b|E {2,}\S)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
+const FAILURE_WORD = /\b(?:errors?|fail(?:ed|ing|ures?)?|exception|assert\w*|cannot|not found)\b/i;
+const NO_FAILURE = /\b0 (?:errors?|fail(?:ed|ures?)?)\b|\bfail(?:ed)? 0\b/i;
 
-// The lines of a failed command's output that say what failed: the first that name a failure, and its last ones.
+// The lines of a failed command's output that say what failed, in their order: those a tool marks as a failure,
+// the first and the last of them, as test runners list the failed tests at the end; else those that only use a
+// word for one; and the last lines. A passed test whose name has such a word is none.
 export function decisiveLines(output, { named = 12, last = 5, width = 200 } = {}) {
   const lines = String(output).replace(ANSI, '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim());
-  const keep = new Set(lines.flatMap((l, i) => (FAILURE_LINE.test(l) && !NO_FAILURE.test(l) ? [i] : [])).slice(0, named));
+  const matching = re => lines.flatMap((l, i) => (re.test(l) && !PASSED_LINE.test(l) && !NO_FAILURE.test(l) ? [i] : []));
+  const marked = matching(FAILURE_MARK);
+  const found = marked.length ? marked : matching(FAILURE_WORD);
+  const keep = new Set(found.length > named ? [...found.slice(0, named / 2), ...found.slice(-named / 2)] : found);
   for (let i = Math.max(0, lines.length - last); i < lines.length; i++) keep.add(i);
   return [...keep].sort((a, b) => a - b).map(i => lines[i].slice(0, width));
 }

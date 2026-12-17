@@ -5,8 +5,8 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseArgs, runTrain, shellRunner } from '../plugins/bstack/scripts/train.mjs';
-import { CLAIM_LIMIT_MS, claimTrain, decisiveLines, handOver, postStatuses, pushRecord, readyMembers, releaseTrain, statusText } from '../plugins/bstack/scripts/lib/train.mjs';
+import { handOverAll, parseArgs, runTrain, shellRunner } from '../plugins/bstack/scripts/train.mjs';
+import { CLAIM_LIMIT_MS, claimTrain, decisiveLines, handOver, postStatuses, pushRecord, readyMembers, releaseTrain, statusText, takeMarksOff } from '../plugins/bstack/scripts/lib/train.mjs';
 import { ciState } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { GREEN } from './fast-lane-github.mjs';
 import { gitIn, REPO, world } from './train-github.mjs';
@@ -290,6 +290,45 @@ test('stopping the command stops what it runs', { skip: process.platform === 'wi
 test('decisive lines are those that name a failure and the last ones', () => {
   const lines = decisiveLines(['ok 1', '\u001b[31mnot ok 2 - adds\u001b[0m', ...Array.from({ length: 50 }, (_, i) => `noise ${i}`), '0 errors', 'exit'].join('\n'), { last: 1 });
   assert.deepEqual(lines, ['not ok 2 - adds', 'exit']);
+});
+
+const NODE_TAIL = ['✖ failing tests:', 'test at a.mjs:1:1', '✖ invoice total is rounded once', '  AssertionError: not equal', 'actual: 1,', 'expected: 2,', 'operator: x', 'diff: simple', '}'];
+const passing = (line, n = 30) => Array.from({ length: n }, (_, i) => line(i));
+for (const [runner, lines, expected] of [
+  ['node', [...passing(i => `✔ refuses a failed login, error ${i}`), ...NODE_TAIL], /invoice total/],
+  ['node, with errors that passing tests print', [...passing(i => `Error: printed on purpose ${i}`), ...NODE_TAIL, ...passing(() => 'tail', 6)], /invoice total/],
+  ['TAP', [...passing(i => `ok ${i} - cannot fail`), 'not ok 31 - invoice total', ...passing(i => `# note ${i}`)], /invoice total/],
+  ['cargo', [...passing(i => `test fails_on_error_${i} ... ok`), 'test invoice_total ... FAILED', ...passing(i => `note ${i}`)], /invoice_total/],
+  ['pytest', [...passing(i => `t.py::test_error_${i} PASSED`), 'FAILED t.py::test_invoice_total - assert 1 == 2', ...passing(i => `note ${i}`)], /invoice_total/],
+  ['tsc', ['a.ts(1,2): error TS2322: invoice total', ...passing(i => `cannot say ${i}`)], /invoice total/],
+  ['a tool with words only', [...passing(i => `working ${i}`), 'the invoice total cannot be read', ...passing(i => `note ${i}`)], /invoice total/],
+]) {
+  test(`decisive lines name what failed, not the passed tests with such words in their names: ${runner}`, () => {
+    const found = decisiveLines(lines.join('\n'));
+    assert.match(found.join('\n'), expected);
+    assert.ok(found.length <= 17);
+    assert.ok(!found.some(l => /✔|^ok |\.\.\. ok|PASSED/.test(l)));
+  });
+}
+
+test('PRs handed over in one command get marks of different seconds', async t => {
+  const w = world(t);
+  for (const n of [4, 5, 6]) w.open(n, { [`${n}.mjs`]: 'x\n' }, { marked: false });
+  const steps = [];
+  const gh = args => { if (args.includes('POST')) steps.push('mark'); return w.gh(args); };
+  await handOverAll(gh, REPO, [5, 4, 6], async () => { steps.push('pause'); });
+  assert.deepEqual(steps, ['mark', 'pause', 'mark', 'pause', 'mark']);
+});
+
+test('a mark GitHub does not take off is named and the others still go', async t => {
+  const w = world(t);
+  w.open(1, { 'a.txt': 'a\n' });
+  w.open(2, { 'broken.txt': 'b\n' });
+  const gh = args => { if (args.includes('DELETE') && args.some(a => /\/issues\/1\//.test(a))) throw new Error('HTTP 502'); return w.gh(args); };
+  const out = await run(w, w.clone('m1'), { gh });
+  assert.deepEqual([out.state, out.stillMarked], ['red', [{ pr: 1, error: 'HTTP 502' }]]);
+  assert.deepEqual([1, 2].map(n => w.state.prs.get(n).labels), [['merge-train'], []]);
+  assert.deepEqual(takeMarksOff(() => { throw new Error('HTTP 404'); }, REPO, [{ pr: 1 }]), []);
 });
 
 test('arguments', () => {
