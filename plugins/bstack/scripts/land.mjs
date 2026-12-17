@@ -23,13 +23,13 @@ import { BASELINE } from './comments.mjs';
 import { machineId } from './friction-share.mjs';
 import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
-import { mergeInChain, sameChange } from './lib/carry.mjs';
+import { sameChange } from './lib/carry.mjs';
 import { configFileTargetDir } from './lib/cargo.mjs';
 import { BROWSER_CONTEXT, CHECKS_CONTEXT, TRAIN_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
+import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
 import { askGate, askGateInTurn, mergeMembers, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
 import { askingSessions, blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
@@ -251,16 +251,6 @@ function openOrUpdate({ repo, branch, baseName }, before, { title, body }, { gh 
   if (Object.keys(changed).length) send('PATCH', `repos/${repo}/pulls/${before.number}`, changed);
   return before.number;
 }
-
-const chainOf = (git, base, head) => mergeInChain(linesOf(git(['rev-list', '--parents', `${base}..${head}`])).filter(Boolean).map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents })), head);
-
-// Whether a tip holds nothing the merged head lacks but merges of the base branch, as when a train merged the PR while its own
-// lane was getting a fresh base.
-const addsOnlyBase = (git, base, merged, tip) => attempt(() => {
-  if (!chainOf(git, base, tip).includes(merged)) return false;
-  const left = diffOf(git, base, tip);
-  return !left.trim() || sameChange(diffOf(git, base, merged), left, () => false).same;
-}, false);
 
 // --- the verdict ----------------------------------------------------------------------------------------------------
 // The commit whose result the head has, of those `has` names: itself, or an earlier head that only merges of the base branch

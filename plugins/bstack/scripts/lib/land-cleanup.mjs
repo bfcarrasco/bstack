@@ -1,9 +1,26 @@
 // What land takes away after a merge (#596): the branch on GitHub, the worktree and the local branch, each only while its tip is
-// the head that was merged, or one that `holds` says has no work the merge lacks. Each step first looks at what is left, so it can run again after a stop anywhere.
+// the head that was merged, or one that `holds` says has no work the merge lacks. Each step first looks at what is left, so it
+// can run again after a stop anywhere.
+import { mergeInChain } from './carry.mjs';
 import { firstLine } from './pending.mjs';
 
 const attempt = read => { try { return read(); } catch { return null; } };
 const short = sha => sha.slice(0, 7);
+
+export function chainOf(git, base, head) {
+  const commits = git(['rev-list', '--parents', `${base}..${head}`]).split(/\r?\n/).filter(Boolean).map(line => line.split(' '));
+  return mergeInChain(commits.map(([sha, ...parents]) => ({ sha, parents })), head);
+}
+
+// Whether a tip holds nothing the merged head lacks but merges of the base branch as git makes them by itself. A train can
+// merge a PR while its own lane is getting a fresh base.
+export function addsOnlyBase(git, base, merged, tip) {
+  const asGitMerges = sha => git(['merge-tree', '--write-tree', '--no-messages', `${sha}^1`, `${sha}^2`]).trim() === git(['rev-parse', `${sha}^{tree}`]).trim();
+  try {
+    const chain = chainOf(git, base, tip);
+    return chain.includes(merged) && chain.slice(0, chain.indexOf(merged)).every(asGitMerges);
+  } catch { return false; }
+}
 
 // The main checkout comes first.
 export function worktreesOf(git) {

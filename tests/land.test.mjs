@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
-import { cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
+import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
@@ -483,6 +483,26 @@ test('the clean-up on real git: branch, worktree and remote branch are gone, the
   assert.deepEqual(cleanUp(merged, deps), { removed: ['origin/feat/it', tree, 'feat/it'], gone: [], left: [] });
   assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree), wentTo], [null, false, [repo.main.replaceAll('\\', '/')]]);
   assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+});
+
+test('a tip with nothing but merges of the base as git makes them has no work of its own, on real git: images and lines near the base\'s too', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  const lines = (...changed) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `${n}${changed.includes(n) ? ' changed' : ''}\n`).join('');
+  repo.commit('base', { 'a.txt': lines() });
+  repo.branch('feat/it');
+  const head = repo.commit('change', { 'img.png': 'a\0b\n', 'a.txt': lines(5) });
+  repo.checkout('main');
+  repo.commit('base moves', { 'a.txt': lines(8) });
+  repo.checkout('feat/it');
+  const tip = repo.merge('main');
+  const holds = sha => addsOnlyBase(repo.git, 'main', head, sha);
+  assert.deepEqual([holds(head), holds(tip)], [true, true]);
+  fs.writeFileSync(path.join(repo.main, 'own.txt'), 'work\n');
+  repo.git(['add', '-A']);
+  repo.git(['commit', '-q', '--amend', '--no-edit']);
+  assert.equal(holds('HEAD'), false, 'a file added to the merge commit is work');
+  repo.reset(tip);
+  assert.equal(holds(repo.commit('more', { 'own.txt': 'work\n' })), false);
 });
 
 test('land refuses what the merge gate refuses, with its reason, and merges nothing', async () => {
