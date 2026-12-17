@@ -12,14 +12,15 @@
 // (#601). A machine's cap counts every lane thread on it. A lane of a repo that builds into a shared target dir (#589)
 // also counts against the cap of one such builder per machine, across repos, unless --builders raises it. `shared` (repo
 // to why, queue.mjs prints it) names those repos; without it the command reads them from the repos of the round, and a
-// repo it cannot read counts as shared.
+// repo it cannot read counts as shared. A start with a `batch` (#603) is one lane: its `placed` names the batch, and the
+// `lane` its thread title starts with.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './lib/is-main.mjs';
 import { isLean, leanOf, normalOf } from './lib/lean.mjs';
-import { capsOf, HOLDS_A_PROCESS, laneOf, machineName, plural, repoOfRef } from './lib/lane-threads.mjs';
+import { capsOf, HOLDS_A_PROCESS, laneOf, laneRef, machineName, plural, repoOfRef, ticketsIn } from './lib/lane-threads.mjs';
 import { realGh, sharedBuilds } from './queue.mjs';
 
 const USAGE = 'usage: place.mjs quota [--settings <file>] | machines <owner/repo>... [--round <file>] | pick [--round <file>] [--queue <file>] [--builders <n>]';
@@ -92,7 +93,7 @@ function machinesOf({ links, environments }) {
 function lanesOn(env) {
   const alive = (env.threads ?? []).filter(t => !t.settled).map(laneOf).filter(lane => lane && lane.running !== false)
     .sort((a, b) => Number(b.running === true) - Number(a.running === true));
-  return [...new Set(alive.map(lane => `${lane.repo}#${lane.ticket}`.toLowerCase()))];
+  return [...new Set(alive.map(lane => `${lane.repo}#${(lane.tickets ?? [lane.ticket]).join('+')}`.toLowerCase()))];
 }
 
 export function machines(round, repos, currentName = name => name) {
@@ -105,9 +106,12 @@ export function machines(round, repos, currentName = name => name) {
   const title = m => (m.label ? `${machineName(m.id)} (${m.label})` : machineName(m.id));
   const skipped = all.flatMap(m => (m.off ? [`${title(m)} is off: ${m.off}`] : m.lacks.map(repo => `${title(m)} has no clone of ${repo}`)));
   if (!usable.length) throw new Error(`no machine can take a lane for ${repos.join(', ')}: ${skipped.join('; ')}`);
-  const at = new Map();
-  for (const m of on) for (const ref of lanesOn(m.env)) if (!at.has(ref)) at.set(ref, m.id);
-  const running = [...at].map(([ref, id]) => `${ref}@${id}`);
+  const seen = new Set();
+  const running = on.flatMap(m => lanesOn(m.env).flatMap(ref => {
+    const tickets = ticketsIn(ref).filter(one => !seen.has(one));
+    tickets.forEach(one => seen.add(one));
+    return tickets.length ? [`${laneRef(tickets)}@${m.id}`] : [];
+  }));
   const flags = { '--machines': usable, '--off': off, '--running': running };
   const args = Object.entries(flags).filter(([, list]) => list.length).map(([flag, list]) => `${flag} "${list.join(',')}"`).join(' ');
   return { machines: usable, off, running, skipped, args };
@@ -156,12 +160,13 @@ function reasonFor(best, slots, skipped) {
 
 const OVERLAP_CONSTRAINT = 'Put the label `overlap-lane` on the PR when you open it: `gh pr edit <pr> --add-label overlap-lane`. '
   + 'When the repo lacks the label, `node "<bstack scripts>/tracker.mjs" labels -R <owner/repo>` creates it.';
+const batchConstraint = batch => `Build ${batch.join(', ')} in this order in one PR, by "Several tickets in one PR" of the ticket playbook.`;
 
 function boardOf({ environments, quota, now, builders, shared = {}, machines: queued = [], currentName }) {
   const caps = capsOf(builders);
   const sharedBy = new Set(Object.keys(shared).map(repo => repo.toLowerCase()));
   const isShared = ref => sharedBy.has(repoOfRef(ref));
-  const refOf = ({ ref, repo }) => (String(ref).includes('#') ? String(ref) : `${repo}#${ref}`).toLowerCase();
+  const refOf = ({ ref, repo, batch }) => (batch ? laneRef(batch) : String(ref).includes('#') ? String(ref) : `${repo}#${ref}`).toLowerCase();
   const keyOf = s => `${s.environmentId} ${normalOf(s.providerInstanceId)}`;
   const load = new Map();
   for (const { environmentId, threads = [] } of environments) {
@@ -219,8 +224,8 @@ function startsOf({ repo, tickets = [], start, pin = {}, normal = [] }) {
   const pins = new Map(Object.entries(pin).map(([ref, machine]) => [ref.toLowerCase(), machine]));
   const starts = start ? start.map(s => ({ ...s, repo: repoOf(s.ref) })) : tickets.map(ticket => ({ ref: ticket, repo }));
   return starts.map(s => {
-    const names = [String(s.ref), `${s.repo}#${s.ref}`].map(name => name.toLowerCase());
-    return { ...s, pin: pins.get(names[0]) ?? pins.get(names[1]), keepsNormal: names.some(name => kept.has(name)) };
+    const names = (s.batch ?? [s.ref]).flatMap(ref => [String(ref), `${s.repo}#${ref}`]).map(name => name.toLowerCase());
+    return { ...s, pin: names.map(name => pins.get(name)).find(Boolean), keepsNormal: names.some(name => kept.has(name)) };
   });
 }
 
@@ -252,8 +257,8 @@ export function pick(input, currentName = name => name) {
       const beside = (s.overlaps ?? []).filter(ref => !waits.has(ref));
       const apart = beside.length ? `apart from ${beside.join(', ')}, which shares files with it; ` : '';
       return {
-        ticket: s.ref, environmentId: best.environmentId, projectId: best.projectId, providerInstanceId: best.providerInstanceId,
-        line: `Placement: ${best.name}. Reason: ${apart}${reason}.`, constraints: beside.length ? [OVERLAP_CONSTRAINT] : [],
+        ticket: s.ref, ...(s.batch ? { batch: s.batch, lane: laneRef(s.batch) } : {}), environmentId: best.environmentId, projectId: best.projectId, providerInstanceId: best.providerInstanceId,
+        line: `Placement: ${best.name}. Reason: ${apart}${reason}.`, constraints: [...(s.batch ? [batchConstraint(s.batch)] : []), ...(beside.length ? [OVERLAP_CONSTRAINT] : [])],
       };
     }),
     waiting: starts.filter(s => waiting.has(s)).map(s => ({ ticket: s.ref, for: waiting.get(s).for })),

@@ -72,6 +72,7 @@ const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIs
 
 const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
 const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
+export const missingTools = (body, has = onPath) => proofSurface(body).filter(c => !has(c));
 const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => c.trim()).filter(Boolean);
 
 export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
@@ -97,7 +98,7 @@ function sort(issues, has) {
   const out = { ready: [], blocked: [], claimed: [], unprovable: [] };
   for (const i of issues) {
     const kind = classify(i);
-    const missing = kind === 'ready' ? proofSurface(i.body).filter(c => !has(c)) : [];
+    const missing = kind === 'ready' ? missingTools(i.body, has) : [];
     if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
     else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
     else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
