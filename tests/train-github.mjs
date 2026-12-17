@@ -21,15 +21,12 @@ fs.appendFileSync(process.env.TRAIN_RUNS, files.filter(f => f.endsWith('.txt')).
 if (files.includes('broken.txt')) { console.log('lots of output'); console.error('Error: broken.txt is here'); process.exit(3); }
 `;
 
-export function world(t, { files = {} } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-train-test-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-  const origin = path.join(dir, 'origin.git');
-  const author = path.join(dir, 'author');
-  gitIn(dir)(['init', '-q', '--bare', '-b', 'main', origin]);
-  gitIn(dir)(['init', '-q', '-b', 'main', author]);
+const BASE_FILES = { 'base.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n', 'check.mjs': CHECK, '.github/bstack-checks-fast.txt': 'node check.mjs\n', '.github/bstack-checks.txt': 'exit 9\n' };
+const removed = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+function writerIn(author) {
   const git = gitIn(author);
-  const write = list => {
+  return list => {
     for (const [name, text] of Object.entries(list)) {
       const file = path.join(author, name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -39,9 +36,35 @@ export function world(t, { files = {} } = {}) {
     git(['commit', '-q', '--allow-empty', '-m', 'change']);
     return git(['rev-parse', 'HEAD']).trim();
   };
-  write({ 'base.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n', 'check.mjs': CHECK, '.github/bstack-checks-fast.txt': 'node check.mjs\n', '.github/bstack-checks.txt': 'exit 9\n', ...files });
-  git(['remote', 'add', 'origin', origin]);
-  git(['push', '-q', 'origin', 'main']);
+}
+
+// The repo every world starts as, built once per test file: on Windows each git call is slow.
+let template;
+function startingRepo() {
+  if (template) return template;
+  template = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-train-template-'));
+  process.on('exit', () => removed(template));
+  gitIn(template)(['init', '-q', '--bare', '-b', 'main', 'origin.git']);
+  gitIn(template)(['init', '-q', '-b', 'main', 'author']);
+  const author = path.join(template, 'author');
+  writerIn(author)(BASE_FILES);
+  gitIn(author)(['remote', 'add', 'origin', '../origin.git']);
+  gitIn(author)(['push', '-q', 'origin', 'main']);
+  return template;
+}
+
+export function world(t, { files } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-train-test-'));
+  t.after(() => removed(dir));
+  fs.cpSync(startingRepo(), dir, { recursive: true });
+  const origin = path.join(dir, 'origin.git');
+  const author = path.join(dir, 'author');
+  const git = gitIn(author);
+  const write = writerIn(author);
+  if (files) {
+    write(files);
+    git(['push', '-q', 'origin', 'main']);
+  }
 
   const state = { prs: new Map(), statuses: [], runs: path.join(dir, 'runs.txt') };
   let handed = 0;
