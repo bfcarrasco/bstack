@@ -346,3 +346,36 @@ test('#589: the queue and pick agree: the queue starts one cargo ticket a machin
   assert.equal(out.placed.length, 2);
   assert.notEqual(...out.placed.map(p => p.environmentId));
 });
+
+// #601: build lanes go to the lean profile of the account where the machine has one.
+const LEAN = [claude('acctA'), claude('acctA-lean'), claude('acctB')];
+
+test('#601: a lane gets the lean profile of its account, and the normal one where the machine has none or it cannot run', () => {
+  const only = { acctA: OPEN.acctA, acctB: { status: 'rejected' } };
+  const one = providers => pick({ repo: 'o/r', tickets: [1], environments: [env('mach1', { providers })], quota: only, now: NOW })[0];
+  assert.equal(one(LEAN).providerInstanceId, 'acctA-lean');
+  assert.match(one(LEAN).line, /^Placement: machine mach1, account 1, lean profile\. Reason: .*skipped: account 2 at its limit/);
+  assert.equal(one([claude('acctA'), claude('acctA-lean', false), claude('acctB')]).providerInstanceId, 'acctA');
+  assert.equal(one([claude('acctA'), claude('acctB')]).line, 'Placement: machine mach1, account 1. Reason: fewest running lanes (0); skipped: account 2 at its limit until an unknown reset.');
+});
+
+test('#601: both profiles of an account count as one account, in lanes and in quota', () => {
+  const running = [...threads('acctA', 1), ...threads('acctA-lean', 1), ...threads('acctB', 1)];
+  assert.equal(pick({ repo: 'o/r', tickets: [1], environments: [env('mach1', { providers: LEAN, running })], quota: {}, now: NOW })[0].providerInstanceId, 'acctB');
+  assert.throws(() => pick({ repo: 'o/r', tickets: [1], environments: [env('mach1', { providers: [claude('acctA'), claude('acctA-lean')] })], quota: { acctA: { status: 'rejected' } }, now: NOW }), /account 1 at its limit/);
+});
+
+test('#601: a UI session keeps the normal profile beside lanes on the lean one, and never falls back to the lean one', () => {
+  const providers = [claude('acctA'), claude('acctA-lean')];
+  const input = { ...round([env('mach1', { providers })], []), start: [{ ref: 'o/r#1' }, { ref: 'o/r#2' }], normal: ['O/R#2'] };
+  assert.deepEqual(pickRound(input).placed.map(p => p.providerInstanceId), ['acctA-lean', 'acctA']);
+  assert.equal(pick({ ...input, start: undefined, repo: 'o/r', tickets: [2] })[0].providerInstanceId, 'acctA');
+  assert.throws(() => pickRound({ ...input, start: [{ ref: 'o/r#2' }], environments: [env('mach1', { providers: [claude('acctA-lean')] })] }), /machine mach1 has only the lean profile of account 1/);
+});
+
+test('#601: an account with two profiles is probed once, under its normal id', () => {
+  const instance = (homePath, enabled = true) => ({ driver: 'claudeAgent', enabled, config: { homePath } });
+  const both = { main: instance('/c'), 'main-lean': instance('/c-lean') };
+  assert.deepEqual(accounts({ providerInstances: both }), [{ id: 'main', configDir: '/c' }]);
+  assert.deepEqual(accounts({ providerInstances: { ...both, main: instance('/c', false) } }), [{ id: 'main', configDir: '/c-lean' }]);
+});
