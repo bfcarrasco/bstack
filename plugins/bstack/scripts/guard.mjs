@@ -430,12 +430,13 @@ function cargoLockRule(c, deps, lineSoFar) {
   return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
 }
 
+const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
 const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
 function foregroundWaitRule(c, timeout, background, backgroundOption) {
   if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
-  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
+  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

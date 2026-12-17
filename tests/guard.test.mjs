@@ -1495,7 +1495,7 @@ test('a call that waits on cargo builds runs in the background or with a timeout
   const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
   for (const command of waiting) {
     for (const tool of ['Bash', 'PowerShell']) {
-      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.* sleeps of at most 240 s, .* at most 240000 ms\.$/, `${tool}: ${command}`);
+      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.*\/bounded-run\.mjs" run,.* at most 240000 ms\.$/, `${tool}: ${command}`);
       assert.match(decide(call(command, { timeout: MAX_WAIT_MS + 1 }, tool), shared) ?? '', /run_in_background/, `${tool}: ${command}`);
     }
     for (const tool_input of [{}, { timeout: MAX_WAIT_MS - 1 }, { timeout: MAX_WAIT_MS }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
@@ -1507,7 +1507,7 @@ test('#356: the judge and worker poll inside the same subagent cache lifetime th
   assert.equal(MAX_WAIT_MS, 240000);
   for (const agent of ['judge', 'worker']) {
     const text = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'agents', `${agent}.md`), 'utf8');
-    assert.match(text, new RegExp(`cached five minutes .*sleeps of at most ${MAX_WAIT_MS / 1000} s`), agent);
+    assert.match(text, new RegExp(`cached five minutes: .*bounded-run\\.mjs" run <command>\`, tool timeout ${MAX_WAIT_MS} ms`), agent);
   }
 });
 

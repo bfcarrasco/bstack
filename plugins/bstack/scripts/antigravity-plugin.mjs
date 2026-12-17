@@ -33,7 +33,7 @@ const JUDGE_WORDING = [
   ['Fixes nothing; a hook posts its verdict. Give it only `PR <n> in owner/repo`, and name the model `model.mjs judge <n> -R owner/repo` prints.', 'Fixes nothing; ends by posting its verdict with the verdict command. Use it in a fresh session given only `PR <n> in owner/repo`.'],
   ['`${CLAUDE_PLUGIN_ROOT}/skills/verify/SKILL.md`', 'the verify skill'],
   ['never commit, push or post.', 'never commit, push or post anything but the verdict command at the end.'],
-  ['As a subagent your context is cached five minutes (a main session\'s for an hour): run anything longer', 'Run anything longer than four minutes'],
+  ['Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/', 'Anything over a minute goes through `node "<bstack scripts>/'],
 ];
 const POST_BY_COMMAND = `
 

@@ -539,3 +539,19 @@ test('under the lock the command\'s exit code passes through and the lock is rel
   assert.deepEqual([run.code, run.stderr], [4, '']);
   assert.deepEqual(fs.readdirSync(target), []);
 });
+
+test('#594 real cargo: a test run given to bounded-run through the lock gives a handle, then the failed test, its panic and the result', { skip: !hasCargo && 'cargo is not on PATH' }, () => {
+  const crate = tempDir('bounded');
+  fs.mkdirSync(path.join(crate, 'src'));
+  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), '#[test] fn good() {}\n#[test] fn bad() { assert_eq!(1, 2, "numbers differ"); }\n#[test] fn slow() { std::thread::sleep(std::time::Duration::from_secs(3)); }\n');
+  const runs = tempDir('runs');
+  const env = { ...envWith(tempDir('target')), TMPDIR: runs, TEMP: runs, TMP: runs };
+  const bounded = (...args) => spawnSync(process.execPath, [path.join(path.dirname(WRAPPER), 'bounded-run.mjs'), ...args], { cwd: crate, encoding: 'utf8', env });
+  const first = bounded('run', '--for', '1', process.execPath, WRAPPER, 'cargo', 'test');
+  assert.equal(first.status, 75, first.stdout + first.stderr);
+  const done = bounded('wait', / wait ([0-9a-f]{8})\s*$/.exec(first.stdout)[1]);
+  assert.equal(done.status, 101, done.stdout + done.stderr);
+  for (const line of [/^test bad \.\.\. FAILED$/m, /panicked at/, /numbers differ/, /^test result: FAILED\. 2 passed; 1 failed/m]) assert.match(done.stdout, line);
+  assert.doesNotMatch(done.stdout, /test good/);
+});
