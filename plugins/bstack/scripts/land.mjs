@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-// Takes a committed branch to a pushed PR with its checks running, and says what comes next (#595). Run again, it goes on
-// from what GitHub and the worktree show; it merges nothing yet.
-//   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed]
+// Takes a committed branch to a pushed PR with its checks running (#595), and a judged, green head to merged, cleaned up and
+// its tickets closed (#596). It says what comes next; run again, it goes on from what GitHub and the worktree show.
+//   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes]
 //   land.mjs wait <pr> <head>
+//   land.mjs clean <pr>
 // The PR that is opened needs --body and --title; an open one keeps what is not given. --fast-passed: the builder ran the
-// build, the lint and the touched tests on this commit, in a repo without .github/bstack-checks-fast.txt. `wait` answers once
-// the checks on that head have ended, and pushes and starts nothing.
+// build, the lint and the touched tests on this commit, in a repo without .github/bstack-checks-fast.txt. --revert-undoes: the
+// builder's word that a revert undoes this tier 2 change. `wait` answers once the checks on that head have ended, and pushes,
+// starts and merges nothing. `clean` cleans up after a merged PR from any checkout, also when its worktree is gone.
 // stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, owner, done. Exit 0: an answer. Exit 1: GitHub
 // did not answer or refused. Exit 2: land refused the input.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -26,7 +28,8 @@ import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
+import { cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
+import { blockingOnHead, ciState, judgedResults, mergeCheck } from './lib/merge-gate.mjs';
 import { firstLine, transient } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
@@ -36,7 +39,7 @@ import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, ti
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
 const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(SELF), 'checks.mjs').replace(/\\/g, '/');
-const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] | land.mjs wait <pr> <head>';
+const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes] | land.mjs wait <pr> <head> | land.mjs clean <pr>';
 const TITLE_MAX = 72;
 const TITLE = /^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()]+\))?!?: \S.*$/;
 const SECTIONS = ['Request', 'Verification'];
@@ -50,7 +53,10 @@ const LOCAL_POLL_MS = 1000;
 const GITHUB_POLL_MS = 30 * 1000;
 const SETTLE_MS = 2000;
 const SETTLE_TRIES = 5;
+const LOCK_POLL_MS = 5 * 1000;
+const LOCK_WAIT_MS = 60 * 1000;
 const PR_FIELDS = 'number,url,title,body,state,headRefOid,baseRefName,mergeable,statusCheckRollup';
+const MERGED_FIELDS = 'number,url,state,headRefOid,headRefName,baseRefName,mergeCommit,closingIssuesReferences';
 const NO_NETWORK = /Could not resolve host|unable to access(?!.*returned error: 4)|Could not read from remote repository|Connection (?:closed|timed out)|early EOF|remote end hung up/i;
 
 class Stop extends Error {
@@ -65,13 +71,17 @@ export function parseArgs(argv) {
   if (argv[0] === 'wait') {
     const [, pr, head] = argv;
     if (argv.length !== 3 || !/^[1-9]\d*$/.test(pr) || !/^[0-9a-f]{40}$/.test(head)) refuse(USAGE);
-    return { wait: true, pr: Number(pr), head };
+    return { command: 'wait', pr: Number(pr), head };
+  }
+  if (argv[0] === 'clean') {
+    if (argv.length !== 2 || !/^[1-9]\d*$/.test(argv[1])) refuse(USAGE);
+    return { command: 'clean', pr: Number(argv[1]) };
   }
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
-    const name = /^--(body|title|base|fast-passed)$/.exec(argv[i])?.[1];
+    const name = /^--(body|title|base|fast-passed|revert-undoes)$/.exec(argv[i])?.[1];
     if (!name || name in opts) refuse(name ? `--${name} is repeated` : USAGE);
-    if (name === 'fast-passed') opts[name] = true;
+    if (name === 'fast-passed' || name === 'revert-undoes') opts[name] = true;
     else if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) refuse(USAGE);
     else opts[name] = argv[++i];
   }
@@ -135,9 +145,9 @@ const attempt = (read, otherwise = null) => { try { return read(); } catch { ret
 
 const topOf = (git, cwd) => attempt(() => git([...(cwd ? ['-C', cwd] : []), 'rev-parse', '--show-toplevel']).trim());
 
-// A checks.mjs of any head that still runs in this worktree.
-function checksRunningHere({ git, runs }) {
-  const top = topOf(git);
+// A checks.mjs of any head that still runs in this worktree, or in the one at `dir`.
+function checksRunningHere({ git, runs }, dir) {
+  const top = topOf(git, dir);
   return runs.running().find(run => run.command.some(arg => /[\\/]checks\.mjs$/.test(arg)) && topOf(git, run.cwd) === top) ?? null;
 }
 
@@ -157,9 +167,11 @@ function whereAmI(deps) {
 // Two runs in one worktree read each other's checkouts, so the checks of an earlier head end first.
 function needFreeTree(ctx, deps) {
   const other = checksRunningHere(deps);
-  if (other) throw new Stop({ state: 'other-checks-running', next: 'wait', command: `node "${BOUNDED_RUN}" wait ${other.handle}`, background: true, why: 'checks of an earlier commit still run in this worktree, and they check the base tip out here when one fails. Nothing was pushed or started: run land again once they have ended', ...factsOf(ctx) });
+  if (other) throw otherChecks(other, 'checks of an earlier commit still run in this worktree, and they check the base tip out here when one fails. Nothing was pushed, started or merged: run land again once they have ended', ctx);
   needCleanTree(deps);
 }
+
+const otherChecks = ({ handle }, why, ctx) => new Stop({ state: 'other-checks-running', next: 'wait', command: `node "${BOUNDED_RUN}" wait ${handle}`, background: true, why, ...factsOf(ctx) });
 
 function needCleanTree({ git }) {
   if (git(['status', '--porcelain']).trim()) refuse('uncommitted or untracked changes: commit them or take them away, the checks post nothing on a changed tree');
@@ -217,7 +229,8 @@ function prOfBranch({ repo, branch, head }, wantedBase, { gh, git }) {
   if (!last || last.state === 'OPEN') return last ?? null;
   const facts = { pr: last.number, url: last.url, head };
   if (last.state === 'CLOSED') throw new Stop(askOwner('pr-closed', `PR #${last.number} of this branch was closed without a merge. Reopen it (gh pr reopen ${last.number}, then land again), or drop the branch?`, facts));
-  if (isAncestor(git, head, last.headRefOid)) throw new Stop({ state: 'merged', next: 'done', ...facts });
+  if (!isAncestor(git, head, last.headRefOid)) attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${last.number}/head`]));
+  if (isAncestor(git, head, last.headRefOid)) return last;
   return fix('merged-before', { ...facts, why: `the branch was merged as #${last.number}, and it has commits after that: put them on a fresh branch from ${last.baseRefName}` });
 }
 
@@ -238,13 +251,12 @@ function openOrUpdate({ repo, branch, baseName }, before, { title, body }, { gh 
 }
 
 // --- the verdict ----------------------------------------------------------------------------------------------------
-// The judged commit whose verdict the head has: itself, or an earlier head that only merges of the base branch follow with the
-// same PR diff, as the merge gate carries one.
-function judgedCommit({ base, head, risk }, results, { git }) {
-  const judged = new Set(results.map(r => shaOf('verdict', r.body)).filter(Boolean));
-  if (judged.has(head) || !judged.size) return judged.has(head) ? head : null;
+// The commit whose result the head has, of those `has` names: itself, or an earlier head that only merges of the base branch
+// follow with the same PR diff, as the merge gate carries one.
+function carriedFrom({ base, head, risk }, has, { git }) {
+  if (has(head)) return head;
   const commits = linesOf(git(['rev-list', '--parents', `${base}..${head}`])).filter(Boolean).map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents }));
-  const from = mergeInChain(commits, head).find(sha => judged.has(sha));
+  const from = mergeInChain(commits, head).find(has);
   if (!from) return null;
   const change = sameChange(diffOf(git, base, from), diffOf(git, base, head), tierZeroDocs(risk.extraPaths));
   return change.same && !(risk.tier === 2 && change.overlap.length) ? from : null;
@@ -255,7 +267,8 @@ function verdictOf(ctx, deps) {
   const { gh } = deps;
   const pr = { number: ctx.pr, url: ctx.url, headRefOid: ctx.head };
   const results = judgedResults(pr, ctx.repo, gh);
-  const from = judgedCommit(ctx, results, deps);
+  const judged = new Set(results.map(r => shaOf('verdict', r.body)).filter(Boolean));
+  const from = judged.size ? carriedFrom(ctx, sha => judged.has(sha), deps) : null;
   const latest = from && latestFor('verdict', results, from);
   const passed = /^PASS/.test(latest?.result ?? '');
   const everBlocked = results.some(r => { const sha = shaOf('verdict', r.body); return sha && !/^PASS/.test(latestFor('verdict', results, sha).result); });
@@ -263,7 +276,7 @@ function verdictOf(ctx, deps) {
   const rounds = blockingRounds(results);
   const capped = rounds >= INTERROGATE_ROUNDS;
   if (capped || latest?.result === 'UNPROVEN' || (passed && ctx.risk.policyChange)) {
-    const comments = commentsBy(postingAccount(gh), JSON.parse(gh(['pr', 'view', String(ctx.pr), '-R', ctx.repo, '--json', 'comments'])).comments);
+    const comments = ownComments(ctx, gh);
     if (userOkFor(comments, ctx.head) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
     const okLine = `the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`;
     if (capped) return { owner: askOwner('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it? To merge, ${okLine}`, { findings: openFindings(pr, ctx, gh) }) };
@@ -274,6 +287,8 @@ function verdictOf(ctx, deps) {
   if (latest.result === 'FAIL' || blockingOnHead(results, from).length) return { result: 'FAIL', findings: openFindings(pr, ctx, gh) };
   return { needed: false, result: latest.result };
 }
+
+const ownComments = ({ repo, pr }, gh) => commentsBy(postingAccount(gh), JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', 'comments'])).comments);
 
 const openFindings = (pr, { repo }, gh) => postedOn(pr, repo, gh, null).open.filter(blocks).map(({ id, title, reproduction }) => ({ id, title, reproduction }));
 
@@ -369,6 +384,8 @@ function runFast(commands, deps) {
   }
 }
 
+const READY = 'ready-to-merge';
+
 // --- the answer -----------------------------------------------------------------------------------------------------
 const waitCall = ({ pr, head }) => ({ command: `node "${SELF}" wait ${pr} ${head}`, background: true });
 
@@ -402,7 +419,7 @@ function greenAnswer(ctx, view, verdict) {
     const browser = (view.statusCheckRollup ?? []).find(c => c.context === BROWSER_CONTEXT)?.state ?? 'missing';
     if (browser !== 'SUCCESS') return { state: 'browser-check-missing', next: 'fix', why: `a PR of UI files alone needs ${BROWSER_CONTEXT} success on the head, and it is ${browser.toLowerCase()}: run the browser check of bstack:verify with --pr ${ctx.pr}` };
   }
-  return { state: 'ready-to-merge', next: 'done', why: 'the checks are green and no verdict is missing; the fresh base and the merge follow the ship playbook' + (ctx.risk.tier === 2 ? '. Tier 2: ask the owner first when a revert cannot undo this change' : '') };
+  return { state: READY, next: 'fix', command: `node "${SELF}"`, why: 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up' };
 }
 
 function answerFor(ctx, view, checks, verdict, deps) {
@@ -424,14 +441,16 @@ function answerFor(ctx, view, checks, verdict, deps) {
   return greenAnswer(ctx, view, verdict);
 }
 
+const closedPr = ctx => new Stop(askOwner('pr-closed', `PR #${ctx.pr} was closed without a merge. Reopen it, or drop the branch?`, factsOf(ctx)));
+
 async function settledView(ctx, deps) {
   let view = viewPr(ctx, deps);
   for (let i = 1; i < SETTLE_TRIES && view.state === 'OPEN' && (view.headRefOid !== ctx.head || view.mergeable === 'UNKNOWN'); i++) {
     await deps.pause(SETTLE_MS);
     view = viewPr(ctx, deps);
   }
-  if (view.state === 'MERGED') throw new Stop({ state: 'merged', next: 'done', ...factsOf(ctx) });
-  if (view.state !== 'OPEN') throw new Stop(askOwner('pr-closed', `PR #${ctx.pr} was closed without a merge. Reopen it, or drop the branch?`, factsOf(ctx)));
+  if (view.state === 'MERGED') return view;
+  if (view.state !== 'OPEN') throw closedPr(ctx);
   if (view.headRefOid !== ctx.head) fix('head-moved', { ...factsOf(ctx), remote: view.headRefOid, command: `node "${SELF}"`, why: `the head of the PR is ${short(view.headRefOid)}, not ${short(ctx.head)}: land goes on from the new one` });
   return view;
 }
@@ -447,9 +466,130 @@ async function look(ctx, view, deps) {
   return { checks, answer: { ...answerFor(ctx, view, checks, verdictOf(ctx, deps), deps), ...factsOf(ctx) } };
 }
 
-// --- the two commands -----------------------------------------------------------------------------------------------
+// --- the merge and the clean-up ---------------------------------------------------------------------------------------
+const again = opts => `node "${SELF}"${opts['revert-undoes'] ? ' --revert-undoes' : ''}`;
+
+// Whether a revert undoes a tier 2 change is no fact a script can read, so the builder says it or the owner decides.
+function revertQuestion(ctx, opts, deps) {
+  if (ctx.risk.tier !== 2 || opts['revert-undoes']) return null;
+  const comments = ownComments(ctx, deps.gh);
+  if (carriedFrom(ctx, sha => userOkFor(comments, sha), deps)) return null;
+  return askOwner('revert-unknown', `This is a tier 2 change (${ctx.risk.reasons.slice(0, 3).join('; ')}). Merge it although a revert cannot undo it? If so, the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`, { why: 'a change a revert does undo needs no owner: then run the command', command: again({ 'revert-undoes': true }) });
+}
+
+// The merge gate as the guard asks it for a hand-written merge of this head by this session: why it refuses, or the lock it
+// took for the merge. `busy` is the merge that holds the repo.
+function askGate({ repo, pr, head }, { gate }) {
+  let lock = {};
+  const mergeLock = { ...gate.mergeLock, take: (...args) => (lock = gate.mergeLock.take(...args)) };
+  const reason = mergeCheck({ pr, repo, expectedHead: head, cwd: process.cwd() }, { ...gate, mergeLock });
+  return { reason, busy: lock.busy, held: reason ? null : lock.held };
+}
+
+async function askGateInTurn(ctx, deps) {
+  const from = deps.now();
+  for (;;) {
+    const asked = askGate(ctx, deps);
+    if (!asked.busy || deps.now() - from >= LOCK_WAIT_MS) return asked;
+    await deps.pause(LOCK_POLL_MS);
+  }
+}
+
+const fetchBase = (baseName, { git }) => git(['fetch', '-q', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`]);
+const hasBaseTip = (ctx, { git }) => isAncestor(git, ctx.base, ctx.head);
+
+async function freshBase(ctx, opts, deps) {
+  const { git } = deps;
+  needFreeTree(ctx, deps);
+  try { git(['merge', '-q', '--no-edit', ctx.base]); } catch (e) {
+    const files = linesOf(attempt(() => git(['diff', '--name-only', '--diff-filter=U']), '')).filter(Boolean);
+    attempt(() => git(['merge', '--abort']));
+    if (!files.length) throw e;
+    fix('conflict', { ...factsOf(ctx), ...conflictAnswer(ctx.baseName, files) });
+  }
+  const answer = await ship(opts, deps);
+  return answer.next === 'wait' ? { ...answer, then: again(opts) } : answer;
+}
+
+async function merge(ctx, opts, deps) {
+  const question = revertQuestion(ctx, opts, deps);
+  if (question) return { ...question, ...factsOf(ctx) };
+  if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
+  needFreeTree(ctx, deps);
+  if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
+  const { reason, busy, held } = await askGateInTurn(ctx, deps);
+  if (busy) return { state: 'other-merge-running', next: 'wait', command: again(opts), background: true, why: reason, ...factsOf(ctx) };
+  const refused = reason ?? (held ? squash(ctx, held, deps) : null);
+  if (refused) {
+    fetchBase(ctx.baseName, deps);
+    if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
+  }
+  const view = await settled(() => viewPr(ctx, deps), ({ state }) => refused || state !== 'OPEN', deps);
+  if (view.state === 'MERGED') return clean(ctx, deps);
+  if (view.state === 'CLOSED') throw closedPr(ctx);
+  if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...factsOf(ctx) };
+  return { state: 'merge-not-seen', next: 'wait', command: again(opts), background: true, why: `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`, ...factsOf(ctx) };
+}
+
+// Null, or why GitHub refused. Without an answer the merge may still happen, so the lock then stays until its PR has ended.
+function squash({ repo, pr, head }, held, { gh, gate }) {
+  let refused = null;
+  try { gh(['pr', 'merge', String(pr), '-R', repo, '--squash', '--match-head-commit', head]); } catch (e) {
+    if (unreachable(e)) throw e;
+    refused = firstLine(e);
+  }
+  gate.mergeLock.release(repo, held);
+  return refused;
+}
+
+async function settled(read, done, { pause }) {
+  let seen = read();
+  for (let i = 1; i < SETTLE_TRIES && !done(seen); i++) {
+    await pause(SETTLE_MS);
+    seen = read();
+  }
+  return seen;
+}
+
+// GitHub closes a ticket a moment after the merge.
+async function ticketsOf({ closingIssuesReferences: issues }, repo, deps) {
+  const stateOf = url => JSON.parse(deps.gh(['issue', 'view', url, '--json', 'state'])).state;
+  const tickets = [];
+  for (const { number, url } of issues) {
+    const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\//.exec(url)[1];
+    const closed = await settled(() => stateOf(url) === 'CLOSED', Boolean, deps);
+    tickets.push({ name: `${home === repo ? '' : home}#${number}`, close: `gh issue close ${number} -R ${home}`, closed });
+  }
+  return tickets;
+}
+
+async function clean({ repo, pr }, deps) {
+  const { gh, git } = deps;
+  const view = JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', MERGED_FIELDS]));
+  if (view.state !== 'MERGED') refuse(`PR #${pr} is ${view.state.toLowerCase()}, and clean is for a merged one: run land in its worktree`);
+  const { headRefName: branch, headRefOid: head, baseRefName: baseName } = view;
+  const facts = { pr, url: view.url, head };
+  const tree = worktreesOf(git).find(t => t.branch === branch);
+  const running = tree && checksRunningHere(deps, tree.path);
+  if (running) throw otherChecks(running, `the PR is merged, but checks still run in ${tree.path}. Run land again once they have ended: it cleans up`, facts);
+  const tickets = await ticketsOf(view, repo, deps);
+  const usedBy = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number,isCrossRepository'])).filter(p => !p.isCrossRepository).map(p => p.number);
+  fetchBase(baseName, deps);
+  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy }, deps);
+  const [closed, open] = [true, false].map(is => tickets.filter(t => t.closed === is));
+  const done = { ...facts, commit: view.mergeCommit?.oid ?? null, tickets: closed.map(t => t.name), ...cleaned };
+  if (!left.length && !open.length) return { state: 'merged', next: 'done', ...done };
+  return {
+    state: left.length ? 'cleanup-left' : 'ticket-open', next: 'fix', ...done,
+    ...(left.length ? { left } : {}), ...(open.length ? { open: open.map(t => t.name) } : {}),
+    command: left.length ? `node "${SELF}" clean ${pr}` : open.map(t => t.close).join('; '),
+    why: left.length ? 'the PR is merged. Deal with what is left, then run this from a checkout that stays; a branch with work the merge lacks is yours to keep' : 'the PR is merged and cleaned up, and GitHub did not close these tickets',
+  };
+}
+
+// --- the commands -----------------------------------------------------------------------------------------------
 function contextOf(at, { repo, defaultBranch }, baseName, deps) {
-  deps.git(['fetch', '-q', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`]);
+  fetchBase(baseName, deps);
   const ctx = { ...at, repo, baseName, base: `origin/${baseName}`, intoDefault: baseName === defaultBranch };
   const [onHead, onBase] = [ctx.head, ctx.base].map(ref => policyAt(deps.git, ref));
   return { ...ctx, risk: riskOf(ctx, onBase, deps), checks: checksAt(onHead, onBase, deps) };
@@ -470,6 +610,7 @@ async function ship(opts, deps) {
   const home = repoHere(deps);
   if ([home.defaultBranch, opts.base, 'main', 'master'].includes(at.branch)) refuse(`${at.branch} is a base branch: commit the change on a branch of its own`);
   const before = prOfBranch({ ...home, ...at }, opts.base, deps);
+  if (before?.state === 'MERGED') return clean({ ...home, pr: before.number }, deps);
   const text = textFor(opts, before, deps);
   let ctx = { ...contextOf(at, home, opts.base ?? before?.baseRefName ?? home.defaultBranch, deps), pr: before?.number, url: before?.url, fastPassed: Boolean(opts['fast-passed']) };
   if (deps.git(['rev-list', '--count', `${ctx.base}..${ctx.head}`]).trim() === '0') refuse(`${at.branch} has no commit that ${ctx.baseName} lacks`);
@@ -490,20 +631,38 @@ async function ship(opts, deps) {
   ctx.pr = openOrUpdate(ctx, before, text, deps);
   ctx.url = `https://github.com/${ctx.repo}/pull/${ctx.pr}`;
   const view = await settledView(ctx, deps);
+  if (view.state === 'MERGED') return clean(ctx, deps);
   if (view.mergeable !== 'CONFLICTING' && toStart()) {
     needFreeTree(ctx, deps);
     startChecks(ctx, ctx.fastPassed, deps);
   }
-  return (await look(ctx, view, deps)).answer;
+  let { answer } = await look(ctx, view, deps);
+  if (NOT_YET.has(answer.state)) {
+    const { reason, held } = askGate(ctx, deps);
+    if (reason) return { ...answer, gate: reason };
+    if (held) deps.gate.mergeLock.release(ctx.repo, held);
+    ({ answer } = await look(ctx, view, deps));
+  }
+  return answer.state === READY ? merge(ctx, opts, deps) : answer;
+}
+
+// The states of a head whose checks have ended and that cannot merge: the gate says why too. It also posts a verdict that was
+// saved while GitHub was away, so the head is looked at again when the gate has no objection.
+const NOT_YET = new Set(['checks-failed', 'base-broken', 'checks-green', 'judged-fail']);
+
+async function unmergedView(ctx, deps) {
+  const view = await settledView(ctx, deps);
+  if (view.state === 'MERGED') fix('merged', { ...factsOf(ctx), command: `node "${SELF}"`, why: 'the PR is merged: land cleans up' });
+  return view;
 }
 
 async function waitFor({ pr, head }, deps) {
   const home = repoHere(deps);
-  const seen = await settledView({ repo: home.repo, pr, head, url: `https://github.com/${home.repo}/pull/${pr}` }, deps);
+  const seen = await unmergedView({ repo: home.repo, pr, head, url: `https://github.com/${home.repo}/pull/${pr}` }, deps);
   const ctx = { ...contextOf({ head }, home, seen.baseRefName, deps), pr, url: seen.url };
   const from = deps.now();
   for (;;) {
-    const { checks, answer } = await patiently(async () => look(ctx, await settledView(ctx, deps), deps), from, deps);
+    const { checks, answer } = await patiently(async () => look(ctx, await unmergedView(ctx, deps), deps), from, deps);
     if (['none', 'lost'].includes(checks.status)) return { ...answer, state: 'checks-lost', next: 'fix', command: `node "${SELF}"`, why: 'no checks run on this head any more: land starts them again' };
     if (checks.unseen && deps.now() - from > NO_CHECK_MS) return { ...answer, state: 'no-checks', next: 'fix', command: undefined, why: 'no workflow has reported on this head for five minutes' };
     if (checks.status !== 'running' || answer.next === 'owner' || answer.state === 'conflict' || deps.now() - from > WAIT_MS) return answer;
@@ -534,14 +693,31 @@ function failure(e, argv) {
   return { state: 'failed', next: 'fix', command, error, lines: linesOf(e.stderr || e.message).filter(Boolean).slice(0, 15) };
 }
 
+const COMMANDS = { ship, wait: waitFor, clean: ({ pr }, deps) => clean({ ...repoHere(deps), pr }, deps) };
+
 export async function land(argv, deps) {
   try {
     const opts = parseArgs(argv);
-    return { answer: await (opts.wait ? waitFor(opts, deps) : ship(opts, deps)), code: 0 };
+    return { answer: await COMMANDS[opts.command ?? 'ship'](opts, deps), code: 0 };
   } catch (e) {
     return e instanceof Stop ? { answer: e.answer, code: e.code } : { answer: failure(e, argv), code: 1 };
   }
 }
+
+const PREVIEW_STOP_MS = 60 * 1000;
+
+// Null, or why the preview server of a worktree still runs.
+function stopPreview(tree) {
+  const script = path.join(tree, '.claude', 'preview.mjs');
+  if (!fs.existsSync(script)) return null;
+  const { status, error, stderr } = spawnSync(process.execPath, [script, 'stop'], { encoding: 'utf8', timeout: PREVIEW_STOP_MS });
+  return status === 0 ? null : firstLine(error ?? (stderr || `exit code ${status}`));
+}
+
+const folder = {
+  exists: dir => fs.existsSync(dir),
+  hasFiles: dir => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).some(entry => !entry.isDirectory()),
+};
 
 export function realDeps() {
   const capture = (program, timeout, env) => (args, { input } = {}) => {
@@ -558,6 +734,8 @@ export function realDeps() {
     },
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
+    gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
+    folder, stopPreview, goTo: dir => process.chdir(dir),
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
   };
 }

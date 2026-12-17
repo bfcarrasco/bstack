@@ -23,11 +23,11 @@ A PR in the fast lane (below) needs only **Request** and **Verification**: the a
 
 Reads in a minute: one term per thing, no sentence that fits any project, numbers true on the commit that lands them. No AI attribution.
 
-Run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` and do what its `next` says: it pushes, opens or updates the PR, starts the checks and prints the judge call. Run it again at any point.
+Run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` and do what its `next` says: it pushes, opens or updates the PR, starts the checks and prints the judge call. Run again on a judged, green head, it gets a fresh base, merges through the merge gate, cleans up and reads the tickets back as closed. Run it again at any point; with the worktree gone, `land.mjs clean <n>` from another checkout. Tier 2: `--revert-undoes` says that a revert undoes the change; otherwise it asks the owner.
 
 ## Land
 
-**Done when** `gh pr view <n> --json state,mergedAt` shows MERGED after `gh pr merge <n> --squash --delete-branch --match-head-commit <head>`, the worktree and local branch are removed, and new work starts on a fresh branch from main. Before removing a worktree that has `.claude/preview.mjs`, run `node <worktree>/.claude/preview.mjs stop`: Windows keeps the folder while its app runs.
+**Done when** land answers `done`: the PR reads back as merged, and its branch and worktree are removed. New work starts on a fresh branch from main.
 
 Order: conflicts, then review threads, then checks and the verdict, then a fresh base, because each fix makes a new head and a verdict holds only for the head it judged. Fix all a head got (CI failures, comments, a FAIL verdict) in one round and one push.
 - **Conflicts**: merge the default branch in when GitHub reports a conflict. A merge-in that leaves the PR diff unchanged keeps its verdict.
@@ -51,6 +51,6 @@ Order: conflicts, then review threads, then checks and the verdict, then a fresh
   - A judge result on the PR that is not a PASS, or anything the guard cannot read: the normal gate, with a verdict. So does one file outside the UI; `notUiOnly` names it.
   - The limit: the lane goes by path and file type. A server helper directly in a static folder under an ordinary name counts as a UI file; start `bstack:judge` yourself for one.
 - **Judge** (tier 1 and 2, outside the fast lane): `bstack:judge` as land prints the call, once, on the head meant to merge. The guard refuses another model and tells the judge of a later round what was found. FAIL: the builder fixes each blocking finding through the bug-fix playbook, its reproduction as the failing test; the new head is judged afresh. Rounds until clean only for `risk-paths.txt` paths and policy files; the gate says when to stop, and a component blocked in all three asks for a redesign. PASS+NOTES merges; fix a note only in a push made anyway, else put the ones worth keeping in one follow-up issue.
-- **Fresh base and fast check before merge**: the guard merges only a head that contains the tip of its base branch, one merge per repo at a time. A clean merge on GitHub is no proof: in #349 a PR checked and judged without the PR merged just before it landed as clean and broke main. When the base moved: `git fetch origin <base>`, merge `origin/<base>` in, push, and run `checks.mjs` on the new head; it runs only the repo's fast tier when nothing but base merges followed the last full run and the PR diff is unchanged. The verdict carries. A refusal naming another merge in progress: wait a minute, then fetch and merge the base again.
+- **Fresh base and fast check before merge**: the guard merges only a head that contains the tip of its base branch, one merge per repo at a time. A clean merge on GitHub is no proof: in #349 a PR checked and judged without the PR merged just before it landed as clean and broke main. land merges a moved base in, pushes and runs `checks.mjs` on the new head; only the repo's fast tier runs when nothing but base merges followed the last full run and the PR diff is unchanged. The verdict carries.
 
 Never silently delete a branch whose tip is no merged PR's head: it is unfinished work, so open a PR or report it.
