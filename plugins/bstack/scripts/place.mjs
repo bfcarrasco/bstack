@@ -3,20 +3,22 @@
 //   place.mjs quota [--settings <file>]   probes each Claude account in T3's settings once
 //   place.mjs machines <owner/repo>... [--round <file>]   which machines a round uses (#537)
 //   place.mjs pick [--round <file>] [--queue <file>] [--builders <n>]
-// The round is read from stdin without --round: { links, environments, quota, pin? }, T3's own answers (links, and per
-// machine capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }: `args` goes
-// to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
+// The round is read from stdin without --round: { links, environments, quota, pin?, normal? }, T3's own answers (links,
+// and per machine capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }:
+// `args` goes to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
 // own { repo, tickets }, and prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
 // on it and extra constraints for its brief; per waiting ticket why no machine may take it now. `pin` maps a ticket to
-// the only machine it may run on. A machine's cap counts every lane thread on it. A lane of a repo that builds into a
-// shared target dir (#589) also counts against the cap of one such builder per machine, across repos, unless
-// --builders raises it. `shared` (repo to why, queue.mjs prints it) names those repos; without it the command reads
-// them from the repos of the round, and a repo it cannot read counts as shared.
+// the only machine it may run on, `normal` lists those that keep the normal profile where an account has a lean one
+// (#601). A machine's cap counts every lane thread on it. A lane of a repo that builds into a shared target dir (#589)
+// also counts against the cap of one such builder per machine, across repos, unless --builders raises it. `shared` (repo
+// to why, queue.mjs prints it) names those repos; without it the command reads them from the repos of the round, and a
+// repo it cannot read counts as shared.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './lib/is-main.mjs';
+import { isLean, leanOf, normalOf } from './lib/lean.mjs';
 import { capsOf, HOLDS_A_PROCESS, laneOf, machineName, plural, repoOfRef } from './lib/lane-threads.mjs';
 import { realGh, sharedBuilds } from './queue.mjs';
 
@@ -28,9 +30,10 @@ export const settingsFile = () => path.join(os.homedir(), '.t3', 'userdata', 'se
 const expandHome = dir => (/^~($|[\\/])/.test(dir) ? path.join(os.homedir(), dir.slice(1)) : dir);
 
 export function accounts(settings) {
-  return Object.entries(settings.providerInstances ?? {})
-    .filter(([, p]) => p.driver === CLAUDE_DRIVER && p.enabled !== false)
-    .map(([id, p]) => ({ id, configDir: expandHome(p.config?.homePath ?? '~/.claude') }));
+  const enabled = Object.entries(settings.providerInstances ?? {}).filter(([, p]) => p.driver === CLAUDE_DRIVER && p.enabled !== false);
+  const ids = new Set(enabled.map(([id]) => id));
+  return enabled.filter(([id]) => !isLean(id) || !ids.has(normalOf(id)))
+    .map(([id, p]) => ({ id: normalOf(id), configDir: expandHome(p.config?.homePath ?? '~/.claude') }));
 }
 
 export function quotaOf(streamJson) {
@@ -110,26 +113,28 @@ export function machines(round, repos, currentName = name => name) {
   return { machines: usable, off, running, skipped, args };
 }
 
-function slotsOf({ repo, environments, quota: q = {}, now, currentName }) {
-  const accountIds = [...new Set(environments.flatMap(e => (e.capabilities?.providers ?? [])
-    .filter(p => p.driverKind === CLAUDE_DRIVER && p.canRunChildTask).map(p => p.providerInstanceId)))].sort();
+const claudeIds = env => (env.capabilities?.providers ?? []).filter(p => p.driverKind === CLAUDE_DRIVER && p.canRunChildTask).map(p => p.providerInstanceId);
+
+function slotsOf({ repo, keepsNormal, environments, quota: q = {}, now, currentName }) {
+  const accountIds = [...new Set(environments.flatMap(claudeIds).map(normalOf))].sort();
   const accountName = id => `account ${accountIds.indexOf(id) + 1}`;
   const slots = [];
   const skipped = [];
   for (const env of environments) {
     const project = projectOf(env, repo, currentName);
     if (!project) { skipped.push(`${machineName(env.environmentId)} has no clone of the repo`); continue; }
-    for (const provider of env.capabilities?.providers ?? []) {
-      if (provider.driverKind !== CLAUDE_DRIVER || !provider.canRunChildTask) continue;
-      const id = provider.providerInstanceId;
+    const ids = claudeIds(env);
+    for (const id of new Set(ids.map(normalOf))) {
+      const profile = [...(keepsNormal ? [] : [leanOf(id)]), id].find(name => ids.includes(name));
+      if (!profile) { skipped.push(`${machineName(env.environmentId)} has only the lean profile of ${accountName(id)}`); continue; }
       const account = q[id] ?? { status: 'unknown' };
       const reset = Number.isFinite(account.resetsAt) ? account.resetsAt : null;
       if (account.status === 'rejected' && (reset === null || reset > now)) {
         skipped.push(`${accountName(id)} at its limit until ${reset === null ? 'an unknown reset' : utc(reset)}`);
         continue;
       }
-      slots.push({ environmentId: env.environmentId, projectId: project.id, providerInstanceId: id,
-        left: typeof account.left === 'number' ? account.left : null, name: `${machineName(env.environmentId)}, ${accountName(id)}` });
+      slots.push({ environmentId: env.environmentId, projectId: project.id, providerInstanceId: profile,
+        left: typeof account.left === 'number' ? account.left : null, name: `${machineName(env.environmentId)}, ${accountName(id)}${isLean(profile) ? ', lean profile' : ''}` });
     }
   }
   return { slots, skipped: [...new Set(skipped)] };
@@ -157,10 +162,10 @@ function boardOf({ environments, quota, now, builders, shared = {}, machines: qu
   const sharedBy = new Set(Object.keys(shared).map(repo => repo.toLowerCase()));
   const isShared = ref => sharedBy.has(repoOfRef(ref));
   const refOf = ({ ref, repo }) => (String(ref).includes('#') ? String(ref) : `${repo}#${ref}`).toLowerCase();
-  const keyOf = s => `${s.environmentId} ${s.providerInstanceId}`;
+  const keyOf = s => `${s.environmentId} ${normalOf(s.providerInstanceId)}`;
   const load = new Map();
   for (const { environmentId, threads = [] } of environments) {
-    for (const { providerInstanceId } of threads.filter(t => HOLDS_A_PROCESS.has(t.status))) {
+    for (const { providerInstanceId } of threads.filter(t => t.providerInstanceId && HOLDS_A_PROCESS.has(t.status))) {
       const key = keyOf({ environmentId, providerInstanceId });
       load.set(key, (load.get(key) ?? 0) + 1);
     }
@@ -171,9 +176,10 @@ function boardOf({ environments, quota, now, builders, shared = {}, machines: qu
   const perRepo = new Map();
   const placedAt = new Map();
   return {
-    slotsFor(repo) {
-      if (!perRepo.has(repo)) perRepo.set(repo, slotsOf({ repo, environments, quota, now, currentName }));
-      const { slots, skipped } = perRepo.get(repo);
+    slotsFor({ repo, keepsNormal }) {
+      const key = `${repo} ${keepsNormal}`;
+      if (!perRepo.has(key)) perRepo.set(key, slotsOf({ repo, keepsNormal, environments, quota, now, currentName }));
+      const { slots, skipped } = perRepo.get(key);
       return { slots: slots.map(s => ({ ...s, running: load.get(keyOf(s)) ?? 0 })), skipped };
     },
     closedTo(start, machine) {
@@ -197,7 +203,7 @@ function boardOf({ environments, quota, now, builders, shared = {}, machines: qu
 }
 
 function optionsFor(start, board) {
-  const { slots, skipped } = board.slotsFor(start.repo);
+  const { slots, skipped } = board.slotsFor(start);
   const closed = new Map([...new Set(slots.map(s => s.environmentId))].map(id => [id, board.closedTo(start, id)]).filter(([, why]) => why));
   const open = slots.filter(s => !closed.has(s.environmentId));
   return {
@@ -208,10 +214,14 @@ function optionsFor(start, board) {
 
 const hardestFirst = (a, b) => a.machines - b.machines || b.overlaps - a.overlaps;
 
-function startsOf({ repo, tickets = [], start, pin = {} }) {
+function startsOf({ repo, tickets = [], start, pin = {}, normal = [] }) {
+  const kept = new Set(normal.map(ref => String(ref).toLowerCase()));
   const pins = new Map(Object.entries(pin).map(([ref, machine]) => [ref.toLowerCase(), machine]));
   const starts = start ? start.map(s => ({ ...s, repo: repoOf(s.ref) })) : tickets.map(ticket => ({ ref: ticket, repo }));
-  return starts.map(s => ({ ...s, pin: pins.get(String(s.ref).toLowerCase()) ?? pins.get(`${s.repo}#${s.ref}`.toLowerCase()) }));
+  return starts.map(s => {
+    const names = [String(s.ref), `${s.repo}#${s.ref}`].map(name => name.toLowerCase());
+    return { ...s, pin: pins.get(names[0]) ?? pins.get(names[1]), keepsNormal: names.some(name => kept.has(name)) };
+  });
 }
 
 export function pick(input, currentName = name => name) {
