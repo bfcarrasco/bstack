@@ -2,7 +2,7 @@
 
 Building one issue. The ticket is the contract: its acceptance criteria are the gate, and the judge judges against them.
 
-**Done when** every acceptance criterion is proven on the real surface, not just in a unit test; the PR's Request section links the ticket and quotes its criteria, with a line `Closes #<n>`; and after the merge the ticket reads back as closed.
+**Done when** every acceptance criterion is proven on the real surface, not just in a unit test, the PR's Request section links the ticket and quotes its criteria, with a line `Closes #<n>`, and land answers `done` ([ship](ship.md)).
 
 Before building, in this order, so two sessions never build one ticket:
 1. **Load**: `gh issue view <n> --json number,title,body,labels,assignees,parent,blockedBy,comments` and the parent spec (its sources only where a decision is unclear). Without a number ("the next ticket"), take `next` from `node "<bstack scripts>/tracker.mjs" next [<spec>]`. A status comment from an earlier session means continue its branch or PR (`gh pr list --search "Closes #<n> in:body"`, or the branch it names), not start over.
@@ -11,6 +11,6 @@ Before building, in this order, so two sessions never build one ticket:
 
 Build through the playbook its content calls for. Something else you find becomes a new issue (`needs-triage`, what you saw and where), not part of the diff.
 
-**After the merge:** if it was the last open sub-issue of its spec, close the spec, and the request issue in its Sources, as completed with a comment of what landed. Report the next ticket from `tracker.mjs next <spec>`, or `tracker.mjs next` for a ticket without a spec.
+**After the merge:** if it was the last open sub-issue of its spec, close the spec, and the request issue in its Sources, as completed with a comment of what landed. Report the next ticket (`tracker.mjs next [<spec>]`).
 
 **Stopping mid-way:** push the branch and leave one status comment (on the PR if there is one, else on the ticket): how far, the branch, the next step, open questions. Then remove the claim (`--remove-assignee @me`).

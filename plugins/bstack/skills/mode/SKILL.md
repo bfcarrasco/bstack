@@ -29,13 +29,11 @@ When several fit, the riskiest wins. Every route that changes code ends in ship,
 
 ## Risk tier
 
-Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff (or `--pr <n>`); it prints the gate steps. The guard recomputes it from the PR diff. Treat a change as riskier, never as safer.
+Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff; it prints the gate steps. Land and the guard recompute it from the PR diff. Treat a change as riskier, never as safer.
 
 - **0** docs only: nothing.
 - **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.
 - **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus the user's OK when a revert cannot undo it. A repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal` reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
-
-`uiOnly: true` in its output: the PR takes the fast lane of [ship](playbooks/ship.md), without a verdict.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 
@@ -43,7 +41,7 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 
 Spend weekly quota where risk is.
 - Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
-- Worker and judge: name the `model` that `node "<bstack scripts>/model.mjs" judge <pr>|worker <issue> -R owner/repo` prints from a table in code (`session`: name none). The guard refuses a judge on another, and a worker without one the table asks for; a worker may name its own. `--provider <name>` prints it for another provider.
+- Worker and judge: name the `model` that `node "<bstack scripts>/model.mjs" judge <pr>|worker <issue> -R owner/repo` prints (`session`: name none). The guard refuses a judge on another, and a worker without one the table asks for; a worker may name its own. `--provider <name>` prints it for another provider.
 - Mechanical work you delegate (bulk renames): a Haiku subagent is enough.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
 
@@ -53,7 +51,7 @@ Delegate when it pays: independent pieces that can run in parallel (a `bstack:wo
 
 - The judge is never optional: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos: their checks queue on one cargo lock, and each merge by another lane sends the rest back to a fresh base and a full check run. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
+- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
 - Parallel work in one repo uses one worktree per agent.
 
 ## Gates

@@ -15,4 +15,4 @@ Not a UI session: a request that changes stored data, an API or who may do what.
 
 **Every turn ends with the branch pushed.** Nothing is shipped because time passed.
 
-**Ship.** On "ship" or words that end the session, open one PR for the branch. Its Request section lists each tweak with its proof and its request-to-result time. Take it through [ship](ship.md): `risk-tier.mjs` computes the gate from the whole diff, so a tweak that reached code the tiers care about gets that tier's gate.
+**Ship.** On "ship" or words that end the session, take the branch through [ship](ship.md) as one PR. Its Request section lists each tweak with its proof and its request-to-result time.
