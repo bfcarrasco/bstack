@@ -180,6 +180,7 @@ test('which lines of a log decide', () => {
   const decided = (text, failed) => { fs.writeFileSync(log, text); return decisiveLines(log, { failed }); };
   const noise = Array.from({ length: 30 }, (_, i) => `step ${i}`).join('\n');
   assert.deepEqual(decided(`${noise}\n✔ handles Error: cases (1ms)\nℹ tests 12\nℹ pass 12\nℹ fail 0\n`, false), ['ℹ tests 12', 'ℹ pass 12', 'ℹ fail 0']);
+  assert.deepEqual(decided('t.py::test_raises_ValueError PASSED      [1/2]\nt.py::test_raises_KeyError PASSED      [ 12ms]\n2 passed', false), ['2 passed'], 'a count or a time after PASSED');
   const last15 = lines => ['(no line of the ' + lines.length + ' in the log is known as an error; the last 15 are shown)', ...lines.slice(-15)];
   const steps = noise.split('\n');
   assert.deepEqual(decided(`${noise}\nFAILED tests/a.py::test_x - AssertionError\n== 1 failed, 9 passed in 0.3s ==\n`, true), [...steps.slice(-3), 'FAILED tests/a.py::test_x - AssertionError', '== 1 failed, 9 passed in 0.3s ==']);

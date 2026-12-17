@@ -33,6 +33,7 @@ export const LABELS = [
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
   ['fast-lane', '0052cc', 'Merged on green checks and a clean browser check, without a verdict'],
   ['fast-lane-judged', 'bfdadc', 'The scheduled batch has judged this fast-lane PR'],
+  ['merge-train', '1d76db', 'Handed to the merge train, which checks it together with the other PRs that carry this'],
   ['wontfix', 'ffffff', 'Will not be done; the closing comment says why'],
 ];
 
