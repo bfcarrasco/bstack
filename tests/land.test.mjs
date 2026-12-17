@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
+import { cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
@@ -22,9 +23,9 @@ const BODY = '## Request\n\nAdd it.\n\nCloses #5\n\n## Verification\n\n```\n1 pa
 const OPEN = ['--body', 'body.md', '--title', 'feat(app): add it'];
 let made = 0;
 
-function world({ files = {}, base = {}, body = BODY, real = false, linked = false } = {}) {
+function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const dir = path.join(tmp, String(made++));
-  const repo = real ? realRepo(dir, { linked }) : memoryRepo();
+  const repo = real ? realRepo(dir) : memoryRepo();
   repo.commit('base', { 'a.js': 'const a = 1;\n', '.github/bstack-checks.txt': 'npm test\n', '.github/bstack-checks-fast.txt': 'npm run lint\n', ...base });
   repo.push('main');
   repo.branch('feat/it');
@@ -80,11 +81,11 @@ function world({ files = {}, base = {}, body = BODY, real = false, linked = fals
   const runs = { started: [], states: {}, start: (command, handle) => { runs.started.push({ command, handle }); runs.states[handle] = { running: true, code: null, log: path.join(dir, handle, 'output.log') }; }, stateOf: handle => runs.states[handle] ?? null, running: () => runs.started.filter(({ handle }) => runs.states[handle]?.running).map(({ command, handle }) => ({ command, handle, cwd: '.' })) };
   const fast = { failing: false, ran: [] };
   const lock = mergeLock(path.join(dir, 'locks'), () => clock);
-  const trees = { gone: [], previews: [] };
+  const trees = { previews: [] };
   const deps = {
     gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
-    folder: real ? { exists: fs.existsSync, hasFiles: at => fs.readdirSync(at).length > 0 } : { exists: () => repo.hasTree(), hasFiles: () => true },
-    stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; }, goTo: at => { trees.wentTo = at; repo.goTo?.(at); },
+    folder: { exists: () => repo.hasTree(), hasFiles: () => true },
+    stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; }, goTo: at => { trees.wentTo = at; },
     git: (args, options) => { if (args[0] === 'push') hub.pushes++; return repo.git(args, options); },
     gh, runs, machine: 'here', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, now: () => clock, pause: async ms => { clock += ms; await hub.onPause?.(); },
     run: command => { fast.ran.push(command); return fast.failing ? { status: 1, output: 'b.js:1:1: error: unused b\n' } : { status: 0, output: '' }; },
@@ -93,7 +94,7 @@ function world({ files = {}, base = {}, body = BODY, real = false, linked = fals
   return {
     repo, hub, runs, fast, deps, post, lock, trees, merged, head: () => head,
     commit: (...args) => (head = repo.commit(...args)),
-    baseMoves: files => { if (repo.baseMoves) return repo.baseMoves(files); repo.checkout('main'); repo.commit('base moves', files); repo.push('main'); repo.checkout('feat/it'); return null; },
+    baseMoves: files => { repo.checkout('main'); repo.commit('base moves', files); repo.push('main'); repo.checkout('feat/it'); },
     see: () => (head = repo.remote('feat/it')),
     mergeBase: () => (head = repo.merge('main')),
     judge: (result, sha = head, by = '') => judged.push({ sha, context: 'bstack/judge', description: `${result} pr=1${by}`, targetUrl: `https://github.com/${REPO}/pull/1`, createdAt: new Date(clock).toISOString() }),
@@ -178,12 +179,16 @@ test('a PR someone closed is a question for the owner, and nothing is pushed', a
   assert.deepEqual([w.hub.pushes, w.hub.prs.length], [1, 1]);
 });
 
-test('commits after the merge of the PR belong on a fresh branch', async () => {
+test('a PR someone merged is done, and commits after the merge belong on a fresh branch', async () => {
   const { w } = await opened();
   Object.assign(w.hub.prs[0], { state: 'MERGED', merged: w.head() });
   w.commit('more', { 'c.js': 'export const c = 3;\n' });
   const { answer } = await w.land(...OPEN);
   assert.deepEqual([answer.next, answer.state, w.hub.pushes], ['fix', 'merged-before', 1]);
+  w.end('failure', null);
+  w.repo.reset(w.hub.prs[0].merged);
+  w.hub.tickets[5] = 'CLOSED';
+  assert.deepEqual(['done', 'merged'], (({ next, state }) => [next, state])((await w.land()).answer));
 });
 
 test('a head that moved on the remote is merged by the builder, never pushed over', async () => {
@@ -443,7 +448,7 @@ const ready = async options => {
 const brief = ({ answer: { next, state } }) => [next, state];
 
 test('a judged, green head is merged, read back, cleaned up and its ticket read as closed, after a fresh base when the base moved', async () => {
-  const w = await ready({ real: true, linked: true });
+  const w = await ready();
   const first = w.head();
   w.baseMoves({ 'z.js': 'const z = 1;\n' });
   const { answer: fresh } = await w.land();
@@ -453,12 +458,28 @@ test('a judged, green head is merged, read back, cleaned up and its ticket read 
   assert.equal(fresh.head, w.head());
   w.end('success', '1 command passed');
   const { answer, code } = await w.land();
-  const tree = w.repo.tree.replaceAll('\\', '/');
   assert.equal(code, 0);
-  assert.deepEqual(answer, { state: 'merged', next: 'done', pr: 1, url: 'https://github.com/o/r/pull/1', head: w.head(), commit: w.repo.remote('main'), tickets: ['#5'], removed: ['origin/feat/it', tree, 'feat/it'], gone: [] });
-  assert.deepEqual([w.repo.remote('feat/it'), fs.existsSync(tree), w.repo.git(['branch', '--list', 'feat/it'])], [null, false, '']);
-  assert.deepEqual([w.trees.previews, w.trees.wentTo], [[tree], w.repo.main.replaceAll('\\', '/')]);
+  assert.deepEqual(answer, { state: 'merged', next: 'done', pr: 1, url: 'https://github.com/o/r/pull/1', head: w.head(), commit: w.repo.remote('main'), tickets: ['#5'], removed: ['origin/feat/it', '/memory', 'feat/it'], gone: [] });
+  assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree(), w.trees], [null, false, { previews: ['/memory'], wentTo: '/main' }]);
   assert.ok(w.lock.take(REPO, { pr: 'other', head: 'x' }, () => false).held, 'the merge lock is free again');
+});
+
+test('the clean-up on real git: branch, worktree and remote branch are gone, the main checkout is left alone, and again it finds nothing', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  repo.branch('feat/it');
+  const head = repo.commit('change', { 'b.js': 'b\n' });
+  repo.push('feat/it');
+  repo.checkout('main');
+  const tree = path.join(path.dirname(repo.main), 'tree').replaceAll('\\', '/');
+  repo.git(['worktree', 'add', '-q', tree, 'feat/it']);
+  const wentTo = [];
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => null, goTo: dir => wentTo.push(dir) };
+  const merged = { branch: 'feat/it', head, baseName: 'main', usedBy: [] };
+  assert.deepEqual(cleanUp(merged, deps), { removed: ['origin/feat/it', tree, 'feat/it'], gone: [], left: [] });
+  assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree), wentTo], [null, false, [repo.main.replaceAll('\\', '/')]]);
+  assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
 });
 
 test('land refuses what the merge gate refuses, with its reason, and merges nothing', async () => {

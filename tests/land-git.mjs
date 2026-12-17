@@ -7,40 +7,29 @@ import path from 'node:path';
 
 const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false'];
 
-// linked: the branch lives in a worktree of its own, and the main checkout stays on main.
-export function realRepo(dir, { linked = false } = {}) {
-  const main = path.join(dir, 'repo');
-  let cwd = main;
+export function realRepo(dir) {
+  const cwd = path.join(dir, 'repo');
   const origin = path.join(dir, 'origin.git');
   fs.mkdirSync(cwd, { recursive: true });
   const git = (args, { input } = {}) => execFileSync('git', [...identity, ...args], { cwd, encoding: 'utf8', input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'] });
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   git(['init', '-q', '-b', 'main']);
   git(['remote', 'add', 'origin', origin]);
-  const tree = path.join(dir, 'tree');
-  const commit = (message, files) => {
-    for (const [file, text] of Object.entries(files)) {
-      if (text === null) { fs.rmSync(path.join(cwd, file)); continue; }
-      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-      fs.writeFileSync(path.join(cwd, file), text);
-    }
-    git(['add', '-A']);
-    git(['commit', '-q', '-m', message]);
-    return git(['rev-parse', 'HEAD']).trim();
-  };
   return {
-    git, commit, main, tree,
-    goTo: to => { cwd = to; },
-    baseMoves: linked ? files => { cwd = main; commit('base moves', files); git(['push', '-q', 'origin', 'main']); cwd = tree; } : null,
-    squash: head => {
-      const merged = git(['merge-tree', '--write-tree', 'origin/main', head]).trim();
-      const sha = git(['commit-tree', merged, '-p', 'origin/main', '-m', 'squashed']).trim();
-      git(['push', '-q', 'origin', `${sha}:refs/heads/main`]);
-      return sha;
+    git, main: cwd,
+    commit: (message, files) => {
+      for (const [file, text] of Object.entries(files)) {
+        if (text === null) { fs.rmSync(path.join(cwd, file)); continue; }
+        fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+        fs.writeFileSync(path.join(cwd, file), text);
+      }
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', message]);
+      return git(['rev-parse', 'HEAD']).trim();
     },
     remote: branch => git(['ls-remote', 'origin', `refs/heads/${branch}`]).split('\t')[0] || null,
     push: branch => git(['push', '-q', 'origin', branch]),
-    branch: name => { if (!linked) return git(['checkout', '-q', '-b', name]); git(['worktree', 'add', '-q', '-b', name, tree]); cwd = tree; return ''; },
+    branch: name => git(['checkout', '-q', '-b', name]),
     checkout: name => git(['checkout', '-q', name]),
     detach: ref => git(['checkout', '-q', '--detach', ref]),
     reset: sha => git(['reset', '-q', '--hard', sha]),
