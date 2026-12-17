@@ -4,16 +4,18 @@ import fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters } from 'node:util';
 
-const FAILURE = /^\s*(?:error|fatal|panic)\b|\b[eE]rror(?:\[[\w-]+\])?:|\berror [A-Z]+\d+\b|\b\w+(?:Error|Exception)\b|\bERR(?:OR)?!?(?=\W|$)|\bFAIL(?:ED|URE|URES)?\b|^\s*not ok\b|[✖✗✘]|\bpanicked at\b|^Traceback\b|command not found|No such file or directory|Segmentation fault/;
-// What linters and compilers print per finding: file.ext:line:column, line:column error (eslint), or a rule code first (ruff).
-const FINDING = /^\s*(?:[A-Za-z]:)?[^:]+\.[A-Za-z]\w*:\d+:(?:\d|\s)|^\s*\d+:\d+\s+error\b|^[A-Z]{1,5}\d{2,5}\s/;
+const FAILURE = /^\s*(?:error|fatal|panic)\b|\b[eE]rror(?:\[[\w-]+\])?:|\berror [A-Z]+\d+\b|^\s*\d+:\d+\s+error\b|\b\w+(?:Error|Exception)\b|\bERR(?:OR)?!?(?=\W|$)|\bFAIL(?:ED|URE|URES)?\b|^\s*not ok\b|[✖✗✘✕]|^\s*[●×]\s|^E\s{2,}|^npm error\b|\bpanicked at\b|^Traceback\b|command not found|No such file or directory|Segmentation fault/;
+// What linters and compilers print per finding without the word error: file.ext:line:column, or a rule code first (ruff).
+const FINDING = /^\s*(?:[A-Za-z]:)?[^:>]+\.[A-Za-z]\w*:\d+:(?:\d|\s)|^[A-Z]{1,5}\d{2,5}\s/;
+const WARNING = /^(?:warning\b|(?:[A-Za-z]:)?[^:]+:\d+:(?:\d+:)? (?:warning|note)\b)/i;
+const BELONGS_TO_WARNING = /^(?:\s|\d+\s*\|)/;
 const FILE_HEADING = /^(?:[A-Za-z]:)?[^:]*[\\/][^:]*\.\w+$/;
 const SUMMARY = /^test result:|\b\d+ (?:passed|failed|passing|failing|tests?|errors?|warnings?|problems?)\b|^\W*(?:tests|pass|fail) \d+$|^\s*Finished\b|^Tests?:|^Ran \d+|\bBuild succeeded\b/;
 const ONLY_A_COUNT = /^test result:|^\W*(?:[Ff]ound )?\d+ (?:\w+ )?(?:passed|failed|passing|failing|errors?|failures?|warnings?|problems?)\b|^Tests?:|^\W*fail \d+$/;
 const PASSED = /^\s*(?:ok\b|[✔✓√])|\.\.\. ok$|\bPASSED\b/;
 
-const LINES_AFTER_FAILURE = 3;
-const MAX_FAILURE_LINES = 40;
+const FAILURES = { first: 24, last: 16, linesAfter: 3 };
+const FINDINGS = { first: 12, last: 8, linesAfter: 1 };
 const MAX_SUMMARY_LINES = 8;
 const MAX_LAST_LINES = 15;
 const LAST_LINES_AFTER_FAILURES = 5;
@@ -32,7 +34,7 @@ function* linesBetween(fd, from, to) {
     const read = fs.readSync(fd, buffer, 0, Math.min(CHUNK_BYTES, to - at), at);
     if (!read) break;
     at += read;
-    const [first, ...rest] = decoder.write(buffer.subarray(0, read)).split(/[\r\n]+/);
+    const [first, ...rest] = decoder.write(buffer.subarray(0, read)).split(/\r?\n|\r/);
     open += open.length > CHUNK_BYTES ? '' : first;
     for (const next of rest) {
       yield open;
@@ -63,36 +65,54 @@ export function lastLines(file, max) {
   return last.map(readable);
 }
 
+// The first and the last lines added: a long run of one error then hides neither its start nor what came after it.
+function edgesOf({ first, last, linesAfter }) {
+  const start = [];
+  const end = [];
+  const edges = { found: 0, dropped: 0, after: 0, lines: () => [...start, ...end] };
+  edges.add = line => {
+    if (start.length < first) return start.push(line);
+    edges.dropped += end.length === last ? 1 : 0;
+    return keepLast(end, line, last);
+  };
+  edges.addMatch = line => { edges.found++; edges.after = linesAfter; edges.add(line); };
+  edges.addAfter = line => { if (edges.after > 0) { edges.after--; edges.add(line); } };
+  return edges;
+}
+
 export function decisiveLines(file, { failed }) {
-  const failures = [];
+  const failures = edgesOf(FAILURES);
+  const findings = edgesOf(FINDINGS);
   const summary = [];
   const last = [];
   let number = 0;
-  let context = 0;
-  let found = 0;
   let heading = null;
+  let inWarning = false;
   for (const raw of linesOf(file)) {
-    if (!raw.trim()) continue;
+    if (!raw.trim()) { inWarning = false; continue; }
     const line = { number: number++, text: readable(raw) };
+    const { text } = line;
     keepLast(last, line, MAX_LAST_LINES);
-    const passed = PASSED.test(line.text);
-    const isFailure = !passed && !ONLY_A_COUNT.test(line.text) && (FAILURE.test(line.text) || (failed && FINDING.test(line.text)));
-    if (isFailure) {
-      found++;
-      context = LINES_AFTER_FAILURE + 1;
-      if (heading && failures.length < MAX_FAILURE_LINES) failures.push(heading);
+    inWarning = WARNING.test(text) || (inWarning && BELONGS_TO_WARNING.test(text));
+    const counts = ONLY_A_COUNT.test(text);
+    const passed = PASSED.test(text);
+    const kind = inWarning || counts || passed ? null : FAILURE.test(text) ? failures : failed && FINDING.test(text) && !/warning/i.test(text) ? findings : null;
+    if (kind) {
+      if (heading) kind.add(heading);
       heading = null;
-    } else if (FILE_HEADING.test(line.text)) heading = line;
-    if (passed) context = 0;
-    if (context-- > 0 && failures.length < MAX_FAILURE_LINES) failures.push(line);
-    if (!passed && SUMMARY.test(line.text)) keepLast(summary, line, MAX_SUMMARY_LINES);
+      kind.addMatch(line);
+    } else {
+      if (FILE_HEADING.test(text)) heading = line;
+      for (const edges of [failures, findings]) if (inWarning || passed) edges.after = 0; else edges.addAfter(line);
+    }
+    if (!passed && SUMMARY.test(text)) keepLast(summary, line, MAX_SUMMARY_LINES);
   }
   if (!number) return ['(no output)'];
-  const matched = [...failures, ...summary];
+  const found = failures.found + findings.found;
+  const matched = [...failures.lines(), ...findings.lines(), ...summary];
   const end = failed || !matched.length ? last.slice(found ? -LAST_LINES_AFTER_FAILURES : 0) : [];
-  const shown = [...matched, ...end];
-  const lines = [...new Map(shown.map(line => [line.number, line])).values()].sort((a, b) => a.number - b.number);
-  const note = failures.length === MAX_FAILURE_LINES ? [`(${found} lines in the log report a failure; the first are shown)`]
+  const lines = [...new Map([...matched, ...end].map(line => [line.number, line])).values()].sort((a, b) => a.number - b.number);
+  const note = failures.dropped + findings.dropped ? [`(${found} lines in the log report a failure; the first and the last are shown)`]
     : !found && end.length && number > MAX_LAST_LINES ? [`(no line of the ${number} in the log is known as an error; the last ${MAX_LAST_LINES} are shown)`] : [];
   return [...note, ...lines.map(line => line.text)];
 }

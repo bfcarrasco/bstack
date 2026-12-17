@@ -218,11 +218,36 @@ test('linters and compilers: each error is shown with its file, not only the cou
     ['tsc', 'src/a.ts(3,5): error TS2322: Type A is not B.', ['src/a.ts(3,5): error TS2322: Type A is not B.']],
     ['tsc, pretty', 'src/a.ts:3:5 - error TS2322: Type A is not B.', ['src/a.ts:3:5 - error TS2322: Type A is not B.']],
     ['mypy', 'a.py:3: error: Incompatible types  [assignment]\nFound 1 error in 1 file (checked 1 source file)', ['a.py:3: error: Incompatible types  [assignment]']],
+    ['jest', '  ✕ adds (2 ms)\n  ● adds\n\n    expect(received).toBe(expected)\nTests: 1 failed, 1 total', ['  ✕ adds (2 ms)', '  ● adds', '    expect(received).toBe(expected)', 'Tests: 1 failed, 1 total']],
+    ['vitest', '   × adds 4ms', ['   × adds 4ms']],
+    ['pytest', '    def test_x():\n>       assert 1 == 2\nE       assert 1 == 2\na.py:2: AssertionError', ['E       assert 1 == 2', 'a.py:2: AssertionError']],
+    ['npm', 'npm error code ELIFECYCLE', ['npm error code ELIFECYCLE']],
     ['go', './x.go:3:2: undefined: y', ['./x.go:3:2: undefined: y']],
   ]) {
     const shown = decided(output).split('\n');
     for (const line of expected) assert.ok(shown.includes(line), `${tool}: ${line}\n${shown.join('\n')}`);
   }
   const many = decided(Array.from({ length: 60 }, (_, i) => `src/a.ts(${i},1): error TS2322: no`).join('\n'));
-  assert.match(many, /^\(60 lines in the log report a failure; the first are shown\)\nsrc\/a\.ts\(0,1\)/);
+  assert.match(many, /^\(60 lines in the log report a failure; the first and the last are shown\)\nsrc\/a\.ts\(0,1\)/);
+});
+
+test('neither warnings nor a long run of errors push the real failure out', () => {
+  const log = path.join(tmp, 'warnings.log');
+  const decided = text => { fs.writeFileSync(log, text); return decisiveLines(log, { failed: true }); };
+  const times = (count, line) => Array.from({ length: count }, (_, i) => line(i)).join('\n');
+  const rustWarnings = times(45, i => `warning: struct \`ParseError${i}\` is never constructed\n  --> src/lib.rs:${i}:8\n   |\n${i} | struct ParseError${i};\n   |        ^^^^^^^^^^\n`);
+  const testFailure = ['test bad ... FAILED', "thread 'bad' panicked at src/lib.rs:5:20:", 'numbers differ', 'test result: FAILED. 2 passed; 1 failed'];
+  const cTail = times(20, i => `make: leaving ${i}`);
+  for (const [what, text, expected] of [
+    ['cargo test', `${rustWarnings}\nrunning 3 tests\n${testFailure.slice(0, 3).join('\n')}\n left: 1\n right: 2\n${testFailure[3]}\nerror: test failed`, testFailure],
+    ['cargo build', `${rustWarnings}\nerror[E0308]: mismatched types\n  --> src/lib.rs:9:1\n\n${rustWarnings}\n${cTail}`, ['error[E0308]: mismatched types', '  --> src/lib.rs:9:1']],
+    ['gcc', `${times(45, i => `a.c:${i}:5: warning: unused variable 'error'\n  ${i} | int error;\n      | ^`)}\na.c:99:1: error: expected ';'\n${cTail}`, ["a.c:99:1: error: expected ';'"]],
+    ['a logged error in passing tests', `${times(100, i => `Error: expected by test ${i}`)}\nnot ok 7 - the real one\n${cTail}`, ['Error: expected by test 0', 'not ok 7 - the real one']],
+    ['go build under go test', `./x.go:3:2: undefined: y\nFAIL\tpkg [build failed]\n${cTail}`, ['./x.go:3:2: undefined: y', 'FAIL\tpkg [build failed]']],
+  ]) {
+    const shown = decided(text);
+    for (const line of expected) assert.ok(shown.includes(line), `${what}: ${line}\n${shown.join('\n')}`);
+    assert.ok(shown.length <= 80, `${what}: ${shown.length} lines`);
+    assert.ok(!shown.some(line => /never constructed|unused variable/.test(line)), `${what}: no warnings\n${shown.join('\n')}`);
+  }
 });
