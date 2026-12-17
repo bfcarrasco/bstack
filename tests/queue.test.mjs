@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { collect, lanes, parseArgs, placements, plan, toRef } from '../plugins/bstack/scripts/queue.mjs';
+import { collect, lanes, parseArgs, placements, plan, sharedBuilds, toRef } from '../plugins/bstack/scripts/queue.mjs';
 
 const url = (repo, n) => `https://github.com/${repo}/issues/${n}`;
 const t = (n, { repo = 'o/r', state = 'ready', blockedBy = [], labels = [], reason } = {}) => ({
@@ -400,4 +400,85 @@ test('#537: a ready ticket that does not start is named with what holds it', () 
   assert.deepEqual(Object.keys(why({ ...OFF, builders: 1 })), ['o/r#2', 'o/r#3', 'o/r#4', 'o/r#5']);
   assert.deepEqual(plan([t(3), t(4)], { ...TWO, areas }).waiting.map(w => w.for), ['changes the whole repo, so it goes last']);
   assert.deepEqual(plan(range(5), { areas, builders: 1 }).waiting, [], 'one machine: as before');
+});
+
+// #589: tickets of a repo that builds into a shared target dir start one per machine, across repos.
+const CARGO = { 'o/r': 'a Cargo.toml on its default branch', 'o/c': 'a cargo command in .github/bstack-checks.txt: cargo test' };
+const plain = n => t(n, { repo: 'o/s' });
+const cargo2 = n => t(n, { repo: 'o/c' });
+const refs = out => out.start.map(s => s.ref);
+const cargoLanes = n => Array.from({ length: n }, (_, i) => t(i + 1));
+const HELD = 'its repo builds into a shared target dir (a Cargo.toml on its default branch)';
+
+test('#589: one machine starts one cargo ticket, also across cargo repos, and the others wait by name', () => {
+  const out = plan(cargoLanes(3), { shared: CARGO });
+  assert.deepEqual(refs(out), ['o/r#1']);
+  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [
+    ['o/r#2', `${HELD}: this machine holds 1 such builder at a time, now o/r#1`],
+    ['o/r#3', `${HELD}: this machine holds 1 such builder at a time, now o/r#1`],
+  ]);
+  assert.deepEqual(refs(plan([t(1), cargo2(2)], { shared: CARGO })), ['o/r#1']);
+  assert.deepEqual(refs(plan([t(1, { state: 'running' }), cargo2(2)], { shared: CARGO })), []);
+  assert.deepEqual(refs(plan([cargo2(2)], { shared: CARGO, running: ['o/r#1'] })), [], 'a lane outside the queue counts');
+  assert.deepEqual(refs(plan([cargo2(2)], { shared: CARGO, running: ['o/r#1'], machines: ['m1'], on: { 'o/r#1': 'm1' } })), []);
+  assert.match(plan([cargo2(2)], { shared: CARGO, running: ['o/r#1'], machines: ['aaaaaaaa-1'] }).waiting[0].for, /: machine aaaaaaaa holds 1 such builder at a time, now o\/r#1$/);
+});
+
+test('#589: a repo without a shared build keeps three lanes, also beside a cargo lane', () => {
+  const tickets = [1, 2, 3, 4].map(plain);
+  assert.deepEqual(refs(plan(tickets, { shared: CARGO })), ['o/s#1', 'o/s#2', 'o/s#3']);
+  assert.deepEqual(plan(tickets, { shared: CARGO }).waiting, []);
+  assert.deepEqual(refs(plan([t(1), ...tickets], { shared: CARGO })), ['o/r#1', 'o/s#1', 'o/s#2']);
+  assert.deepEqual(refs(plan([...tickets, t(5, { state: 'running' })], { shared: CARGO })), ['o/s#1', 'o/s#2']);
+  assert.deepEqual(refs(plan([t(1), ...tickets.slice(0, 2)], { shared: CARGO, running: ['o/s#7'] })), ['o/r#1', 'o/s#1', 'o/s#2']);
+});
+
+test('#589: --builders raises the cap of cargo lanes too', () => {
+  assert.equal(plan(cargoLanes(3), { shared: CARGO, builders: 2 }).start.length, 2);
+  assert.equal(plan(cargoLanes(3), { shared: CARGO, builders: 1 }).start.length, 1);
+  assert.equal(plan(cargoLanes(4), { shared: CARGO, builders: 5 }).start.length, 4);
+});
+
+test('#589: two machines start one cargo ticket on each, and a third waits by name', () => {
+  const out = plan(cargoLanes(3), { ...TWO, shared: CARGO });
+  assert.deepEqual(refs(out), ['o/r#1', 'o/r#2']);
+  assert.deepEqual(out.waiting.map(w => w.for), [`${HELD}: every machine holds 1 such builder at a time, now o/r#1, o/r#2`]);
+  const taken = plan([t(2), t(3)], { ...TWO, shared: CARGO, running: ['o/r#1'], on: { 'o/r#1': 'm1' } });
+  assert.deepEqual(refs(taken), ['o/r#2']);
+  assert.deepEqual(taken.start[0].notOn, ['m1']);
+  assert.deepEqual(refs(plan([t(2)], { ...TWO, shared: CARGO, running: ['o/r#1'] })), [], 'a lane on an unknown machine counts on each');
+  const beside = plan([...cargoLanes(3), ...[4, 5, 6, 7].map(plain)], { ...TWO, shared: CARGO });
+  assert.deepEqual(refs(beside), ['o/r#1', 'o/r#2', 'o/s#4', 'o/s#5', 'o/s#6', 'o/s#7']);
+});
+
+test('#589: sharedBuilds reads each repo once: a cargo command in the checks, a Cargo.toml, or neither', () => {
+  const files = {
+    'o/a': { '.github/bstack-checks.txt': '# format\nnpm test\nnode "x/cargo-lock.mjs" cargo clippy\n' },
+    'o/b': { 'Cargo.toml': '[package]' },
+    'o/c': { '.github/bstack-checks.txt': 'npm test\nnode scripts/cargo-lock.mjs --help\n' },
+    'o/d': { '.github/bstack-checks.txt': '# cargo test\n' },
+  };
+  const calls = [];
+  const gh = args => {
+    const [repo, file] = args.at(-1).replace('repos/', '').split('/contents/');
+    calls.push(args.at(-1));
+    if (files[repo]?.[file] !== undefined) return files[repo][file];
+    throw Object.assign(new Error('failed'), { stderr: 'gh: Not Found (HTTP 404)' });
+  };
+  assert.deepEqual(sharedBuilds(gh, ['o/a', 'O/B', 'o/c', 'o/d', 'o/a']), {
+    'o/a': 'a cargo command in .github/bstack-checks.txt: node "x/cargo-lock.mjs" cargo clippy',
+    'o/b': 'a Cargo.toml on its default branch',
+  });
+  assert.equal(calls.filter(c => c === 'repos/o/a/contents/.github/bstack-checks.txt').length, 1);
+});
+
+test('#589: a repo that cannot be read counts as shared, and the reason says so', () => {
+  const down = () => { throw Object.assign(new Error('failed'), { stderr: 'error connecting to api.github.com\nmore' }); };
+  const shared = sharedBuilds(down, ['o/r']);
+  assert.deepEqual(shared, { 'o/r': 'it could not be read (error connecting to api.github.com), so it counts as shared' });
+  assert.deepEqual(refs(plan(cargoLanes(2), { shared })), ['o/r#1']);
+});
+
+test('#589: parseArgs leaves the cap open without --builders, so cargo lanes get their own', () => {
+  assert.equal(parseArgs(['1', '-R', 'o/r']).builders, null);
 });
