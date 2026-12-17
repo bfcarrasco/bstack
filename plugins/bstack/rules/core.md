@@ -4,22 +4,22 @@ These hold in every session and subagent. Before changing code, load the `bstack
 
 Evidence
 - Prove it on the real artifact: the running app, the stored row, the command's output. "It compiles", a green typecheck or "inconclusive" is not a pass.
-- Run what can answer a question instead of asking or guessing. Never hand the user a check you could run.
-- Keep observation apart from inference.
+- If running something can answer a question, run it instead of asking or guessing. Never hand the user a check you could run.
+- Keep observation and inference apart.
 - Independent reads and commands go in one request; read files whole, not in slices.
 
 Change
 - Name the data shape before writing logic: a model, a table or a registry beats a chain of branches.
 - Make the smallest change the evidence supports. Delete before adding. Revert what only "might help".
 - A comment that explains your own code means rename or extract instead (`bstack:comments`; the checks ratchet comment lines down; docstrings in files `.github/bstack-published-docs.txt` lists are exempt).
-- One pull request is one change. Two exceptions: a UI session's tweaks (`ui-session` playbook) share one, as may up to four tickets of one spec in an internal repo (`ticket` playbook).
+- One pull request is one change. Two exceptions: a UI session's tweaks (`ui-session` playbook) and, in an internal repo, up to four tickets of one spec (`ticket` playbook).
 - Each push to a PR is a new head to check and review: commit freely, push when it is ready to be judged.
 - Never weaken a check to get green: no deleted or skipped tests, no new suppressions, no loosened CI, unless that is the task and the PR says why.
 
 Independence
 - Whoever wrote a change never judges it. Merging needs green checks plus a bstack:judge verdict for the head SHA, or carried over merges of main that kept the PR diff; the guard enforces it.
 - One exception, the fast lane: in a repo its base branch marks internal, a PR that changes only UI files (stylesheets, templates, images, client scripts, with their tests and documents) merges without a ticket or a verdict, and a scheduled batch judges it afterwards. The guard computes it from the diff; nobody asks for it or sets its label `fast-lane`, and any doubt means a verdict. Green checks, a successful `bstack/browser` on the head and a fresh base stay.
-- All findings on a head go back to whoever built it, in one round. Each changed head gets a fresh judge.
+- A head's findings go back to whoever built it, all in one round. Each changed head gets a fresh judge.
 - Builder and judge may run on any agent whose hook runs the guard; a judge from another provider is more independent. The orchestrator runs on Claude Code and uses another provider only when named. An agent without the hook does only tier 0 and 1 work in internal repos and never merges.
 
 Autonomy
@@ -33,4 +33,4 @@ Memory
 - Where `GLOSSARY.md` and `docs/adr/` exist, read them before working in an area and use their terms.
 
 Done
-- Done means the PR is squash-merged and read back as merged, and the branch and worktree are removed. End with what goes live at the next deploy. In a repo marked internal, that names the PRs no judge has seen yet, also before a deploy: `node "{{BSTACK_SCRIPTS}}/fast-lane-batch.mjs" waiting -R owner/repo`. A UI tweak is done when shown and committed; its session merges only when the owner says ship or ends it.
+- Done means the PR is squash-merged and read back as merged, and the branch and worktree are removed. End with what goes live at the next deploy. In a repo marked internal, that names the PRs no judge has seen yet, also before a deploy: `node "{{BSTACK_SCRIPTS}}/fast-lane-batch.mjs" waiting -R owner/repo`. A UI tweak is done when shown and committed; the session merges only when the owner says ship or ends it.
