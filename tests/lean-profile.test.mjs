@@ -1,7 +1,7 @@
 // #601: build threads start from a lean profile that setup makes beside the normal one, which it never changes.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -29,9 +29,9 @@ const contents = dir => Object.fromEntries(fs.readdirSync(dir, { recursive: true
 
 function fakeClaude({ init = INIT, loggedIn = false, failOn } = {}) {
   const calls = [];
-  const claude = (args, configDir) => {
+  const claude = (args, configDir, options) => {
     const line = args.join(' ');
-    calls.push({ line, configDir });
+    calls.push({ line, configDir, cwd: options?.cwd });
     if (failOn && line.startsWith(failOn)) return { status: 1, stdout: '', stderr: 'no network' };
     if (line.startsWith('plugin install')) {
       fs.mkdirSync(path.join(configDir, 'plugins'), { recursive: true });
@@ -93,6 +93,28 @@ test('a lean profile that links into another one is refused before anything is w
   fs.symlinkSync(normal, `${normal}-lean`, 'junction');
   assert.throws(() => setUp(normal, fakeClaude().claude), /is a link, so writing there would change another profile/);
   assert.deepEqual(contents(normal), before);
+});
+
+test('a temp folder Windows still holds after the session does not cost the result', async () => {
+  const { claude, calls } = fakeClaude();
+  let holder;
+  let held;
+  const ready = path.join(root, 'holder-ready');
+  const holding = (args, configDir, options) => {
+    if (options?.cwd) {
+      holder = spawn(process.execPath, ['-e', `require('fs').writeFileSync(${JSON.stringify(ready)}, ''); setInterval(() => {}, 1000)`], { cwd: options.cwd, stdio: 'ignore' });
+      while (!fs.existsSync(ready)) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      held = new Promise(resolve => holder.once('exit', resolve));
+    }
+    return claude(args, configDir, options);
+  };
+  try {
+    assert.equal(setUp(normalProfile('held'), holding).start.hasJudge, true);
+  } finally {
+    holder.kill();
+    await held;
+    fs.rmSync(calls.find(c => c.cwd).cwd, { recursive: true, force: true, maxRetries: 5 });
+  }
 });
 
 test('a missing dir, a lean dir, unreadable settings and a failed install stop with the reason', () => {

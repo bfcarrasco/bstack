@@ -88,9 +88,14 @@ function personalIn(lean, start) {
 
 const signedIn = ({ stdout }) => { try { return JSON.parse(stdout).loggedIn === true; } catch { return false; } };
 
+// Windows holds the folder for a while after the session in it ended; a leftover temp folder is no reason to lose the result.
+function removeTemp(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { return; }
+}
+
 function probe(lean, claude) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lean-'));
-  try { return startOf(claude(PROBE_ARGS, lean, { cwd, input: 'Reply with OK only.' }).stdout ?? ''); } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+  try { return startOf(claude(PROBE_ARGS, lean, { cwd, input: 'Reply with OK only.' }).stdout ?? ''); } finally { removeTemp(cwd); }
 }
 
 const realClaude = (args, configDir, options = {}) => spawnSync('claude', args, {
