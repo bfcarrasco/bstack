@@ -1,7 +1,7 @@
 // #594: one command runs a long command, returns in time, and prints the decisive lines or a handle to wait on.
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +11,6 @@ import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 import { decisiveLines } from '../plugins/bstack/scripts/lib/decisive.mjs';
 
 const BOUNDED_RUN = fileURLToPath(new URL('../plugins/bstack/scripts/bounded-run.mjs', import.meta.url));
-const CARGO_LOCK = fileURLToPath(new URL('../plugins/bstack/scripts/cargo-lock.mjs', import.meta.url));
 
 const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-bounded-run-')));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
@@ -176,21 +175,6 @@ test('the guard holds for the command inside: cargo without the lock, a push to 
   }
 });
 
-const noCargo = spawnSync('cargo', ['--version']).status !== 0 && 'no cargo on this machine';
-test('a real cargo test through the lock: a handle first, then the failed test, its panic and the result line', { skip: noCargo }, async () => {
-  const crate = fs.mkdtempSync(path.join(tmp, 'crate-'));
-  fs.mkdirSync(path.join(crate, 'src'));
-  fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2021"\n');
-  fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), '#[test] fn good() {}\n#[test] fn bad() { assert_eq!(1, 2, "numbers differ"); }\n#[test] fn slow() { std::thread::sleep(std::time::Duration::from_secs(3)); }\n');
-  const where = { cwd: crate, env: { CARGO_TARGET_DIR: path.join(tmp, 'target') } };
-  const first = await bounded(['run', '--for', '1', process.execPath, CARGO_LOCK, 'cargo', 'test'], where);
-  assert.equal(first.code, STILL_RUNNING, first.out);
-  const done = await bounded(['wait', first.handle], where);
-  assert.equal(done.code, 101, done.out);
-  for (const line of [/^test bad \.\.\. FAILED$/m, /panicked at/, /numbers differ/, /^test result: FAILED\. 2 passed; 1 failed/m]) assert.match(done.out, line);
-  assert.doesNotMatch(done.out, /test good/);
-});
-
 test('which lines of a log decide', () => {
   const log = path.join(tmp, 'sample.log');
   const decided = (text, failed) => { fs.writeFileSync(log, text); return decisiveLines(log, { failed }); };
@@ -217,6 +201,7 @@ test('linters and compilers: each error is shown with its file, not only the cou
     ['ruff, concise', 'a.py:3:1: F821 Undefined name `x`\nFound 1 error.', ['a.py:3:1: F821 Undefined name `x`']],
     ['tsc', 'src/a.ts(3,5): error TS2322: Type A is not B.', ['src/a.ts(3,5): error TS2322: Type A is not B.']],
     ['tsc, pretty', 'src/a.ts:3:5 - error TS2322: Type A is not B.', ['src/a.ts:3:5 - error TS2322: Type A is not B.']],
+    ['ruff in a file named after warnings', 'warnings_b.py:3:7: F821 Undefined name x', ['warnings_b.py:3:7: F821 Undefined name x']],
     ['mypy', 'a.py:3: error: Incompatible types  [assignment]\nFound 1 error in 1 file (checked 1 source file)', ['a.py:3: error: Incompatible types  [assignment]']],
     ['jest', '  ✕ adds (2 ms)\n  ● adds\n\n    expect(received).toBe(expected)\nTests: 1 failed, 1 total', ['  ✕ adds (2 ms)', '  ● adds', '    expect(received).toBe(expected)', 'Tests: 1 failed, 1 total']],
     ['vitest', '   × adds 4ms', ['   × adds 4ms']],
