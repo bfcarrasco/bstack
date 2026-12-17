@@ -15,12 +15,14 @@ const gateFiles = [
   `${LIB}/shell.mjs`,
   `${LIB}/verdicts.mjs`,
   'plugins/bstack/scripts/risk-tier.mjs',
+  'plugins/bstack/scripts/train.mjs',
+  `${LIB}/train.mjs`,
   'plugins/bstack/hooks/hooks.json',
   'plugins/bstack/skills/verify/browser-check-run.mjs',
   'plugins/bstack/skills/verify/browser-check.js',
   'plugins/bstack/skills/verify/browser-status.mjs',
 ];
-const decidesNothing = ['cache.mjs', 'cargo.mjs', 'decisive.mjs', 'doc-position.mjs', 'land-cleanup.mjs', 'land-merge.mjs', 'lane-share.mjs', 'lane-threads.mjs', 'lean.mjs', 'prune-lanes.mjs', 'ratchet.mjs', 'train.mjs'].map(f => `${LIB}/${f}`);
+const decidesNothing = ['cache.mjs', 'cargo.mjs', 'decisive.mjs', 'doc-position.mjs', 'land-cleanup.mjs', 'land-merge.mjs', 'lane-share.mjs', 'lane-threads.mjs', 'lean.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
 const listed = pathMatcher(extraPaths);
 const trackedFiles = execFileSync('git', ['ls-files', '-z'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' }).split('\0').filter(Boolean);
 const staleEntries = (entries, files) => entries.filter(entry => !files.some(pathMatcher([entry])));
@@ -41,7 +43,7 @@ test(`every file in ${LIB} is either on bstack's risk-paths or named as deciding
   const libFiles = fs.readdirSync(new URL(`../${LIB}`, import.meta.url)).map(f => `${LIB}/${f}`);
   const unplaced = libFiles.filter(p => !listed(p) && !decidesNothing.includes(p));
   const both = libFiles.filter(p => listed(p) && decidesNothing.includes(p));
-  assert.deepEqual(unplaced, [], 'put each new lib file on .github/risk-paths.txt if it decides a merge, a verdict, the tier or a policy, else on decidesNothing');
+  assert.deepEqual(unplaced, [], 'put each new lib file on .github/risk-paths.txt if it decides a merge, a verdict, the tier or a policy, or writes a record the gate trusts, else on decidesNothing');
   assert.deepEqual(both, []);
   assert.deepEqual(decidesNothing.filter(p => !libFiles.includes(p)), []);
 });
