@@ -1,8 +1,8 @@
-// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, or that a
-// merge train checked on exactly the base as it is now (docs/adr/0002), one merge at a time per repo, with green CI and a verdict for the head SHA, or one carried across
-// merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs an interrogate
-// result, which a judge of a tier 2 head records (an adversary did before #254). One kind of PR needs no
-// verdict: one that changes only UI files in an internal repo, which a scheduled batch judges after the merge.
+// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, or that a merge train
+// checked on exactly the base as it is now (docs/adr/0002), one merge at a time per repo, with green CI and a verdict
+// for the head SHA, or one carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also
+// needs an interrogate result, which a judge of a tier 2 head records (an adversary did before #254). One kind of PR
+// needs no verdict: one that changes only UI files in an internal repo, which a scheduled batch judges after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
