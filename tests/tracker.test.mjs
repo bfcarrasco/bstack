@@ -193,6 +193,12 @@ test('board shows specs and maps with progress, claimed tickets with their PR, P
   assert.deepEqual(r.next, { number: 5, title: 'ticket 5', url: 'https://github.com/o/r/issues/5' });
 });
 
+test('#603: board finds one PR from each ticket it closes', () => {
+  const issues = [3, 4, 5].map(n => issue(n, { assignees: ['someone'] }));
+  const prs = [{ ...openPr(10), closingIssuesReferences: [3, 4].map(number => ({ number, url: `https://github.com/o/r/issues/${number}` })) }];
+  assert.deepEqual(boardOf({ issues, prs }).claimed.map(c => [c.number, c.prs]), [[3, [10]], [4, [10]], [5, []]]);
+});
+
 test('board prints numbers, titles, states and links only, and writes nothing', () => {
   const { gh, calls } = boardGh({ 'o/r': repoR });
   const out = JSON.stringify(board(gh, ['o/r']));

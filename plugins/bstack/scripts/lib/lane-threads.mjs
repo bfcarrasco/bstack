@@ -1,13 +1,23 @@
 // What a lane looks like from outside: its thread in T3's list, and the placement line on its ticket.
 export const HOLDS_A_PROCESS = new Set(['running', 'starting', 'preparing', 'queued']);
 const FINISHED = new Set(['idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back']);
-const LANE_TITLE = /^([\w.-]+\/[\w.-]+)#(\d+)\b/;
+const LANE_TITLE = /^([\w.-]+\/[\w.-]+)#(\d+(?:\+\d+)*)\b/;
 
 export const runningOf = status => (HOLDS_A_PROCESS.has(status) ? true : FINISHED.has(status) ? false : null);
 
 export function laneOf(thread) {
   const m = LANE_TITLE.exec(thread.title ?? '');
-  return m && { repo: m[1], ticket: Number(m[2]), running: runningOf(thread.status) };
+  if (!m) return m;
+  const tickets = m[2].split('+').map(Number);
+  return { repo: m[1], ticket: tickets[0], ...(tickets.length > 1 ? { tickets } : {}), running: runningOf(thread.status) };
+}
+
+// The ref of a lane that builds several tickets in one PR (#603) is owner/repo#1+2+3, in its title and in --running.
+const numberIn = ref => ref.slice(ref.lastIndexOf('#') + 1);
+export const laneRef = refs => [refs[0], ...refs.slice(1).map(numberIn)].join('+');
+export function ticketsIn(ref) {
+  const [first, ...more] = ref.split('+');
+  return [first, ...more.map(n => `${first.slice(0, first.lastIndexOf('#'))}#${n}`)];
 }
 
 // Lanes that build into one shared target dir (CARGO_TARGET_DIR) wait on one lock and on each other's fresh base, so a

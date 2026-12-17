@@ -14,3 +14,13 @@ Build through the playbook its content calls for. Something else you find become
 **After the merge:** if it was the last open sub-issue of its spec, close the spec, and the request issue in its Sources, as completed with a comment of what landed. Report the next ticket (`tracker.mjs next [<spec>]`).
 
 **Stopping mid-way:** push the branch and leave one status comment (on the PR if there is one, else on the ticket): how far, the branch, the next step, open questions. Then remove the claim (`--remove-assignee @me`).
+
+## Several tickets in one PR
+
+Only the tickets a brief names as one PR. All above holds for each, and:
+- **Claim** all before building: `gh issue edit <n> <n> --add-assignee @me`. One that cannot start leaves the batch, with those it blocks.
+- **One commit per ticket**, in the given order on one branch, its subject ending in `(#<n>)`. After each: `node "<bstack scripts>/risk-tier.mjs" --base HEAD~1`.
+- **Tier 2**: the ticket leaves the batch. Its commits move off the shared branch (once pushed: by a revert) to a branch and PR of their own, after the batch merged when they build on it. Those it blocks leave too, their claims removed.
+- **Request** has, per ticket, its link, criteria and a line `Closes #<n>`.
+- **Stopping mid-way**: the one comment names the tickets built and not built; remove every claim.
+- **Result**: `batch` gives the PR and state of each, also one that left.

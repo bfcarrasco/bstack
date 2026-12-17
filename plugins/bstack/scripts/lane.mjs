@@ -71,8 +71,11 @@ function lastObject(text) {
   throw new Error('no JSON object in the lane message');
 }
 
+const ended = t => t.state === 'merged' || t.state === 'released';
+
 // A capped lane hands over what the orchestrator decides on: the PR, its head and its open findings.
 const STATE_NEEDS = {
+  merged: v => (v.batch ?? []).filter(t => !ended(t)).map(t => `#${t.ticket} merged or released, not ${t.state}`),
   capped: v => [...(v.pr === null ? ['the pr'] : []), ...(v.head === null ? ['the head'] : []), ...(v.open_findings.length ? [] : ['its open findings'])],
 };
 
