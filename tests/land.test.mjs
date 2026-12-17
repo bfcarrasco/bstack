@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { newHandle, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
+import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
@@ -56,7 +56,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     throw new Error(`unexpected gh ${call}`);
   };
   const post = (sha, state, description) => (hub.statuses[sha] ??= []).unshift({ context: CHECKS, state, description, created_at: new Date(clock).toISOString() });
-  const runs = { started: [], states: {}, start: (command, handle) => { runs.started.push({ command, handle }); runs.states[handle] = { running: true, code: null, log: path.join(dir, handle, 'output.log') }; }, stateOf: handle => runs.states[handle] ?? null };
+  const runs = { started: [], states: {}, start: (command, handle) => { runs.started.push({ command, handle }); runs.states[handle] = { running: true, code: null, log: path.join(dir, handle, 'output.log') }; }, stateOf: handle => runs.states[handle] ?? null, running: () => runs.started.filter(({ handle }) => runs.states[handle]?.running).map(({ command, handle }) => ({ command, handle, cwd: '.' })) };
   const fast = { failing: false, ran: [] };
   const deps = {
     git: (args, options) => { if (args[0] === 'push') hub.pushes++; return repo.git(args, options); },
@@ -171,9 +171,13 @@ test('a head that moved on the remote is merged by the builder, never pushed ove
   assert.equal(w.hub.pushes, 1);
 });
 
-test('a new commit is pushed and checked as a new head of the same PR', async () => {
+test('a new commit waits for the checks of the commit before it, then is pushed and checked as a new head of the same PR', async () => {
   const { w } = await opened();
   w.commit('more', { 'c.js': 'export const c = 3;\n' });
+  const { answer: early } = await w.land();
+  assert.deepEqual([early.next, early.state, w.hub.pushes, w.runs.started.length, w.fast.ran.length], ['wait', 'other-checks-running', 1, 1, 1]);
+  assert.match(early.command, new RegExp(`bounded-run\\.mjs" wait ${w.runs.started[0].handle}$`));
+  w.end('failure', null);
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.head, w.hub.prs.length, w.hub.pushes, w.runs.started.length], ['judge', w.head(), 1, 2, 2]);
 });
@@ -262,6 +266,7 @@ test('a verdict on the head, also one carried over a merge of the base, is not a
   w.mergeBase();
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, w.fast.ran.length], ['wait', 'checks-running', 1]);
+  w.end('success', '1 command passed');
   w.commit('own change', { 'b.js': 'export const b = 3;\n' });
   assert.equal((await w.land()).answer.next, 'judge');
 });
@@ -361,11 +366,25 @@ test('a checks run that has the base tip checked out does not stop a second run'
   assert.deepEqual((await w.land()).answer, first.answer);
 });
 
+test('a detached HEAD with other work never touches the PR of the branch before it', async () => {
+  for (const ended of [true, false]) {
+    const { w } = await opened();
+    if (ended) w.end('success', '1 command passed');
+    w.repo.detach('origin/main');
+    w.repo.workDetached();
+    const { answer, code } = await w.land('--body', 'body.md', '--title', 'fix: other work');
+    assert.equal(code, 2);
+    assert.match(answer.problems[0], /HEAD is on no branch/);
+    assert.equal(w.hub.prs[0].title, 'feat(app): add it');
+  }
+});
+
 test('the title and the sections of a body', () => {
   assert.deepEqual(titleProblems('feat(a b)!: x'), []);
   assert.equal(titleProblems(`feat: ${'x'.repeat(67)}`).length, 1);
   assert.deepEqual(titleProblems(`feat: ${'x'.repeat(66)}`), []);
   assert.deepEqual(bodyProblems('**Request**: do it\n\n**Verification**\n- ran it'), []);
+  assert.deepEqual(bodyProblems('**Request**\n**Add** it\n**Verification:** ran it'), []);
   assert.deepEqual(bodyProblems('## Request\n### The ask\nx\n## Verification\n```\nok\n```'), []);
   assert.deepEqual(bodyProblems('```\n## Request\nx\n```\n## Verification\n<!-- later -->\n'), ['the body has no Request section', 'the Verification section of the body is empty']);
   assert.equal(bodyProblems(null).length, 2);
@@ -374,12 +393,14 @@ test('the title and the sections of a body', () => {
 test('a Closes line of the PR stays when a new body leaves it out, once', () => {
   assert.equal(withClosesKept('New\n\nCloses #5\n', 'Old\r\nCloses #5\r\nCloses o/x#7\r\n'), 'New\n\nCloses #5\n\nCloses o/x#7\n');
   assert.equal(withClosesKept('New\n', '```\nCloses #5\n```'), 'New\n');
+  assert.equal(withClosesKept('New\n\nCloses #5\n', 'Old\n\nCloses #5, closes #6\n'), 'New\n\nCloses #5\n\nCloses #6\n');
 });
 
 test('a run bounded-run starts under a given handle is found again by that handle', async () => {
   const handle = newHandle();
   assert.equal(stateOf(handle), null);
-  start([process.execPath, '-e', 'process.exitCode = 3'], handle);
+  start([process.execPath, '-e', 'setTimeout(() => process.exit(3), 300)'], handle);
+  assert.deepEqual(runningNow().find(run => run.handle === handle)?.cwd, process.cwd());
   for (const until = Date.now() + 20000; stateOf(handle).running && Date.now() < until;) await new Promise(r => setTimeout(r, 50));
   const { running, code, log } = stateOf(handle);
   assert.deepEqual([running, code], [false, 3]);

@@ -85,6 +85,7 @@ export function memoryRepo() {
     'symbolic-ref': () => { if (at.detached) throw failed('fatal: ref HEAD is not a symbolic ref'); return at.branch; },
     'rev-parse': args => (args.includes('--show-toplevel') ? '/memory' : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : resolve(args.at(-1))),
     status: () => at.left,
+    'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
     show: ([spec]) => { const [ref, file] = [spec.slice(0, spec.indexOf(':')), spec.slice(spec.indexOf(':') + 1)]; const text = treeOf(resolve(ref))[file]; if (text === undefined) throw failed(`fatal: path '${file}' does not exist`); return text; },
     diff: args => diff(args.at(-1)),
@@ -98,7 +99,9 @@ export function memoryRepo() {
   const move = sha => { heads[at.branch] = sha; return sha; };
   const go = () => { at.previous = at.branch; at.detached = null; };
   return {
-    git: ([command, ...args]) => { if (!answers[command]) throw new Error(`unexpected git ${command}`); return answers[command](args); },
+    git: given => {
+      const [command, ...args] = given[0] === '-C' ? given.slice(2) : given;
+      if (!answers[command]) throw new Error(`unexpected git ${command}`); return answers[command](args); },
     commit: (message, files) => {
       const parent = heads[at.branch];
       const tree = { ...(parent ? treeOf(parent) : {}), ...files };
@@ -110,6 +113,7 @@ export function memoryRepo() {
     branch: name => { go(); heads[name] = heads[at.branch]; at.branch = name; },
     checkout: name => { go(); at.branch = name; },
     detach: ref => { const sha = resolve(ref); go(); at.detached = sha; },
+    workDetached: () => { at.detached = add([at.detached], { ...treeOf(at.detached), 'other.js': 'const o = 1;\n' }); },
     reset: move,
     merge: branch => move(add([heads[at.branch], heads[branch]], merged(heads[at.branch], heads[branch]).tree)),
     leave: file => { at.left = `?? ${file}\n`; },

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { newHandle, start, stateOf } from './bounded-run.mjs';
+import { newHandle, runningNow, start, stateOf } from './bounded-run.mjs';
 import { CHECKS_FILE, commandsOf, underTargetLock } from './checks.mjs';
 import { BASELINE } from './comments.mjs';
 import { machineId } from './friction-share.mjs';
@@ -34,12 +34,13 @@ import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, uiOnly } from './risk-tier.mjs';
 
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
+const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(SELF), 'checks.mjs').replace(/\\/g, '/');
 const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] | land.mjs wait <pr> <head>';
 const TITLE_MAX = 72;
 const TITLE = /^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()]+\))?!?: \S.*$/;
 const SECTIONS = ['Request', 'Verification'];
-const CLOSES = /^\s*(?:[-*]\s+)?Closes:?\s+(?:[\w.-]+\/[\w.-]+)?#\d+\b.*$/i;
+const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+((?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)\b/gi;
 const RUN_NOTE = /^running on (\S+) as ([0-9a-f]{8})/;
 const FAST_NOTE = ', fast checks passed';
 const LOST_AFTER_MS = 3 * 60 * 60 * 1000;
@@ -95,8 +96,8 @@ const BOLD_LEVEL = 7;
 function headingOf({ text, fenced }) {
   const [, marks, title] = (!fenced && /^(#{1,6})\s+(.+?)[\s#:]*$/.exec(text)) || [];
   if (marks) return { level: marks.length, name: title, rest: '' };
-  const [, bold, rest] = (!fenced && /^\*\*(.+?):?\*\*:?(.*)$/.exec(text)) || [];
-  return bold ? { level: BOLD_LEVEL, name: bold, rest: rest.trim() } : null;
+  const [, bold, colonIn, colonAfter, rest] = (!fenced && /^\*\*(.+?)(:?)\*\*(:?)(.*)$/.exec(text)) || [];
+  return bold && (colonIn || colonAfter || !rest.trim()) ? { level: BOLD_LEVEL, name: bold, rest: rest.trim() } : null;
 }
 
 export function bodyProblems(body) {
@@ -119,13 +120,12 @@ export function titleProblems(title) {
   ];
 }
 
-const closesOf = body => readBody(body).filter(({ text, fenced }) => !fenced && CLOSES.test(text)).map(({ text }) => text.trim());
-const ticketOf = line => /(?:[\w.-]+\/[\w.-]+)?#\d+/.exec(line)[0];
+const closedBy = body => readBody(body).filter(line => !line.fenced).flatMap(({ text }) => [...text.replace(/`[^`]*`/g, '').matchAll(CLOSES)].map(m => m[1]));
 
 export function withClosesKept(body, before) {
-  const named = new Set(closesOf(body).map(ticketOf));
-  const lost = closesOf(before).filter(line => !named.has(ticketOf(line)));
-  return lost.length ? `${body.trimEnd()}\n\n${lost.join('\n')}\n` : body;
+  const named = new Set(closedBy(body));
+  const lost = [...new Set(closedBy(before))].filter(ticket => !named.has(ticket));
+  return lost.length ? `${body.trimEnd()}\n\n${lost.map(ticket => `Closes ${ticket}`).join('\n')}\n` : body;
 }
 
 const sameText = (a, b) => linesOf(a).join('\n').trim() === linesOf(b).join('\n').trim();
@@ -133,17 +133,35 @@ const sameText = (a, b) => linesOf(a).join('\n').trim() === linesOf(b).join('\n'
 // --- the worktree ---------------------------------------------------------------------------------------------------
 const attempt = (read, otherwise = null) => { try { return read(); } catch { return otherwise; } };
 
-// checks.mjs checks the base tip out in this worktree while it compares a failure, so a detached HEAD there is still the branch.
-function whereAmI({ git }) {
-  const here = attempt(() => git(['symbolic-ref', '-q', '--short', 'HEAD']).trim());
-  const branch = here || attempt(() => git(['rev-parse', '--abbrev-ref', '@{-1}']).trim());
-  const head = branch && attempt(() => git(['rev-parse', '--verify', `refs/heads/${branch}`]).trim());
-  if (!head) refuse('HEAD is on no branch: check the branch out first');
-  return { branch, head, detached: !here };
+const topOf = (git, cwd) => attempt(() => git([...(cwd ? ['-C', cwd] : []), 'rev-parse', '--show-toplevel']).trim());
+
+// A checks.mjs of any head that still runs in this worktree.
+function checksRunningHere({ git, runs }) {
+  const top = topOf(git);
+  return runs.running().find(run => run.command.some(arg => /[\\/]checks\.mjs$/.test(arg)) && topOf(git, run.cwd) === top) ?? null;
 }
 
-function needCleanTree(at, { git }) {
-  if (at.detached) refuse(`HEAD is detached: git checkout ${at.branch}. While checks.mjs compares a failure with the base tip it does this itself and goes back`);
+// checks.mjs checks the base tip out in this worktree while it compares a failure, so then a detached HEAD on a commit of
+// origin is still the branch. Any other detached HEAD is somebody's work on no branch.
+const detachedByChecks = deps => Boolean(checksRunningHere(deps)) && deps.git(['for-each-ref', '--contains', 'HEAD', 'refs/remotes/origin']).trim() !== '';
+
+function whereAmI(deps) {
+  const { git } = deps;
+  const here = attempt(() => git(['symbolic-ref', '-q', '--short', 'HEAD']).trim());
+  const branch = here || (detachedByChecks(deps) && attempt(() => git(['rev-parse', '--abbrev-ref', '@{-1}']).trim()));
+  const head = branch && attempt(() => git(['rev-parse', '--verify', `refs/heads/${branch}`]).trim());
+  if (!head) refuse('HEAD is on no branch: check the branch out first');
+  return { branch, head };
+}
+
+// Two runs in one worktree read each other's checkouts, so the checks of an earlier head end first.
+function needFreeTree(ctx, deps) {
+  const other = checksRunningHere(deps);
+  if (other) throw new Stop({ state: 'other-checks-running', next: 'wait', command: `node "${BOUNDED_RUN}" wait ${other.handle}`, background: true, why: 'checks of an earlier commit still run in this worktree, and they check the base tip out here when one fails. Nothing was pushed or started: run land again once they have ended', ...factsOf(ctx) });
+  needCleanTree(deps);
+}
+
+function needCleanTree({ git }) {
   if (git(['status', '--porcelain']).trim()) refuse('uncommitted or untracked changes: commit them or take them away, the checks post nothing on a changed tree');
 }
 
@@ -168,7 +186,7 @@ function checksAt(onHead, onBase, { git, env, readFile }) {
   const full = commandsOf(onHead.read(CHECKS_FILE));
   const own = full.length > 0 || onHead.has(BASELINE) || onBase.has(BASELINE);
   const cargoHome = env.CARGO_HOME || path.join(os.homedir(), '.cargo');
-  const shared = full.some(c => /\bcargo\b/.test(c)) && Boolean(env.CARGO_TARGET_DIR || configFileTargetDir(git(['rev-parse', '--show-toplevel']).trim(), { resolve: path.resolve, readFile, cargoHome }));
+  const shared = full.some(c => /\bcargo\b/.test(c)) && Boolean(env.CARGO_TARGET_DIR || configFileTargetDir(topOf(git), { resolve: path.resolve, readFile, cargoHome }));
   return { own, shared, fast: commandsOf(onHead.read(FAST_CHECKS_FILE)), workflows: onHead.files.some(file => file.startsWith('.github/workflows/')) };
 }
 
@@ -449,7 +467,7 @@ async function ship(opts, deps) {
   const toStart = () => ctx.checks.own && ['none', 'lost'].includes(ownRun(ctx, deps).status);
   const needed = before ? verdictOf(ctx, deps).needed : ctx.risk.tier > 0 && !ctx.risk.fastLane;
   if (!pushed || toStart()) {
-    needCleanTree(at, deps);
+    needFreeTree(ctx, deps);
     if (needed && ctx.checks.fast.length && !ctx.checks.shared) {
       runFast(ctx.checks.fast, deps);
       ctx.fastPassed = true;
@@ -460,7 +478,7 @@ async function ship(opts, deps) {
   ctx.url = `https://github.com/${ctx.repo}/pull/${ctx.pr}`;
   const view = await settledView(ctx, deps);
   if (view.mergeable !== 'CONFLICTING' && toStart()) {
-    needCleanTree(at, deps);
+    needFreeTree(ctx, deps);
     startChecks(ctx, ctx.fastPassed, deps);
   }
   return (await look(ctx, view, deps)).answer;
@@ -527,7 +545,7 @@ export function realDeps() {
     },
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
-    runs: { start, stateOf }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
+    runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
   };
 }
 

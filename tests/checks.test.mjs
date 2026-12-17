@@ -120,6 +120,18 @@ test('a command that dirties the tree posts nothing and says why', () => {
   assert.deepEqual(w.notPosted(), ['not posted: a check changed the tree']);
 });
 
+test('#595: a result is for the head the checks began on, so a commit made meanwhile gets none', () => {
+  const w = world();
+  const { git, run } = w.deps;
+  let moved = false;
+  w.deps.git = args => (moved && args.join(' ') === 'rev-parse HEAD' ? `${'c'.repeat(40)}\n` : git(args));
+  w.deps.run = (...args) => { moved = true; return run(...args); };
+  w.deps.gh = (gh => args => (args[0] === 'pr' && moved ? JSON.stringify({ ...PR, headRefOid: 'c'.repeat(40) }) : gh(args)))(w.deps.gh);
+  assert.equal(checks([], w.deps), 0);
+  assert.deepEqual(w.posts(), []);
+  assert.match(w.notPosted()[0], /the checks ran on aaaaaaa, and the head is ccccccc now/);
+});
+
 test('a missing checks file is a setup error and nothing runs', () => {
   const w = world({ file: null });
   assert.equal(checks([], w.deps), 2);

@@ -117,7 +117,8 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   log(`${CONTEXT}: ${description}`);
 
   const after = snapshot();
-  const reason = postBlocker(before) ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
+  const moved = after.head !== before.head ? `the checks ran on ${short(before.head)}, and the head is ${short(after.head)} now` : null;
+  const reason = postBlocker(before) ?? moved ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
   if (reason) {
     log(`not posted: ${reason}`);
     return passed ? 0 : 1;

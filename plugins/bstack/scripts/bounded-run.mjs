@@ -87,6 +87,12 @@ export function stateOf(handle) {
   return { running, code: ended ? ended.code ?? 1 : null, log: files.log };
 }
 
+// The runs of this machine that still go on: { handle, command, cwd }.
+export function runningNow() {
+  const handles = fs.existsSync(runsDir()) ? fs.readdirSync(runsDir()).filter(name => HANDLE.test(name)) : [];
+  return handles.filter(handle => isRunning(filesOf(handle))).map(handle => ({ handle, ...readJson(filesOf(handle).run) })).filter(run => run.command && run.cwd);
+}
+
 function removeOldRuns(now = Date.now()) {
   for (const handle of fs.readdirSync(runsDir()).filter(name => HANDLE.test(name))) {
     const files = filesOf(handle);
@@ -106,7 +112,7 @@ export function start(command, handle = newHandle()) {
   fs.writeFileSync(files.log, '');
   const supervisor = spawn(process.execPath, [SELF, SUPERVISE, handle, ...command], { detached: true, stdio: 'ignore', windowsHide: true });
   supervisor.unref();
-  writeJson(files.run, { command, supervisor: supervisor.pid, startedAt: Date.now() });
+  writeJson(files.run, { command, cwd: process.cwd(), supervisor: supervisor.pid, startedAt: Date.now() });
   return handle;
 }
 
