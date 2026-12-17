@@ -4,8 +4,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { mergeMembers } from '../plugins/bstack/scripts/lib/land-merge.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { ACCOUNT, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { ACCOUNT, FREE_LOCK, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 import { GREEN } from './fast-lane-github.mjs';
 
 export const REPO = 'o/r';
@@ -66,7 +67,7 @@ export function world(t, { files } = {}) {
     git(['push', '-q', 'origin', 'main']);
   }
 
-  const state = { prs: new Map(), statuses: [], runs: path.join(dir, 'runs.txt') };
+  const state = { prs: new Map(), statuses: [], merges: [], issues: [], runs: path.join(dir, 'runs.txt') };
   let handed = 0;
   const w = {
     dir, origin, state, git: gitIn(author), at: gitIn(origin),
@@ -91,6 +92,12 @@ export function world(t, { files } = {}) {
       pr.labels = ['merge-train'];
       pr.marks.push({ createdAt: new Date(Date.UTC(2026, 11, 17, 0, handed++)).toISOString(), label: { name: 'merge-train' } });
     },
+    // GitHub's squash merge: one commit on the tip, without following renames.
+    land(number) {
+      const tree = w.at(['merge-tree', '--write-tree', '-Xno-renames', 'main', w.headOf(number)]).trim();
+      w.at(['update-ref', 'refs/heads/main', w.at(['commit-tree', tree, '-p', 'main', '-m', `land ${number}`]).trim()]);
+      state.prs.get(number).state = 'MERGED';
+    },
     headOf: number => w.at(['rev-parse', `refs/pull/${number}/head`]).trim(),
     tree: rev => w.at(['rev-parse', `${rev}^{tree}`]).trim(),
     refs: () => w.at(['for-each-ref', '--format=%(refname)', 'refs/bstack']).split('\n').filter(Boolean),
@@ -107,6 +114,20 @@ export function world(t, { files } = {}) {
     if (args[0] === 'repo') return JSON.stringify({ nameWithOwner: REPO, defaultBranchRef: { name: 'main' } });
     if (isAccountRead(args)) return ACCOUNT;
     if (endpoint === `repos/${REPO}`) return REPO;
+    if (args[0] === 'label') return '[]';
+    if (args[0] === 'issue') {
+      if (args[1] === 'list') return JSON.stringify(state.issues);
+      state.issues.push({ url: `https://github.com/${REPO}/issues/${90 + state.issues.length}`, title: args[args.indexOf('--title') + 1], body: args[args.indexOf('--body') + 1] });
+      return `${state.issues.at(-1).url}\n`;
+    }
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      const number = Number(args[2]);
+      if (args[args.indexOf('--match-head-commit') + 1] !== w.headOf(number)) throw new Error('head moved');
+      state.onMerge?.(number);
+      w.land(number);
+      state.merges.push(number);
+      return state.afterMerge?.(number) ?? '';
+    }
     if (args[0] === 'pr') {
       const number = Number(args[2].split('/').at(-1));
       const pr = state.prs.get(number);
@@ -130,14 +151,26 @@ export function world(t, { files } = {}) {
     const status = /\/statuses\/([0-9a-f]{40})$/.exec(endpoint);
     if (status) {
       state.onStatus?.(status[1]);
-      state.statuses.push({ sha: status[1], ...Object.fromEntries(['state', 'context', 'description', 'target_url'].map(k => [k, field(args, k)])) });
+      state.statuses.unshift({ sha: status[1], creator: { login: ACCOUNT }, ...Object.fromEntries(['state', 'context', 'description', 'target_url'].map(k => [k, field(args, k)])) });
       return '{}';
     }
     const commits = /\/pulls\/(\d+)\/commits/.exec(endpoint);
     if (commits) return w.at(['rev-list', '--parents', '--reverse', `main..refs/pull/${commits[1]}/head`]);
+    const posted = /\/commits\/([0-9a-f]{40})\/statuses/.exec(endpoint);
+    if (posted) return JSON.stringify(state.statuses.filter(s => s.sha === posted[1]));
+    const ref = /\/git\/ref\/(.+)$/.exec(endpoint);
+    if (ref) return w.at(['rev-parse', `refs/${decodeURIComponent(ref[1])}`]);
+    const object = /\/git\/commits\/([0-9a-f]{40})$/.exec(endpoint);
+    if (object) return args.includes('.message') ? w.at(['show', '-s', '--format=%B', object[1]]) : w.tree(object[1]);
+    if (isBaseRead(args)) { const tip = w.at(['rev-parse', 'main']).trim(); return `${w.at(['rev-list', '--count', `${endpoint.split('...')[1]}..${tip}`]).trim()}\t${tip}\n`; }
     const compare = /\/compare\/(.+)\.\.\.([0-9a-f]{40})$/.exec(endpoint);
     if (compare) return w.at(['diff', `${compare[1]}...${compare[2]}`]);
     return notFound();
+  };
+  // What land gives a train to merge its members with: the real merge gate, asked by another session than the judge's.
+  w.merging = (git, over = {}) => {
+    const gate = { gh: (_cwd, args) => w.gh(args), git: () => { throw new Error('no git'); }, mergeLock: FREE_LOCK, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: () => {}, postStatus: () => {}, host: { platform: 'linux', env: {}, tmpdir: () => dir } };
+    return (at, record, claim) => mergeMembers(at, record, claim, { gh: w.gh, git, gate, now: () => Date.now(), pause: async () => {}, ...over });
   };
   w.deps = (git, over = {}) => ({
     gh: w.gh, git, env: { ...ENV, TRAIN_RUNS: state.runs }, now: () => Date.now(), machine: 'machine-a', worktrees: path.join(dir, 'trains'), log: () => {}, ...over,

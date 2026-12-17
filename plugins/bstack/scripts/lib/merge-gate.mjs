@@ -1,12 +1,12 @@
-// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, one
-// merge at a time per repo, with green CI and a verdict for the head SHA, or one carried across
-// merge-ins of the base branch that left the PR diff unchanged; tier 2 also needs an interrogate
-// result, which a judge of a tier 2 head records (an adversary did before #254). One kind of PR needs no
-// verdict: one that changes only UI files in an internal repo, which a scheduled batch judges after the merge.
+// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, or that a merge train
+// checked on exactly the base as it is now (docs/adr/0002), one merge at a time per repo, with green CI and a verdict
+// for the head SHA, or one carried across merge-ins of the base branch that left the PR diff unchanged; tier 2 also
+// needs an interrogate result, which a judge of a tier 2 head records (an adversary did before #254). One kind of PR
+// needs no verdict: one that changes only UI files in an internal repo, which a scheduled batch judges after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, words } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, isAccount, latestFor, fastLaneStatusArgs, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkFor } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -95,7 +95,10 @@ export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session, pro
   if (pr.state && pr.state !== 'OPEN') return null;
   const lockRepo = repoOfUrl(pr.url);
   if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. Merge with the PR URL or -R owner/repo; the gate fails closed.`;
-  try { pr.comments = commentsBy(postingAccount(args => deps.gh(cwd, args)), pr.comments); }
+  try {
+    pr.account = postingAccount(args => deps.gh(cwd, args));
+    pr.comments = commentsBy(pr.account, pr.comments);
+  }
   catch (e) { return `No verdict or OK comment on ${pr.url} counts: bstack could not check it, because the account gh is logged in as could not be read (${firstLine(e)}). Retry the merge once gh auth status is fine; the gate fails closed.`; }
   let lock;
   try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid, call: deps.call }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
@@ -114,18 +117,60 @@ export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session, pro
 const mergeBusy = (repo, holder, pr) => `Another merge in ${repo} holds the merge lock (${holder.pr}, head ${String(holder.head ?? '').slice(0, 7)}): bstack merges one PR at a time per repo. Wait a minute and retry. Once it has merged, ${pr.baseRefName} has a new tip: git fetch origin ${pr.baseRefName}, merge origin/${pr.baseRefName} into the branch, push, let the checks run on the new head, then merge.`;
 
 // A head that lacks a commit of its base branch was checked and judged without it: a merge that GitHub
-// shows as clean can still break the base (#349). Fails closed when GitHub does not answer.
+// shows as clean can still break the base (#349). Fails closed when GitHub does not answer. Null, or { reason }
+// with the tip the head lacks when GitHub named it.
 function staleBase(pr, repo, cwd, deps) {
   const base = pr.baseRefName;
   const short = pr.headRefOid.slice(0, 7);
-  if (!PLAIN_BRANCH.test(base ?? '')) return `The base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is, so bstack cannot check that ${short} contains its tip. The gate fails closed.`;
+  if (!PLAIN_BRANCH.test(base ?? '')) return { reason: `The base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is, so bstack cannot check that ${short} contains its tip. The gate fails closed.` };
   let behind;
   let tip;
   try { [behind, tip] = String(deps.gh(cwd, ['api', `repos/${repo}/compare/${base}...${pr.headRefOid}`, '--jq', '[.behind_by, .base_commit.sha] | @tsv'])).trim().split('\t'); }
-  catch (e) { return `bstack could not read whether ${short} contains the tip of ${base} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
+  catch (e) { return { reason: `bstack could not read whether ${short} contains the tip of ${base} (${firstLine(e)}). Retry the merge; the gate fails closed.` }; }
   if (behind === '0') return null;
-  if (!/^\d+$/.test(behind ?? '')) return `bstack could not read whether ${short} contains the tip of ${base} (GitHub answered ${JSON.stringify(behind)}). Retry the merge; the gate fails closed.`;
-  return `Head ${short} lacks ${behind} commit${behind === '1' ? '' : 's'} of ${base} (tip ${String(tip).slice(0, 7)}): its checks and verdict prove the head, not what would land on ${base}. Get a fresh base: git fetch origin ${base}, merge origin/${base} into the branch, push, let the checks run on the new head (node "${CHECKS_SCRIPT}" in a repo with .github/bstack-checks.txt runs only its fast tier when the merge left the PR diff unchanged), then merge again. The verdict carries across that merge-in.`;
+  if (!/^\d+$/.test(behind ?? '')) return { reason: `bstack could not read whether ${short} contains the tip of ${base} (GitHub answered ${JSON.stringify(behind)}). Retry the merge; the gate fails closed.` };
+  return { tip, reason: `Head ${short} lacks ${behind} commit${behind === '1' ? '' : 's'} of ${base} (tip ${String(tip).slice(0, 7)}): its checks and verdict prove the head, not what would land on ${base}. Get a fresh base: git fetch origin ${base}, merge origin/${base} into the branch, push, let the checks run on the new head (node "${CHECKS_SCRIPT}" in a repo with .github/bstack-checks.txt runs only its fast tier when the merge left the PR diff unchanged), then merge again. The verdict carries across that merge-in.` };
+}
+
+export const recordRef = base => `refs/bstack/train-record/${encodeURIComponent(base)}`;
+
+const SHA = /^[0-9a-f]{40}$/;
+const brief = sha => String(sha).slice(0, 7);
+
+// What in a train's record does not fit this head merging onto a base with this tree, or null.
+function recordDiffers(record, pr, tree) {
+  const members = Array.isArray(record?.members) ? record.members : [];
+  if (record?.version !== 1 || record.state !== 'green' || record.failures || !members.length) return 'its record is not the record of a passed check';
+  if (record.base?.branch !== pr.baseRefName) return `its record is for ${record.base?.branch}, not ${pr.baseRefName}`;
+  if (members.some((m, i) => ![m.before, m.after].every(t => SHA.test(t)) || m.before !== (i ? members[i - 1].after : record.base.tree))) return 'the trees in its record do not follow each other';
+  const own = members.filter(m => m.pr === pr.number);
+  if (own.length !== 1) return `its record names #${pr.number} ${own.length} times`;
+  const [{ head, before }] = own;
+  if (head !== pr.headRefOid) return `its record covers head ${brief(head)} of #${pr.number}`;
+  if (before !== tree) return `${pr.baseRefName} has the tree ${brief(tree)}, and the record expects ${brief(before)} before #${pr.number}, member ${members.indexOf(own[0]) + 1} of ${members.length}`;
+  return null;
+}
+
+// Whether a merge train checked this head on a base with the tree the base has at tip: { holds }, { differs } with what
+// does not fit, or neither when no train took the head. A read that fails is a difference.
+function trainCovers(pr, repo, tip, cwd, deps) {
+  const api = (...args) => String(deps.gh(cwd, ['api', ...args]));
+  try {
+    const status = JSON.parse(api(`repos/${repo}/commits/${pr.headRefOid}/statuses?per_page=100`)).find(s => s.context === TRAIN_CONTEXT);
+    if (!status) return {};
+    if (!isAccount(status.creator?.login, pr.account)) return { differs: `its ${TRAIN_CONTEXT} status is from ${status.creator?.login ?? 'an unknown account'}, not from ${pr.account}` };
+    if (status.state !== 'success') return { differs: `its ${TRAIN_CONTEXT} status is ${status.state}` };
+    const commit = /\/commit\/([0-9a-f]{40})$/.exec(status.target_url ?? '')?.[1];
+    if (!commit || status.target_url !== `https://github.com/${repo}/commit/${commit}`) return { differs: `its ${TRAIN_CONTEXT} status links no record in ${repo}` };
+    const [newest, message, tree] = [
+      [`repos/${repo}/git/ref/${recordRef(encodeURIComponent(pr.baseRefName)).slice('refs/'.length)}`, '--jq', '.object.sha'],
+      [`repos/${repo}/git/commits/${commit}`, '--jq', '.message'],
+      [`repos/${repo}/git/commits/${tip}`, '--jq', '.tree.sha'],
+    ].map(args => api(...args).trim());
+    if (newest !== commit) return { differs: `its record ${brief(commit)} is not the newest train record of ${pr.baseRefName}` };
+    const differs = recordDiffers(JSON.parse(message), pr, tree);
+    return differs ? { differs } : { holds: true };
+  } catch (e) { return { differs: `bstack could not read its record (${firstLine(e)})` }; }
 }
 
 // A fast bstack/checks run on the head counts only while it builds on a full run of the same PR diff
@@ -143,7 +188,7 @@ function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
 
 // The asking session as a verdict records it: the id its hook names and the ones its environment names,
 // read the way the verdict command reads its own.
-const askingSessions = (session, host) => [session, host?.env?.T3CODE_THREAD_ID, host?.env?.CLAUDE_CODE_SESSION_ID].map(sessionKey).filter(Boolean);
+export const askingSessions = (session, host) => [session, host?.env?.T3CODE_THREAD_ID, host?.env?.CLAUDE_CODE_SESSION_ID].map(sessionKey).filter(Boolean);
 
 // A verdict recorded as written by the session asking to merge. Mistake-proof, not forgery-proof (#391):
 // a verdict without a recorded session, or an asker that names none, passes. It comes before the branches
@@ -166,14 +211,15 @@ function gate(pr, repo, cwd, deps) {
   const unposted = postSaved(pr, cwd, deps, assess);
   if (unposted) return unposted;
   const stale = staleBase(pr, repoOfUrl(pr.url), cwd, deps);
-  if (stale) return stale;
+  const train = stale?.tip ? trainCovers(pr, repoOfUrl(pr.url), stale.tip, cwd, deps) : {};
+  if (stale && !train.holds) return `${stale.reason}${train.differs ? ` A merge train took this head, but it does not merge on that: ${train.differs}.` : ''}`;
 
   const assessed = assess();
   if (assessed.refused) return assessed.refused;
   const { prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan } = assessed;
-  if (risk.tier === 0) return postDocsOnly(pr, cwd, deps);
-
   const ci = ciState(pr.statusCheckRollup);
+  if (risk.tier === 0 && (ci.ok || !train.holds)) return postDocsOnly(pr, cwd, deps);
+
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
   let baseline;
   try { baseline = readPolicy(BASELINE); }
@@ -211,7 +257,7 @@ function gate(pr, repo, cwd, deps) {
   if (capped && !verdict.result && !verdict.judgedHeadUnread) return atCap();
   if (!verdict.result) {
     const lane = fastLane(pr, assessed, cwd, deps);
-    if (lane.open) return lane.missing ?? markFastLane(pr, prRepo, cwd, deps);
+    if (lane.open && !train.holds) return lane.missing ?? markFastLane(pr, prRepo, cwd, deps);
     return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''} ${howToJudge(pr, deps.provider)}`;
   }
   const self = selfJudged(verdict, deps.asking ?? [], pr.url);

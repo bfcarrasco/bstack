@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Merges the PRs handed to the train onto the tip of their base branch in one candidate, runs the repo's fast
 // tier once on it (.github/bstack-checks-fast.txt, or .github/bstack-checks.txt without it) and records the
-// result on every member's head. It merges nothing, and nothing merges because of it yet.
+// result on every member's head. It merges nothing itself: land.mjs runs a train and merges its members on the record.
 //   hand-over <pr>... [-R owner/repo]           marks PRs ready for the train (the label `merge-train`)
 //   ready [--base <branch>] [-R owner/repo]     the members of the next train, in order, and who is left out and why
 //   run [--base <branch>]                       one train, from a clone whose origin is the repo
@@ -18,6 +18,8 @@ import { machineId } from './friction-share.mjs';
 import { withoutMachinePaths } from './verdict.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
+import { brokenBaseIssue } from './lib/land-merge.mjs';
+import { askingSessions } from './lib/merge-gate.mjs';
 import { buildCandidate, claimTrain, decisiveLines, fetchHeads, handOver, handedOver, postStatuses, pushRecord, readyMembers, releaseTrain, takeMarksOff } from './lib/train.mjs';
 import { sessionKey } from './lib/verdicts.mjs';
 
@@ -44,8 +46,11 @@ function repoInfo(gh, named) {
   return { repo: nameWithOwner, branch: defaultBranchRef.name };
 }
 
-function commandList(dir) {
-  for (const [tier, file] of [['fast', FAST_CHECKS_FILE], ['full', CHECKS_FILE]]) {
+const FAST_FIRST = [['fast', FAST_CHECKS_FILE], ['full', CHECKS_FILE]];
+const FULL_FIRST = [...FAST_FIRST].reverse();
+
+function commandList(dir, lists) {
+  for (const [tier, file] of lists) {
     let commands = [];
     try { commands = commandsOf(fs.readFileSync(path.join(dir, file), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     if (commands.length) return { tier, commands };
@@ -55,8 +60,8 @@ function commandList(dir) {
 
 // Every command, also after one fails, as checks.mjs does. A command that changes the tree fails: the next one
 // would check something else than the candidate.
-async function runChecks(dir, { git, run, env }) {
-  const { tier, commands } = commandList(dir);
+async function runChecks(dir, lists, { git, run, env }) {
+  const { tier, commands } = commandList(dir, lists);
   const childEnv = { ...env };
   for (const name of PR_VARS) delete childEnv[name];
   const results = [];
@@ -80,17 +85,19 @@ function sweep(worktrees, git, now) {
   git(['worktree', 'prune']);
 }
 
-async function checkCandidate(candidate, token, { git, run, env, worktrees, now, log }) {
+async function checkCommit(commit, lists, token, { git, run, env, worktrees, now, log }) {
   sweep(worktrees, git, now());
   const dir = path.join(worktrees, token);
   fs.mkdirSync(worktrees, { recursive: true });
   try {
-    git(['worktree', 'add', '-q', '--detach', dir, candidate.commit]);
-    return await runChecks(dir, { git, run, env });
+    git(['worktree', 'add', '-q', '--detach', dir, commit]);
+    return await runChecks(dir, lists, { git, run, env });
   } finally {
     try { git(['worktree', 'remove', '--force', dir]); } catch (e) { log(`could not remove the worktree ${dir}: ${String(e.stderr || e.message).trim()}`); }
   }
 }
+
+const failuresIn = results => results.filter(r => r.status).map(({ command, lines }) => ({ command, lines }));
 
 const moved = (gh, repo, base, members) => {
   const now = new Map(handedOver(gh, repo, base).map(m => [m.pr, m.head]));
@@ -105,8 +112,8 @@ async function trainUnder(claim, { repo, base, token }, deps) {
   const candidate = buildCandidate(git, fetched.tip, fetched.members);
   const leftOut = [...read.leftOut, ...fetched.leftOut, ...candidate.leftOut];
   if (!candidate.members.length) return { state: 'empty', members: [], leftOut };
-  const { tier, results } = await checkCandidate(candidate, token, deps);
-  const failures = results.filter(r => r.status).map(({ command, lines }) => ({ command, lines }));
+  const { tier, results } = await checkCommit(candidate.commit, FAST_FIRST, token, deps);
+  const failures = failuresIn(results);
   const record = {
     version: 1, state: failures.length ? 'red' : 'green', tier, base: { branch: base, tip: candidate.tip, tree: candidate.tree },
     members: candidate.members, leftOut, commands: results.map(r => r.command), ...(failures.length ? { failures } : {}),
@@ -118,7 +125,15 @@ async function trainUnder(claim, { repo, base, token }, deps) {
   return { ...record, record: commit, ...(gone.length ? { moved: gone } : {}), ...(unposted.length ? { unposted } : {}), ...(stillMarked.length ? { stillMarked } : {}) };
 }
 
+// The base had another tree after a merge than the train had checked, so nothing has checked what is there now.
+async function checkBase({ repo, base, token, differs }, deps) {
+  const { results } = await checkCommit(differs.tip, FULL_FIRST, token, deps);
+  const failures = failuresIn(results);
+  return { tip: differs.tip, failures, ...(failures.length ? { issue: brokenBaseIssue(deps.gh, { repo, base, ...differs }, failures) } : {}) };
+}
+
 // One train for a base branch: what it recorded, or { state: 'busy', holder } when another one has the branch.
+// deps.merge, when given, merges the members of a green record while the train holds its claim.
 export async function runTrain(deps, { base: named } = {}) {
   const { gh, git, env, now } = deps;
   const { repo, branch } = repoInfo(gh);
@@ -128,12 +143,15 @@ export async function runTrain(deps, { base: named } = {}) {
   const claim = claimTrain(git, base, { machine: deps.machine, ...(session ? { session } : {}), token }, now());
   if (claim.busy) return { state: 'busy', repo, base, holder: claim.busy };
   if (claim.tookOver) deps.log(`took over the claim of machine ${claim.tookOver.machine ?? 'unknown'}, older than its limit`);
+  let result;
   try {
-    return { repo, ...await trainUnder(claim, { repo, base, token }, deps) };
+    result = await trainUnder(claim, { repo, base, token }, deps);
+    if (result.state === 'green' && deps.merge) Object.assign(result, await deps.merge({ repo, base }, result, claim));
   } finally {
     try { if (!releaseTrain(git, claim)) deps.log('another train took the claim over'); }
     catch (e) { deps.log(`could not free ${claim.ref}: ${String(e.stderr || e.message).trim()}; it can be taken over after its limit`); }
   }
+  return { repo, ...result, ...(result.differs ? { baseChecks: await checkBase({ repo, base, token, differs: result.differs }, deps) } : {}) };
 }
 
 const OUTPUT_KEPT = 4 << 20;
@@ -157,7 +175,7 @@ export function shellRunner(env = process.env) {
     child.on('error', reject);
     child.on('close', code => (stopped ? reject(new Error(`stopped by ${stopped}`)) : resolve({ status: code ?? 1, output })));
   });
-  return { run, stop };
+  return { run, stop, stopped: () => Boolean(stopped) };
 }
 
 export function realDeps() {
@@ -171,11 +189,11 @@ export function realDeps() {
 }
 
 // GitHub keeps the time of a mark in whole seconds, and that time is the order of the train.
-export async function handOverAll(gh, repo, prs, pause = () => sleep(1100)) {
+export async function handOverAll(gh, repo, prs, { sessions = [], pause = () => sleep(1100) } = {}) {
   const handed = [];
   for (const pr of prs) {
     if (handed.length) await pause();
-    handed.push(handOver(gh, repo, pr));
+    handed.push(handOver(gh, repo, pr, { sessions, again: true }));
   }
   return handed;
 }
@@ -192,7 +210,7 @@ async function main(argv) {
     return [result, result.unposted || result.stillMarked ? 2 : EXIT[result.state]];
   }
   const { repo, branch } = repoInfo(deps.gh, opts.repo);
-  if (opts.command === 'hand-over') return [{ repo, handedOver: await handOverAll(deps.gh, repo, opts.prs) }, 0];
+  if (opts.command === 'hand-over') return [{ repo, handedOver: await handOverAll(deps.gh, repo, opts.prs, { sessions: askingSessions(null, deps) }) }, 0];
   return [{ repo, base: opts.base ?? branch, ...readyMembers(deps.gh, repo, opts.base ?? branch) }, 0];
 }
 

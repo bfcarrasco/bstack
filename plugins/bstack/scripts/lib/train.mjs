@@ -1,11 +1,11 @@
 // A merge train (#599): the ready PRs of a base branch, squashed in order onto its tip in one candidate
 // that is checked once. What the train leaves on GitHub is a claim ref (one train per base branch, on all
 // machines), a record ref whose newest commit holds the last result as JSON, and the status `bstack/train`
-// on the head of every member, which links its record commit.
+// on the head of every member, which links its record commit. The merge gate reads the record (docs/adr/0002).
 import { PLAIN_BRANCH } from './carry.mjs';
 import { TRAIN_CONTEXT } from './checks-context.mjs';
-import { carrier, ciState, judgedResults, openBlocking, prRisk } from './merge-gate.mjs';
-import { commentsBy, postingAccount } from './verdicts.mjs';
+import { carrier, ciState, judgedResults, openBlocking, prRisk, recordRef } from './merge-gate.mjs';
+import { commentsBy, postingAccount, shaOf, timeOf } from './verdicts.mjs';
 
 export const TRAIN_LABEL = 'merge-train';
 // Longer than a check run may take: a train that still runs after it can lose its claim, and then records nothing.
@@ -16,11 +16,17 @@ const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,state,isDraft,statusC
 const MARKED_QUERY = `query($owner:String!,$name:String!,$base:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,baseRefName:$base,labels:[$label],first:50,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{number headRefOid timelineItems(itemTypes:[LABELED_EVENT],last:100){nodes{...on LabeledEvent{createdAt label{name}}}}}}}}`;
 
 export const claimRef = base => `refs/bstack/train/${encodeURIComponent(base)}`;
-export const recordRef = base => `refs/bstack/train-record/${encodeURIComponent(base)}`;
 
-export function handOver(gh, repo, number) {
+// Whether one of these sessions judged the PR. The gate refuses its merge to that session only, so a train of another lane
+// would merge it: such a PR is not handed over.
+export const judgedByOneOf = (sessions, pr, repo, gh) => sessions.length > 0 && judgedResults(pr, repo, gh).some(r => shaOf('verdict', r.body) && sessions.includes(r.author?.session));
+
+// again: a new mark for a PR that carries one, so that it dates from now.
+export function handOver(gh, repo, number, { sessions = [], again = false } = {}) {
   const pr = JSON.parse(gh(['pr', 'view', String(number), '-R', repo, '--json', 'number,url,state,headRefOid,baseRefName']));
   if (pr.state !== 'OPEN') throw new Error(`#${number} is ${String(pr.state).toLowerCase()}, so it cannot be handed to the train`);
+  if (judgedByOneOf(sessions, pr, repo, gh)) throw new Error(`#${number} was judged from this session, so it cannot be handed to the train: start bstack:judge as a fresh session`);
+  if (again) takeMarksOff(gh, repo, [{ pr: pr.number }]);
   gh(['api', '-X', 'POST', `repos/${repo}/issues/${pr.number}/labels`, '-f', `labels[]=${TRAIN_LABEL}`]);
   return { pr: pr.number, head: pr.headRefOid, base: pr.baseRefName };
 }
@@ -38,8 +44,9 @@ export function handedOver(gh, repo, base) {
 }
 
 // Why a PR cannot be a member yet, or null: its head needs green checks and a passing verdict, its own or
-// one the merge gate carries to it, with no blocking result still open.
-function notReady(pr, repo, deps) {
+// one the merge gate carries to it, with no blocking result still open. Land asks whether a revert undoes a tier 2 change
+// before it hands the PR over, so one that was judged after that has changed since, and its lane has to hand it over again.
+function notReady(pr, at, repo, deps) {
   if (pr.isDraft) return 'it is a draft';
   if (!PLAIN_BRANCH.test(pr.baseRefName)) return `the base branch name ${JSON.stringify(pr.baseRefName)} cannot go into a GitHub API path as it is`;
   const ci = ciState(pr.statusCheckRollup);
@@ -53,6 +60,8 @@ function notReady(pr, repo, deps) {
   const context = { cwd: null, deps, repo, extraPaths, exposure };
   const verdict = carrier(pr, risk, context)('verdict');
   if (!/^PASS/.test(verdict.result?.result ?? '')) return verdict.result ? `its verdict is ${verdict.result.result}` : `its head has no verdict${verdict.note ? `:${verdict.note}` : ''}`;
+  const judgedAt = Math.max(...pr.results.filter(r => shaOf('verdict', r.body) === verdict.from).map(timeOf));
+  if (risk.tier === 2 && !(Date.parse(at) >= judgedAt)) return 'it is a tier 2 change judged after it was handed over, so its lane has to hand it over again';
   const open = openBlocking(pr, context);
   return open ? `the ${open.label} on ${open.on.slice(0, 7)} is still open` : null;
 }
@@ -62,10 +71,10 @@ export function readyMembers(gh, repo, base) {
   const deps = { gh: (_cwd, args) => gh(args) };
   const members = [];
   const leftOut = [];
-  for (const { pr: number } of handedOver(gh, repo, base)) {
+  for (const { pr: number, at } of handedOver(gh, repo, base)) {
     const pr = JSON.parse(gh(['pr', 'view', String(number), '-R', repo, '--json', PR_FIELDS]));
     const entry = { pr: number, head: pr.headRefOid };
-    const reason = notReady(pr, repo, deps);
+    const reason = notReady(pr, at, repo, deps);
     if (reason) leftOut.push({ ...entry, reason });
     else members.push({ ...entry, title: pr.title });
   }
@@ -124,7 +133,7 @@ function moveRefs(git, changes) {
   git(['push', '-q', '--no-verify', '--atomic', ...parts.map(p => p[0]), 'origin', ...parts.map(p => p[1])]);
 }
 
-const remoteRef = (git, ref) => git(['ls-remote', 'origin', ref]).split('\t')[0] || null;
+export const remoteRef = (git, ref) => git(['ls-remote', 'origin', ref]).split('\t')[0] || null;
 
 function readJsonCommit(git, ref) {
   const sha = remoteRef(git, ref);
@@ -138,11 +147,17 @@ function readJsonCommit(git, ref) {
 
 const ageText = ms => `${Math.max(0, Math.round(ms / 60000))} min`;
 
+const inUse = (holder, now) => (holder && now - holder.at <= CLAIM_LIMIT_MS ? { ...holder, age: ageText(now - holder.at), limit: ageText(CLAIM_LIMIT_MS) } : null);
+
+// The train that has the base branch now, or null.
+export const runningTrain = (git, base, now = Date.now()) => inUse(readJsonCommit(git, claimRef(base)), now);
+
 // Takes the base branch for one train: { held } or { busy: holder }. A claim older than CLAIM_LIMIT_MS is replaced.
 export function claimTrain(git, base, who, now = Date.now()) {
   const ref = claimRef(base);
   const holder = readJsonCommit(git, ref);
-  if (holder && now - holder.at <= CLAIM_LIMIT_MS) return { busy: { ...holder, age: ageText(now - holder.at), limit: ageText(CLAIM_LIMIT_MS) } };
+  const busy = inUse(holder, now);
+  if (busy) return { busy };
   const held = jsonCommit(git, who);
   try { moveRefs(git, [{ ref, was: holder?.sha, now: held }]); }
   catch (e) {

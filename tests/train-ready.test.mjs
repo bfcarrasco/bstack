@@ -41,6 +41,19 @@ test('a verdict from before a merge of the base branch still makes a member', t 
   assert.deepEqual(readyMembers(w.gh, REPO, 'main').leftOut, []);
 });
 
+test('a tier 2 change judged after its mark is no member until its lane hands it over again', t => {
+  const w = world(t);
+  const removes = { 'a.mjs': 'fs.rmSync(file);\n' };
+  w.open(1, removes);
+  w.open(2, { 'b.mjs': '2\n' });
+  for (const n of [1, 2]) w.state.prs.get(n).comments[0].createdAt = '2026-12-17T09:00:00Z';
+  const { members, leftOut } = readyMembers(w.gh, REPO, 'main');
+  assert.deepEqual([numbers(members), numbers(leftOut)], [[2], [1]]);
+  assert.match(leftOut[0].reason, /tier 2 change judged after it was handed over/);
+  w.state.prs.get(1).comments[0].createdAt = '2026-12-16T09:00:00Z';
+  assert.deepEqual(numbers(readyMembers(w.gh, REPO, 'main').members), [1, 2]);
+});
+
 test('hand-over marks an open PR, and the order is that of the marks', t => {
   const w = world(t);
   w.open(1, { 'a.mjs': '1\n' }, { marked: false });
@@ -111,7 +124,7 @@ test('PRs handed over in one command get marks of different seconds', async t =>
   for (const n of [4, 5, 6]) w.open(n, { [`${n}.mjs`]: 'x\n' }, { marked: false });
   const steps = [];
   const gh = args => { if (args.includes('POST')) steps.push('mark'); return w.gh(args); };
-  await handOverAll(gh, REPO, [5, 4, 6], async () => { steps.push('pause'); });
+  await handOverAll(gh, REPO, [5, 4, 6], { pause: async () => { steps.push('pause'); } });
   assert.deepEqual(steps, ['mark', 'pause', 'mark', 'pause', 'mark']);
 });
 

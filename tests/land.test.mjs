@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
-import { cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
+import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
@@ -44,7 +44,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     hub.calls.push(call);
     if (hub.down?.test(call)) throw new Error('error connecting to api.github.com');
     if (call.startsWith('repo view')) return JSON.stringify({ nameWithOwner: REPO, defaultBranchRef: { name: 'main' } });
-    if (call.startsWith('pr list')) return JSON.stringify(hub.prs.filter(pr => !call.includes('--state open') || pr.state === 'OPEN').map(shaped));
+    if (call.startsWith('pr list')) return JSON.stringify(hub.prs.filter(pr => !pr.elsewhere && (!call.includes('--state open') || pr.state === 'OPEN')).map(shaped));
     if (call.startsWith('pr diff')) return repo.git(['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', `${baseTip()}...${repo.remote('feat/it')}`]);
     if (call.startsWith('pr merge')) {
       if (hub.refuses) throw Object.assign(new Error(hub.refuses), {});
@@ -56,7 +56,10 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     if (call.startsWith('issue view')) return JSON.stringify({ state: hub.tickets[args[2].split('/').at(-1)] });
     if (call.startsWith('pr view')) return JSON.stringify(shaped(hub.prs.find(pr => pr.number === Number(args[2]))));
     if (call.startsWith('api user')) return 'me\n';
+    if (args.includes('label=merge-train')) return hub.prs.filter(pr => pr.state === 'OPEN' && pr.marked).map(pr => JSON.stringify({ number: pr.number, headRefOid: shaped(pr).headRefOid, timelineItems: { nodes: [{ createdAt: pr.marked, label: { name: 'merge-train' } }] } })).join('\n');
     if (call.startsWith('api graphql')) return judged.map(j => JSON.stringify(j)).join('\n');
+    if (call.includes('DELETE') && call.endsWith('/labels/merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = null; return '[]'; }
+    if (call.includes('labels[]=merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = new Date(clock).toISOString(); return '[]'; }
     if (call.startsWith('api -X POST') && call.includes('/labels')) return '["fast-lane"]';
     if (call.startsWith('api -X POST')) { const { title, body: text } = JSON.parse(input); open({ title, body: text }); return JSON.stringify({ number: hub.prs.length }); }
     if (call.startsWith('api -X PATCH')) { Object.assign(hub.prs.at(-1), JSON.parse(input)); return '{}'; }
@@ -482,6 +485,26 @@ test('the clean-up on real git: branch, worktree and remote branch are gone, the
   assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
 });
 
+test('a tip with nothing but merges of the base as git makes them has no work of its own, on real git: images and lines near the base\'s too', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  const lines = (...changed) => [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => `${n}${changed.includes(n) ? ' changed' : ''}\n`).join('');
+  repo.commit('base', { 'a.txt': lines() });
+  repo.branch('feat/it');
+  const head = repo.commit('change', { 'img.png': 'a\0b\n', 'a.txt': lines(5) });
+  repo.checkout('main');
+  repo.commit('base moves', { 'a.txt': lines(8) });
+  repo.checkout('feat/it');
+  const tip = repo.merge('main');
+  const holds = sha => addsOnlyBase(repo.git, 'main', head, sha);
+  assert.deepEqual([holds(head), holds(tip)], [true, true]);
+  fs.writeFileSync(path.join(repo.main, 'own.txt'), 'work\n');
+  repo.git(['add', '-A']);
+  repo.git(['commit', '-q', '--amend', '--no-edit']);
+  assert.equal(holds('HEAD'), false, 'a file added to the merge commit is work');
+  repo.reset(tip);
+  assert.equal(holds(repo.commit('more', { 'own.txt': 'work\n' })), false);
+});
+
 test('land refuses what the merge gate refuses, with its reason, and merges nothing', async () => {
   const other = { pr: 'https://github.com/o/r/pull/7', head: '7'.repeat(40) };
   for (const [what, make, expected, reason] of [
@@ -638,6 +661,187 @@ test('clean is for a merged PR', async () => {
   const { answer, code } = await w.land('clean', '1');
   assert.equal(code, 2);
   assert.match(answer.problems[0], /#1 is open/);
+});
+
+// --- the merge train (#600) ---
+// Another lane's PR that was handed to the train, and what the train answers, one answer per run.
+const withTrain = async (answers, options) => {
+  const w = await ready(options);
+  const asked = [];
+  w.hub.prs.push({ number: 2, state: 'OPEN', baseRefName: 'main', url: 'https://github.com/o/r/pull/2', merged: '2'.repeat(40), marked: '2026-12-17T11:00:00Z', elsewhere: true });
+  w.deps.train = async base => { asked.push(base); return answers[Math.min(asked.length, answers.length) - 1](w); };
+  return Object.assign(w, { asked });
+};
+const GREEN_TRAIN = { state: 'green', tier: 'fast', record: 'd'.repeat(40), members: [{ pr: 2 }, { pr: 1 }] };
+const MARK = /labels\[\]=merge-train/;
+
+test('with another PR handed over, land hands this one over, runs the train and cleans up after its own merge', async () => {
+  for (const moved of [false, true]) {
+    const w = await withTrain([w => { w.merged(1, w.head()); return { ...GREEN_TRAIN, merged: [{ pr: 2 }, { pr: 1 }] }; }]);
+    if (moved) w.baseMoves({ 'z.js': 'const z = 1;\n' });
+    const { answer } = await w.land();
+    assert.deepEqual([answer.next, answer.state, answer.train, answer.tickets], ['done', 'merged', { merged: [2, 1], checked: 'fast', record: 'd'.repeat(40) }, ['#5']]);
+    assert.deepEqual([w.asked, w.hub.pushes, w.hub.calls.filter(c => MARK.test(c)).length, w.hub.calls.filter(c => c.startsWith('pr merge')).length], [['main'], 2, 1, 0]);
+  }
+});
+
+test('a tier 2 PR is handed over only after the question whether a revert undoes it, with a mark of its own time', async () => {
+  const { w } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } });
+  w.judge('PASS tier=2');
+  w.end('success', '1 command passed');
+  const old = '2026-12-17T10:00:00Z';
+  w.hub.prs[0].marked = old;
+  w.hub.prs.push({ number: 2, state: 'OPEN', baseRefName: 'main', url: 'https://github.com/o/r/pull/2', merged: '2'.repeat(40), marked: '2026-12-17T11:00:00Z', elsewhere: true });
+  w.deps.train = async () => { w.merged(1, w.head()); return { ...GREEN_TRAIN, merged: [{ pr: 1 }] }; };
+  assert.equal((await w.land()).answer.state, 'revert-unknown');
+  assert.equal(w.hub.prs[0].marked, old);
+  assert.deepEqual(brief(await w.land('--revert-undoes')), ['done', 'merged']);
+  assert.notEqual(w.hub.prs[0].marked, old);
+});
+
+test('alone, land takes the fresh-base path, and leaves its mark for the next lane', async () => {
+  const w = await ready();
+  w.deps.train = () => assert.fail('no train for one PR');
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+  assert.ok(w.hub.prs[0].marked);
+  w.see();
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
+test('while another lane\'s train has the base, land waits, and cleans up when that train merged its PR', async () => {
+  const busy = () => ({ state: 'busy', holder: { machine: 'away', age: '3 min' } });
+  const w = await withTrain([busy]);
+  let pauses = 0;
+  w.hub.onPause = () => { if (++pauses === 3) w.merged(1, w.head()); };
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  assert.equal(w.asked.length, 3);
+  const long = await withTrain([busy]);
+  const { answer } = await long.land();
+  assert.deepEqual([answer.next, answer.state, long.hub.merges], ['wait', 'other-train-running', 0]);
+  assert.match(answer.why, /machine away has had main for 3 min/);
+});
+
+const CLAIM = 'refs/bstack/train/main';
+const HELD = '9'.repeat(40);
+// Another lane's train holds the claim while `held()`.
+const claimed = (w, held) => {
+  const { git } = w.deps;
+  w.deps.git = (args, options) => {
+    if (args.at(-1) === CLAIM) return args[0] === 'ls-remote' && held() ? `${HELD}\t${CLAIM}\n` : '';
+    if (args[0] === 'show' && args.at(-1) === HELD) return `${w.deps.now() / 1000}\n{"machine":"away"}\n`;
+    return git(args, options);
+  };
+};
+
+test('the last marked PR of a train that still runs is not alone: land pushes no new head, and cleans up after the merge', async () => {
+  for (const moved of [true, false]) {
+    const w = await withTrain([() => assert.fail('the other train has the base')]);
+    Object.assign(w.hub.prs[1], { state: 'MERGED' });
+    w.hub.prs[0].marked = '2026-12-17T11:00:00Z';
+    if (moved) w.baseMoves({ 'z.js': 'const z = 1;\n' });
+    let pauses = 0;
+    claimed(w, () => pauses < 2);
+    w.hub.onPause = () => { if (++pauses === 2) w.merged(1, w.head()); };
+    assert.deepEqual([...brief(await w.land()), w.hub.pushes, w.hub.merges], ['done', 'merged', 2, 1]);
+  }
+});
+
+test('a train that ended without the PR sends its lane to the fresh-base path', async () => {
+  const w = await ready();
+  w.hub.prs[0].marked = '2026-12-17T11:00:00Z';
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  let held = true;
+  claimed(w, () => held);
+  w.hub.onPause = () => { held = false; };
+  assert.deepEqual([...brief(await w.land()), w.hub.pushes], ['wait', 'checks-running', 2]);
+});
+
+test('a PR merged just before its hand-over is cleaned up', async () => {
+  const w = await withTrain([() => assert.fail('no train')]);
+  const { gh } = w.deps;
+  w.deps.gh = (args, options) => { const out = gh(args, options); if (args.includes('label=merge-train')) w.merged(1, w.head()); return out; };
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
+test('a PR merged while its lane merges the base in is cleaned up, with the merge of the base here or pushed; other work stays', async () => {
+  for (const pushed of [false, true]) {
+    const w = await ready();
+    const old = w.head();
+    w.baseMoves({ 'z.js': 'const z = 1;\n' });
+    const { git } = w.deps;
+    w.deps.git = (args, options) => {
+      if (args[0] === (pushed ? 'push' : 'merge')) { w.deps.git = git; const out = git(args, options); w.merged(1, old); return out; }
+      return git(args, options);
+    };
+    const { answer } = await w.land();
+    assert.deepEqual([answer.next, answer.state, answer.head, answer.removed], ['done', 'merged', old, ['origin/feat/it', '/memory', 'feat/it']]);
+    assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree()], [null, false]);
+  }
+  const w = await ready();
+  const old = w.head();
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  w.mergeBase();
+  w.commit('more', { 'c.js': 'export const c = 3;\n' });
+  w.merged(1, old);
+  assert.deepEqual(brief(await w.land()), ['fix', 'merged-before']);
+  assert.equal((await w.land('clean', '1')).answer.state, 'cleanup-left');
+});
+
+test('a red train sends the PR to the fresh-base path, also after the merge-in, and only its own failing head is a fix', async () => {
+  const w = await withTrain([w => { w.hub.statuses[w.head()].push({ context: 'bstack/train', state: 'failure' }); return { state: 'red', members: [{ pr: 2 }, { pr: 1 }], failures: [] }; }]);
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+  w.see();
+  w.end('failure', '1 of 1 failed: npm test', 'FAILED (exit 1): npm test\n');
+  assert.deepEqual(brief(await w.land()), ['fix', 'checks-failed']);
+  w.post(w.head(), 'success', '1 command passed');
+  assert.deepEqual([...brief(await w.land()), w.asked.length], ['done', 'merged', 1]);
+});
+
+test('a PR the train left out, or stopped at, takes the fresh-base path; one it did not reach rides the next train', async () => {
+  for (const answer of [{ state: 'green', members: [{ pr: 2 }], merged: [{ pr: 2 }] }, { ...GREEN_TRAIN, merged: [{ pr: 2 }], stopped: { pr: 1, reason: 'x' } }]) {
+    const w = await withTrain([w => { w.baseMoves({ 'z.js': 'const z = 1;\n' }); w.hub.prs[1].state = 'MERGED'; return answer; }]);
+    assert.deepEqual([...brief(await w.land()), w.asked.length, w.hub.pushes], ['wait', 'checks-running', 1, 2]);
+  }
+  const unreached = () => ({ ...GREEN_TRAIN, merged: [], stopped: { pr: 2, reason: 'x' } });
+  const w = await withTrain([unreached, w => { w.merged(1, w.head()); return { ...GREEN_TRAIN, merged: [{ pr: 1 }] }; }]);
+  assert.deepEqual([...brief(await w.land()), w.asked.length], ['done', 'merged', 2]);
+});
+
+test('a base the train broke is a fix that names its issue, with the own PR cleaned up when it merged', async () => {
+  const broke = { ...GREEN_TRAIN, differs: { pr: 2, tip: 't', tree: 'x', expected: 'y' }, baseChecks: { tip: 't', failures: [{ command: 'npm test', lines: ['Error: a'] }], issue: { url: 'https://github.com/o/r/issues/9', filed: true } } };
+  const w = await withTrain([() => ({ ...broke, merged: [{ pr: 2 }] })]);
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, answer.issue.url, answer.failed[0].command, w.repo.hasTree()], ['fix', 'base-broken', 'https://github.com/o/r/issues/9', 'npm test', true]);
+  const own = await withTrain([w => { w.merged(1, w.head()); return { ...broke, merged: [{ pr: 2 }, { pr: 1 }] }; }]);
+  assert.deepEqual([...brief(await own.land()), own.repo.hasTree()], ['fix', 'base-broken', false]);
+});
+
+test('a PR that must not ride goes its own way: no check list, no session, a verdict of this session, no verdict', async () => {
+  const none = { base: { '.github/bstack-checks.txt': '# none\n', '.github/bstack-checks-fast.txt': '# none\n', '.github/workflows/ci.yml': 'on: pull_request\n' } };
+  const workflow = world(none);
+  await workflow.land(...OPEN);
+  workflow.judge('PASS tier=1');
+  workflow.hub.rollup = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  workflow.hub.prs.push({ number: 2, state: 'OPEN', baseRefName: 'main', url: 'https://github.com/o/r/pull/2', merged: '2'.repeat(40), marked: '2026-12-17T11:00:00Z', elsewhere: true });
+  assert.deepEqual(brief(await workflow.land()), ['done', 'merged']);
+
+  const anonymous = await withTrain([() => assert.fail('no train')]);
+  anonymous.deps.env = {};
+  assert.deepEqual(brief(await anonymous.land()), ['fix', 'session-unknown']);
+
+  const own = await withTrain([() => assert.fail('no train')]);
+  own.judge('PASS tier=1', own.head(), ' by=claude-code/opus/builder');
+  assert.deepEqual(brief(await own.land()), ['fix', 'merge-refused']);
+
+  const ui = await opened({ base: { '.github/bstack-exposure.txt': 'internal\n' }, files: { 'app/static/a.css': 'a { color: red; }\n' } });
+  ui.w.end('success', '1 command passed');
+  ui.w.hub.rollup.push({ __typename: 'StatusContext', context: 'bstack/browser', state: 'SUCCESS' });
+  ui.w.hub.prs.push({ number: 2, state: 'OPEN', baseRefName: 'main', url: 'https://github.com/o/r/pull/2', merged: '2'.repeat(40), marked: '2026-12-17T11:00:00Z', elsewhere: true });
+  assert.deepEqual(brief(await ui.w.land()), ['done', 'merged']);
+  for (const w of [workflow, anonymous, own, ui.w]) assert.ok(!w.hub.calls.some(c => MARK.test(c)));
 });
 
 test('the title and the sections of a body', () => {

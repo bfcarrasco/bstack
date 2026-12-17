@@ -49,6 +49,8 @@ export function memoryRepo() {
   const at = { branch: 'main', previous: null, detached: null, left: '', tree: true };
   const add = (parents, tree) => { const sha = sha1([parents, tree, commits.size]); commits.set(sha, { parents, tree }); return sha; };
   const resolve = ref => {
+    const parent = /^(.+)\^([12])$/.exec(ref);
+    if (parent) return commits.get(resolve(parent[1])).parents[parent[2] - 1];
     const sha = ref === 'HEAD' ? at.detached ?? heads[at.branch] : heads[ref.replace('refs/heads/', '')] ?? (ref.startsWith('origin/') ? tracking[ref.slice(7)] : commits.has(ref) && ref);
     if (!sha) throw failed(`fatal: bad revision '${ref}'`);
     return sha;
@@ -58,6 +60,7 @@ export function memoryRepo() {
   const only = (base, head) => { const known = past(base); return [...commits.keys()].filter(sha => past(head).has(sha) && !known.has(sha)).reverse(); };
   const changed = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(file => a[file] !== b[file]).sort();
   const treeOf = sha => commits.get(sha).tree;
+  const treeId = tree => sha1(Object.entries(tree).sort());
   const blob = text => (text === undefined ? '0000000' : sha1(text).slice(0, 7));
   const lines = (text, sign) => (text ?? '').split('\n').slice(0, -1).map(line => `${sign}${line}`);
 
@@ -83,7 +86,7 @@ export function memoryRepo() {
 
   const answers = {
     'symbolic-ref': () => { if (at.detached) throw failed('fatal: ref HEAD is not a symbolic ref'); return at.branch; },
-    'rev-parse': args => (args.includes('--show-toplevel') ? '/memory' : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : resolve(args.at(-1))),
+    'rev-parse': args => (args.includes('--show-toplevel') ? '/memory' : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
     status: () => at.left,
     'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
@@ -103,11 +106,11 @@ export function memoryRepo() {
     },
     'update-ref': ([, ref, was]) => { const name = ref.replace('refs/heads/', ''); if (heads[name] !== was) throw failed('cannot lock ref'); delete heads[name]; return ''; },
     config: () => '',
-    'merge-tree': args => { const { files } = merged(...args.slice(-2).map(resolve)); if (files.length) throw Object.assign(failed(''), { status: 1, stdout: `${'0'.repeat(40)}\n${files.join('\n')}\n` }); return ''; },
+    'merge-tree': args => { const { files, tree } = merged(...args.slice(-2).map(resolve)); if (files.length) throw Object.assign(failed(''), { status: 1, stdout: `${'0'.repeat(40)}\n${files.join('\n')}\n` }); return treeId(tree); },
     'merge-base': ([, older, newer]) => { if (!past(resolve(newer)).has(resolve(older))) throw Object.assign(failed(''), { status: 1 }); return ''; },
     'ls-remote': ([, ref]) => { const sha = origin[ref.replace('refs/heads/', '')]; return sha ? `${sha}\t${ref}\n` : ''; },
     'rev-list': args => { const list = only(...args.at(-1).split('..').map(resolve)); return args.includes('--count') ? String(list.length) : list.map(sha => [sha, ...commits.get(sha).parents].join(' ')).join('\n'); },
-    fetch: args => { const branch = /refs\/heads\/([^:]+):/.exec(args.at(-1))[1]; tracking[branch] = origin[branch]; return ''; },
+    fetch: args => { const branch = /refs\/heads\/([^:]+):/.exec(args.at(-1))?.[1]; if (!branch) return ''; tracking[branch] = origin[branch]; return ''; },
     push: args => {
       const [from, to] = args.at(-1).split(':');
       const branch = to.replace('refs/heads/', '');

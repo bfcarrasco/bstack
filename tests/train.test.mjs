@@ -49,7 +49,7 @@ test('three members in hand-over order, two of them changing the same file: each
   assert.deepEqual(numbers(out.members), [3, 1, 2]);
   assert.equal(w.state.statuses.length, 3);
   assert.deepEqual(w.ran(), ['b.txt base.txt']);
-  for (const [i, status] of w.state.statuses.entries()) {
+  for (const [i, status] of w.state.statuses.toReversed().entries()) {
     const { members } = w.recordOf(status);
     assert.equal(status.sha, members[i].head);
     assert.equal(members[i].before, w.tree('main'));
@@ -103,7 +103,7 @@ test('a red candidate records the command and its decisive lines for every membe
   w.open(2, { 'broken.txt': 'b\n' });
   const out = await run(w, w.clone('m1'));
   assert.equal(out.state, 'red');
-  assert.deepEqual(w.state.statuses.map(s => [s.sha, s.state]), [[w.headOf(1), 'failure'], [w.headOf(2), 'failure']]);
+  assert.deepEqual(w.state.statuses.toReversed().map(s => [s.sha, s.state]), [[w.headOf(1), 'failure'], [w.headOf(2), 'failure']]);
   for (const status of w.state.statuses) {
     assert.match(status.description, /1 of 1 failed: node check\.mjs/);
     const [failure] = w.recordOf(status).failures;

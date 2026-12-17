@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Takes a committed branch to a pushed PR with its checks running (#595), and a judged, green head to merged, cleaned up and
-// its tickets closed (#596). It says what comes next; run again, it goes on from what GitHub and the worktree show.
+// its tickets closed (#596), in a merge train when other PRs are handed to one (#600). It says what comes next; run again, it
+// goes on from what GitHub and the worktree show.
 //   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes]
 //   land.mjs wait <pr> <head>
 //   land.mjs clean <pr>
@@ -22,18 +23,21 @@ import { BASELINE } from './comments.mjs';
 import { machineId } from './friction-share.mjs';
 import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
-import { mergeInChain, sameChange } from './lib/carry.mjs';
+import { sameChange } from './lib/carry.mjs';
 import { configFileTargetDir } from './lib/cargo.mjs';
-import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './lib/checks-context.mjs';
+import { BROWSER_CONTEXT, CHECKS_CONTEXT, TRAIN_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
-import { blockingOnHead, ciState, judgedResults, mergeCheck } from './lib/merge-gate.mjs';
-import { firstLine, transient } from './lib/pending.mjs';
+import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
+import { askGate, askGateInTurn, mergeMembers, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
+import { askingSessions, blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
+import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
+import { handOver, handedOver, judgedByOneOf, runningTrain } from './lib/train.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
+import { realDeps as trainDeps, runTrain, shellRunner } from './train.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, uiOnly } from './risk-tier.mjs';
 
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
@@ -53,11 +57,8 @@ const LOCAL_POLL_MS = 1000;
 const GITHUB_POLL_MS = 30 * 1000;
 const SETTLE_MS = 2000;
 const SETTLE_TRIES = 5;
-const LOCK_POLL_MS = 5 * 1000;
-const LOCK_WAIT_MS = 60 * 1000;
 const PR_FIELDS = 'number,url,title,body,state,headRefOid,baseRefName,mergeable,statusCheckRollup';
 const MERGED_FIELDS = 'number,url,state,headRefOid,headRefName,baseRefName,mergeCommit,closingIssuesReferences';
-const NO_NETWORK = /Could not resolve host|unable to access(?!.*returned error: 4)|Could not read from remote repository|Connection (?:closed|timed out)|early EOF|remote end hung up/i;
 
 class Stop extends Error {
   constructor(answer, code = 0) { super(answer.why ?? answer.state); Object.assign(this, { answer, code }); }
@@ -197,9 +198,10 @@ function riskOf({ base, head, intoDefault }, onBase, { git }) {
 function checksAt(onHead, onBase, { git, env, readFile }) {
   const full = commandsOf(onHead.read(CHECKS_FILE));
   const own = full.length > 0 || onHead.has(BASELINE) || onBase.has(BASELINE);
+  const fast = commandsOf(onHead.read(FAST_CHECKS_FILE));
   const cargoHome = env.CARGO_HOME || path.join(os.homedir(), '.cargo');
   const shared = full.some(c => /\bcargo\b/.test(c)) && Boolean(env.CARGO_TARGET_DIR || configFileTargetDir(topOf(git), { resolve: path.resolve, readFile, cargoHome }));
-  return { own, shared, fast: commandsOf(onHead.read(FAST_CHECKS_FILE)), workflows: onHead.files.some(file => file.startsWith('.github/workflows/')) };
+  return { own, shared, fast, listed: full.length + fast.length > 0, workflows: onHead.files.some(file => file.startsWith('.github/workflows/')) };
 }
 
 function conflicts({ base, head }, { git }) {
@@ -230,7 +232,7 @@ function prOfBranch({ repo, branch, head }, wantedBase, { gh, git }) {
   const facts = { pr: last.number, url: last.url, head };
   if (last.state === 'CLOSED') throw new Stop(askOwner('pr-closed', `PR #${last.number} of this branch was closed without a merge. Reopen it (gh pr reopen ${last.number}, then land again), or drop the branch?`, facts));
   if (!isAncestor(git, head, last.headRefOid)) attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${last.number}/head`]));
-  if (isAncestor(git, head, last.headRefOid)) return last;
+  if (isAncestor(git, head, last.headRefOid) || addsOnlyBase(git, `origin/${last.baseRefName}`, last.headRefOid, head)) return last;
   return fix('merged-before', { ...facts, why: `the branch was merged as #${last.number}, and it has commits after that: put them on a fresh branch from ${last.baseRefName}` });
 }
 
@@ -255,8 +257,7 @@ function openOrUpdate({ repo, branch, baseName }, before, { title, body }, { gh 
 // follow with the same PR diff, as the merge gate carries one.
 function carriedFrom({ base, head, risk }, has, { git }) {
   if (has(head)) return head;
-  const commits = linesOf(git(['rev-list', '--parents', `${base}..${head}`])).filter(Boolean).map(line => line.split(' ')).map(([sha, ...parents]) => ({ sha, parents }));
-  const from = mergeInChain(commits, head).find(has);
+  const from = chainOf(git, base, head).find(has);
   if (!from) return null;
   const change = sameChange(diffOf(git, base, from), diffOf(git, base, head), tierZeroDocs(risk.extraPaths));
   return change.same && !(risk.tier === 2 && change.overlap.length) ? from : null;
@@ -463,7 +464,8 @@ async function look(ctx, view, deps) {
     await deps.pause(SETTLE_MS);
     checks = checksOf(ctx, view, deps);
   }
-  return { checks, answer: { ...answerFor(ctx, view, checks, verdictOf(ctx, deps), deps), ...factsOf(ctx) } };
+  const verdict = verdictOf(ctx, deps);
+  return { checks, verdict, answer: { ...answerFor(ctx, view, checks, verdict, deps), ...factsOf(ctx) } };
 }
 
 // --- the merge and the clean-up ---------------------------------------------------------------------------------------
@@ -477,29 +479,12 @@ function revertQuestion(ctx, opts, deps) {
   return askOwner('revert-unknown', `This is a tier 2 change (${ctx.risk.reasons.slice(0, 3).join('; ')}). Merge it although a revert cannot undo it? If so, the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`, { why: 'a change a revert does undo needs no owner: then run the command', command: again({ 'revert-undoes': true }) });
 }
 
-// The merge gate as the guard asks it for a hand-written merge of this head by this session: why it refuses, or the lock it
-// took for the merge. `busy` is the merge that holds the repo.
-function askGate({ repo, pr, head }, { gate }) {
-  let lock = {};
-  const mergeLock = { ...gate.mergeLock, take: (...args) => (lock = gate.mergeLock.take(...args)) };
-  const reason = mergeCheck({ pr, repo, expectedHead: head, cwd: process.cwd() }, { ...gate, mergeLock });
-  return { reason, busy: lock.busy, held: reason ? null : lock.held };
-}
-
-async function askGateInTurn(ctx, deps) {
-  const from = deps.now();
-  for (;;) {
-    const asked = askGate(ctx, deps);
-    if (!asked.busy || deps.now() - from >= LOCK_WAIT_MS) return asked;
-    await deps.pause(LOCK_POLL_MS);
-  }
-}
-
 const fetchBase = (baseName, { git }) => git(['fetch', '-q', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`]);
 const hasBaseTip = (ctx, { git }) => isAncestor(git, ctx.base, ctx.head);
 
 async function freshBase(ctx, opts, deps) {
   const { git } = deps;
+  if (viewPr(ctx, deps).state === 'MERGED') return clean(ctx, deps);
   needFreeTree(ctx, deps);
   try { git(['merge', '-q', '--no-edit', ctx.base]); } catch (e) {
     const files = linesOf(attempt(() => git(['diff', '--name-only', '--diff-filter=U']), '')).filter(Boolean);
@@ -511,9 +496,61 @@ async function freshBase(ctx, opts, deps) {
   return answer.next === 'wait' ? { ...answer, then: again(opts) } : answer;
 }
 
-async function merge(ctx, opts, deps) {
+// Whether a red train sent this head, or an earlier one that only merges of the base follow, to the fresh-base path.
+const dissolved = (ctx, deps) => Boolean(carriedFrom(ctx, sha => JSON.parse(deps.gh(['api', `repos/${ctx.repo}/commits/${sha}/statuses?per_page=100`])).find(s => s.context === TRAIN_CONTEXT)?.state === 'failure', deps));
+
+// A train needs a list to check its candidate with, and a member a passing verdict of another session than this one.
+function mayRide(ctx, verdict, deps) {
+  const sessions = askingSessions(null, deps);
+  return ctx.checks.listed && sessions.length > 0 && (ctx.risk.tier === 0 || /^PASS/.test(verdict.result ?? ''))
+    && !judgedByOneOf(sessions, { number: ctx.pr, url: ctx.url, headRefOid: ctx.head }, ctx.repo, deps.gh);
+}
+
+// Lands this PR in a train with the others that were handed over, or waits while another lane's train does. Null: the
+// fresh-base path, for a PR that is alone, whose train was red, or that the train left out. A handed-over PR is not alone
+// while a train runs, also when the members before it have merged and it is the last one marked.
+async function byTrain(ctx, opts, verdict, deps) {
+  if (!mayRide(ctx, verdict, deps)) return null;
+  const from = deps.now();
+  for (let first = true; ; first = false) {
+    // Read before the marks: the PR of a train that ended in between is no longer among them.
+    const running = runningTrain(deps.git, ctx.baseName, deps.now());
+    const marked = handedOver(deps.gh, ctx.repo, ctx.baseName);
+    const own = marked.some(m => m.pr === ctx.pr);
+    const alone = marked.length === Number(own);
+    const aboard = own && running;
+    if ((alone && !aboard && hasBaseTip(ctx, deps)) || dissolved(ctx, deps)) return null;
+    const renew = own && first && ctx.risk.tier === 2;
+    if (!own || renew) {
+      try { handOver(deps.gh, ctx.repo, ctx.pr, { again: renew }); } catch (e) {
+        if (viewPr(ctx, deps).state !== 'MERGED') throw e;
+        return clean(ctx, deps);
+      }
+    }
+    if (alone && !aboard) return null;
+    const train = aboard ? { state: 'busy', holder: running } : await deps.train(ctx.baseName);
+    if (train.merged?.some(m => m.pr === ctx.pr)) return afterTrain(await clean(ctx, deps), train);
+    if (train.baseChecks?.issue) return afterTrain(factsOf(ctx), train);
+    const unreached = train.members?.some(m => m.pr === ctx.pr) && (train.stopped ?? train.differs) && train.stopped?.pr !== ctx.pr;
+    if (train.state !== 'busy' && !unreached) { fetchBase(ctx.baseName, deps); return null; }
+    if (deps.now() - from > WAIT_MS) return { state: 'other-train-running', next: 'wait', command: again(opts), background: true, why: `the merge train of machine ${train.holder?.machine ?? 'unknown'} has had ${ctx.baseName} for ${train.holder?.age ?? 'an hour'}`, ...factsOf(ctx) };
+    await deps.pause(GITHUB_POLL_MS);
+    if ((await settledView(ctx, deps)).state === 'MERGED') return clean(ctx, deps);
+    fetchBase(ctx.baseName, deps);
+  }
+}
+
+function afterTrain(answer, { merged, tier, record, stopped, differs, baseChecks }) {
+  const train = { merged: merged.map(m => m.pr), checked: tier, record, ...(stopped ? { stopped } : {}), ...(differs ? { differs } : {}) };
+  if (!baseChecks?.issue) return { ...answer, train };
+  return { ...answer, state: 'base-broken', next: 'fix', failed: baseChecks.failures, issue: baseChecks.issue, train, why: `after #${differs.pr} merged, the base was not the tree the train had checked, and its checks fail there` };
+}
+
+async function merge(ctx, opts, verdict, deps) {
   const question = revertQuestion(ctx, opts, deps);
   if (question) return { ...question, ...factsOf(ctx) };
+  const landed = await byTrain(ctx, opts, verdict, deps);
+  if (landed) return landed;
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   needFreeTree(ctx, deps);
   if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
@@ -529,26 +566,6 @@ async function merge(ctx, opts, deps) {
   if (view.state === 'CLOSED') throw closedPr(ctx);
   if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...factsOf(ctx) };
   return { state: 'merge-not-seen', next: 'wait', command: again(opts), background: true, why: `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`, ...factsOf(ctx) };
-}
-
-// Null, or why GitHub refused. Without an answer the merge may still happen, so the lock then stays until its PR has ended.
-function squash({ repo, pr, head }, held, { gh, gate }) {
-  let refused = null;
-  try { gh(['pr', 'merge', String(pr), '-R', repo, '--squash', '--match-head-commit', head]); } catch (e) {
-    if (unreachable(e)) throw e;
-    refused = firstLine(e);
-  }
-  gate.mergeLock.release(repo, held);
-  return refused;
-}
-
-async function settled(read, done, { pause }) {
-  let seen = read();
-  for (let i = 1; i < SETTLE_TRIES && !done(seen); i++) {
-    await pause(SETTLE_MS);
-    seen = read();
-  }
-  return seen;
 }
 
 // GitHub closes a ticket a moment after the merge.
@@ -575,7 +592,8 @@ async function clean({ repo, pr }, deps) {
   const tickets = await ticketsOf(view, repo, deps);
   const usedBy = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number,isCrossRepository'])).filter(p => !p.isCrossRepository).map(p => p.number);
   fetchBase(baseName, deps);
-  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy }, deps);
+  attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]));
+  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy, holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
   const [closed, open] = [true, false].map(is => tickets.filter(t => t.closed === is));
   const done = { ...facts, commit: view.mergeCommit?.oid ?? null, tickets: closed.map(t => t.name), ...cleaned };
   if (!left.length && !open.length) return { state: 'merged', next: 'done', ...done };
@@ -636,14 +654,14 @@ async function ship(opts, deps) {
     needFreeTree(ctx, deps);
     startChecks(ctx, ctx.fastPassed, deps);
   }
-  let { answer } = await look(ctx, view, deps);
+  let { answer, verdict } = await look(ctx, view, deps);
   if (NOT_YET.has(answer.state)) {
     const { reason, held } = askGate(ctx, deps);
     if (reason) return { ...answer, gate: reason };
     if (held) deps.gate.mergeLock.release(ctx.repo, held);
-    ({ answer } = await look(ctx, view, deps));
+    ({ answer, verdict } = await look(ctx, view, deps));
   }
-  return answer.state === READY ? merge(ctx, opts, deps) : answer;
+  return answer.state === READY ? merge(ctx, opts, verdict, deps) : answer;
 }
 
 // The states of a head whose checks have ended and that cannot merge: the gate says why too. It also posts a verdict that was
@@ -673,17 +691,6 @@ async function waitFor({ pr, head }, deps) {
 
 const stillRuns = (run, { runs }) => Boolean(runs.stateOf(path.basename(path.dirname(run.log)))?.running);
 
-// A wait outlives a GitHub that is away for a while.
-async function patiently(read, from, { now, pause }) {
-  for (;;) {
-    try { return await read(); } catch (e) {
-      if (e instanceof Stop || !unreachable(e) || now() - from > WAIT_MS) throw e;
-      await pause(GITHUB_POLL_MS);
-    }
-  }
-}
-
-const unreachable = e => transient(e) || NO_NETWORK.test(String(e?.message ?? e));
 const quoted = arg => (/^[\w./:=-]+$/.test(arg) ? arg : `"${arg.replace(/(["\\$`])/g, '\\$1')}"`);
 
 function failure(e, argv) {
@@ -719,13 +726,28 @@ const folder = {
   hasFiles: dir => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).some(entry => !entry.isDirectory()),
 };
 
+const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+// A stopped run ends its check, merges no further member and frees the claim.
+async function trainHere(base, deps) {
+  const shell = shellRunner();
+  for (const signal of STOPS) process.on(signal, shell.stop);
+  try {
+    const train = await runTrain({ ...trainDeps(), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, stopping: shell.stopped }) }, { base });
+    if (shell.stopped()) throw new Error('this run was stopped; what it merged stands, and the claim is free');
+    return train;
+  } finally {
+    for (const signal of STOPS) process.off(signal, shell.stop);
+  }
+}
+
 export function realDeps() {
   const capture = (program, timeout, env) => (args, { input } = {}) => {
     try { return execFileSync(program, args, { encoding: 'utf8', input: input ?? '', maxBuffer: 256 << 20, timeout, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } }); } catch (e) {
       throw Object.assign(e, { asked: `${program} ${args.slice(0, 2).join(' ')}` });
     }
   };
-  return {
+  const deps = {
     git: capture('git', 10 * 60 * 1000, { GIT_TERMINAL_PROMPT: '0' }),
     gh: capture('gh', 60 * 1000, {}),
     run: command => {
@@ -738,6 +760,7 @@ export function realDeps() {
     folder, stopPreview, goTo: dir => process.chdir(dir),
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
   };
+  return { ...deps, train: base => trainHere(base, deps) };
 }
 
 if (isMain(import.meta.url)) {

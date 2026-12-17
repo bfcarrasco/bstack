@@ -1,9 +1,26 @@
 // What land takes away after a merge (#596): the branch on GitHub, the worktree and the local branch, each only while its tip is
-// the head that was merged. Each step first looks at what is left, so it can run again after a stop anywhere.
+// the head that was merged, or one that `holds` says has no work the merge lacks. Each step first looks at what is left, so it
+// can run again after a stop anywhere.
+import { mergeInChain } from './carry.mjs';
 import { firstLine } from './pending.mjs';
 
 const attempt = read => { try { return read(); } catch { return null; } };
 const short = sha => sha.slice(0, 7);
+
+export function chainOf(git, base, head) {
+  const commits = git(['rev-list', '--parents', `${base}..${head}`]).split(/\r?\n/).filter(Boolean).map(line => line.split(' '));
+  return mergeInChain(commits.map(([sha, ...parents]) => ({ sha, parents })), head);
+}
+
+// Whether a tip holds nothing the merged head lacks but merges of the base branch as git makes them by itself. A train can
+// merge a PR while its own lane is getting a fresh base.
+export function addsOnlyBase(git, base, merged, tip) {
+  const asGitMerges = sha => git(['merge-tree', '--write-tree', '--no-messages', `${sha}^1`, `${sha}^2`]).trim() === git(['rev-parse', `${sha}^{tree}`]).trim();
+  try {
+    const chain = chainOf(git, base, tip);
+    return chain.includes(merged) && chain.slice(0, chain.indexOf(merged)).every(asGitMerges);
+  } catch { return false; }
+}
 
 // The main checkout comes first.
 export function worktreesOf(git) {
@@ -14,13 +31,13 @@ export function worktreesOf(git) {
   }));
 }
 
-function remoteBranch({ branch, head, usedBy }, { git }) {
+function remoteBranch({ branch, head, usedBy, holds }, { git }) {
   const what = `origin/${branch}`;
   const [tip] = git(['ls-remote', 'origin', `refs/heads/${branch}`]).trim().split(/\s+/);
   if (!tip) return [{ what, gone: true }];
-  if (tip !== head) return [{ what, left: `its tip ${short(tip)} is not the merged head ${short(head)}` }];
+  if (tip !== head && !holds?.(tip)) return [{ what, left: `its tip ${short(tip)} is not the merged head ${short(head)}` }];
   if (usedBy.length) return [{ what, left: `${usedBy.map(n => `#${n}`).join(', ')} is open from the same branch` }];
-  git(['push', '-q', `--force-with-lease=refs/heads/${branch}:${head}`, 'origin', `:refs/heads/${branch}`]);
+  git(['push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, 'origin', `:refs/heads/${branch}`]);
   return [{ what, removed: true }];
 }
 
@@ -44,12 +61,12 @@ function removeWorktree(tree, main, { git, folder, stopPreview, goTo }) {
   return folder.hasFiles(what) ? { what, left: 'git has removed the worktree, but a program still holds files in the folder: delete the folder once it has ended' } : { what, removed: true, emptyFolder: true };
 }
 
-function localBranch({ branch, head, baseName, usedBy }, deps) {
+function localBranch({ branch, head, baseName, usedBy, holds }, deps) {
   const { git } = deps;
   const ref = `refs/heads/${branch}`;
   const tip = attempt(() => git(['rev-parse', '--verify', '-q', ref]).trim());
   if (!tip) return [{ what: branch, gone: true }];
-  if (tip !== head) return [{ what: branch, left: `its tip ${short(tip)} is not the merged head ${short(head)}, so it and its worktree stay` }];
+  if (tip !== head && !holds?.(tip)) return [{ what: branch, left: `its tip ${short(tip)} is not the merged head ${short(head)}, so it and its worktree stay` }];
   if (usedBy.length) return [{ what: branch, left: `${usedBy.map(n => `#${n}`).join(', ')} is open from the same branch` }];
   const trees = worktreesOf(git);
   const tree = trees.find(t => t.branch === branch);
@@ -62,7 +79,7 @@ function localBranch({ branch, head, baseName, usedBy }, deps) {
     if (steps[0].left && worktreesOf(args => git(['-C', trees[0].path, ...args])).some(t => t.branch === branch)) return [...steps, { what: branch, left: 'its worktree is still there' }];
   }
   const inMain = args => git(['-C', trees[0].path, ...args]);
-  inMain(['update-ref', '-d', ref, head]);
+  inMain(['update-ref', '-d', ref, tip]);
   attempt(() => inMain(['config', '--remove-section', `branch.${branch}`]));
   return [...steps, { what: branch, removed: true }];
 }
