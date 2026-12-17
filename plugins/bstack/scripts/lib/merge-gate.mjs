@@ -11,7 +11,7 @@ import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
-import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './checks-context.mjs';
+import { BROWSER_CONTEXT, CHECKS_CONTEXT, TRAIN_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, uiOnly } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
 import { fullCheckBasis, fullRunOf } from './fast-checks.mjs';
@@ -431,7 +431,7 @@ export const LABELS = {
 };
 const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
 
-function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
+export function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
   const head = pr.headRefOid;
   const base = pr.baseRefName;
   const api = args => deps.gh(cwd, ['api', ...args]);
@@ -640,7 +640,7 @@ const replacedBySuccess = (c, checks) =>
   c.conclusion === 'CANCELLED' &&
   checks.some(o => runKey(o) === runKey(c) && o.conclusion === 'SUCCESS' && startTime(o) > startTime(c));
 
-const NOT_CI_CONTEXTS = new Set([...Object.values(STATUS_CONTEXTS), BROWSER_CONTEXT]);
+const NOT_CI_CONTEXTS = new Set([...Object.values(STATUS_CONTEXTS), BROWSER_CONTEXT, TRAIN_CONTEXT]);
 
 export function ciState(rollup) {
   const all = Array.isArray(rollup) ? rollup : [];
