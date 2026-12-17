@@ -93,7 +93,8 @@ export function fetchHeads(git, base, members) {
 
 // Squashes each member onto the ones before it, as GitHub's squash merge does. Each squash has one parent, so
 // the merge base of the next member stays the one it has with the base branch. A member that conflicts is
-// left out. Returns { tip, tree, commit, members: [{ pr, head, before, after }], leftOut }: before is the tree the
+// left out, also one that changes a file an earlier member renames: GitHub does not follow renames when it
+// merges, so -Xno-renames. Returns { tip, tree, commit, members: [{ pr, head, before, after }], leftOut }: before is the tree the
 // base must have before the member merges, after the tree it has then.
 export function buildCandidate(git, tip, members) {
   const treeOf = commit => git(['rev-parse', `${commit}^{tree}`]).trim();
@@ -101,7 +102,7 @@ export function buildCandidate(git, tip, members) {
   let before = candidate.tree;
   for (const { pr, head, title } of members) {
     let merged;
-    try { merged = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', candidate.commit, head]).trim(); }
+    try { merged = git(['merge-tree', '--write-tree', '--name-only', '--no-messages', '-Xno-renames', candidate.commit, head]).trim(); }
     catch (e) {
       const files = e.status === 1 ? [...new Set(String(e.stdout).trim().split('\n').slice(1))] : [];
       candidate.leftOut.push({ pr, head, reason: files.length ? `it conflicts in ${files.slice(0, 5).join(', ')}${files.length > 5 ? ` and ${files.length - 5} more` : ''}` : `git could not merge it: ${gitError(e)}` });

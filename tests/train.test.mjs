@@ -46,15 +46,15 @@ test('one member: the fast tier runs once on the candidate and the record is on 
   assert.deepEqual(w.state.prs.get(1).labels, ['merge-train']);
 });
 
-test('three members in hand-over order, one changing a file another renames: each squash leaves the recorded tree', async t => {
+test('three members in hand-over order, two of them changing the same file: each squash leaves the recorded tree', async t => {
   const w = world(t);
-  w.open(3, { 'base.txt': null, 'renamed.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n' });
+  w.open(3, { 'base.txt': 'ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n' });
   w.open(1, { 'base.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n' });
   w.open(2, { 'b.txt': 'b\n' });
   const out = await run(w, w.clone('m1'));
   assert.deepEqual(numbers(out.members), [3, 1, 2]);
   assert.equal(w.state.statuses.length, 3);
-  assert.deepEqual(w.ran(), ['b.txt renamed.txt']);
+  assert.deepEqual(w.ran(), ['b.txt base.txt']);
   for (const [i, status] of w.state.statuses.entries()) {
     const { members } = w.recordOf(status);
     assert.equal(status.sha, members[i].head);
@@ -62,7 +62,7 @@ test('three members in hand-over order, one changing a file another renames: eac
     squashMerge(w, members[i].pr);
     assert.equal(members[i].after, w.tree('main'));
   }
-  assert.match(w.at(['show', 'main:renamed.txt']), /SEVEN/);
+  assert.match(w.at(['show', 'main:base.txt']), /^ONE[^]*SEVEN/);
 });
 
 test('a member that conflicts is left out by name and the rest go on', async t => {
@@ -75,6 +75,18 @@ test('a member that conflicts is left out by name and the rest go on', async t =
   assert.deepEqual(out.leftOut, [{ pr: 2, head: conflicting, reason: 'it conflicts in base.txt' }]);
   assert.equal(out.members[1].before, out.members[0].after);
   assert.ok(!w.state.statuses.some(s => s.sha === conflicting));
+});
+
+test('a member that changes a file an earlier one renames is left out by name, as GitHub refuses it, whatever git is told', async t => {
+  const w = world(t);
+  w.open(1, { 'base.txt': null, 'renamed.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n' });
+  const edits = w.open(2, { 'base.txt': 'one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n' });
+  w.open(3, { 'c.txt': 'c\n' });
+  const git = w.clone('m1');
+  git(['config', 'merge.renames', 'true']);
+  const out = await run(w, git);
+  assert.deepEqual(numbers(out.members), [1, 3]);
+  assert.deepEqual(out.leftOut, [{ pr: 2, head: edits, reason: 'it conflicts in base.txt' }]);
 });
 
 test('a head pushed while the candidate is checked is not covered by the record', async t => {
