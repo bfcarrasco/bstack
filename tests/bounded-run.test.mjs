@@ -49,7 +49,7 @@ test('a command that ended gives its exit code, its time, its decisive lines and
   assert.match(done.out, /^exit code 3 after \d+\.\d s$/m);
   assert.match(done.out, /^Error: the port is taken$/m);
   assert.match(done.out, /^4 passed, 1 failed$/m);
-  assert.doesNotMatch(done.out, /compiling 4\d\d$/m);
+  assert.doesNotMatch(done.out, /^compiling (?:[1-9]?\d|[1-3]\d\d)$/m);
   assert.match(fs.readFileSync(done.log, 'utf8'), /^compiling 250$/m);
 });
 
@@ -196,9 +196,33 @@ test('which lines of a log decide', () => {
   const decided = (text, failed) => { fs.writeFileSync(log, text); return decisiveLines(log, { failed }); };
   const noise = Array.from({ length: 30 }, (_, i) => `step ${i}`).join('\n');
   assert.deepEqual(decided(`${noise}\n✔ handles Error: cases (1ms)\nℹ tests 12\nℹ pass 12\nℹ fail 0\n`, false), ['ℹ tests 12', 'ℹ pass 12', 'ℹ fail 0']);
-  assert.deepEqual(decided(`${noise}\nFAILED tests/a.py::test_x - AssertionError\n== 1 failed, 9 passed in 0.3s ==\n`, true), ['FAILED tests/a.py::test_x - AssertionError', '== 1 failed, 9 passed in 0.3s ==']);
-  assert.deepEqual(decided(noise, false), noise.split('\n').slice(-15), 'nothing matches: the last lines');
-  assert.deepEqual(decided(`9 passed\n${noise}\nkilled`, true), ['9 passed', ...noise.split('\n').slice(-14), 'killed'], 'a failure that names no error: the last lines too');
+  const last15 = lines => ['(no line of the ' + lines.length + ' in the log is known as an error; the last 15 are shown)', ...lines.slice(-15)];
+  const steps = noise.split('\n');
+  assert.deepEqual(decided(`${noise}\nFAILED tests/a.py::test_x - AssertionError\n== 1 failed, 9 passed in 0.3s ==\n`, true), [...steps.slice(-3), 'FAILED tests/a.py::test_x - AssertionError', '== 1 failed, 9 passed in 0.3s ==']);
+  assert.deepEqual(decided(noise, false), last15(steps), 'nothing matches: the last lines');
+  const killed = [...steps, 'killed'];
+  assert.deepEqual(decided(killed.join('\n'), true), last15(killed), 'a failure that names no error: the last lines');
   assert.deepEqual(decided('\x1b[31merror\x1b[0m: red\r\n', true), ['error: red']);
   assert.deepEqual(decided('', true), ['(no output)']);
+});
+
+test('linters and compilers: each error is shown with its file, not only the count', () => {
+  const log = path.join(tmp, 'lint.log');
+  const tail = Array.from({ length: 20 }, (_, i) => `hint ${i}`).join('\n');
+  const decided = text => { fs.writeFileSync(log, `${text}\n${tail}\n`); return decisiveLines(log, { failed: true }).join('\n'); };
+  for (const [tool, output, expected] of [
+    ['eslint', '\n/repo/src/a.js\n  1:7   error    x is never used  no-unused-vars\n  2:1   warning  no console\n\n✖ 2 problems (1 error, 1 warning)', ['/repo/src/a.js', '  1:7   error    x is never used  no-unused-vars', '✖ 2 problems (1 error, 1 warning)']],
+    ['eslint on Windows', '\nC:\\my repo\\a.js\n  1:7  error  x is never used  no-unused-vars\n\n✖ 1 problem (1 error, 0 warnings)', ['C:\\my repo\\a.js', '  1:7  error  x is never used  no-unused-vars']],
+    ['ruff', 'F821 Undefined name `x`\n --> a.py:3:1\n  |\n3 | x\nFound 1 error.', ['F821 Undefined name `x`', ' --> a.py:3:1', 'Found 1 error.']],
+    ['ruff, concise', 'a.py:3:1: F821 Undefined name `x`\nFound 1 error.', ['a.py:3:1: F821 Undefined name `x`']],
+    ['tsc', 'src/a.ts(3,5): error TS2322: Type A is not B.', ['src/a.ts(3,5): error TS2322: Type A is not B.']],
+    ['tsc, pretty', 'src/a.ts:3:5 - error TS2322: Type A is not B.', ['src/a.ts:3:5 - error TS2322: Type A is not B.']],
+    ['mypy', 'a.py:3: error: Incompatible types  [assignment]\nFound 1 error in 1 file (checked 1 source file)', ['a.py:3: error: Incompatible types  [assignment]']],
+    ['go', './x.go:3:2: undefined: y', ['./x.go:3:2: undefined: y']],
+  ]) {
+    const shown = decided(output).split('\n');
+    for (const line of expected) assert.ok(shown.includes(line), `${tool}: ${line}\n${shown.join('\n')}`);
+  }
+  const many = decided(Array.from({ length: 60 }, (_, i) => `src/a.ts(${i},1): error TS2322: no`).join('\n'));
+  assert.match(many, /^\(60 lines in the log report a failure; the first are shown\)\nsrc\/a\.ts\(0,1\)/);
 });
