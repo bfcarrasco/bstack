@@ -23,4 +23,4 @@ Only the tickets a brief names as one PR. All above holds for each, and:
 - **Tier 2**: the ticket leaves the batch. Its commits move off the shared branch (once pushed: by a revert) to a branch and PR of their own, after the batch merged when they build on it. Those it blocks leave too, their claims removed.
 - **Request** has, per ticket, its link, criteria and a line `Closes #<n>`.
 - **Stopping mid-way**: the one comment names the tickets built and not built; remove every claim.
-- **Result**: `batch` gives each ticket's PR and state, also one that left.
+- **Result**: `batch` gives the PR and state of each, also one that left.
