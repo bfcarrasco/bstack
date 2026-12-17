@@ -78,6 +78,21 @@ export function refusalOf(command, cwd, deps = realDeps) {
   return guardCheck({ kind: 'shell', command: line, dialect: 'posix', cwd }, deps).reason ?? null;
 }
 
+// Null for a run this machine does not have; code is null while it runs, and after a supervisor that was stopped.
+export function stateOf(handle) {
+  const files = filesOf(handle);
+  if (!readJson(files.run)) return null;
+  const running = isRunning(files);
+  const ended = running ? null : readJson(files.ended);
+  return { running, code: ended ? ended.code ?? 1 : null, log: files.log };
+}
+
+// The runs of this machine that still go on: { handle, command, cwd }.
+export function runningNow() {
+  const handles = fs.existsSync(runsDir()) ? fs.readdirSync(runsDir()).filter(name => HANDLE.test(name)) : [];
+  return handles.filter(handle => isRunning(filesOf(handle))).map(handle => ({ handle, ...readJson(filesOf(handle).run) })).filter(run => run.command && run.cwd);
+}
+
 function removeOldRuns(now = Date.now()) {
   for (const handle of fs.readdirSync(runsDir()).filter(name => HANDLE.test(name))) {
     const files = filesOf(handle);
@@ -87,16 +102,17 @@ function removeOldRuns(now = Date.now()) {
   }
 }
 
-function start(command) {
+export const newHandle = () => randomBytes(4).toString('hex');
+
+export function start(command, handle = newHandle()) {
   fs.mkdirSync(runsDir(), { recursive: true, mode: 0o700 });
   removeOldRuns();
-  const handle = randomBytes(4).toString('hex');
   const files = filesOf(handle);
   fs.mkdirSync(files.dir, { mode: 0o700 });
   fs.writeFileSync(files.log, '');
   const supervisor = spawn(process.execPath, [SELF, SUPERVISE, handle, ...command], { detached: true, stdio: 'ignore', windowsHide: true });
   supervisor.unref();
-  writeJson(files.run, { command, supervisor: supervisor.pid, startedAt: Date.now() });
+  writeJson(files.run, { command, cwd: process.cwd(), supervisor: supervisor.pid, startedAt: Date.now() });
   return handle;
 }
 
