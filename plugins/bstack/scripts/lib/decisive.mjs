@@ -5,14 +5,15 @@ import { StringDecoder } from 'node:string_decoder';
 import { stripVTControlCharacters } from 'node:util';
 
 const FAILURE = /^\s*(?:error|fatal|panic)\b|\b[eE]rror(?:\[[\w-]+\])?:|\berror [A-Z]+\d+\b|^\s*\d+:\d+\s+error\b|\b\w+(?:Error|Exception)\b|\bERR(?:OR)?!?(?=\W|$)|\bFAIL(?:ED|URE|URES)?\b|^\s*not ok\b|[✖✗✘✕]|^\s*[●×]\s|^E\s{2,}|^npm error\b|\bpanicked at\b|^Traceback\b|command not found|No such file or directory|Segmentation fault/;
-// What linters and compilers print per finding without the word error: file.ext:line:column, or a rule code first (ruff).
-const FINDING = /^\s*(?:[A-Za-z]:)?[^:>]+\.[A-Za-z]\w*:\d+:(?:\d|\s)|^[A-Z]{1,5}\d{2,5}\s/;
+// What linters and compilers print per finding without the word error: file.ext:line:column, a rule code first (ruff), or the
+// file alone (rustfmt, prettier).
+const FINDING = /^\s*(?:[A-Za-z]:)?[^:>]+\.[A-Za-z]\w*:\d+:(?:\d|\s)|^[A-Z]{1,5}\d{2,5}\s|^Diff in |^\[(?:warn|error)\] /;
 const WARNING = /^(?:warning\b|(?:[A-Za-z]:)?[^:]+:\d+:(?:\d+:)? (?:\w*warning|note)\b)/i;
 const BELONGS_TO_WARNING = /^(?:\s|\d+\s*\|)/;
 const FILE_HEADING = /^(?:[A-Za-z]:)?[^:]*[\\/][^:]*\.\w+$/;
 const SUMMARY = /^test result:|\b\d+ (?:passed|failed|passing|failing|tests?|errors?|warnings?|problems?)\b|^\W*(?:tests|pass|fail) \d+$|^\s*Finished\b|^Tests?:|^Ran \d+|\bBuild succeeded\b/;
 const ONLY_A_COUNT = /^test result:|^\W*(?:[Ff]ound )?\d+ (?:\w+ )?(?:passed|failed|passing|failing|errors?|failures?|warnings?|problems?)\b|^Tests?:|^\W*fail \d+$/;
-const PASSED = /^\s*(?:ok\b|[✔✓√])|\.\.\. ok$|\bPASSED\b/;
+const PASSED = /^\s*(?:ok\b|[✔✓√])|\.\.\. ok$|^(?:\[.*\]\s*)?PASSED\b|\bPASSED(?:\s*\[\s*\d+%\])?$/;
 
 const FAILURES = { first: 24, last: 16, linesAfter: 3 };
 const FINDINGS = { first: 12, last: 8, linesAfter: 1 };

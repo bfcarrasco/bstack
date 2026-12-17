@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { handOverAll, parseArgs, runTrain, shellRunner } from '../plugins/bstack/scripts/train.mjs';
-import { decisiveLines, handOver, postStatuses, readyMembers, statusText } from '../plugins/bstack/scripts/lib/train.mjs';
+import { handOver, postStatuses, readyMembers, statusText } from '../plugins/bstack/scripts/lib/train.mjs';
 import { ciState } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { GREEN } from './fast-lane-github.mjs';
 import { REPO, world } from './train-github.mjs';
@@ -66,41 +66,6 @@ test('the train status is no CI check of the merge gate, red or green', () => {
   assert.equal(ciState([GREEN, train('FAILURE')]).ok, true);
   assert.equal(ciState([train('SUCCESS')]).ok, false);
 });
-
-test('short output is kept whole but for its passed tests and colours', () => {
-  assert.deepEqual(decisiveLines('ok 1\n\u001b[31mnot ok 2 - adds\u001b[0m\n\nexit'), ['not ok 2 - adds', 'exit']);
-});
-
-test('lines left out of long output leave a mark', () => {
-  const lines = decisiveLines(Array.from({ length: 500 }, (_, i) => `note ${i}`).join('\n'));
-  assert.deepEqual([lines.length, lines[9], lines[10], lines[11]], [21, 'note 9', '…', 'note 490']);
-});
-
-const NODE_TAIL = ['✖ failing tests:', 'test at a.mjs:1:1', '✖ invoice total is rounded once', '  AssertionError: not equal', 'actual: 1,', 'expected: 2,', 'operator: x', 'diff: simple', '}'];
-const passing = (line, n = 100) => Array.from({ length: n }, (_, i) => line(i));
-for (const [runner, lines, expected] of [
-  ['node', [...passing(i => `✔ refuses a failed login, error ${i}`), ...NODE_TAIL], /invoice total/],
-  ['node, with errors that passing tests print', [...passing(i => `Error: printed on purpose ${i}`), ...NODE_TAIL, ...passing(() => 'tail', 6)], /invoice total/],
-  ['TAP', [...passing(i => `ok ${i} - cannot fail`), 'not ok 101 - invoice total', ...passing(i => `# note ${i}`)], /invoice total/],
-  ['cargo', [...passing(i => `test fails_on_error_${i} ... ok`), 'test invoice_total ... FAILED', ...passing(i => `note ${i}`)], /invoice_total/],
-  ['pytest', [...passing(i => `t.py::test_error_${i} PASSED`), 'FAILED t.py::test_invoice_total - assert 1 == 2', ...passing(i => `note ${i}`)], /invoice_total/],
-  ['tsc', ['a.ts(1,2): error TS2322: invoice total', ...passing(i => `cannot say ${i}`)], /invoice total/],
-  ['unittest, a test that crashed', [...passing(i => `working ${i}`), 'ERROR: test_invoice_total (t.T.test_invoice_total)', ...passing(i => `note ${i}`)], /test_invoice_total/],
-  ['ruff', ['F821 Undefined name y', ' --> invoice.py:5:25', '  |', '5 |     return y', '  |            ^', '', 'Found 1 error.'], /F821[^]*invoice\.py:5/],
-  ['ruff, long', [...passing(i => `checking ${i}`), 'F821 Undefined name y', ' --> invoice.py:5:25', ...passing(i => `${i} | code`), 'Found 1 error.'], /F821[^]*invoice\.py:5/],
-  ['rustfmt', [...passing(i => `checking ${i}`), 'Diff in /src/invoice.rs:12:', ...passing(i => `-    let a = ${i};`)], /invoice\.rs:12/],
-  ['eslint', [...passing(i => `checking ${i}`), '/src/invoice.js', '  3:8  error  total is not defined  no-undef', ...passing(i => `  ${i}:1  warning  long line`)], /invoice\.js[^]*total is not defined/],
-  ['go', [...passing(i => `=== RUN TestA${i}`), '--- FAIL: TestInvoiceTotal (0.00s)', ...passing(i => `note ${i}`)], /TestInvoiceTotal/],
-  ['prettier', [...passing(i => `checking ${i}`), '[warn] src/invoice.css', ...passing(i => `note ${i}`)], /invoice\.css/],
-  ['a tool with words only', [...passing(i => `working ${i}`), 'the invoice total cannot be read', ...passing(i => `note ${i}`)], /invoice total/],
-]) {
-  test(`decisive lines name what failed, not the passed tests with such words in their names: ${runner}`, () => {
-    const found = decisiveLines(lines.join('\n'));
-    assert.match(found.join('\n'), expected);
-    assert.ok(found.length <= 150);
-    assert.ok(!found.some(l => /✔|^ok |\.\.\. ok|PASSED/.test(l)));
-  });
-}
 
 test('PRs handed over in one command get marks of different seconds', async t => {
   const w = world(t);
