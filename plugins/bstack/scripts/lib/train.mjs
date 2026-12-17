@@ -203,19 +203,32 @@ export function takeMarksOff(gh, repo, members) {
 
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|\bPASSED\b/;
-const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|not ok\b|FAIL\b|[Ee]rror\b|E {2,}\S)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
-const FAILURE_WORD = /\b(?:errors?|fail(?:ed|ing|ures?)?|exception|assert\w*|cannot|not found)\b/i;
+const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|●|not ok\b|(?:--- )?FAIL\b|ERROR\b|[Ee]rror\b|E {2,}\S|\d+:\d+\s+error\b)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
+const LOCATION = /[\w/\\-]\.\w+[:(]\d+|\bline \d+\b|^\[(?:warn|error)\]|^Diff in /;
 const NO_FAILURE = /\b0 (?:errors?|fail(?:ed|ures?)?)\b|\bfail(?:ed)? 0\b/i;
+const WHOLE_LINES = 60;
+const LINE_WIDTH = 200;
 
-// The lines of a failed command's output that say what failed, in their order: those a tool marks as a failure,
-// the first and the last of them, as test runners list the failed tests at the end; else those that only use a
-// word for one; and the last lines. A passed test whose name has such a word is none.
-export function decisiveLines(output, { named = 12, last = 5, width = 200 } = {}) {
-  const lines = String(output).replace(ANSI, '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim());
-  const matching = re => lines.flatMap((l, i) => (re.test(l) && !PASSED_LINE.test(l) && !NO_FAILURE.test(l) ? [i] : []));
-  const marked = matching(FAILURE_MARK);
-  const found = marked.length ? marked : matching(FAILURE_WORD);
-  const keep = new Set(found.length > named ? [...found.slice(0, named / 2), ...found.slice(-named / 2)] : found);
-  for (let i = Math.max(0, lines.length - last); i < lines.length; i++) keep.add(i);
-  return [...keep].sort((a, b) => a - b).map(i => lines[i].slice(0, width));
+// Which lines of long output to keep: the first and the last `each` that match, with lines around them.
+const PICKS = [
+  { match: l => FAILURE_MARK.test(l) && !NO_FAILURE.test(l), each: 8, before: 2, after: 3 },
+  { match: l => LOCATION.test(l), each: 5, before: 1, after: 0 },
+  { match: () => true, each: 10, before: 0, after: 0 },
+];
+
+// What a failed command's output says about the failure. Tools differ in how they name it, so short output is
+// kept whole but for its passed tests; of longer output the failures, the places in files, the start and the end,
+// with … where lines are left out.
+export function decisiveLines(output) {
+  const lines = String(output).replace(ANSI, '').split(/\r?\n/).map(l => l.trimEnd()).filter(l => l.trim() && !PASSED_LINE.test(l)).map(l => l.slice(0, LINE_WIDTH));
+  if (lines.length <= WHOLE_LINES) return lines;
+  const keep = new Set();
+  for (const { match, each, before, after } of PICKS) {
+    const hits = lines.flatMap((l, i) => (match(l) ? [i] : []));
+    for (const hit of [...hits.slice(0, each), ...hits.slice(-each)]) {
+      for (let i = Math.max(0, hit - before); i <= Math.min(lines.length - 1, hit + after); i++) keep.add(i);
+    }
+  }
+  const kept = [...keep].sort((a, b) => a - b);
+  return kept.flatMap((at, i) => (i && at > kept[i - 1] + 1 ? ['…', lines[at]] : [lines[at]]));
 }

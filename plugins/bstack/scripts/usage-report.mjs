@@ -2,7 +2,7 @@
 // Reports where the tokens go: weighted tokens by repo, role, model, effort and branch, read from the
 // Claude Code transcripts (`projects/**/*.jsonl`, subagents included) under each config dir. Read-only.
 // Usage: node usage-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [configDir...]
-// Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude.
+// Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude, and its lean profile.
 import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
 import { isMain } from './lib/is-main.mjs';
 

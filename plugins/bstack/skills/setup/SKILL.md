@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Set up bstack on a machine: auto-update on, AI attribution off, git, gh and node checked, installs brought to main. In a repo with a web UI, make each new T3 Code thread start the app by itself. In a repo marked internal, schedule the fast-lane batch. Use after installing, or for "setup bstack" or "setup preview".
+description: Set up bstack on a machine: auto-update on, AI attribution off, git, gh and node checked, installs brought to main, a lean profile for build threads. In a repo with a web UI, make each new T3 Code thread start the app by itself. In a repo marked internal, schedule the fast-lane batch. Use after installing, or for "setup bstack" or "setup preview".
 ---
 
 # Setup
@@ -26,6 +26,16 @@ Then check, one line each:
 6. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-antigravity.mjs"` places the Antigravity plugin in every Antigravity profile (`~/.gemini/config` and each `~/.t3/userdata/providers/antigravity/*/config`), replacing a copy from another bstack version. It prints one line per profile, or that there is none.
 
 Changes take effect in the next session.
+
+## The lean profile
+
+Build threads (a lane, with its workers and judge) start from a second profile of the same account: bstack, what the repo itself declares, and nothing personal. Once per machine, for each normal config dir a T3 Code provider instance uses (`config.homePath` in `~/.t3/userdata/settings.json`, else `~/.claude`):
+
+1. `node "${CLAUDE_PLUGIN_ROOT}/scripts/lean-profile.mjs" <config dir>` creates or updates `<config dir>-lean` and says what a session there starts with. Run again, it changes nothing that is in place. It never writes in the normal profile. What it calls personal it leaves there: tell the owner, and run it again when it is gone.
+2. The rest is the owner's. Never copy credentials from the normal profile. Give these steps as one list:
+   - Sign in: the command the script printed, with the same account.
+   - In T3 Code on this machine, Settings, Providers, add a Claude provider: Instance ID `<id of the normal instance>-lean` (the orchestrator finds it by that name), CLAUDE_CONFIG_DIR path `<config dir>-lean`.
+3. Read it back: `orchestrator_capabilities` lists `<id>-lean` with `canRunChildTask: true`. Until then lanes run on the normal profile, as before.
 
 ## A repo with a web UI
 
