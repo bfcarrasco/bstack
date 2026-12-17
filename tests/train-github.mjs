@@ -9,7 +9,7 @@ import { ACCOUNT, isAccountRead, isStatusRead, resultStatuses } from './github-s
 import { GREEN } from './fast-lane-github.mjs';
 
 export const REPO = 'o/r';
-const ENV = { ...process.env, GIT_CONFIG_GLOBAL: os.devNull, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+const ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 export const gitIn = cwd => (args, { input, env } = {}) => execFileSync('git', args, { cwd, encoding: 'utf8', input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'], env: { ...ENV, ...env } });
 const urlOf = number => `https://github.com/${REPO}/pull/${number}`;
 const notFound = () => { throw new Error('gh: Not Found (HTTP 404)'); };
