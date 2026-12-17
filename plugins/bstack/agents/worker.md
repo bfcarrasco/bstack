@@ -12,7 +12,7 @@ You implement one change. Follow the bstack session rules and the playbook named
 - Bug fixes start with the failing test, committed before the fix.
 - Commit messages are Conventional Commits: `type(scope): subject`.
 - While working, run only the tests your change touches. The full suite runs once per head, through `checks.mjs` after the push. Paste the decisive output lines.
-- As a subagent your context is cached five minutes (a main session's for an hour): run anything longer in the background and poll with sleeps of at most 240 s.
+- Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/bounded-run.mjs" run <command>`, tool timeout 240000 ms; it prints the decisive lines or the `wait` call to make next.
 - You may push your branch and open or update the PR. Push once, when the round is done and its checks pass. The parent merges, after the judge.
 - Findings on your change come back to you: fix all of them in one round, at the cause you now know, and push once.
 

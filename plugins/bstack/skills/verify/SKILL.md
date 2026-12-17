@@ -18,7 +18,7 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 
 - HTTP apps: list the routes (FastAPI's `/openapi.json`, or the router in source).
 - UI: the browser check ([UI changes](#ui-changes)); else fetch the page and its APIs.
-- CLI and jobs: run them with fixture input.
+- CLI and jobs: run them with fixture input, a long one through `<bstack scripts>/bounded-run.mjs run`.
 - MCP endpoints: list the tools and call the read-only ones.
 
 ## Prove
@@ -37,13 +37,13 @@ On a PR add `--pr <n> --base <origin>` after the push: the base commit served on
 
 ### In T3's preview browser
 
-The owner asks for this as a standing request for every UI change: they want to see the change as it is made, and a mention of a browser is not needed. It applies only where this thread has T3's `preview_*` tools, and never to the judge, who runs the headless check above, as does an agent without those tools or whose preview fails.
+A standing request of the owner for every UI change, without a mention of a browser. It applies only where this thread has T3's `preview_*` tools, and never to the judge, who runs the headless check above, as does an agent without those tools or whose preview fails.
 
 1. The app's address is `port` in `.preview/server.json` (`{ url, port, pid }`). Without that file, start the app as under Start safely, on fixture data only; the rules there hold unchanged.
 2. `preview_status` first. Open the tab with `preview_open` and `target: { kind: "environment-port", port, path: "/changed" }`, so it shows the changed page with the change visible. `preview_open` reuses your current tab by default; a tab the owner drives (`control.owner` not `agent`) is not yours: pass `reuseExistingTab: false` to open a new one next to it.
 3. Run the check in that tab: `preview_evaluate` with the text of [browser-check.js](browser-check.js) followed by `({ paths: ['/changed', '/other'] }).then(r => JSON.stringify(r))`, once for the whole list of changed pages. It frames each page off screen, so the tab is not resized: do not resize it. If you did, end with `preview_resize` `{ mode: "fill" }` and read `preview_status`: while the panel is not on screen `fill` may not take effect (the page stays at the old width), and then say so in the answer.
-4. The result is the same JSON as the headless run. On the clean and defect pages in `tests/fixtures/browser-check` both runs give the same findings and breakpoints. They differ only in how a page loads: the headless run loads each page top-level and signs in with `--login` or `--cookie`, the preview check frames it, so it reads the framed page itself once it has been still for 300 ms: where it landed, and the status of its navigation. A page that refuses framing, that ended on another page (a server redirect, a script, a meta refresh or a client route, to a login or elsewhere), that answers 401, 404 or any other error, or whose status the browser does not tell, fails there with a message, never with an empty result. On such a message the headless run counts.
-5. Leave the tab open on the changed page when you give the answer: the owner reads the result with the page in the panel. Close only extra tabs you opened (a second page, a comparison) and never the owner's. The app stays running while the tab shows it: the launcher stops it when the thread settles; one you started yourself, say how to stop it.
+4. The result is the same JSON as the headless run. On the clean and defect pages in `tests/fixtures/browser-check` both runs give the same findings and breakpoints. The headless run loads each page top-level and signs in with `--login` or `--cookie`, the preview check frames it, so it reads the framed page itself once it has been still for 300 ms: where it landed, and the status of its navigation. A page that refuses framing, that ended on another page (a server redirect, a script, a meta refresh or a client route, to a login or elsewhere), that answers 401, 404 or any other error, or whose status the browser does not tell, fails there with a message, never with an empty result. On such a message the headless run counts.
+5. Leave the tab open on the changed page when you give the answer: the owner reads the result with the page in the panel. Close only extra tabs you opened and never the owner's. The app stays running while the tab shows it: the launcher stops it when the thread settles; one you started yourself, say how to stop it.
 
 ## Verdict language
 

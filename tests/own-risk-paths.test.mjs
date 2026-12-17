@@ -20,7 +20,7 @@ const gateFiles = [
   'plugins/bstack/skills/verify/browser-check.js',
   'plugins/bstack/skills/verify/browser-status.mjs',
 ];
-const decidesNothing = ['cache.mjs', 'cargo.mjs', 'doc-position.mjs', 'lane-share.mjs', 'lane-threads.mjs', 'lean.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
+const decidesNothing = ['cache.mjs', 'cargo.mjs', 'decisive.mjs', 'doc-position.mjs', 'lane-share.mjs', 'lane-threads.mjs', 'lean.mjs', 'prune-lanes.mjs', 'ratchet.mjs'].map(f => `${LIB}/${f}`);
 const listed = pathMatcher(extraPaths);
 const trackedFiles = execFileSync('git', ['ls-files', '-z'], { cwd: fileURLToPath(new URL('..', import.meta.url)), encoding: 'utf8' }).split('\0').filter(Boolean);
 const staleEntries = (entries, files) => entries.filter(entry => !files.some(pathMatcher([entry])));
