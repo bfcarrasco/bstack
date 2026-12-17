@@ -7,29 +7,40 @@ import path from 'node:path';
 
 const identity = ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false'];
 
-export function realRepo(dir) {
-  const cwd = path.join(dir, 'repo');
+// linked: the branch lives in a worktree of its own, and the main checkout stays on main.
+export function realRepo(dir, { linked = false } = {}) {
+  const main = path.join(dir, 'repo');
+  let cwd = main;
   const origin = path.join(dir, 'origin.git');
   fs.mkdirSync(cwd, { recursive: true });
   const git = (args, { input } = {}) => execFileSync('git', [...identity, ...args], { cwd, encoding: 'utf8', input: input ?? '', stdio: ['pipe', 'pipe', 'pipe'] });
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   git(['init', '-q', '-b', 'main']);
   git(['remote', 'add', 'origin', origin]);
+  const tree = path.join(dir, 'tree');
+  const commit = (message, files) => {
+    for (const [file, text] of Object.entries(files)) {
+      if (text === null) { fs.rmSync(path.join(cwd, file)); continue; }
+      fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+      fs.writeFileSync(path.join(cwd, file), text);
+    }
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', message]);
+    return git(['rev-parse', 'HEAD']).trim();
+  };
   return {
-    git,
-    commit: (message, files) => {
-      for (const [file, text] of Object.entries(files)) {
-        if (text === null) { fs.rmSync(path.join(cwd, file)); continue; }
-        fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-        fs.writeFileSync(path.join(cwd, file), text);
-      }
-      git(['add', '-A']);
-      git(['commit', '-q', '-m', message]);
-      return git(['rev-parse', 'HEAD']).trim();
+    git, commit, main, tree,
+    goTo: to => { cwd = to; },
+    baseMoves: linked ? files => { cwd = main; commit('base moves', files); git(['push', '-q', 'origin', 'main']); cwd = tree; } : null,
+    squash: head => {
+      const merged = git(['merge-tree', '--write-tree', 'origin/main', head]).trim();
+      const sha = git(['commit-tree', merged, '-p', 'origin/main', '-m', 'squashed']).trim();
+      git(['push', '-q', 'origin', `${sha}:refs/heads/main`]);
+      return sha;
     },
     remote: branch => git(['ls-remote', 'origin', `refs/heads/${branch}`]).split('\t')[0] || null,
     push: branch => git(['push', '-q', 'origin', branch]),
-    branch: name => git(['checkout', '-q', '-b', name]),
+    branch: name => { if (!linked) return git(['checkout', '-q', '-b', name]); git(['worktree', 'add', '-q', '-b', name, tree]); cwd = tree; return ''; },
     checkout: name => git(['checkout', '-q', name]),
     detach: ref => git(['checkout', '-q', '--detach', ref]),
     reset: sha => git(['reset', '-q', '--hard', sha]),
@@ -46,7 +57,7 @@ export function memoryRepo() {
   const heads = {};
   const origin = {};
   const tracking = {};
-  const at = { branch: 'main', previous: null, detached: null, left: '' };
+  const at = { branch: 'main', previous: null, detached: null, left: '', tree: true };
   const add = (parents, tree) => { const sha = sha1([parents, tree, commits.size]); commits.set(sha, { parents, tree }); return sha; };
   const resolve = ref => {
     const sha = ref === 'HEAD' ? at.detached ?? heads[at.branch] : heads[ref.replace('refs/heads/', '')] ?? (ref.startsWith('origin/') ? tracking[ref.slice(7)] : commits.has(ref) && ref);
@@ -88,13 +99,34 @@ export function memoryRepo() {
     'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
     show: ([spec]) => { const [ref, file] = [spec.slice(0, spec.indexOf(':')), spec.slice(spec.indexOf(':') + 1)]; const text = treeOf(resolve(ref))[file]; if (text === undefined) throw failed(`fatal: path '${file}' does not exist`); return text; },
-    diff: args => diff(args.at(-1)),
+    diff: args => (args.includes('--name-only') ? at.conflicts.join('\n') : diff(args.at(-1))),
+    merge: args => {
+      if (args[0] === '--abort') { at.conflicts = []; return ''; }
+      const [ours, theirs] = [resolve('HEAD'), resolve(args.at(-1))];
+      const { files, tree } = merged(ours, theirs);
+      if (files.length) { at.conflicts = files; throw failed('CONFLICT'); }
+      move(add([ours, theirs], tree));
+      return '';
+    },
+    worktree: ([verb]) => {
+      if (verb === 'remove') { at.tree = false; return ''; }
+      return `worktree /main\nHEAD ${heads.main}\nbranch refs/heads/main\n\n${at.tree ? `worktree /memory\nHEAD ${heads[at.branch]}\nbranch refs/heads/${at.branch}\n\n` : ''}`;
+    },
+    'update-ref': ([, ref, was]) => { const name = ref.replace('refs/heads/', ''); if (heads[name] !== was) throw failed('cannot lock ref'); delete heads[name]; return ''; },
+    config: () => '',
     'merge-tree': args => { const { files } = merged(...args.slice(-2).map(resolve)); if (files.length) throw Object.assign(failed(''), { status: 1, stdout: `${'0'.repeat(40)}\n${files.join('\n')}\n` }); return ''; },
     'merge-base': ([, older, newer]) => { if (!past(resolve(newer)).has(resolve(older))) throw Object.assign(failed(''), { status: 1 }); return ''; },
     'ls-remote': ([, ref]) => { const sha = origin[ref.replace('refs/heads/', '')]; return sha ? `${sha}\t${ref}\n` : ''; },
     'rev-list': args => { const list = only(...args.at(-1).split('..').map(resolve)); return args.includes('--count') ? String(list.length) : list.map(sha => [sha, ...commits.get(sha).parents].join(' ')).join('\n'); },
     fetch: args => { const branch = /refs\/heads\/([^:]+):/.exec(args.at(-1))[1]; tracking[branch] = origin[branch]; return ''; },
-    push: args => { const branch = args.at(-1).split(':').at(-1).replace('refs/heads/', ''); origin[branch] = heads[branch]; return ''; },
+    push: args => {
+      const [from, to] = args.at(-1).split(':');
+      const branch = to.replace('refs/heads/', '');
+      if (from) { origin[branch] = heads[branch]; return ''; }
+      if (args.find(a => a.startsWith('--force-with-lease='))?.split(':').at(-1) !== origin[branch]) throw failed('stale info');
+      delete origin[branch];
+      return '';
+    },
   };
   const move = sha => { heads[at.branch] = sha; return sha; };
   const go = () => { at.previous = at.branch; at.detached = null; };
@@ -115,6 +147,8 @@ export function memoryRepo() {
     detach: ref => { const sha = resolve(ref); go(); at.detached = sha; },
     workDetached: () => { at.detached = add([at.detached], { ...treeOf(at.detached), 'other.js': 'const o = 1;\n' }); },
     reset: move,
+    squash: head => (origin.main = add([origin.main], merged(origin.main, head).tree)),
+    hasTree: () => at.tree,
     merge: branch => move(add([heads[at.branch], heads[branch]], merged(heads[at.branch], heads[branch]).tree)),
     leave: file => { at.left = `?? ${file}\n`; },
   };
