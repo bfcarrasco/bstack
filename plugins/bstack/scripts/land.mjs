@@ -594,7 +594,7 @@ async function clean({ repo, pr }, deps) {
   const usedBy = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number,isCrossRepository'])).filter(p => !p.isCrossRepository).map(p => p.number);
   fetchBase(baseName, deps);
   attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]));
-  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy, holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
+  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy, here: topOf(git), holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
   const [closed, open] = [true, false].map(is => tickets.filter(t => t.closed === is));
   const done = { ...facts, commit: view.mergeCommit?.oid ?? null, tickets: closed.map(t => t.name), ...cleaned };
   if (!left.length && !open.length) return { state: 'merged', next: 'done', ...done };
@@ -758,7 +758,7 @@ export function realDeps() {
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
-    folder, stopPreview, goTo: dir => process.chdir(dir),
+    folder, stopPreview,
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
   };
   return { ...deps, train: base => trainHere(base, deps) };
