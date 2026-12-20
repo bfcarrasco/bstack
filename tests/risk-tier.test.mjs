@@ -1123,7 +1123,8 @@ test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixe
     for (const config of [[['diff.mnemonicPrefix', 'true']], [['diff.noprefix', 'true']], [['diff.srcPrefix', 'X/'], ['diff.dstPrefix', 'Y/']]]) {
       const r = cli(config);
       assert.deepEqual(r.reasons, [
-        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'code that removes files: app/new.py',
+        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'SQL that deletes data: drop.sql',
+        'code that removes files: app/new.py',
       ], String(config));
       assert.equal(r.tier, 2, String(config));
     }
@@ -1711,4 +1712,43 @@ test('#471: a crafted line under the reading limit costs seconds at most and is 
     assert.ok(performance.now() - started < 10000, unit);
     assert.deepEqual([ci.reasons.includes(STEP_REMOVED), sh.tier], [true, 2], unit);
   }
+});
+
+const DELETES_DATA = 'SQL that deletes data';
+const deletesData = (p, opts) => riskTier(file(p, opts)).reasons.includes(`${DELETES_DATA}: ${p}`);
+
+test('#643: a diff that removes columns from a SELECT, or removes SQL, gives no SQL that deletes data', () => {
+  const unflagged = [
+    ['app/report.py', { del: ['    "SELECT id, name, TRUNCATE(price, 2) AS price, notes FROM orders"'], add: ['    "SELECT id, TRUNCATE(price, 2) AS price FROM orders"'] }],
+    ['app/report.py', { del: ['    "SELECT id, notes FROM orders WHERE id IN (SELECT id FROM carts)"', '    conn.execute("DELETE FROM carts")'], add: ['    "SELECT id FROM orders"'] }],
+    ['app/db.py', { del: ['conn.execute("DROP TABLE carts")', 'conn.execute("TRUNCATE orders")'] }],
+    ['crates/app/src/list.rs', { del: ['    rows.truncate(10);'], add: ['    rows.truncate(20);'] }],
+    ['web/src/text.ts', { add: ['const short = truncate(title, 40);'] }],
+  ];
+  for (const [p, opts] of unflagged) assert.equal(deletesData(p, opts), false, `${p} ${JSON.stringify(opts)}`);
+});
+
+test('#643: a DELETE in a test helper in a test folder gives no SQL that deletes data', () => {
+  for (const p of ['tests/helpers/db.py', 'crates/app/tests/common/mod.rs', 'web/src/__tests__/seed.ts', 'spec/support/db.js', 'app/db_test.go']) {
+    assert.equal(deletesData(p, { add: ['conn.execute("DELETE FROM orders")', 'conn.execute("TRUNCATE TABLE carts")'] }), false, p);
+  }
+});
+
+test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added or changed in application code give SQL that deletes data', () => {
+  const statements = [
+    'conn.execute("DELETE FROM orders WHERE id = ?")',
+    'sqlx::query!("delete from orders where id = $1")',
+    'conn.execute("DROP TABLE carts")',
+    'conn.execute("drop table if exists carts")',
+    'conn.execute("DROP DATABASE shop")',
+    'conn.execute("DROP SCHEMA archive CASCADE")',
+    'conn.execute("TRUNCATE orders")',
+    'conn.execute("truncate table orders")',
+    'conn.execute("ALTER TABLE orders DROP COLUMN notes")',
+    'conn.execute("ALTER TABLE orders DROP notes")',
+    '    DROP COLUMN notes;',
+  ];
+  for (const line of statements) assert.equal(deletesData('app/db.py', { add: [line] }), true, line);
+  assert.equal(deletesData('app/db.py', { del: ['conn.execute("DELETE FROM orders WHERE id = 1")'], add: ['conn.execute("DELETE FROM orders WHERE id = 2")'] }), true);
+  assert.equal(deletesData('db/migrations/004_drop.sql', { add: ['DROP TABLE carts;'] }), true);
 });

@@ -195,9 +195,18 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 const PYTHON = /\.pyi?$/i;
 
 const EXCEPT_APP_WRITES = true;
+const DELETES_DATA = [
+  /\bDELETE\s+FROM\b/i,
+  /\bTRUNCATE\s+TABLE\b/i,
+  /(?<![\w.])TRUNCATE\s+(?!FROM\b|AS\b)["`[]?[A-Za-z_]/,
+  /\bDROP\s+(?:TABLE|DATABASE|SCHEMA|COLUMN)\b/i,
+  /\bALTER\s+TABLE\b[^;]*\bDROP\b/i,
+];
+const ADDED = [
+  [{ test: line => DELETES_DATA.some(re => re.test(line)) }, 'SQL that deletes data'],
+];
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
-  [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
   [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
   [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
@@ -211,6 +220,8 @@ const ADDED_OR_REMOVED = [
   [/\b(smtplib|sendmail|send_mail|lettre|nodemailer|webhook)\b/i, 'mail or webhook'],
   [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
 ];
+
+const RULES_BY_SIGN = { '+': [...ADDED_OR_REMOVED, ...ADDED], '-': ADDED_OR_REMOVED };
 
 const WEAKENING_ADDED = [
   [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped'],
@@ -764,7 +775,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
         block.forEach((l, i) => {
           const graded = !COMMENT_OR_DECORATOR.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
           if (!graded) return;
-          for (const [re, why, exceptAppWrites, onlyIn] of ADDED_OR_REMOVED) {
+          for (const [re, why, exceptAppWrites, onlyIn] of RULES_BY_SIGN[sign]) {
             if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
             if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
           }
