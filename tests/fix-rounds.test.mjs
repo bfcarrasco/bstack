@@ -191,13 +191,13 @@ test('#614: the stop hook posts the verdict without the repeat note when GitHub 
 // The comment the stop hook posts for a judge report on the head, with GitHub holding these comments.
 function hookComment(comments, findings, fails = () => null) {
   let body = '';
-  const gh = (_cwd, args) => {
+  const gh = (_cwd, args, input) => {
     throwIf(fails(args));
     if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? '';
     if (isAccountRead(args)) return ACCOUNT;
-    if (args[1] === 'comment') body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+    if (args[1] === 'comment') body = input;
     if (args[1] === 'diff' || /\/contents\//.test(String(args.at(-1)))) throw NOT_FOUND();
     return '';
   };
