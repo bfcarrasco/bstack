@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
+import { transient } from './pending.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
@@ -29,13 +30,16 @@ const commentText = (repo, id, login, gh) => {
   try {
     const { author, body } = JSON.parse(gh(['api', `repos/${repo}/issues/comments/${id}`, '--jq', '{author: .user.login, body} | tojson']));
     return isAccount(author, login) ? String(body ?? '') : '';
-  } catch { return ''; }
+  } catch (e) {
+    if (transient(e)) throw e;
+    return '';
+  }
 };
 
 // Only the hook writes judge statuses, and each names the hook's own comment, so per judged head the
 // newest judge status says which comment holds its findings. The guard and the stop hook both read
 // posted findings through this; `pr` is `gh pr view` with number, url and headRefOid. A report another
-// account wrote is unreadable. Throws when the posting account cannot be read.
+// account wrote or GitHub refused is unreadable. Throws when GitHub does not answer or the account is unknown.
 export const postedOn = (pr, repo, gh, head = pr.headRefOid) => postedFindings(postedReports(pr, repo, gh), head);
 
 export function postedReports(pr, repo, gh) {

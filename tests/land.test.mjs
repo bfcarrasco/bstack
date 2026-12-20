@@ -11,6 +11,7 @@ import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
+import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
 const LAND = fileURLToPath(new URL('../plugins/bstack/scripts/land.mjs', import.meta.url));
@@ -31,7 +32,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   repo.branch('feat/it');
   let head = repo.commit('change', Object.keys(files).length ? files : { 'b.js': 'export const b = 2;\n' });
 
-  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0 };
+  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0, reports: {} };
   const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
   // What GitHub does when PR `n` merges at `sha`.
   const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); for (const ticket of hub.closes) hub.tickets[ticket] = 'CLOSED'; };
@@ -56,6 +57,8 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     if (call.startsWith('issue view')) return JSON.stringify({ state: hub.tickets[args[2].split('/').at(-1)] });
     if (call.startsWith('pr view')) return JSON.stringify(shaped(hub.prs.find(pr => pr.number === Number(args[2]))));
     if (call.startsWith('api user')) return 'me\n';
+    const report = /^api repos\/o\/r\/issues\/comments\/(\d+) /.exec(call)?.[1];
+    if (report) return JSON.stringify({ author: 'me', body: hub.reports[report] });
     if (args.includes('label=merge-train')) return hub.prs.filter(pr => pr.state === 'OPEN' && pr.marked).map(pr => JSON.stringify({ number: pr.number, headRefOid: shaped(pr).headRefOid, timelineItems: { nodes: [{ createdAt: pr.marked, label: { name: 'merge-train' } }] } })).join('\n');
     if (call.startsWith('api graphql')) return judged.map(j => JSON.stringify(j)).join('\n');
     if (call.includes('DELETE') && call.endsWith('/labels/merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = null; return '[]'; }
@@ -100,7 +103,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     baseMoves: files => { repo.checkout('main'); repo.commit('base moves', files); repo.push('main'); repo.checkout('feat/it'); },
     see: () => (head = repo.remote('feat/it')),
     mergeBase: () => (head = repo.merge('main')),
-    judge: (result, sha = head, by = '') => judged.push({ sha, context: 'bstack/judge', description: `${result} pr=1${by}`, targetUrl: `https://github.com/${REPO}/pull/1`, createdAt: new Date(clock).toISOString() }),
+    judge: (result, sha = head, by = '', comment = '') => judged.push({ sha, context: 'bstack/judge', description: `${result} pr=1${by}`, targetUrl: `https://github.com/${REPO}/pull/1${comment && `#issuecomment-${comment}`}`, createdAt: new Date(clock).toISOString() }),
     end: (state, description, log = '') => {
       const { handle } = runs.started.at(-1);
       const run = runs.states[handle];
@@ -343,6 +346,20 @@ test('a FAIL waits for the checks and is then one round of fixes; UNPROVEN and t
   assert.deepEqual((({ next, state }) => [next, state])((await w.land()).answer), ['owner', 'capped']);
   w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
   assert.equal((await w.land()).answer.next, 'wait');
+});
+
+test('#614: a FAIL whose report GitHub does not answer for waits for GitHub, never leaves the findings out', async () => {
+  const { w } = await opened();
+  const finding = { id: 'F1', title: 'Empty cart crashes', reproduction: 'node cart.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
+  w.hub.reports[71] = commentBody('judge', { result: 'FAIL', tier: 1, blocking: 1 }, w.head(), `Broken.\n\n\`\`\`json bstack-findings\n${JSON.stringify([finding])}\n\`\`\``);
+  w.judge('FAIL tier=1 blocking=1', w.head(), '', 71);
+  w.end('success', '1 command passed');
+  w.hub.down = /issues\/comments\/71 /;
+  const { answer, code } = await w.land();
+  assert.deepEqual([code, answer.next, answer.state], [1, 'wait', 'github-unreachable']);
+  w.hub.down = null;
+  const fix = (await w.land()).answer;
+  assert.deepEqual([fix.next, fix.state, fix.findings.map(f => f.id)], ['fix', 'judged-fail', ['F1']]);
 });
 
 test('#645: the owner\'s OK at the cap carries over a merge of main that keeps the PR diff, never over a change of the PR\'s files', async () => {
