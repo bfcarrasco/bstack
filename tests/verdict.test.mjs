@@ -10,6 +10,7 @@ const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, kindOf, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
 
+const NO_NAMES = { patterns: [], invalid: [] };
 const SHA = 'c'.repeat(40);
 
 // An agent transcript as Claude Code writes it: one JSON entry per line.
@@ -194,7 +195,7 @@ const reviewed = () => ({
 
 test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
-  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: () => assert.fail('nothing should be saved') });
+  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
   assert.match(out.systemMessage, /verdict posted/);
   assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
@@ -328,7 +329,7 @@ test('#215: the hook posts the comment, then the result as a commit status on th
       calls.push(args);
       return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
     };
-    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
+    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
     assert.match(out.systemMessage, /verdict posted/);
     assert.deepEqual(calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
     assert.deepEqual(calls[4], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
@@ -345,7 +346,7 @@ test('#215: a comment post that fails posts no status, and a failed status post 
       if (args[1] === failing) throw new Error('gh: Server Error (HTTP 502)');
       return '';
     };
-    deliver(reviewed(), { gh, save: e => saved.push(e) });
+    deliver(reviewed(), { gh, names: NO_NAMES, save: e => saved.push(e) });
     assert.deepEqual(calls, expected);
     assert.equal(saved.length, 1);
   }
