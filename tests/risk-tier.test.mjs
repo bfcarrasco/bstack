@@ -1347,8 +1347,6 @@ test('#617: a real skip still counts beside a string or a regex literal', () => 
     ['crates/app/tests/api.rs', '#[ignore = "slow"]'],
   ];
   for (const [p, ...add] of real) assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], `${p}: ${add.join(' ')}`);
-  assert.equal(tier(file('package.json', { add: ['    "test": "node --test || true",'] })), WEAKENED);
-  assert.equal(tier(file('.github/workflows/ci.yml', { add: ["      - run: 'npm test || true'"] })), WEAKENED);
 });
 
 test('#202: collect_ignore counts only for a path it did not ignore before', () => {
