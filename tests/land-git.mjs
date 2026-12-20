@@ -46,7 +46,7 @@ export function memoryRepo() {
   const heads = {};
   const origin = {};
   const tracking = {};
-  const at = { branch: 'main', previous: null, detached: null, left: '', tree: true };
+  const at = { branch: 'main', previous: null, detached: null, left: '', tree: true, shell: '/memory' };
   const add = (parents, tree) => { const sha = sha1([parents, tree, commits.size]); commits.set(sha, { parents, tree }); return sha; };
   const resolve = ref => {
     const parent = /^(.+)\^([12])$/.exec(ref);
@@ -86,7 +86,7 @@ export function memoryRepo() {
 
   const answers = {
     'symbolic-ref': () => { if (at.detached) throw failed('fatal: ref HEAD is not a symbolic ref'); return at.branch; },
-    'rev-parse': args => (args.includes('--show-toplevel') ? '/memory' : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
+    'rev-parse': (args, dir) => (args.includes('--show-toplevel') ? dir ?? at.shell : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
     status: () => at.left,
     'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
@@ -94,6 +94,12 @@ export function memoryRepo() {
     diff: args => (args.includes('--name-only') ? at.conflicts.join('\n') : diff(args.at(-1))),
     merge: args => {
       if (args[0] === '--abort') { at.conflicts = []; return ''; }
+      if (args.includes('--ff-only')) {
+        const tip = resolve(args.at(-1));
+        if (!past(tip).has(resolve('HEAD'))) throw failed('fatal: Not possible to fast-forward, aborting.');
+        if (at.detached) at.detached = tip; else move(tip);
+        return '';
+      }
       const [ours, theirs] = [resolve('HEAD'), resolve(args.at(-1))];
       const { files, tree } = merged(ours, theirs);
       if (files.length) { at.conflicts = files; throw failed('CONFLICT'); }
@@ -102,7 +108,13 @@ export function memoryRepo() {
     },
     worktree: ([verb]) => {
       if (verb === 'remove') { at.tree = false; return ''; }
-      return `worktree /main\nHEAD ${heads.main}\nbranch refs/heads/main\n\n${at.tree ? `worktree /memory\nHEAD ${heads[at.branch]}\nbranch refs/heads/${at.branch}\n\n` : ''}`;
+      return `worktree /main\nHEAD ${heads.main}\nbranch refs/heads/main\n\n${at.tree ? `worktree /memory\nHEAD ${resolve('HEAD')}\n${at.detached ? 'detached' : `branch refs/heads/${at.branch}`}\n\n` : ''}`;
+    },
+    switch: args => {
+      if (!args.includes('--detach')) throw failed(`fatal: '${args.at(-1)}' is already used by worktree at '/main'`);
+      go();
+      at.detached = resolve(args.at(-1));
+      return '';
     },
     'update-ref': ([, ref, was]) => { const name = ref.replace('refs/heads/', ''); if (heads[name] !== was) throw failed('cannot lock ref'); delete heads[name]; return ''; },
     config: () => '',
@@ -125,7 +137,7 @@ export function memoryRepo() {
   return {
     git: given => {
       const [command, ...args] = given[0] === '-C' ? given.slice(2) : given;
-      if (!answers[command]) throw new Error(`unexpected git ${command}`); return answers[command](args); },
+      if (!answers[command]) throw new Error(`unexpected git ${command}`); return answers[command](args, given[0] === '-C' ? given[1] : undefined); },
     commit: (message, files) => {
       const parent = heads[at.branch];
       const tree = { ...(parent ? treeOf(parent) : {}), ...files };
@@ -141,6 +153,7 @@ export function memoryRepo() {
     reset: move,
     squash: head => (origin.main = add([origin.main], merged(origin.main, head).tree)),
     hasTree: () => at.tree,
+    standIn: dir => { at.shell = dir; },
     merge: branch => move(add([heads[at.branch], heads[branch]], merged(heads[at.branch], heads[branch]).tree)),
     leave: file => { at.left = `?? ${file}\n`; },
   };
