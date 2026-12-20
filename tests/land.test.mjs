@@ -101,7 +101,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     readFile: file => (file === 'body.md' ? body : null), judgeModel: () => 'sonnet',
   };
   return {
-    repo, hub, runs, fast, deps, post, lock, trees, merged, head: () => head,
+    repo, hub, runs, fast, deps, post, lock, trees, merged, head: () => head, tick: ms => (clock += ms),
     commit: (...args) => (head = repo.commit(...args)),
     baseMoves: files => { repo.checkout('main'); repo.commit('base moves', files); repo.push('main'); repo.checkout('feat/it'); },
     see: () => (head = repo.remote('feat/it')),
@@ -703,6 +703,55 @@ test('a merge GitHub refuses is a fix with its reason and frees the lock; one it
   silent.hub.down = null;
   assert.deepEqual(brief(await silent.land()), ['done', 'merged']);
   assert.equal(silent.hub.merges, 1);
+});
+
+const POLICY = 'X Pull request o/r#1 is not mergeable: the base branch policy prohibits the merge.';
+const carriedReady = async () => {
+  const { w } = await opened();
+  w.judge('PASS tier=1');
+  w.end('success', '1 command passed');
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  w.mergeBase();
+  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+  w.end('success', '1 command passed');
+  return w;
+};
+const refusedOnce = (w, refusal, { late = 0 } = {}) => {
+  const gh = w.deps.gh;
+  let first = true;
+  w.deps.gh = (args, options) => {
+    if (args[0] === 'pr' && args[1] === 'merge' && first) { first = false; w.hub.calls.push(args.join(' ')); w.tick(late); throw new Error(refusal); }
+    return gh(args, options);
+  };
+};
+const mergeCalls = w => w.hub.calls.filter(c => c.startsWith('pr merge')).length;
+
+test('#519: a merge refused by the base branch policy right after the gate posted a status is tried once more after a short wait', async () => {
+  const w = await carriedReady();
+  refusedOnce(w, POLICY);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  assert.deepEqual([w.hub.merges, w.hub.holds.filter(ms => ms === 5000).length], [1, 1]);
+
+  const twice = await carriedReady();
+  twice.hub.refuses = POLICY;
+  const { answer } = await twice.land();
+  assert.deepEqual([answer.next, answer.state, twice.hub.merges, mergeCalls(twice)], ['fix', 'merge-failed', 0, 2]);
+  assert.match(answer.why, /base branch policy prohibits the merge/);
+  assert.ok(twice.lock.take(REPO, { pr: 'other', head: 'x' }, () => false).held);
+});
+
+test('#519: any other refusal, or that one with no status the gate posted moments before, is not tried again', async () => {
+  const other = await carriedReady();
+  refusedOnce(other, 'GraphQL: Required status check "x" is expected.');
+  assert.deepEqual([...brief(await other.land()), mergeCalls(other), other.hub.holds.length], ['fix', 'merge-failed', 1, 0]);
+
+  const unposted = await ready();
+  unposted.hub.refuses = POLICY;
+  assert.deepEqual([...brief(await unposted.land()), mergeCalls(unposted)], ['fix', 'merge-failed', 1]);
+
+  const late = await carriedReady();
+  refusedOnce(late, POLICY, { late: 11000 });
+  assert.deepEqual([...brief(await late.land()), mergeCalls(late), late.hub.merges], ['fix', 'merge-failed', 1, 0]);
 });
 
 test('a PR another session merged is cleaned up the same way, and a clean-up stopped anywhere goes on', async () => {
