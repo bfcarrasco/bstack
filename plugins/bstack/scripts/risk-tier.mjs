@@ -226,8 +226,10 @@ const ADDED_OR_REMOVED = [
 
 const RULES_BY_SIGN = { '+': [...ADDED_OR_REMOVED, ...ADDED], '-': ADDED_OR_REMOVED };
 
+const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED})|${oneLineStrings()}`, 'g');
+const outsideStrings = l => l.replace(STRING_OR_KEPT_TOKEN, (token, kept) => kept ?? `${token[0]}${' '.repeat(token.length - 2)}${token.at(-1)}`);
 const WEAKENING_ADDED = [
-  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped'],
+  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped', outsideStrings],
   [/continue-on-error:\s*true|\|\|\s*true\b/, 'CI step allowed to fail'],
 ];
 const EMPTY_RETURN = /\breturn(?:\s+(?:None|null|undefined|Ok\(\(\)\)))?\s*(?:[;}#]|\/[/*]|$)/;
@@ -300,7 +302,7 @@ const JS_SKIPS = [
   String.raw`${STATEMENT_OR_VALUE}(?:t\.)?(?:it|test|describe|suite)\s*\(\s*(?:${TEST_TITLE}|[\w$.]{1,200})\s*,\s*\{[^{}]{0,500}?\bskip\s*:\s*(?:true\b|['"\x60][^'"\x60])`,
 ].map(source => new RegExp(source, 'm'));
 const skipsJsTest = f => f.addedBlocks.some(block => {
-  const text = block.filter(l => !isComment(l)).join('\n');
+  const text = block.filter(l => !isComment(l)).map(outsideStrings).join('\n');
   return JS_SKIPS.some(re => re.test(text));
 });
 
@@ -756,7 +758,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     }
     const prose = isProse(p);
     const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
-    for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) weakened(`${why}: ${p}`);
+    for (const l of f.added) for (const [re, why, read = l => l] of WEAKENING_ADDED) if (re.test(prose ? l : read(l)) && executes(l, re)) weakened(`${why}: ${p}`);
     if (TEST_SKIPPED_BY_LANGUAGE.some(([language, skips]) => language.test(p) && skips(f))) weakened(`test skipped: ${p}`);
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
