@@ -518,14 +518,18 @@ function startRun(seconds, devToolsOpen) {
 }
 
 const PROFILE_PREFIX = 'browser-check-';
-const SOCKET_PATH_LIMIT = 100;
-const LONGEST_SOCKET_IN_PROFILE = '/com.microsoft.edgemac.Canary.XXXXXX/SingletonSocket';
+const SINGLETON_SOCKET = {
+  linux: { sunPathBytes: 108, longestInProfile: '/org.chromium.Chromium.XXXXXX/SingletonSocket' },
+  darwin: { sunPathBytes: 104, longestInProfile: '/com.microsoft.edgemac.Canary.XXXXXX/SingletonSocket' },
+};
 const SHORT_PROFILE_ROOT = '/tmp';
 
 function profileRoot() {
   const tmp = os.tmpdir();
-  const socket = path.join(tmp, `${PROFILE_PREFIX}${process.pid}-XXXXXX`) + LONGEST_SOCKET_IN_PROFILE;
-  return process.platform === 'win32' || Buffer.byteLength(socket) < SOCKET_PATH_LIMIT ? tmp : SHORT_PROFILE_ROOT;
+  if (process.platform === 'win32') return tmp;
+  const { sunPathBytes, longestInProfile } = SINGLETON_SOCKET[process.platform] ?? SINGLETON_SOCKET.darwin;
+  const socket = path.join(tmp, `${PROFILE_PREFIX}${process.pid}-XXXXXX`) + longestInProfile;
+  return Buffer.byteLength(socket) < sunPathBytes ? tmp : SHORT_PROFILE_ROOT;
 }
 const LONGEST_RUN_MS = 86400 * 1000 + 60000;
 
