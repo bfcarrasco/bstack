@@ -1744,6 +1744,8 @@ test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added or changed in applic
     'conn.execute("DROP SCHEMA archive CASCADE")',
     'conn.execute("TRUNCATE orders")',
     'conn.execute("truncate table orders")',
+    'conn.execute("truncate orders")',
+    'conn.execute("ALTER TABLE carts ADD c INT; ALTER TABLE orders DROP notes")',
     'conn.execute("ALTER TABLE orders DROP COLUMN notes")',
     'conn.execute("ALTER TABLE orders DROP notes")',
     '    DROP COLUMN notes;',
@@ -1751,4 +1753,10 @@ test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added or changed in applic
   for (const line of statements) assert.equal(deletesData('app/db.py', { add: [line] }), true, line);
   assert.equal(deletesData('app/db.py', { del: ['conn.execute("DELETE FROM orders WHERE id = 1")'], add: ['conn.execute("DELETE FROM orders WHERE id = 2")'] }), true);
   assert.equal(deletesData('db/migrations/004_drop.sql', { add: ['DROP TABLE carts;'] }), true);
+});
+
+test('#643: a crafted line of repeated ALTER TABLE is read in linear time', () => {
+  const started = Date.now();
+  assert.equal(deletesData('app/a.py', { add: ['ALTER TABLE '.repeat(7500)] }), false);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
 });

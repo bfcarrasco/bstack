@@ -197,13 +197,16 @@ const PYTHON = /\.pyi?$/i;
 const EXCEPT_APP_WRITES = true;
 const DELETES_DATA = [
   /\bDELETE\s+FROM\b/i,
-  /\bTRUNCATE\s+TABLE\b/i,
-  /(?<![\w.])TRUNCATE\s+(?!FROM\b|AS\b)["`[]?[A-Za-z_]/,
+  /(?<![\w.])TRUNCATE\s+(?!FROM\b|AS\b)["`[]?[A-Za-z_]/i,
   /\bDROP\s+(?:TABLE|DATABASE|SCHEMA|COLUMN)\b/i,
-  /\bALTER\s+TABLE\b[^;]*\bDROP\b/i,
 ];
+const ALTER_TABLE = /\bALTER\s+TABLE\b/i;
+const altersTableToDrop = line => line.split(';').some(statement => {
+  const at = statement.search(ALTER_TABLE);
+  return at >= 0 && /\bDROP\b/i.test(statement.slice(at));
+});
 const ADDED = [
-  [{ test: line => DELETES_DATA.some(re => re.test(line)) }, 'SQL that deletes data'],
+  [{ test: line => DELETES_DATA.some(re => re.test(line)) || altersTableToDrop(line) }, 'SQL that deletes data'],
 ];
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
