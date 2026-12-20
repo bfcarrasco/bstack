@@ -1,7 +1,6 @@
 // #621: a judge report posted on a public repo names no private repo and no name from the private-names list.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as tool from '../tools/check-public-text.mjs';
@@ -21,11 +20,11 @@ const REGRESSION = { id: 'F2', title: 'zorblaxlabs totals drop the last row', re
 function github(visibility = 'false') {
   const comments = [];
   const calls = [];
-  const gh = (_cwd, args) => {
+  const gh = (_cwd, args, input) => {
     calls.push(args);
     if (args[1] === 'view') return JSON.stringify({ number: 7, url: PR, headRefOid: SHA, baseRefName: 'main', comments: [] });
     if (args[1] === 'comment') {
-      comments.push(fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8'));
+      comments.push(input);
       return `${PR}#issuecomment-1`;
     }
     if (args[0] === 'api' && args[1] === 'repos/o/r') {

@@ -280,7 +280,8 @@ function verdictOf(ctx, deps) {
   const capped = rounds >= INTERROGATE_ROUNDS;
   if (capped || latest?.result === 'UNPROVEN' || (passed && ctx.risk.policyChange)) {
     const comments = ownComments(ctx, gh);
-    if (userOkFor(comments, ctx.head) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
+    const okd = carriedFrom(ctx, sha => userOkFor(comments, sha), deps);
+    if ((okd && (passed || capped || isAncestor(deps.git, from, okd))) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
     const okLine = `the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`;
     if (capped) return { owner: askOwner('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it? To merge, ${okLine}`, { findings: openFindings(pr, ctx, gh) }) };
     if (!passed) return { owner: askOwner('unproven', unprovenText(latest.missing, ctx.head)) };
@@ -703,10 +704,22 @@ function failure(e, argv) {
 
 const COMMANDS = { ship, wait: waitFor, clean: ({ pr }, deps) => clean({ ...repoHere(deps), pr }, deps) };
 
+const FETCH_AGAIN_MS = 3000;
+const REF_NOT_SEEN_YET = /couldn't find remote ref/i;
+
+// GitHub can list a ref a moment before it serves it, and the network can drop a fetch: one fetch more, a moment later (#634).
+const fetchTwice = (git, hold) => (args, options) => {
+  try { return git(args, options); } catch (e) {
+    if (args[0] !== 'fetch' || !(REF_NOT_SEEN_YET.test(String(e?.message)) || unreachable(e))) throw e;
+    hold(FETCH_AGAIN_MS);
+    return git(args, options);
+  }
+};
+
 export async function land(argv, deps) {
   try {
     const opts = parseArgs(argv);
-    return { answer: await COMMANDS[opts.command ?? 'ship'](opts, deps), code: 0 };
+    return { answer: await COMMANDS[opts.command ?? 'ship'](opts, { ...deps, git: fetchTwice(deps.git, deps.hold) }), code: 0 };
   } catch (e) {
     return e instanceof Stop ? { answer: e.answer, code: e.code } : { answer: failure(e, argv), code: 1 };
   }
@@ -732,9 +745,10 @@ const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 // A stopped run ends its check, merges no further member and frees the claim.
 async function trainHere(base, deps) {
   const shell = shellRunner();
+  const own = trainDeps();
   for (const signal of STOPS) process.on(signal, shell.stop);
   try {
-    const train = await runTrain({ ...trainDeps(), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, stopping: shell.stopped }) }, { base });
+    const train = await runTrain({ ...own, git: fetchTwice(own.git, deps.hold), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, git: fetchTwice(deps.git, deps.hold), stopping: shell.stopped }) }, { base });
     if (shell.stopped()) throw new Error('this run was stopped; what it merged stands, and the claim is free');
     return train;
   } finally {
@@ -760,6 +774,7 @@ export function realDeps() {
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
     folder, stopPreview,
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
+    hold: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   };
   return { ...deps, train: base => trainHere(base, deps) };
 }
