@@ -4,7 +4,8 @@
 // `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
 // the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
 // the repo has one, unless --full. A command that fails runs again with the base tip checked out, so
-// the output tells a broken base (#421) from a failure the change caused. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
+// the output tells a broken base (#421) from a failure the change caused. When the PR still shows an older
+// head, it reads the PR again for a while and exits 2 if the head it checked never shows. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,8 +25,14 @@ const DESCRIPTION_MAX = 140;
 const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
 const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
+const HEAD_READS = 10;
+const HEAD_READ_GAP_MS = 3000;
 
 const short = sha => String(sha).slice(0, 7);
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Right after a push the API can still show the old PR head; nothing else stands in the way of posting.
+const prLags = state => Boolean(state.pr) && state.head !== state.pr.headRefOid && !postBlocker({ ...state, head: state.pr.headRefOid });
 
 export const commandsOf = text => text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
 
@@ -61,7 +68,7 @@ export function withBaseNote(description, { base, tip, failing, failed }) {
   return description.slice(0, DESCRIPTION_MAX - note.length) + note;
 }
 
-export function checks(argv, { git, gh, run, readFile, env, log }) {
+export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) { log(err.message); return 2; }
 
@@ -116,9 +123,18 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   if (onBase?.failing.length) description = withBaseNote(description, { ...onBase, failed: failedCommands.length });
   log(`${CONTEXT}: ${description}`);
 
-  const after = snapshot();
+  let after = snapshot();
+  const waitSeconds = HEAD_READS * HEAD_READ_GAP_MS / 1000;
+  if (after.head === before.head && prLags(after)) {
+    log(`#${after.pr.number} shows ${short(after.pr.headRefOid)} as its head, not ${short(after.head)}: reading it again for up to ${waitSeconds} s`);
+    for (let read = 0; read < HEAD_READS && prLags(after); read++) { sleep(HEAD_READ_GAP_MS); after = snapshot(); }
+  }
   const moved = after.head !== before.head ? `the checks ran on ${short(before.head)}, and the head is ${short(after.head)} now` : null;
-  const reason = postBlocker(before) ?? moved ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
+  if (!moved && prLags(after)) {
+    log(`not posted: head differs from the PR head: ${short(after.head)} here, ${short(after.pr.headRefOid)} on #${after.pr.number} after ${waitSeconds} s. Push this commit, then run the checks again.`);
+    return 2;
+  }
+  const reason = (prLags(before) ? null : postBlocker(before)) ?? moved ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
   if (reason) {
     log(`not posted: ${reason}`);
     return passed ? 0 : 1;
@@ -215,6 +231,7 @@ export function realDeps() {
     readFile: file => fs.readFileSync(file, 'utf8'),
     env: process.env,
     log: line => console.log(line),
+    sleep: pause,
   };
 }
 
