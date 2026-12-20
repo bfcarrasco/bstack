@@ -197,7 +197,7 @@ const PYTHON = /\.pyi?$/i;
 const EXCEPT_APP_WRITES = true;
 const DELETES_DATA = [
   /\bDELETE\s+FROM\b/i,
-  /(?<![\w.])TRUNCATE\s+(?!FROM\b|AS\b)["`[]?[A-Za-z_]/i,
+  /(?<![\w.$])TRUNCATE(?:\s+(?![(=,;:)}\]]|FROM\b|AS\b)|\s*$)/i,
   /\bDROP\s+(?:TABLE|DATABASE|SCHEMA|COLUMN)\b/i,
 ];
 const ALTER_TABLE = /\bALTER\s+TABLE\b/i;

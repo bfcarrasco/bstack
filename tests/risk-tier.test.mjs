@@ -1724,6 +1724,7 @@ test('#643: a diff that removes columns from a SELECT, or removes SQL, gives no 
     ['app/db.py', { del: ['conn.execute("DROP TABLE carts")', 'conn.execute("TRUNCATE orders")'] }],
     ['crates/app/src/list.rs', { del: ['    rows.truncate(10);'], add: ['    rows.truncate(20);'] }],
     ['web/src/text.ts', { add: ['const short = truncate(title, 40);'] }],
+    ['web/src/text.ts', { add: ["import { truncate } from 'lodash';", 'const opts = { truncate, width };', 'const t = truncate;'] }],
   ];
   for (const [p, opts] of unflagged) assert.equal(deletesData(p, opts), false, `${p} ${JSON.stringify(opts)}`);
 });
@@ -1745,6 +1746,11 @@ test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added or changed in applic
     'conn.execute("TRUNCATE orders")',
     'conn.execute("truncate table orders")',
     'conn.execute("truncate orders")',
+    'cur.execute(f"TRUNCATE {table}")',
+    'db.query("TRUNCATE " + table)',
+    'db.query(`TRUNCATE ${table} CASCADE`)',
+    'let sql = format!("TRUNCATE {}", table);',
+    '        TRUNCATE',
     'conn.execute("ALTER TABLE carts ADD c INT; ALTER TABLE orders DROP notes")',
     'conn.execute("ALTER TABLE orders DROP COLUMN notes")',
     'conn.execute("ALTER TABLE orders DROP notes")',
