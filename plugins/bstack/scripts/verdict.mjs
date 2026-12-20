@@ -362,17 +362,18 @@ function tierOf(pr, repo, cwd, gh) {
   }
 }
 
-export const commentArgs = (post, file) => ['pr', 'comment', post.pr, ...repoArgs(post.repo), '--body-file', file];
+// The body goes to gh on stdin: a temp file cannot be written when the temp folder is full (#512).
+export const commentArgs = post => ['pr', 'comment', post.pr, ...repoArgs(post.repo), '--body-file', '-'];
 
 export { transient };
 
 // Three tries over about 60 s: a 25 s gh timeout, then waits of 5 s and 15 s. hooks.json allows 210 s
 // for the hook, enough for the PR read and the post to each use all three.
 export function retrying(gh, { pause = sleep, delays = [5000, 15000] } = {}) {
-  return (cwd, args) => {
+  return (cwd, args, input) => {
     for (let i = 0; ; i++) {
       try {
-        return gh(cwd, args);
+        return gh(cwd, args, input);
       } catch (e) {
         if (i >= delays.length || !transient(e)) throw e;
         pause(delays[i]);
@@ -390,14 +391,13 @@ function originRepo(cwd) {
   }
 }
 
-function postComment(cwd, post, gh) {
-  const file = path.join(os.tmpdir(), `bstack-verdict-${process.pid}-${Date.now()}.md`);
-  fs.writeFileSync(file, post.body, 'utf8');
-  try {
-    return String(gh(cwd, commentArgs(post, file)) ?? '').trim();
-  } finally {
-    fs.rmSync(file, { force: true });
-  }
+const postComment = (cwd, post, gh) => String(gh(cwd, commentArgs(post), post.body) ?? '').trim();
+
+const localError = e => typeof e?.code === 'string' && !transient(e);
+
+function failureText(failed) {
+  if (!failed || transient(failed.e)) return 'GitHub did not answer';
+  return localError(failed.e) ? `this machine could not post the ${failed.what} (${firstLine(failed.e)})` : `GitHub refused the ${failed.what} (${firstLine(failed.e)})`;
 }
 
 // Posts what readVerdict returned: the comment, then the status. Returns { posted: prUrl }, { saved, why,
@@ -426,7 +426,7 @@ function postVerdict(out, cwd, { gh, save = pendingStore().save, origin = origin
   const { result, report, ...where } = unposted;
   const at = now();
   const saved = { ...where, repo: where.repo ?? origin(cwd), at, body: commentBody(where.kind, result, where.sha, report, at) };
-  const why = failed && !transient(failed.e) ? `GitHub refused the ${failed.what} (${firstLine(failed.e)})` : 'GitHub did not answer';
+  const why = failureText(failed);
   if (!saved.repo) return { unknownRepo: saved, why };
   save(saved);
   return { saved, why, after: failed?.after ?? '' };
@@ -484,7 +484,7 @@ export const envAuthor = (env = process.env) => ({
   session: env.T3CODE_THREAD_ID || env.CLAUDE_CODE_SESSION_ID || null,
 });
 
-const ghCli = timeout => (cwd, args) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
+const ghCli = timeout => (cwd, args, input) => execFileSync('gh', args, { cwd: cwd || process.cwd(), encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
 
 async function readInput() {
   let raw = '';
@@ -537,7 +537,14 @@ async function main() {
   if (out) process.stdout.write(JSON.stringify(out));
 }
 
+// A hook that exits non-zero shows the session nothing, so the hook says it failed on stdout.
+const hookFailure = e => ({ systemMessage: `bstack: the verdict hook failed (${firstLine(e)}), so the judge's verdict may not be posted. Run a fresh bstack:judge agent for it.` });
+
 if (isMain(import.meta.url)) {
-  const source = process.argv.length > 2 ? 'bstack verdict' : 'bstack verdict hook failed';
-  main().catch(e => { process.stderr.write(`${source}: ${e.message ?? e}\n`); process.exit(1); });
+  const byCommand = process.argv.length > 2;
+  main().catch(e => {
+    process.stderr.write(`${byCommand ? 'bstack verdict' : 'bstack verdict hook failed'}: ${e.message ?? e}\n`);
+    if (!byCommand) return process.stdout.write(JSON.stringify(hookFailure(e)));
+    process.exit(1);
+  });
 }
