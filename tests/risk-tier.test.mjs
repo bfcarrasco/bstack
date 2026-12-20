@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseDiff, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { ghFileReader, parseDiff, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
 
@@ -1711,4 +1711,143 @@ test('#471: a crafted line under the reading limit costs seconds at most and is 
     assert.ok(performance.now() - started < 10000, unit);
     assert.deepEqual([ci.reasons.includes(STEP_REMOVED), sh.tier], [true, 2], unit);
   }
+});
+
+const SQL_DELETE = p => `SQL that deletes data: ${p}`;
+
+test('#643: removing columns from a SELECT or reading data gives no SQL deletion reason', () => {
+  const cases = [
+    ['app/queries.py', { del: ['SELECT id, old_col, delete FROM perms'], add: ['SELECT id, delete FROM perms'] }],
+    ['app/queries.py', { del: ['SELECT id, old_col, TRUNCATE(price, 2) FROM items'], add: ['SELECT id, TRUNCATE(price, 2) FROM items'] }],
+    ['app/queries.py', { del: ['SELECT id, old_col, truncate FROM items'], add: ['SELECT id, truncate FROM items'] }],
+    ['app/queries.py', { del: ['    old_col,'], add: ['    name'] }],
+    ['src/format.rs', { add: ['text.truncate(80);', 'std::mem::drop(handle);'] }],
+    ['app/format.py', { add: ['def truncate(s, n): return s[:n]', 'df.drop(columns=["old"])'] }],
+    ['templates/row.html', { add: ['<span class="truncate">{{ name }}</span>', '<div class="truncate block">x</div>'] }],
+    ['src/ui.ts', { add: ['const label = "Click delete from the menu";', 'const hint = "drag and drop table rows";'] }],
+    ['app/queries.py', { add: ['x = query("SELECT id FROM items")  # replaces DELETE FROM old'] }],
+    ['src/queries.ts', { add: ['const q = "SELECT id FROM items"; // DELETE FROM old', '/* DROP TABLE old */'] }],
+    ['app/queries.py', { add: ['    -- DELETE FROM old', '    SELECT id FROM items -- TRUNCATE old', 'ALTER TABLE t ADD COLUMN x int -- DROP COLUMN y'] }],
+    ['app/queries.py', { del: ['conn.execute("DELETE FROM old_cache")', 'conn.execute("TRUNCATE old_cache")', 'conn.execute("DROP TABLE old_cache")', 'conn.execute("ALTER TABLE t DROP COLUMN old")'] }],
+  ];
+  for (const [p, opts] of cases) {
+    const r = riskTier(file(p, opts));
+    assert.ok(!r.reasons.includes(SQL_DELETE(p)), `${p} ${JSON.stringify(opts)}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('#643: DELETE in a test helper folder or conftest gives no SQL deletion reason', () => {
+  for (const p of ['tests/helpers/db.py', 'src/testing/db.ts', 'app/test_helpers/db.py', 'src/test-utils/db.ts', 'src/test_support/db.rs', 'e2e/helpers/db.ts', 'conftest.py']) {
+    const r = riskTier(file(p, { add: ['db.execute("DELETE FROM orders")'] }));
+    assert.equal(r.tier, 1, `${p}: ${r.reasons.join('; ')}`);
+    assert.ok(!r.reasons.includes(SQL_DELETE(p)), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('#643: DELETE in a helper imported only by tests gives no SQL deletion reason, and fails closed otherwise', () => {
+  const repoRisk = (diff, files) => riskTier(diff, {
+    readFile: p => files[p] ?? null,
+    listFiles: () => Object.keys(files),
+  });
+  const pyHelper = 'helpers/db.py';
+  const pyDiff = file(pyHelper, { add: ['conn.execute("DELETE FROM orders")'] });
+  assert.deepEqual(repoRisk(pyDiff, { [pyHelper]: 'conn.execute("DELETE FROM orders")\n', 'tests/test_api.py': 'from helpers.db import reset\n', 'app/main.py': 'import os\n' }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(pyDiff, { [pyHelper]: 'conn.execute("DELETE FROM orders")\n', 'helpers/setup.py': 'from . import db\n', 'tests/test_api.py': 'from helpers.setup import boot\n' }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(pyDiff, { [pyHelper]: 'conn.execute("DELETE FROM orders")\n', 'tests/test_api.py': 'from helpers.db import reset\n', 'app/main.py': 'from helpers import db\n' }), { tier: 2, reasons: [SQL_DELETE(pyHelper)] });
+  assert.deepEqual(repoRisk(pyDiff, { [pyHelper]: 'conn.execute("DELETE FROM orders")\n', 'app/main.py': 'import os\n' }), { tier: 2, reasons: [SQL_DELETE(pyHelper)] });
+  assert.deepEqual(riskTier(pyDiff), { tier: 2, reasons: [SQL_DELETE(pyHelper)] });
+
+  const jsHelper = 'support/db.mjs';
+  const jsDiff = file(jsHelper, { add: ['await db.exec("DELETE FROM orders");'] });
+  assert.deepEqual(repoRisk(jsDiff, { [jsHelper]: 'await db.exec("DELETE FROM orders");\n', 'tests/api.test.mjs': "import { reset } from '../support/db.mjs';\n", 'src/app.mjs': "import { run } from './run.mjs';\n" }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(jsDiff, { [jsHelper]: 'await db.exec("DELETE FROM orders");\n', 'tests/api.test.mjs': "import { reset } from '../support/db.mjs';\n", 'src/app.mjs': "import { reset } from '../support/db';\n" }), { tier: 2, reasons: [SQL_DELETE(jsHelper)] });
+
+  const rsHelper = 'crates/app/src/db_helper.rs';
+  const rsDiff = file(rsHelper, { add: ['sqlx::query("DELETE FROM orders").execute(pool).await?;'] });
+  assert.deepEqual(repoRisk(rsDiff, { [rsHelper]: 'pub fn reset() {}\n', 'crates/app/src/lib.rs': '#[cfg(test)]\nmod db_helper;\n' }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(rsDiff, { [rsHelper]: 'pub fn reset() {}\n', 'crates/app/src/lib.rs': 'pub mod db_helper;\n' }), { tier: 2, reasons: [SQL_DELETE(rsHelper)] });
+
+  const goHelper = 'pkg/testdb/reset.go';
+  const goDiff = file(goHelper, { add: ['db.Exec("DELETE FROM orders")'] });
+  assert.deepEqual(repoRisk(goDiff, { [goHelper]: 'package testdb\n', 'pkg/api/api_test.go': 'package api\nimport "example.com/mod/pkg/testdb"\n' }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(goDiff, { [goHelper]: 'package testdb\n', 'pkg/api/api_test.go': 'package api\nimport "example.com/mod/pkg/testdb"\n', 'pkg/api/server.go': 'package api\nimport "example.com/mod/pkg/testdb"\n' }), { tier: 2, reasons: [SQL_DELETE(goHelper)] });
+});
+
+test('#643: CLI and ghFileReader recognize a helper imported only by tests', () => {
+  const repo = tempFolder('bstack-tier-helper-');
+  const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
+  try {
+    git('init', '-q', '-b', 'main');
+    fs.mkdirSync(path.join(repo, 'helpers'));
+    fs.mkdirSync(path.join(repo, 'tests'));
+    fs.mkdirSync(path.join(repo, 'app'));
+    fs.writeFileSync(path.join(repo, 'helpers', 'db.py'), 'def reset(conn): pass\n');
+    fs.writeFileSync(path.join(repo, 'tests', 'test_api.py'), 'from helpers.db import reset\n');
+    fs.writeFileSync(path.join(repo, 'app', 'main.py'), 'x = 1\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'base');
+    git('checkout', '-q', '-b', 'feat');
+    fs.writeFileSync(path.join(repo, 'helpers', 'db.py'), 'def reset(conn):\n    conn.execute("DELETE FROM orders")\n');
+    const helperOnly = JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], { cwd: repo, encoding: 'utf8' }));
+    assert.deepEqual({ tier: helperOnly.tier, reasons: helperOnly.reasons }, { tier: 1, reasons: [] });
+    fs.writeFileSync(path.join(repo, 'app', 'main.py'), 'from helpers.db import reset\n');
+    const usedByApp = JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], { cwd: repo, encoding: 'utf8' }));
+    assert.equal(usedByApp.tier, 2);
+    assert.deepEqual(usedByApp.reasons, [SQL_DELETE('helpers/db.py')]);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+
+  const sha = 'a'.repeat(40);
+  const files = { 'helpers/db.py': 'conn.execute("DELETE FROM orders")\n', 'tests/test_api.py': 'from helpers.db import reset\n', 'app/main.py': 'x = 1\n' };
+  const gh = args => {
+    if (args[1] === `repos/o/r/git/trees/${sha}?recursive=1`) return JSON.stringify({ truncated: false, tree: Object.keys(files).map(p => ({ path: p, type: 'blob' })) });
+    if (args[1] === 'graphql') {
+      const q = args.find(a => a.startsWith('query='));
+      const data = {};
+      for (const [, alias, p] of q.matchAll(/(f\d+): object\(expression: "[^:]+:([^"]+)"\)/g)) data[alias] = { text: files[p], isBinary: false };
+      return JSON.stringify({ data: { repository: data } });
+    }
+    throw new Error(`unexpected ${args.join(' ')}`);
+  };
+  const r = riskTier(file('helpers/db.py', { add: ['conn.execute("DELETE FROM orders")'] }), { readFile: ghFileReader(gh, 'o/r', sha) });
+  assert.deepEqual(r, { tier: 1, reasons: [] });
+});
+
+test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added to application code still give SQL that deletes data', () => {
+  const cases = [
+    ['app/db.py', ['conn.execute("DELETE FROM orders WHERE id = ?")']],
+    ['app/db.py', ['conn.execute("DELETE IGNORE FROM orders WHERE id = 1")']],
+    ['app/db.py', ['conn.execute("WITH old AS (SELECT id FROM t) DELETE FROM t WHERE id IN (SELECT id FROM old)")']],
+    ['app/db.py', ['conn.execute("DROP TABLE orders")']],
+    ['app/db.py', ['conn.execute("DROP TABLE IF EXISTS orders")']],
+    ['app/db.py', ['conn.execute("DROP DATABASE analytics")']],
+    ['app/db.py', ['conn.execute("DROP SCHEMA staging CASCADE")']],
+    ['app/db.py', ['conn.execute("TRUNCATE orders")']],
+    ['app/db.py', ['conn.execute("TRUNCATE TABLE orders")']],
+    ['app/db.py', ['conn.execute("TRUNCATE ONLY public.orders RESTART IDENTITY CASCADE")']],
+    ['app/db.py', ['conn.execute(f"TRUNCATE {table}")']],
+    ['app/db.py', ['conn.execute("ALTER TABLE orders DROP COLUMN legacy")']],
+    ['app/db.py', ['conn.execute("ALTER TABLE orders DROP legacy")']],
+    ['app/db.py', ['conn.execute("""', '    ALTER TABLE orders', '    DROP COLUMN legacy', '""")']],
+    ['app/db.py', ['conn.execute("""', '    ALTER TABLE orders', '    DROP legacy', '""")']],
+    ['src/db.ts', ['await db.query("SELECT 1; DELETE FROM orders");']],
+  ];
+  for (const [p, add] of cases) {
+    for (const exposure of ['external', 'internal']) {
+      const r = riskTier(file(p, { add }), { exposure });
+      assert.equal(r.tier, 2, `${exposure} ${add.join(' / ')}: ${r.reasons.join('; ')}`);
+      assert.ok(r.reasons.includes(SQL_DELETE(p)), `${exposure} ${add.join(' / ')}: ${r.reasons.join('; ')}`);
+    }
+  }
+  const addCol = riskTier(file('app/db.py', { add: ['conn.execute("ALTER TABLE orders ADD COLUMN c int")'] }));
+  assert.deepEqual(addCol, { tier: 2, reasons: ['SQL schema statement: app/db.py'] });
+});
+
+test('#643: long SQL-like lines are classified in linear time', () => {
+  const started = performance.now();
+  for (const line of ['ALTER TABLE '.repeat(5000), `${' '.repeat(50000)}"TRUNCATE `, `${'class='.repeat(5000)}"TRUNCATE orders"`]) {
+    riskTier(file('app/db.py', { add: [line] }));
+  }
+  assert.ok(performance.now() - started < 1000);
 });
