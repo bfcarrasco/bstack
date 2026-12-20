@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The judge's first command (#598): checks out the PR head detached and prints all a judge needs about the PR in one answer.
 //   node judge-packet.mjs <n> -R owner/repo
-// Exits 1 and prints no part of the packet when GitHub does not answer or the head moves while it reads.
+// Exits 1 and prints no part of the packet when GitHub does not answer, the head moves while it reads, or the
+// worktree is not the judge's own (#587): the main worktree, or one with the PR's branch checked out, is someone else's.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -110,6 +111,14 @@ export function fitted(sections, store, max = MAX_PACKET_CHARS) {
 // git and gh print progress before the line that says what went wrong.
 const errorLine = e => /^(?:fatal|error): .*/m.exec(String(e.message))?.[0] ?? firstLine(e);
 
+function foreignWorktree(pr, git, cwd) {
+  const own = `judge in a worktree of your own (git worktree add --detach <dir> ${pr.headRefOid}) and run this command there`;
+  const gitDir = path.resolve(cwd, git(['rev-parse', '--git-dir']).trim());
+  if (gitDir === path.resolve(cwd, git(['rev-parse', '--git-common-dir']).trim())) return `this is the repository's main worktree, which no judge created: ${own}`;
+  const branch = git(['branch', '--show-current']).trim();
+  return branch === pr.headRefName ? `this worktree has ${branch}, the PR's branch, checked out, so it is its builder's: ${own}` : null;
+}
+
 const headMoved = (from, to) => new Stop(`the head moved from ${from} to ${to} while the packet was read: run the same command again`);
 
 // What the previous packet in this worktree was for, so the next one says when the head moved between them.
@@ -121,6 +130,8 @@ export function packet({ number, repo, cwd }, deps) {
   const git = args => deps.git(cwd, args);
   const pr = JSON.parse(gh(['pr', 'view', number, '-R', repo, '--json', PR_FIELDS]));
   const head = pr.headRefOid;
+  const foreign = foreignWorktree(pr, git, cwd);
+  if (foreign) throw new Stop(foreign);
   gh(['pr', 'checkout', number, '-R', repo, '--detach']);
   const checkedOut = git(['rev-parse', 'HEAD']).trim();
   if (checkedOut !== head) throw headMoved(head, checkedOut);

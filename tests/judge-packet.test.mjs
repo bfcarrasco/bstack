@@ -13,7 +13,8 @@ const PR5 = 'https://github.com/o/r/pull/5';
 const CREDENTIALS = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
 const repo = fs.realpathSync(tempFolder('bstack-packet-test-'));
 after(() => fs.rmSync(repo, { recursive: true, force: true }));
-const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const gitIn = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const git = (...args) => gitIn(repo, ...args);
 const commit = files => {
   for (const [name, content] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(repo, name)), { recursive: true });
@@ -29,6 +30,8 @@ const BASE = commit({ 'app.py': 'x = 1\n', 'tests/test_app.py': 'def test_a():\n
 const FIRST = commit({ 'app.py': 'x = 2\n' });
 const HEAD = commit({ 'app.py': 'x = 3\n', 'logo.png': Buffer.from([0, 1, 2, 0]), 'tests/test_app.py': 'import pytest\n@pytest.mark.skip\ndef test_a():\n    assert 1\n' });
 const HUGE = commit({ 'app.py': `${'y = 1\n'.repeat(MAX_PACKET_CHARS / 5)}` });
+const own = fs.realpathSync(tempFolder('bstack-judge-tree-'));
+git('worktree', 'add', '-q', '--detach', own, BASE);
 
 const issueUrl = (number, where = 'o/r') => `https://github.com/${where}/issues/${number}`;
 const issue = (number, where, comments = []) => ({ number, url: issueUrl(number, where), title: `Issue ${number}`, state: 'OPEN', body: `- [ ] criterion of ${where ?? 'o/r'}#${number}`, comments });
@@ -41,7 +44,7 @@ const judgedWith = (findings, sha, at, id) => ({
 // GitHub for PR 5 of o/r, whose head moves to `to` right before the call that starts with `movesAt`.
 function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body = 'Closes nothing', rollup = [], comments = [], fails = () => null } = {}) {
   let current = head;
-  return (_cwd, args) => {
+  return (cwd, args) => {
     const line = args.join(' ');
     if (movesAt && line.startsWith(movesAt)) current = to;
     const failure = fails(line);
@@ -50,7 +53,7 @@ function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body =
     if (line.startsWith('pr view')) {
       return JSON.stringify({ number: 5, url: PR5, title: 'feat: x', state: 'OPEN', headRefName: 'feat/x', headRefOid: current, baseRefName: 'main', baseRefOid: BASE, body, changedFiles: 3, closingIssuesReferences: closes.map(({ number, url }) => ({ number, url })), statusCheckRollup: rollup });
     }
-    if (line === 'pr checkout 5 -R o/r --detach') { git('checkout', '-q', '--detach', current); return ''; }
+    if (line === 'pr checkout 5 -R o/r --detach') { gitIn(cwd, 'checkout', '-q', '--detach', current); return ''; }
     if (line === `pr diff ${PR5}`) return diff();
     if (line.includes('repos/o/r/pulls/5/files')) {
       return git('diff', '--numstat', `${BASE}...${current}`).split('\n').map(l => l.split('\t')).map(([a, d, p]) => JSON.stringify({ path: p, from: null, status: 'modified', additions: Number(a) || 0, deletions: Number(d) || 0 })).join('\n');
@@ -68,21 +71,21 @@ function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body =
   };
 }
 
-function judge(options, args = ['5', '-R', 'o/r']) {
+function judge(options, args = ['5', '-R', 'o/r'], cwd = own) {
   const out = [];
   const err = [];
-  const code = main(args, { gh: github(options), git: realDeps.git }, { cwd: repo, log: t => out.push(t), error: t => err.push(t) });
+  const code = main(args, { gh: github(options), git: realDeps.git }, { cwd, log: t => out.push(t), error: t => err.push(t) });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
 const section = (out, title) => out.split(/^===== /m).find(s => s.startsWith(title))?.split('\n').slice(1).join('\n').trim();
 
 test('one command checks out the head detached and prints the PR, files, diff, checks and weakened checks', () => {
-  git('checkout', '-q', 'main');
+  gitIn(own, 'checkout', '-q', '-B', 'worktree-agent-1', BASE);
   const rollup = [{ __typename: 'CheckRun', name: 'tests', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'StatusContext', context: 'bstack/checks', state: 'SUCCESS' }, { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS', conclusion: '' }];
   const { code, out, err } = judge({ rollup, body: 'The ask.' });
   assert.equal(code, 0, err);
-  assert.equal(git('rev-parse', 'HEAD'), HEAD);
-  assert.equal(git('branch', '--show-current'), '', 'detached');
+  assert.equal(gitIn(own, 'rev-parse', 'HEAD'), HEAD);
+  assert.equal(gitIn(own, 'branch', '--show-current'), '', 'detached');
   const pr = section(out, 'PR 5: feat: x');
   for (const part of [PR5, `head ${HEAD}`, `base ${BASE} (main)`]) assert.ok(pr.includes(part), part);
   assert.equal(section(out, 'PR body'), 'The ask.');
@@ -149,7 +152,7 @@ test('what does not fit in one answer goes to a file the packet names: the diff 
   assert.match(fileOf('Diff'), /^diff --git a\/app\.py/);
   assert.equal(fileOf(`Closes ${issueUrl(1)}`), closes[0].body);
   assert.equal(section(out, 'PR body'), 'Closes nothing');
-  assert.equal(git('status', '--porcelain'), '', 'the files lie outside the working tree');
+  assert.equal(gitIn(own, 'status', '--porcelain'), '', 'the files lie outside the working tree');
 });
 
 test('a diff GitHub finds too large is read from the checkout', () => {
@@ -162,6 +165,29 @@ test('a checkout git refuses prints no packet and the line that says why', () =>
   const { code, out, err } = judge({ fails: line => line.startsWith('pr checkout') && 'From https://github.com/o/r\n * branch refs/pull/5/head -> FETCH_HEAD\nerror: Your local changes to the following files would be overwritten by checkout:\n\tapp.py' });
   assert.deepEqual([code, out], [1, '']);
   assert.match(err, /: error: Your local changes to the following files would be overwritten/);
+});
+
+test('the packet checks out nothing in the main worktree or the builder\'s, and a reproduction on base in its own leaves the builder as it was (#587)', () => {
+  const builder = fs.realpathSync(tempFolder('bstack-builder-tree-'));
+  git('worktree', 'add', '-q', '-b', 'feat/x', builder, HEAD);
+  const state = tree => [['rev-parse', 'HEAD'], ['branch', '--show-current'], ['status', '--porcelain']].map(args => gitIn(tree, ...args));
+  const [builderBefore, mainBefore] = [state(builder), state(repo)];
+  const ownTree = `judge in a worktree of your own (git worktree add --detach <dir> ${FIRST}) and run this command there`;
+  for (const [cwd, why] of [[builder, `this worktree has feat/x, the PR's branch, checked out, so it is its builder's: ${ownTree}`], [repo, `this is the repository's main worktree, which no judge created: ${ownTree}`]]) {
+    const refused = judge({ head: FIRST }, undefined, cwd);
+    assert.deepEqual([refused.code, refused.out], [1, '']);
+    assert.ok(refused.err.endsWith(why), refused.err);
+  }
+  assert.deepEqual([state(builder), state(repo)], [builderBefore, mainBefore]);
+
+  assert.equal(judge({ head: HEAD }).code, 0);
+  gitIn(own, 'checkout', BASE, '--', 'app.py');
+  assert.equal(fs.readFileSync(path.join(own, 'app.py'), 'utf8'), 'x = 1\n');
+  assert.deepEqual(state(builder), builderBefore);
+  assert.equal(fs.readFileSync(path.join(builder, 'app.py'), 'utf8'), 'x = 3\n');
+  gitIn(own, 'checkout', 'HEAD', '--', 'app.py');
+  git('worktree', 'remove', '--force', builder);
+  git('branch', '-D', 'feat/x');
 });
 
 test('a call without a PR number and a repo is refused', () => {
