@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, READINGS, UNRESOLVED, commandsIn, detaches, parseGit, redirectTargets } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, detaches, guardedCommands, parseGit, redirectTargets } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { BRIEFS_NAME, briefStore, postedOn, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
@@ -29,7 +29,7 @@ import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
 import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
-const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
+const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc', 'ls', 'dir', 'get-childitem', 'gci']);
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
@@ -145,8 +145,8 @@ function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgro
   const hostDeps = { ...deps, host, session, provider, call: detaches(line, dialect ?? 'posix') ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
-  for (const reading of Object.values(READINGS)) {
-    const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, reading), cwd, host);
+  for (const read of guardedCommands(line, dialect ?? 'posix')) {
+    const commands = located(read, cwd, host);
     for (const [i, c] of commands.entries()) {
       const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
@@ -455,8 +455,7 @@ const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCK
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 function pendingRule(c) {
-  if (READ_ONLY.has(c.cmd)) return null;
-  const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
+  const paths = [...(READ_ONLY.has(c.cmd) ? [] : pathArgs(c)), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
