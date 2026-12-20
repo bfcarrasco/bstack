@@ -217,7 +217,7 @@ export function takeMarksOff(gh, repo, members) {
 }
 
 const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
-const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|^(?!FAILED\b|E {2,}).*\bPASSED\b/;
+const PASSED_LINE = /^\s*(?:✔|✓|√|ok \d|PASS\b)|\.\.\. ok$|^(?!FAILED\b|E {2,})(?=.*\S::\S).*\bPASSED\b/;
 const FILE_HEADING = /^(?:[A-Za-z]:)?[^:]*[\\/][^:]*\.\w+$/;
 const FAILURE_MARK = /^\s*(?:✖|✗|✘|×|●|not ok\b|(?:--- )?FAIL\b|ERROR\b|[Ee]rror\b|E {2,}\S|\d+:\d+\s+error\b)|\bFAILED\b|\b\w*Error\b|\berror(?: ?\w+|\[\w+\])?:|\bpanicked at\b/;
 const LOCATION = /[\w/\\-]\.\w+[:(]\d+|\bline \d+\b|^\[(?:warn|error)\]|^Diff in /;

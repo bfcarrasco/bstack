@@ -84,6 +84,11 @@ test('short output is kept whole but for its passed tests and colours', () => {
   assert.deepEqual(decisiveLines('ok 1\n\u001b[31mnot ok 2 - adds\u001b[0m\n\nexit'), ['not ok 2 - adds', 'exit']);
 });
 
+test('a failure line with the word PASSED is kept, a passed pytest test is not', () => {
+  const output = 't.py::test_refund PASSED      [ 50%]\nPASSED t.py::test_total\nnot ok 2 - status stays PASSED after a refund\nexit';
+  assert.deepEqual(decisiveLines(output), ['not ok 2 - status stays PASSED after a refund', 'exit']);
+});
+
 test('lines left out of long output leave a mark', () => {
   const lines = decisiveLines(Array.from({ length: 500 }, (_, i) => `note ${i}`).join('\n'));
   assert.deepEqual([lines.length, lines[9], lines[10], lines[11]], [21, 'note 9', '…', 'note 490']);
