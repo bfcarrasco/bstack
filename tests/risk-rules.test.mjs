@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -28,7 +29,7 @@ const HISTORY = [
 ];
 
 before(() => {
-  home = fs.mkdtempSync(path.join(os.tmpdir(), 'risk-rules-'));
+  home = tempFolder('risk-rules-');
   repo = path.join(home, 'shop');
   fs.mkdirSync(repo);
   const git = (args, env = {}) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...process.env, ...env } });

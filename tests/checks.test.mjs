@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checks, realDeps } from '../plugins/bstack/scripts/checks.mjs';
@@ -249,7 +249,7 @@ test('a status GitHub refuses is a setup error with its message', () => {
 });
 
 test('the CLI runs every command in a real repo and reports why nothing was posted', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-'));
+  const dir = tempFolder('bstack-checks-');
   try {
     const repo = path.join(dir, 'repo');
     const bin = path.join(dir, 'bin');
@@ -292,7 +292,7 @@ test('a cargo command runs under the target lock, any other command as written',
 // #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists or
 // the ignored deps/ (installed dependencies, as node_modules) is missing.
 function baseFixture({ badOnBase, newCheck = false }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-base-'));
+  const dir = tempFolder('bstack-checks-base-');
   const origin = path.join(dir, 'origin.git');
   const repo = path.join(dir, 'repo');
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' });

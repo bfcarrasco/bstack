@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { READINGS, splitSegments, tokenize, commandsIn, detaches, parseGit, redirectTargets, scriptCommands, withoutHeredocBodies, words } from '../plugins/bstack/scripts/lib/shell.mjs';
 import { cpuTimeOf, workCounter } from './work-count.mjs';
@@ -276,7 +276,7 @@ test('#238: what comes before ${ decides whether bash reads a parameter; the spl
   const bash = spawnSync('bash', ['-c', 'true']).status === 0;
   for (const [line, runs] of BEFORE_A_BRACE) {
     if (bash) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'brace-'));
+      const dir = tempFolder('brace-');
       spawnSync('bash', [], { cwd: dir, input: line });
       const ran = fs.existsSync(path.join(dir, 'M'));
       fs.rmSync(dir, { recursive: true, force: true });
@@ -334,7 +334,7 @@ test("#313: a backslash in $'...' escapes the next character, as in bash; the sp
   const bash = spawnSync('bash', ['-c', 'true']).status === 0;
   for (const [line, runs] of ANSI_C_QUOTES) {
     if (bash) {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ansi-c-'));
+      const dir = tempFolder('ansi-c-');
       spawnSync('bash', [], { cwd: dir, input: line });
       const ran = fs.existsSync(path.join(dir, 'M'));
       fs.rmSync(dir, { recursive: true, force: true });
@@ -409,7 +409,7 @@ test('#477: a bracket that the scan of another one passed closes where a scan of
 const bashIsMissing = spawnSync('bash', ['-c', 'true']).status !== 0;
 
 function bashRunsTouch(line) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bash-runs-'));
+  const dir = tempFolder('bash-runs-');
   try {
     spawnSync('bash', [], { cwd: dir, input: line, timeout: 20000 });
     return fs.existsSync(path.join(dir, 'M'));

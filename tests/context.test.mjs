@@ -1,10 +1,10 @@
 // #399: the session-start text comes from one entry point, context.text, for a given scripts folder;
 // the Claude Code hook is an adapter over it.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contextText } from '../plugins/bstack/scripts/context.mjs';
@@ -12,7 +12,7 @@ import { contextText } from '../plugins/bstack/scripts/context.mjs';
 const DECIDE = fileURLToPath(new URL('../plugins/bstack/scripts/decide.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
-const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-context-'));
+const cache = tempFolder('bstack-context-');
 const decide = input => spawnSync(process.execPath, [DECIDE, 'context.text'], { input, encoding: 'utf8' });
 const hook = (start, env = {}) => {
   const { CARGO_TARGET_DIR, ...rest } = process.env;

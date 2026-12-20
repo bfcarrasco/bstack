@@ -1,15 +1,15 @@
 // #538: the judge of a PR runs on another linked machine as a child thread, else here, and leaves nothing behind there.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { clean, start, taskFor, wait } from '../plugins/bstack/scripts/judge-away.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/judge-away.mjs', import.meta.url));
-const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judge-away-')));
+const root = fs.realpathSync.native(tempFolder('bstack-judge-away-'));
 after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
 
 const MODELS = [{ id: 'claude-opus-5-5' }, { id: 'claude-haiku-5-5' }];

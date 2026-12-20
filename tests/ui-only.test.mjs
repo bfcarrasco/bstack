@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DIFF_PREFIXES, riskTier, uiOnly } from '../plugins/bstack/scripts/risk-tier.mjs';
@@ -12,7 +12,7 @@ const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', 
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'core.autocrlf=false', ...args], { encoding: 'utf8' });
 
 function inRepo(run) {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-ui-only-'));
+  const repo = tempFolder('bstack-ui-only-');
   try {
     git(repo, 'init', '-q', '-b', 'main');
     return run(repo);

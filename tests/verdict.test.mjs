@@ -1,7 +1,7 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
@@ -14,7 +14,7 @@ const SHA = 'c'.repeat(40);
 
 // An agent transcript as Claude Code writes it: one JSON entry per line.
 function transcript(entries) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-test-')), 'agent.jsonl');
+  const file = path.join(tempFolder('bstack-test-'), 'agent.jsonl');
   fs.writeFileSync(file, entries.map(e => JSON.stringify(e)).join('\n') + '\n');
   return file;
 }
@@ -229,7 +229,7 @@ test('a connection the remote end resets is transient on Windows and POSIX', () 
 });
 
 test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guard posts it at the next merge', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-pending-'));
+  const dir = tempFolder('bstack-pending-');
   const store = pendingStore(dir);
   const clock = outage(Infinity);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: store.save });

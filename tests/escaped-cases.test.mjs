@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { caseOf, knownPattern, main, options, requestOf, sanitize } from '../plugins/bstack/scripts/escaped-cases.mjs';
 import { SHIPPED_CASES, judgePrompt, pattern, readCases } from '../plugins/bstack/scripts/judge-bench.mjs';
@@ -34,7 +34,7 @@ const fakeGh = ({ gone = [] } = {}) => (_cwd, args) => {
 };
 
 before(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'escaped-cases-'));
+  dir = tempFolder('escaped-cases-');
   const git = (args, env = {}) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...process.env, ...env } });
   git(['init', '-q', '-b', 'main']);
   git(['remote', 'add', 'origin', `https://github.com/${REPO}.git`]);

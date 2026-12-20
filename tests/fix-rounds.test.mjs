@@ -1,11 +1,11 @@
 // #253: fix rounds end. A later judge gets the posted findings and the diff since the last judged head
 // from the guard, a repeated finding is not new, a fourth judge after three blocking rounds is refused,
 // and a fix outside the files the findings name gets a full fresh judgement.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
@@ -54,7 +54,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
   return { gh, calls, git: () => { throw new Error('no git'); }, readFile: () => null, pending: { list: () => [], remove: () => {} } };
 }
 
-const briefsIn = (dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-briefs-'))) => briefStore(dir);
+const briefsIn = (dir = tempFolder('bstack-briefs-')) => briefStore(dir);
 
 // What the judge of PR 5 is told at its start, '' for a judge that gets nothing.
 function startJudge(opts, deps = github(opts)) {
@@ -278,7 +278,7 @@ test('#522: agent.plan still adds the fix-round text to the task, for agents wit
 });
 
 test('#522: the hook hands the saved text to the judge when it starts, and never prints a changed input', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-home-'));
+  const home = tempFolder('bstack-home-');
   const env = { ...process.env, HOME: home, USERPROFILE: home, PATH: home, Path: home };
   const script = fileURLToPath(new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url));
   const hook = input => spawnSync(process.execPath, [script], { input: JSON.stringify({ session_id: 's1', cwd: home, ...input }), encoding: 'utf8', env });

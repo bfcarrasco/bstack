@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countFiles, countSource, decodeSource } from '../plugins/bstack/scripts/comments.mjs';
@@ -574,7 +574,7 @@ test('a UTF-16 file is decoded by its byte order mark', () => {
   assert.equal(decodeSource(le), text);
   assert.equal(decodeSource(be), text);
   assert.equal(decodeSource(Buffer.from(text)), text);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-comments-'));
+  const dir = tempFolder('bstack-comments-');
   try {
     fs.writeFileSync(path.join(dir, 'a.ps1'), le);
     fs.writeFileSync(path.join(dir, 'b.ps1'), be);
@@ -598,7 +598,7 @@ test('an unknown file type is not counted', () => {
 });
 
 function fixtureRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-comments-'));
+  const dir = tempFolder('bstack-comments-');
   const write = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), text);

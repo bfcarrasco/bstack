@@ -1,9 +1,9 @@
 // #398: a judge that is not a Claude Code subagent checks and posts its verdict by command.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
@@ -167,7 +167,7 @@ test('#398: the author comes from the environment when the caller names none', (
 
 // gh is node itself under that name, so `gh pr ...` and `gh api ...` run the files pr and api in the cwd.
 function fakeGh() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-command-'));
+  const dir = tempFolder('bstack-verdict-command-');
   const bin = path.join(dir, 'bin');
   const work = path.join(dir, 'work');
   const log = path.join(dir, 'gh.log');
@@ -195,7 +195,7 @@ test('#398: verdict.mjs post with a report file posts the comment and the status
   assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=antigravity/gemini-4-carbon/thread-1 `, 'm'));
 });
 
-const PLUGIN = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-antigravity-'));
+const PLUGIN = tempFolder('bstack-verdict-antigravity-');
 after(() => fs.rmSync(PLUGIN, { recursive: true, force: true }));
 
 test('#416: an Antigravity judge that runs its skill\'s command with the id the session-start hook gave it is recorded by that id', () => {
