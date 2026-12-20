@@ -1,4 +1,4 @@
-import { removeTree, RUN_PREFIX, runFolder, tempFolder } from './temp.mjs';
+import { removeTree, RUN_MARKER, RUN_PREFIX, runFolder, tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -58,7 +58,8 @@ test('a run that was killed leaves its folder, and the next run removes it', asy
   await exited(child);
   assert.deepEqual(fs.readdirSync(temp), [path.basename(printed)]);
   const pid = path.basename(printed).split('-')[1];
-  const others = ['bstack-runs-bc', `bstack-${pid}-longer-name`, `bstack-${pid}-abc`, `bstack-verdict-${pid}-1.md`];
+  const unmarked = `${RUN_PREFIX}${spawnSync(process.execPath, ['-e', '0']).pid}`;
+  const others = [unmarked, 'bstack-runs-bc', `bstack-${pid}-longer-name`, `bstack-${pid}-abc`, `bstack-verdict-${pid}-1.md`];
   for (const name of others) fs.mkdirSync(path.join(temp, name));
   const next = node(temp, `import ${JSON.stringify(helper)};`);
   assert.equal(next.status, 0, next.stderr);
@@ -72,7 +73,7 @@ test('a run that is still going keeps its folder while another run starts and en
     const other = node(temp, `import { tempFolder } from ${JSON.stringify(helper)}; tempFolder();`);
     assert.equal(other.status, 0, other.stderr);
     assert.deepEqual(fs.readdirSync(temp), [path.basename(printed)]);
-    assert.equal(fs.readdirSync(printed).length, 1);
+    assert.equal(fs.readdirSync(printed).filter(name => name !== RUN_MARKER).length, 1);
   } finally {
     child.kill();
     await exited(child);
@@ -105,12 +106,25 @@ const dir = tempFolder('locked-'); fs.writeFileSync(dir + '/file', 'x'); fs.chmo
 
 test('a killed run folder that cannot be taken over is named and fails the process', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const temp = tempFolder('stuck-');
-  const stale = path.join(temp, `${RUN_PREFIX}${spawnSync(process.execPath, ['-e', '0']).pid}-stuck1`);
-  fs.mkdirSync(stale, { mode: 0o500 });
+  const stale = path.join(temp, `${RUN_PREFIX}${spawnSync(process.execPath, ['-e', '0']).pid}`);
+  fs.mkdirSync(stale);
+  fs.writeFileSync(path.join(stale, RUN_MARKER), '');
+  fs.chmodSync(stale, 0o500);
   const run = node(temp, `import ${JSON.stringify(helper)};`);
   fs.chmodSync(stale, 0o700);
   assert.equal(run.status, 1);
   assert.ok(run.stderr.includes(`could not take over ${stale}:`), run.stderr);
+});
+
+test('a folder with the run folder name of the current pid but no marker stops the run instead of being removed', () => {
+  const temp = tempFolder('foreign-');
+  const run = node(temp, `import { mkdirSync, writeFileSync } from 'node:fs'; import { join } from 'node:path';
+const own = join(process.env.TMPDIR, 'bstack-' + process.pid); mkdirSync(own); writeFileSync(join(own, 'keep.txt'), 'x');
+try { await import(${JSON.stringify(helper)}); } catch (err) { console.log(err.message); }`);
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /exists without \.bstack-test-run; it is not a test run's and is left alone/);
+  const [own] = fs.readdirSync(temp);
+  assert.deepEqual(fs.readdirSync(path.join(temp, own)), ['keep.txt']);
 });
 
 test('the leak check names what a command left in the temp folder and fails', () => {
