@@ -183,7 +183,7 @@ A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and i
 
 ### Exposure
 
-`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`), code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
+`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`, `DROP TABLE`, `DATABASE`, `SCHEMA` or `COLUMN`, `ALTER TABLE ... DROP`) on an added or changed line outside test files, code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
 
 ## What the guard holds
 
