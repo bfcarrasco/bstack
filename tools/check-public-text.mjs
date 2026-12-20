@@ -7,30 +7,10 @@
 // one case-insensitive regex per line. Exit 0 clean or no list, 1 on hits, 2 on a bad list;
 // with --require-list no list, or one with no pattern, is also 2.
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { isMain } from '../plugins/bstack/scripts/lib/is-main.mjs';
+import { DEFAULT_NAMES_FILE, namesSource, parsePatterns } from '../plugins/bstack/scripts/lib/private-names.mjs';
 
-export const DEFAULT_NAMES_FILE = path.join(os.homedir(), '.config', 'bstack', 'private-names.txt');
-
-export function namesSource({ namesFile, env = process.env, defaultFile = DEFAULT_NAMES_FILE }) {
-  if (namesFile) return { origin: namesFile, text: fs.readFileSync(namesFile, 'utf8') };
-  if (env.BSTACK_PRIVATE_NAMES?.trim()) return { origin: 'BSTACK_PRIVATE_NAMES', text: env.BSTACK_PRIVATE_NAMES };
-  if (fs.existsSync(defaultFile)) return { origin: defaultFile, text: fs.readFileSync(defaultFile, 'utf8') };
-  return null;
-}
-
-export function parsePatterns(text) {
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  return lines.map((line, index) => {
-    try {
-      return new RegExp(line, 'i');
-    } catch {
-      throw new Error(`pattern ${index} is not a valid regular expression`);
-    }
-  });
-}
+export { DEFAULT_NAMES_FILE, namesSource, parsePatterns };
 
 const numberFromUrl = url => Number(url.split('/').pop());
 
