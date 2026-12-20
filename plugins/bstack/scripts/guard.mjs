@@ -145,13 +145,13 @@ function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgro
   const hostDeps = { ...deps, host, session, provider, call: detaches(line, dialect ?? 'posix') ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
-  for (const read of guardedCommands(line, dialect ?? 'posix')) {
+  for (const read of guardedCommands(line, dialect ?? 'posix', keepsTextAsData)) {
     const commands = located(read, cwd, host);
     for (const [i, c] of commands.entries()) {
       const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
       if (reason) return reason;
     }
   }
@@ -367,6 +367,30 @@ function resolvedDir(target, here, dialect, paths) {
   return paths.resolvePath(here ?? '', literal, dialect);
 }
 
+// Programs that never run what they read. An interpreter runs only the script it is given, which may be the text.
+const KEEPS_INPUT_AS_DATA = new Set(['', 'cat', 'tee', 'grep', 'head', 'tail', 'wc', 'ls', 'cd', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod',
+  'echo', 'printf', 'test', '[', 'true', 'false', 'sleep', 'for', 'done', 'fi', 'node', 'python3', 'python']);
+// The git and gh subcommands that fire no git hook and run no alias.
+const GIT_KEEPS_INPUT_AS_DATA = new Set(['status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'blame', 'describe', 'grep']);
+const GH_KEEPS_INPUT_AS_DATA = new Set(['pr create', 'pr view', 'pr comment', 'pr edit', 'pr list', 'pr checks', 'pr diff', 'pr review', 'pr ready',
+  'issue create', 'issue view', 'issue comment', 'issue edit', 'issue list', 'issue close', 'issue reopen', 'api', 'run view', 'run list']);
+const NAMED_BY_PATH_OR_VARIABLE = /[\\/$%`]/;
+const ELEVATES = /(?:^|[\s;&|(`])(?:sudo|doas|pkexec|run0)(?=\s|$)/m;
+const SETS_UP_GIT = /\.git(?:config)?(?:[\\/\s"']|$)|[\\/]git[\\/]config|GIT_|husky|hooks[\\/]/;
+
+function keepsInputAsData(c) {
+  if (NAMED_BY_PATH_OR_VARIABLE.test(c.program ?? '')) return false;
+  if (c.cmd === 'gh') {
+    const [group, action] = ghSubcommand(c.args);
+    return GH_KEEPS_INPUT_AS_DATA.has(group === 'api' ? group : `${group} ${action}`);
+  }
+  if (c.cmd !== 'git') return KEEPS_INPUT_AS_DATA.has(c.cmd);
+  const { sub, config, aliases } = parseGit(c.args, c.expressions);
+  return GIT_KEEPS_INPUT_AS_DATA.has(sub) && !config.length && !aliases;
+}
+
+const keepsTextAsData = (commands, line) => !ELEVATES.test(line) && !SETS_UP_GIT.test(line) && commands.every(keepsInputAsData);
+
 function hiddenRule(c) {
   if (!c.hidden) return null;
   return `The guard cannot tell which command ${c.text.split(c.hidden)[0]}${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
@@ -454,8 +478,14 @@ const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about it
 const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
-function pendingRule(c) {
-  const paths = [c.program ?? '', ...(READ_ONLY.has(c.cmd) ? [] : pathArgs(c)), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
+const NULL_DEVICE = /^(\/dev\/null|nul|\$null)$/i;
+const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
+
+// A read-only command may name a guarded folder only when no other command of the line can take what it prints as paths.
+function pendingRule(c, commands) {
+  const redirects = redirectTargets(c.text, c.dialect, c.reading).map(w => w.text);
+  const readOnly = READ_ONLY.has(c.cmd) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
+  const paths = [c.program ?? '', ...(readOnly ? [] : pathArgs(c)), ...redirects];
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 

@@ -976,14 +976,6 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
   return out;
 }
 
-// Programs that never run what they read as commands. The interpreters run only the script they are given, which may be the text.
-const KEEPS_INPUT_AS_DATA = new Set(['', 'cat', 'tee', 'grep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'tr', 'jq', 'diff', 'base64',
-  'ls', 'cd', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod', 'echo', 'printf', 'test', '[', 'true', 'false', 'sleep', 'export', 'for', 'done', 'fi',
-  'git', 'gh', 'node', 'python3', 'python']);
-const NAMED_BY_PATH_OR_VARIABLE = /[\\/$%`]/;
-const ELEVATES = /(?:^|[\s;&|(`])(?:sudo|doas)(?=\s|$)/m;
-const mayRunText = (commands, data) => ELEVATES.test(data) || commands.some(c => !KEEPS_INPUT_AS_DATA.has(c.cmd) || NAMED_BY_PATH_OR_VARIABLE.test(c.program ?? ''));
-
 // Of a heredoc's text bash runs only the substitutions, and none when its end word is quoted.
 function withHeredocTextsAsData(line) {
   const texts = [];
@@ -992,14 +984,14 @@ function withHeredocTextsAsData(line) {
 }
 
 // The commands the guard checks, one list per reading. The older readings do not know heredocs, so of each heredoc outside a
-// substitution they read only what bash runs, and the whole text too unless every command of the line keeps what it reads as data.
-export function guardedCommands(line, dialect) {
+// substitution they read only what bash runs, and the whole text too unless keepsTextAsData(commands, line) says no command runs it.
+export function guardedCommands(line, dialect, keepsTextAsData) {
   const data = dialect === 'posix' ? withHeredocTextsAsData(line) : line;
   return Object.values(READINGS).map(reading => {
     const read = text => commandsIn(text, 0, dialect, '', { n: 0 }, false, reading);
     if (reading.exact || data === line) return read(line);
     const commands = read(data);
-    return mayRunText(commands, data) ? [...commands, ...read(line)] : commands;
+    return keepsTextAsData(commands, data) ? commands : [...commands, ...read(line)];
   });
 }
 

@@ -1313,6 +1313,15 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
       `alias r=bash; r <<'EOF'\n${command}\nEOF`,
       `cat <<'EOF' | awk '{ system($0) }'\n${command}\nEOF`,
       `ssh host <<'EOF'\n${command}\nEOF`,
+      `git -c alias.r='!sh' r <<'EOF'\n${command}\nEOF`,
+      `git r <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x .git/hooks/pre-commit\ngit commit -m x`,
+      `cat > .husky/pre-push <<'EOF'\n${command}\nEOF\ngit push -u origin HEAD`,
+      `cat > .githooks/pre-push <<'EOF'\n${command}\nEOF\ngh pr create --title t --body x`,
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="sh f" git status <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/post-checkout <<'EOF'\n${command}\nEOF\ngh pr checkout 5`,
+      `cat <<'EOF' | sort --compress-program=sh\n${command}\nEOF`,
+      `cat <<'EOF' | doas sh\n${command}\nEOF`,
       `cat > s.sh <<'EOF'\n${command}\nEOF\nchmod +x s.sh && ./s.sh`,
       `cat > "$D/s.sh" <<'EOF'\n${command}\nEOF\n"$D/s.sh"`,
     ];
@@ -1323,11 +1332,14 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
 test('#517: listing or reading the merge-locks folder is no write, a write to it still is', () => {
   const locks = '~/.claude/bstack/merge-locks';
   for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`]) allowed(shell(command));
-  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
+  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls -d ${locks}/* | xargs rm -f`, `ls ${locks} | grep o | xargs rm`, `ls ${locks} > list; xargs rm < list`, `x=$(ls -d ${locks}/*); rm $x`, `for f in ${locks}/*; do rm "$f"; done`, `rm $(ls -d ${locks}/*)`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
     assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
   }
   allowed(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));
   blocked(ps(`Remove-Item $HOME\\.claude\\bstack\\merge-locks\\o_r.json`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | Remove-Item`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | ForEach-Object { Remove-Item $_ }`));
+  for (const command of [`ls ${locks} 2>/dev/null`, `ls ${locks} | head -3; git status`]) allowed(shell(command));
 });
 
 test("#445: what the readings before it refuse in these forms is still refused", () => {
