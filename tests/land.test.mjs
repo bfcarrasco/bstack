@@ -345,6 +345,53 @@ test('a FAIL waits for the checks and is then one round of fixes; UNPROVEN and t
   assert.equal((await w.land()).answer.next, 'wait');
 });
 
+test('#645: the owner\'s OK at the cap carries over a merge of main that keeps the PR diff, never over a change of the PR\'s files', async () => {
+  const capped = async () => {
+    const { w } = await opened();
+    for (const sha of ['1', '2', '3'].map(n => n.repeat(40))) w.judge('FAIL tier=1 blocking=1', sha);
+    w.commit('fixed', { 'b.js': 'export const b = 3;\n' });
+    w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
+    assert.equal((await w.land()).answer.next, 'wait');
+    w.end('success', '1 command passed');
+    return w;
+  };
+  const w = await capped();
+  const okd = w.head();
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+  w.see();
+  assert.notEqual(w.head(), okd);
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+
+  const changed = await capped();
+  changed.commit('own change', { 'b.js': 'export const b = 4;\n' });
+  const { answer } = await changed.land();
+  assert.deepEqual([answer.next, answer.state, changed.hub.merges], ['owner', 'capped', 0]);
+  assert.match(answer.question, new RegExp(`bstack-user-ok sha=${changed.head()}`));
+});
+
+test('#645 F1: land counts a carried owner OK for the UNPROVEN it saw, not for a fresh UNPROVEN after it', async () => {
+  const okd = async () => {
+    const { w } = await opened();
+    w.judge('UNPROVEN tier=1 missing=a phone');
+    w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
+    w.end('success', '1 command passed');
+    w.baseMoves({ 'z.js': 'const z = 1;\n' });
+    assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+    w.see();
+    w.end('success', '1 command passed');
+    return w;
+  };
+  const seen = await okd();
+  assert.deepEqual(brief(await seen.land()), ['done', 'merged']);
+  const fresh = await okd();
+  fresh.judge('UNPROVEN tier=1 missing=a car');
+  const { answer } = await fresh.land();
+  assert.deepEqual([answer.next, answer.state, fresh.hub.merges], ['owner', 'unproven', 0]);
+  assert.match(answer.question, /a car.*bstack-user-ok sha=/);
+});
+
 test('a change of the risk policy needs the owner after its verdict', async () => {
   const { w, first } = await opened({ files: { '.github/risk-paths.txt': 'a.js\n' } });
   assert.deepEqual([first.answer.next, first.answer.tier], ['judge', 2]);
