@@ -636,6 +636,14 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
   assert.match(answer.command, /--revert-undoes$/);
   assert.deepEqual(brief(await w.land('--revert-undoes')), ['done', 'merged']);
 
+  const { first: { answer: running } } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } }, '--revert-undoes');
+  assert.match(running.wait.command, /land\.mjs" wait 1 [0-9a-f]{40} --revert-undoes$/);
+  const waited = await made();
+  const { answer: green } = await waited.land('wait', '1', waited.head(), '--revert-undoes');
+  assert.deepEqual([green.next, green.state], ['fix', 'ready-to-merge']);
+  assert.match(green.command, /land\.mjs" --revert-undoes$/);
+  assert.deepEqual(brief(await waited.land('--revert-undoes')), ['done', 'merged']);
+
   const okd = await made();
   okd.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${okd.head()}` });
   okd.baseMoves({ 'z.js': 'const z = 1;\n' });
@@ -874,7 +882,12 @@ test('a run bounded-run starts under a given handle is found again by that handl
 });
 
 test('the script prints one JSON object and exits 2 on arguments it does not know', () => {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [LAND, '--force'], { encoding: 'utf8' });
-  assert.equal(status, 2, stderr);
-  assert.equal(JSON.parse(stdout).state, 'refused');
+  const head = 'a'.repeat(40);
+  for (const args of [['--force'], ['wait', '1', head, '--force'], ['wait', '1', head, '--revert-undoes', '--revert-undoes'], ['wait', '1', head, '--fast-passed']]) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [LAND, ...args], { encoding: 'utf8' });
+    assert.equal(status, 2, stderr);
+    const answer = JSON.parse(stdout);
+    assert.equal(answer.state, 'refused');
+    assert.match(answer.problems[0], /land\.mjs wait <pr> <head> \[--revert-undoes\]/);
+  }
 });
