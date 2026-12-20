@@ -45,8 +45,16 @@ function playwrightCacheOf(platform, env, home) {
   return chosen && chosen !== '0' ? chosen : platform.cache(env, home);
 }
 
+function namesIn(dir) {
+  try {
+    return fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
 function inPlaywrightCache(dir, layouts) {
-  const revisions = (fs.existsSync(dir) ? fs.readdirSync(dir) : [])
+  const revisions = namesIn(dir)
     .map(name => PLAYWRIGHT_CHROMIUM.exec(name))
     .filter(Boolean)
     .sort((a, b) => b[1] - a[1]);

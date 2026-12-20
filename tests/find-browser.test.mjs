@@ -83,3 +83,20 @@ test('#578: with no browser anywhere, the error says no browser was found, where
     return true;
   });
 });
+
+test('#578: a Playwright cache that is a file or cannot be read counts as empty, so a browser on PATH still runs', () => {
+  const { root, home, env } = machine();
+  const bin = path.join(root, 'bin');
+  const chromium = place(bin, 'chromium');
+  const notFolder = place(root, 'browsers');
+  const locked = path.join(root, 'locked');
+  fs.mkdirSync(locked, { mode: 0o000 });
+  try {
+    for (const cache of [notFolder, locked]) {
+      assert.equal(findBrowser({ platform: 'linux', env: { ...env, PATH: bin, PLAYWRIGHT_BROWSERS_PATH: cache }, home }), chromium, cache);
+      assert.throws(() => findBrowser({ platform: 'linux', env: { ...env, PLAYWRIGHT_BROWSERS_PATH: cache }, home }), error => error.summary === NO_BROWSER, cache);
+    }
+  } finally {
+    fs.chmodSync(locked, 0o755);
+  }
+});
