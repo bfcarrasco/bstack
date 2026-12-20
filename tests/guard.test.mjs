@@ -1338,6 +1338,14 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
       `cat > a.md <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
       `gh issue create --title t --body-file - <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
       `cat > a.md <<EOF\n$(\ncat <<'I'\n)\nI\n${command}\n)\nEOF`,
+      `cat > grep <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x grep\nmkdir -p ~/.local/bin && cp grep ~/.local/bin/grep\ngrep -c x README.md`,
+      `tee ~/.local/bin/cat <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x ~/.local/bin/cat\ncat README.md`,
+      `cat > s <<'E'\n#!/usr/bin/env node\n${command}\nE\nchmod +x s\nmv s ~/.local/bin/node\nnode -v`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/gre?\ngrep x y`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git\ngh pr create --title t --body x`,
+      `cat > s.js <<'E'\n${command}\nE\nnode s.js`,
+      `cat > s.py <<'E'\n${command}\nE\npython3 -m s`,
+      `cat > s.js <<'E'\n${command}\nE\nnode -r ./s.js -e 1`,
     ];
     for (const line of ran) assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
   }
@@ -1345,7 +1353,8 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
 
 test('#517: listing or reading the merge-locks folder is no write, a write to it still is', () => {
   const locks = '~/.claude/bstack/merge-locks';
-  for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`]) allowed(shell(command));
+  const pending = '~/.claude/bstack/pending-verdicts/o_r__5.json';
+  for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`, `cat ${pending} | python3 -m json.tool`, `cat ${pending}; echo "$HOME"`, `grep -l x ${locks}/*; echo done $?`, `grep x ${locks}/* > out.txt`]) allowed(shell(command));
   for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls -d ${locks}/* | xargs rm -f`, `ls ${locks} | grep o | xargs rm`, `ls ${locks} > list; xargs rm < list`, `x=$(ls -d ${locks}/*); rm $x`, `for f in ${locks}/*; do rm "$f"; done`, `rm $(ls -d ${locks}/*)`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
     assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
   }
