@@ -226,8 +226,17 @@ const ADDED_OR_REMOVED = [
 
 const RULES_BY_SIGN = { '+': [...ADDED_OR_REMOVED, ...ADDED], '-': ADDED_OR_REMOVED };
 
-const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED})|${oneLineStrings()}`, 'g');
-const outsideStrings = l => l.replace(STRING_OR_KEPT_TOKEN, (token, kept) => kept ?? `${token[0]}${' '.repeat(token.length - 2)}${token.at(-1)}`);
+const ONE_LINE_COMMENT = String.raw`\/\*.*?(?:\*\/|$)|\/\/.*`;
+const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED}|${ONE_LINE_COMMENT})|${oneLineStrings()}|(['"\x60])`, 'g');
+const blankInside = token => `${token[0]}${' '.repeat(token.length - 2)}${token.at(-1)}`;
+const outsideStrings = l => {
+  let unclosed = false;
+  const read = l.replace(STRING_OR_KEPT_TOKEN, (token, kept, lone) => {
+    unclosed ||= Boolean(lone);
+    return kept ?? lone ?? blankInside(token);
+  });
+  return unclosed ? l : read;
+};
 const WEAKENING_ADDED = [
   [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped', outsideStrings],
   [/continue-on-error:\s*true|\|\|\s*true\b/, 'CI step allowed to fail'],

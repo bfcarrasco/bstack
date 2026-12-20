@@ -1342,6 +1342,8 @@ test('#617: a real skip still counts beside a string or a regex literal', () => 
     ['tests/api.test.mjs', "  it.skip(\"it's flaky\", () => {});"],
     ['tests/api.test.mjs', "const name = 'x'; it.skip(name, () => {});"],
     ['tests/api.test.mjs', "if (/['\"]/.test(x)) it.skip('a', () => {});"],
+    ['tests/api.test.mjs', "/* don't */ it.skip('a', () => {});"],
+    ['tests/api.test.mjs', `const s = '${'x'.repeat(1100)}'; it.skip('a', () => {});`],
     ['tests/test_api.py', '@pytest.mark.skip(reason="it\'s slow")'],
     ['crates/app/tests/api.rs', '#[ignore]'],
     ['crates/app/tests/api.rs', '#[ignore = "slow"]'],
