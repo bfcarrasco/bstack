@@ -1,16 +1,16 @@
 // #601: build threads start from a lean profile that setup makes beside the normal one, which it never changes.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { report, setUp, startOf } from '../plugins/bstack/scripts/lean-profile.mjs';
 import { options } from '../plugins/bstack/scripts/transcripts.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/lean-profile.mjs', import.meta.url));
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lean-test-'));
+const root = tempFolder('bstack-lean-test-');
 after(() => fs.rmSync(root, { recursive: true, force: true }));
 
 const INIT = { type: 'system', subtype: 'init', plugins: [{ source: 'bstack@bstack' }, { source: 'cc-plugin-telemetry@builtin' }], mcp_servers: [], skills: ['bstack:mode', 'doctor'], agents: ['bstack:judge'] };

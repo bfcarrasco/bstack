@@ -1,5 +1,6 @@
 // #403: merge.check refuses a verdict whose recorded session is the session asking to merge, and lets it
 // through when the sessions differ or either is unknown. Mistake-proof, not forgery-proof (#391).
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { commentBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-self-judged-'));
+const temp = tempFolder('bstack-self-judged-');
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 build(path.join(temp, 'plugin'), fileURLToPath(new URL('../plugins/bstack', import.meta.url)));
 const { preTool } = await import(pathToFileURL(path.join(temp, 'plugin', 'hooks', 'pre-tool.mjs')).href);

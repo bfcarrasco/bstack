@@ -1,8 +1,8 @@
 // #311: a plugin root reached through a symlink (or a Windows junction) still runs the hook scripts.
+import { tempFolder } from './temp.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ const SCRIPTS = fileURLToPath(new URL('../plugins/bstack/scripts', import.meta.u
 const SHA = 'c'.repeat(40);
 const PR7 = 'https://github.com/o/r/pull/7';
 
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-symlinked-root-'));
+const dir = tempFolder('bstack-symlinked-root-');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 function linkedScripts() {

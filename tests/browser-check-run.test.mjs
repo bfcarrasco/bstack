@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -6,7 +7,6 @@ import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +29,7 @@ test('browser check runner rejects a flag without a value, bad widths, a bad tim
 const macBrowsers = process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths that PATH cannot hide';
 
 test('browser check runner without any browser exits 2 and leaves no temp profile', { skip: macBrowsers }, () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const nowhere = path.join(tmp, 'nowhere');
   const env = { PATH: nowhere, PROGRAMFILES: nowhere, 'PROGRAMFILES(X86)': nowhere, LOCALAPPDATA: nowhere, TMPDIR: tmp, TEMP: tmp, TMP: tmp, SystemRoot: process.env.SystemRoot ?? '' };
   const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9'], { encoding: 'utf8', env });
@@ -41,7 +41,7 @@ test('browser check runner without any browser exits 2 and leaves no temp profil
 });
 
 test('browser check runner removes the profiles of dead runs and keeps those of live runs', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
   const pidReused = `browser-check-${process.pid}-old456`;
   const stale = [`browser-check-${deadPid}-abc123`, 'browser-check-old123', pidReused];
@@ -67,7 +67,7 @@ test('browser check runner with an unknown browser path exits 2 and names the pr
 });
 
 test('browser check runner waits for the browser to open DevTools up to --timeout, names that as the cause and removes its profile (#346)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const browser = path.join(tmp, 'silent-browser');
   fs.writeFileSync(browser, `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`, { mode: 0o755 });
   const profiles = path.join(tmp, 'profiles');
@@ -281,7 +281,7 @@ async function keepBusy(dir) {
 }
 
 test('browser check runner removes the profile an earlier sweep left half deleted behind a busy folder (#171)', { skip: process.getuid?.() === 0 && 'root deletes from a read-only folder' }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const sweep = () => spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
   const profile = path.join(tmp, `browser-check-${deadPid}-abc123`);
@@ -304,7 +304,7 @@ test('browser check runner removes the profile an earlier sweep left half delete
 });
 
 test('browser check runner never sweeps a folder without browser files whose pid is alive or whose name is not the runner\'s (#171)', () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
   const untouched = [`browser-check-${process.pid}-abc123`, `browser-check-${deadPid}-results`, `browser-check-${deadPid}`, `my-browser-check-${deadPid}-abc123`].sort();
   for (const name of untouched) fs.mkdirSync(path.join(tmp, name));
@@ -512,7 +512,7 @@ test('browser check runner waits for a start page that answers after 1000 ms', {
 });
 
 test('browser check runner gives up at --timeout on a page that never finishes loading and removes its profile', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const run = await runAsync([origin, '/hanging-image', '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   const left = fs.readdirSync(tmp);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
@@ -523,7 +523,7 @@ test('browser check runner gives up at --timeout on a page that never finishes l
 });
 
 test('browser check runner exits 2 in time and says the start page did not answer when the server accepts connections and stays silent (#165)', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const [silent, dropped, droppedByDefault] = await Promise.all([
     runAsync([origin, '/never', '--timeout', '5'], env),
@@ -567,7 +567,7 @@ test('browser check runner names the status of a start page that answers with a 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
 
 test('browser check runner whose reader closes before the report still removes its profile and keeps its exit code', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const child = spawn(process.execPath, [runner, origin, '/clean'], { env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
   child.stdout.destroy();
   let stderr = '';
@@ -581,7 +581,7 @@ test('browser check runner whose reader closes before the report still removes i
 });
 
 test('browser check runner killed by its reader after the first line of the report leaves no profile', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const child = spawn(process.execPath, [runner, origin, '/'], { env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
   child.stdout.once('data', () => child.kill('SIGKILL'));
   await once(child, 'close');
@@ -591,7 +591,7 @@ test('browser check runner killed by its reader after the first line of the repo
 });
 
 test('browser check runner keeps the profile of a concurrent run, and that run completes', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const requested = once(server, 'held-requested');
   const first = runAsync([origin, '/held'], env);
@@ -622,7 +622,7 @@ async function killRenderers(profile) {
 }
 
 test('browser check runner ends at once when the page renderer crashes, exits 2 and removes its profile', { skip: noBrowser }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   await requested;
@@ -641,7 +641,7 @@ test('browser check runner ends at once when the page renderer crashes, exits 2 
 const windowsKillsHard = process.platform === 'win32' && 'on Windows child.kill() terminates without a signal the runner can handle';
 
 test('browser check runner stopped by SIGTERM exits 2 and removes its profile', { skip: noBrowser || windowsKillsHard }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = tempFolder('runner-test-');
   const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   await requested;

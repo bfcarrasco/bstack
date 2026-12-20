@@ -1,9 +1,9 @@
 // #598: the judge's first command prints all it needs about the PR in one answer, with the head checked out.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { MAX_PACKET_CHARS, main, realDeps } from '../plugins/bstack/scripts/judge-packet.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -11,7 +11,7 @@ import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } fro
 
 const PR5 = 'https://github.com/o/r/pull/5';
 const CREDENTIALS = ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false'];
-const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-packet-test-')));
+const repo = fs.realpathSync(tempFolder('bstack-packet-test-'));
 after(() => fs.rmSync(repo, { recursive: true, force: true }));
 const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const commit = files => {

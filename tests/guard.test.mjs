@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -268,7 +269,7 @@ test('a merge in another repo reads the PR, diff and verdict from that repo', ()
 });
 
 test('the merge gate takes risk-paths.txt from the base branch, never from the checkout it runs in', () => {
-  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-riskpaths-'));
+  const checkout = tempFolder('bstack-riskpaths-');
   try {
     const merge = (local, riskPaths, comments) => {
       fs.rmSync(path.join(checkout, '.github'), { recursive: true, force: true });
@@ -1332,7 +1333,7 @@ const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function tempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-test-'));
+  const dir = tempFolder('bstack-guard-test-');
   tempDirs.push(dir);
   return dir;
 }
@@ -1512,7 +1513,7 @@ test('#356: the judge and worker poll inside the same subagent cache lifetime th
 });
 
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode and shell', () => {
-  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
@@ -1531,7 +1532,7 @@ test('#260: inside an agent worktree the lane keeps the shared target dir, so ca
 });
 
 test('#238: without a session target dir, cargo goes to the lock only when the command line itself gives it a non-empty CARGO_TARGET_DIR', () => {
-  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
@@ -1630,7 +1631,7 @@ test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is st
 });
 
 test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lockcmd-')));
+  const root = fs.realpathSync(tempFolder('bstack-guard-lockcmd-'));
   after(() => fs.rmSync(root, { recursive: true, force: true }));
   const target = path.join(root, 'shared target');
   const bin = path.join(root, 'bin');

@@ -1,17 +1,17 @@
 // #401: the Antigravity plugin's pre-tool hook asks guard.check about the command line of run_command
 // calls only, with the reason text the Claude Code hook gives, and always exits 0 with valid JSON.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { freshBase, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack antigravity pre-tool '));
+const temp = tempFolder('bstack antigravity pre-tool ');
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 const PLUGIN = path.join(temp, 'plugin');
 build(PLUGIN, fileURLToPath(new URL('../plugins/bstack', import.meta.url)));

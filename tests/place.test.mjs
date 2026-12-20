@@ -1,5 +1,6 @@
 // #325: the orchestrator spreads lanes over the machine and account pairs T3 reports, fewest running
 // lanes first, more quota left in a tie, and never on an account at its limit.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -259,7 +260,7 @@ test('#537: one repo without a slot waits by name while the others are placed; a
 });
 
 test('#537: the commands read the round and the queue from files and refuse what they cannot use', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'place-'));
+  const dir = tempFolder('place-');
   const file = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
   const roundFile = file('round.json', round([env('mach1'), env('mach2')]));
   const queueFile = file('queue.json', { start: [{ ref: 'o/r#1', notOn: ['mach1'] }], machines: [{ machine: 'mach1', free: 1 }, { machine: 'mach2', free: 1 }], shared: {} });

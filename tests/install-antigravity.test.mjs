@@ -1,18 +1,18 @@
 // #402: the installer places the Antigravity plugin in every Antigravity profile of a home folder, replaces a
 // copy stamped with another version, leaves a current one and everything else in a profile alone.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
 const INSTALLER = path.join(PLUGIN, 'scripts', 'install-antigravity.mjs');
 const BUILDER = path.join(PLUGIN, 'scripts', 'antigravity-plugin.mjs');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack install antigravity-'));
+const temp = tempFolder('bstack install antigravity-');
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 
 const run = (script, args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });

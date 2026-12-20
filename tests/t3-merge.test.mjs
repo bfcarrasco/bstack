@@ -1,5 +1,6 @@
 // #525: a merge through T3 Code's pull_request_merge tool meets exactly the gate gh pr merge meets, and
 // every other MCP merge tool stays refused.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,7 +26,7 @@ const DIFF = ['diff --git a/src/assets.rs b/src/assets.rs', 'index 1111111..2222
 
 const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
-const tempDir = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-t3-merge-')); tempDirs.push(dir); return dir; };
+const tempDir = () => { const dir = tempFolder('bstack-t3-merge-'); tempDirs.push(dir); return dir; };
 
 // GitHub for repo o/r, where PRs 5 and 7 have the same head: judged PASS, green and fresh unless told otherwise.
 function github({ state = 'OPEN', checks = [GREEN], behind = 0, results = ['PASS'], by = '', dir = tempDir() } = {}) {

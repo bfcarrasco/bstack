@@ -1,10 +1,10 @@
 // #595: one command takes a committed branch to a pushed PR with its checks running, and prints the one next step. GitHub is
 // held in memory; every test asks land what it would print.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
@@ -14,7 +14,7 @@ import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
 
 const LAND = fileURLToPath(new URL('../plugins/bstack/scripts/land.mjs', import.meta.url));
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-land-')));
+const tmp = fs.realpathSync.native(tempFolder('bstack-land-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 
 const REPO = 'o/r';
