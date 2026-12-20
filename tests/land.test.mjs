@@ -32,7 +32,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   repo.branch('feat/it');
   let head = repo.commit('change', Object.keys(files).length ? files : { 'b.js': 'export const b = 2;\n' });
 
-  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0, reports: {} };
+  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0, fetchFails: [], holds: [], reports: {} };
   const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
   // What GitHub does when PR `n` merges at `sha`.
   const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); for (const ticket of hub.closes) hub.tickets[ticket] = 'CLOSED'; };
@@ -92,7 +92,13 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
     folder: { exists: () => repo.hasTree(), hasFiles: () => true },
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
-    git: (args, options) => { if (args[0] === 'push') hub.pushes++; return repo.git(args, options); },
+    git: (args, options) => {
+      if (args[0] === 'push') hub.pushes++;
+      const fails = args[0] === 'fetch' && hub.fetchFails.shift();
+      if (fails) throw Object.assign(new Error(`Command failed: git ${args.join(' ')}\n${fails}\n`), { status: 128, stderr: `${fails}\n` });
+      return repo.git(args, options);
+    },
+    hold: ms => hub.holds.push(ms),
     gh, runs, machine: 'here', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, now: () => clock, pause: async ms => { clock += ms; await hub.onPause?.(); },
     run: command => { fast.ran.push(command); return fast.failing ? { status: 1, output: 'b.js:1:1: error: unused b\n' } : { status: 0, output: '' }; },
     readFile: file => (file === 'body.md' ? body : null), judgeModel: () => 'sonnet',
@@ -161,6 +167,33 @@ test('GitHub not answering at all changes nothing', async () => {
   w.hub.down = /./;
   const { answer, code } = await w.land(...OPEN);
   assert.deepEqual([code, answer.state, w.hub.pushes, w.hub.prs.length, w.runs.started.length], [1, 'github-unreachable', 0, 0, 0]);
+});
+
+const MISSING_REF = "fatal: couldn't find remote ref refs/heads/main";
+const NO_NETWORK = "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com";
+
+for (const fails of [MISSING_REF, NO_NETWORK]) {
+  test(`a fetch that fails once with "${fails.slice(7, 40)}…" is run again after a short wait, and land goes on`, async () => {
+    const w = world();
+    w.hub.fetchFails = [fails];
+    const { answer, code } = await w.land(...OPEN);
+    assert.deepEqual([code, answer.next, w.hub.fetchFails.length, w.hub.holds.length], [0, 'judge', 0, 1]);
+  });
+}
+
+test('a fetch that fails twice stops land with the git error, and pushes nothing', async () => {
+  const w = world();
+  w.hub.fetchFails = [MISSING_REF, MISSING_REF];
+  const { answer, code } = await w.land(...OPEN);
+  assert.deepEqual([code, answer.state, answer.next, w.hub.holds.length, w.hub.pushes], [1, 'failed', 'fix', 1, 0]);
+  assert.match(answer.error, /couldn't find remote ref refs\/heads\/main/);
+});
+
+test('a fetch that fails otherwise is not run again', async () => {
+  const w = world();
+  w.hub.fetchFails = ["fatal: 'origin' does not appear to be a git repository"];
+  const { answer, code } = await w.land(...OPEN);
+  assert.deepEqual([code, answer.state, w.hub.holds.length], [1, 'failed', 0]);
 });
 
 test('checks whose run was killed, or never started, start again, and a run on another machine is waited for', async () => {
