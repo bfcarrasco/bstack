@@ -61,6 +61,7 @@ function checksRun(repo, head, { file = 'npm test\n', pr = true, baseRefOid } = 
     },
     env: {},
     log: line => log.push(line),
+    sleep: () => {},
   });
   const field = name => posts[0]?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   return { code, log: log.join('\n'), state: field('state'), description: field('description') };
@@ -88,10 +89,10 @@ test('#238: a local head ahead of the pushed PR head is counted and labelled as 
   repo.write('app.py', THREE);
   repo.commit('feat: more');
   const run = checksRun(repo, pushed);
-  assert.equal(run.code, 1);
+  assert.equal(run.code, 2);
   assert.match(run.log, /app\.py: baseline 1, local head 3\n/);
   assert.doesNotMatch(run.log, /: baseline \d+, PR head 3\n/);
-  assert.match(run.log, /not posted: head .* differs from the PR head/);
+  assert.match(run.log, /not posted: head differs from the PR head/);
 });
 
 test('#218: the checks run passes a PR that stays inside the baseline, and a repo without a baseline file is unaffected', () => {
