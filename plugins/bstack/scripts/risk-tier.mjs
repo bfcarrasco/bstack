@@ -192,14 +192,14 @@ function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFi
 }
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
-const SQL_START = String.raw`(?:^|(?<!\bclass(?:Name)?[ \t]{0,20}=[ \t]{0,20})["'` + '`' + String.raw`]|[();]|\\[rn]|\b(?:BEGIN|THEN|ELSE|DO|ROW|ANALYZE|INSTEAD|ALSO)\b|\bPREPARE[ \t]+[\w$]{1,100}(?:[ \t]*\([^)\n]{0,200}\))?[ \t]+AS\b)[ \t]*`;
+const SQL_START = String.raw`(?:^|(?<!\bclass(?:Name)?[ \t]{0,20}=[ \t]{0,20})["'` + '`' + String.raw`]|[();]|\\[rn]|\$(?:[a-zA-Z_]\w{0,30})?\$|\b(?:BEGIN|THEN|ELSE|DO|ROW|ANALYZE|INSTEAD|ALSO)\b|\bEXPLAIN(?:[ \t]+(?:ANALYZE|VERBOSE|COSTS|BUFFERS|TIMING|SUMMARY|WAL|SETTINGS|MEMORY)){1,6}\b|\bPREPARE[ \t]+[\w$]{1,100}(?:[ \t]*\([^)\n]{0,200}\))?[ \t]+AS\b)[ \t]*`;
 const SQL_PLAIN = String.raw`[a-z_][\w$]{0,100}`;
-const SQL_QUOTED = String.raw`(?:\\?["'` + '`' + String.raw`\[](?:[a-z_][\w$.-]{0,100}|\$?\{[^}\s]{1,100}\})\\?["'` + '`' + String.raw`\]])`;
-const SQL_PLACEHOLDER = String.raw`(?:\$?\{[^}\s]{1,100}\}|%[sd]\b|:\w{1,50}|\$\d{1,3})`;
+const SQL_QUOTED = String.raw`(?:\\"(?:[^"\\\n]|\\.){1,100}\\"|"(?:[^"\\\n]|\\.){1,100}"|` + '`' + String.raw`[^` + '`' + String.raw`\n]{1,100}` + '`' + String.raw`|\[[^\]\n]{1,100}\])`;
+const SQL_PLACEHOLDER = String.raw`(?:\$?\{[^}\s]{0,100}\}|%[sd]\b|:\w{1,50}|\$\d{1,3})`;
 const SQL_NAME = String.raw`(?:${SQL_QUOTED}|${SQL_PLACEHOLDER}|${SQL_PLAIN})`;
 const SQL_IDENT = String.raw`${SQL_NAME}(?:\.${SQL_NAME}){0,3}`;
 const SQL_DROP_TARGET = String.raw`(?:(?:COLUMN|PARTITION)\b|(?:IF[ \t]+EXISTS[ \t]+)?${SQL_IDENT}(?![ \t]*[(=:]))`;
-const SQL_TRUNCATE_END = String.raw`(?=[ \t]*(?:[;,"'` + '`' + String.raw`\n*]|--|$|\b(?:RESTART|CONTINUE|CASCADE|RESTRICT|DROP|REUSE|PRESERVE|PURGE|WITH|NOWAIT|IMMEDIATE|PARTITION)\b))`;
+const SQL_TRUNCATE_END = String.raw`(?=[ \t]*(?:[;,"'` + '`' + String.raw`\n*]|\\[rn]|--|$|\b(?:RESTART|CONTINUE|CASCADE|RESTRICT|DROP|REUSE|PRESERVE|PURGE|WITH|NOWAIT|IMMEDIATE|PARTITION)\b))`;
 const SQL_DELETE_DATA = new RegExp([
   String.raw`${SQL_START}DELETE[ \t]+(?:(?:LOW_PRIORITY|QUICK|IGNORE)[ \t]+|TOP[ \t]*(?:\([ \t]*\d+[ \t]*\)|\d+)[ \t]+)*FROM\b`,
   String.raw`${SQL_START}TRUNCATE[ \t]+(?:TABLE\b|(?:ONLY[ \t]+)?${SQL_IDENT}${SQL_TRUNCATE_END})`,
@@ -207,11 +207,157 @@ const SQL_DELETE_DATA = new RegExp([
   String.raw`${SQL_START}ALTER[ \t]+(?:TABLE|DATABASE|SCHEMA)\b(?:(?!--[ \t])[^;\n]){0,300}\bDROP[ \t]+${SQL_DROP_TARGET}`,
 ].join('|'), 'i');
 const SQL_MULTILINE_ALTER_DROP = new RegExp(String.raw`${SQL_START}ALTER[ \t]+(?:TABLE|DATABASE|SCHEMA)\b[^;]{0,500}\n[ \t]*DROP[ \t]+${SQL_DROP_TARGET}`, 'im');
-const SQL_COMMENT_OR_SINGLE_QUOTE = /'[^'\n]*'|(\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/|(?:^|[ \t])--(?:[ \t][^\n]*|$))/gm;
+function stripInlineSqlBlockComments(line) {
+  if (!line.includes('/*') || !line.includes('*/')) return line;
+  let out = '';
+  let from = 0;
+  for (let i = line.indexOf('/*'); i >= 0; i = line.indexOf('/*', from)) {
+    const end = line.indexOf('*/', i + 2);
+    if (end < 0) break;
+    const body = line.slice(i + 2, end);
+    if (body.includes('"') || body.includes("'")) {
+      out += line.slice(from, i + 2);
+      from = i + 2;
+      continue;
+    }
+    out += `${line.slice(from, i)} `;
+    from = end + 2;
+  }
+  return out + line.slice(from);
+}
+
+function stripCodeComments(source, p) {
+  let out = '';
+  const n = source.length;
+  const skipQuoted = (i, q, multiline, esc) => {
+    for (let j = i + 1; j < n; j++) {
+      if (esc && source[j] === '\\') { j++; continue; }
+      if (!multiline && source[j] === '\n') return j - 1;
+      if (source[j] === q) return j;
+    }
+    return n - 1;
+  };
+  const endOfLine = i => {
+    const nl = source.indexOf('\n', i);
+    return nl < 0 ? n : nl;
+  };
+  if (/\.pyi?$/i.test(p)) {
+    const noTriple = { '"': false, "'": false };
+    for (let i = 0; i < n; i++) {
+      const ch = source[i];
+      if ((ch === '"' || ch === "'") && source[i + 1] === ch && source[i + 2] === ch) {
+        const end = noTriple[ch] ? -1 : source.indexOf(ch.repeat(3), i + 3);
+        if (end < 0) noTriple[ch] = true;
+        const stop = end < 0 ? n : end + 3;
+        out += source.slice(i, stop);
+        i = stop - 1;
+      } else if (ch === '"' || ch === "'") {
+        const stop = skipQuoted(i, ch, false, true);
+        out += source.slice(i, stop + 1);
+        i = stop;
+      } else if (ch === '#') {
+        const stop = endOfLine(i);
+        out += blankKeepingLines(source.slice(i, stop));
+        i = stop - 1;
+      } else out += ch;
+    }
+    return out;
+  }
+  if (/\.(?:(?:ba)?sh|ps1)$/i.test(p)) {
+    for (let i = 0; i < n; i++) {
+      const ch = source[i];
+      if (ch === "'" || ch === '"') {
+        const stop = skipQuoted(i, ch, false, ch === '"');
+        out += source.slice(i, stop + 1);
+        i = stop;
+      } else if (ch === '#' && (i === 0 || /[\s;&|()]/.test(source[i - 1]))) {
+        const stop = endOfLine(i);
+        out += blankKeepingLines(source.slice(i, stop));
+        i = stop - 1;
+      } else out += ch;
+    }
+    return out;
+  }
+  if (/\.rs$/i.test(p)) {
+    let noBlockEnd = false;
+    for (let i = 0; i < n; i++) {
+      const lit = skipRustLiteral(source, i);
+      if (lit >= 0) { out += source.slice(i, lit + 1); i = lit; continue; }
+      if (source[i] === '/' && source[i + 1] === '/') {
+        const stop = endOfLine(i);
+        out += blankKeepingLines(source.slice(i, stop));
+        i = stop - 1;
+      } else if (!noBlockEnd && source[i] === '/' && source[i + 1] === '*') {
+        let depth = 1;
+        let j = i + 2;
+        for (; j < n && depth > 0; j++) {
+          if (source[j] === '/' && source[j + 1] === '*') { depth++; j++; }
+          else if (source[j] === '*' && source[j + 1] === '/') { depth--; j++; }
+        }
+        if (depth === 0) { out += blankKeepingLines(source.slice(i, j)); i = j - 1; }
+        else { noBlockEnd = true; out += source[i]; }
+      } else out += source[i];
+    }
+    return out;
+  }
+  if (/\.sql$/i.test(p)) {
+    let noBlockEnd = false;
+    for (let i = 0; i < n; i++) {
+      const ch = source[i];
+      if (ch === "'" || ch === '"') {
+        let j = i + 1;
+        for (; j < n; j++) {
+          if (source[j] === ch) {
+            if (source[j + 1] === ch) { j++; continue; }
+            break;
+          }
+        }
+        const stop = Math.min(j, n - 1);
+        out += source.slice(i, stop + 1);
+        i = stop;
+      } else if (ch === '-' && source[i + 1] === '-') {
+        const stop = endOfLine(i);
+        out += blankKeepingLines(source.slice(i, stop));
+        i = stop - 1;
+      } else if (!noBlockEnd && ch === '/' && source[i + 1] === '*') {
+        const end = source.indexOf('*/', i + 2);
+        if (end >= 0) { out += blankKeepingLines(source.slice(i, end + 2)); i = end + 1; }
+        else { noBlockEnd = true; out += ch; }
+      } else out += ch;
+    }
+    return out;
+  }
+  const isGo = /\.go$/i.test(p);
+  const isHtml = /\.(?:html?|vue|svelte)$/i.test(p);
+  let noBlockEnd = false;
+  let noHtmlEnd = false;
+  for (let i = 0; i < n; i++) {
+    const ch = source[i];
+    if (isHtml && !noHtmlEnd && source.startsWith('<!--', i)) {
+      const end = source.indexOf('-->', i + 4);
+      if (end >= 0) { out += blankKeepingLines(source.slice(i, end + 3)); i = end + 2; continue; }
+      noHtmlEnd = true;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const stop = skipQuoted(i, ch, ch === '`', !isGo || ch !== '`');
+      out += source.slice(i, stop + 1);
+      i = stop;
+    } else if (ch === '/' && source[i + 1] === '/' && (i === 0 || /[\s{}()[\],;>]/.test(source[i - 1]))) {
+      const stop = endOfLine(i);
+      out += blankKeepingLines(source.slice(i, stop));
+      i = stop - 1;
+    } else if (!noBlockEnd && ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      if (end >= 0) { out += blankKeepingLines(source.slice(i, end + 2)); i = end + 1; }
+      else { noBlockEnd = true; out += ch; }
+    } else out += ch;
+  }
+  return out;
+}
 
 function sqlDeletesData(lines) {
-  const cleaned = lines.join('\n').replace(SQL_COMMENT_OR_SINGLE_QUOTE, (m, comment) => (comment ? blankKeepingLines(m) : m));
-  return cleaned.split('\n').some(l => SQL_DELETE_DATA.test(l)) || SQL_MULTILINE_ALTER_DROP.test(cleaned);
+  const cleanedLines = lines.map(stripInlineSqlBlockComments);
+  return cleanedLines.some(l => SQL_DELETE_DATA.test(l)) || SQL_MULTILINE_ALTER_DROP.test(cleanedLines.join('\n'));
 }
 
 const TEST_HELPER_PATH = /(^|\/)(tests?|__tests__|specs?|testing|test[-_]?helpers?|test[-_]?utils?|test[-_]?support|e2e)\/|(^|\/)conftest\.py$/i;
@@ -222,7 +368,7 @@ const JS_IMPORTER = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
 const JS_SPECIFIERS = [
   /(?:^|[;{}\n>])[ \t]*(?:import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]{0,1000}\}|[\w$]+(?:\s*,\s*(?:\{[^}]{0,1000}\}|\*\s+as\s+[\w$]+))?)\s+from\s+(['"])([^'"\n]+)\1/g,
   /(?:^|[;{}\n>])[ \t]*import\s+(['"])([^'"\n]+)\1/g,
-  /\b(?:require|import)\s*\(\s*(['"`])([^'"`\n]+)\1\s*\)/g,
+  /\b(?:require|import)\s*\(\s*(['"`])([^'"`\n]+)\1\s*[,)]/g,
 ];
 
 function jsImports(importer, code, target) {
@@ -232,6 +378,13 @@ function jsImports(importer, code, target) {
   const dir = path.posix.dirname(importer);
   const exactOrIndex = s => s === target || strip(s) === targetNoExt || (targetIndex !== null && s === targetIndex);
   const suffix = s => targetNoExt.endsWith(`/${strip(s)}`) || (targetIndex !== null && targetIndex.endsWith(`/${s}`));
+  const pkgSrcMatch = s => {
+    const slash = s.indexOf('/');
+    if (slash <= 0) return false;
+    const pkg = s.slice(0, slash);
+    const sub = s.slice(slash + 1);
+    return ['src', 'lib'].some(mid => exactOrIndex(`${pkg}/${mid}/${sub}`) || suffix(`${pkg}/${mid}/${sub}`));
+  };
   for (const re of JS_SPECIFIERS) {
     for (const m of code.matchAll(re)) {
       const spec = m[2];
@@ -243,18 +396,18 @@ function jsImports(importer, code, target) {
       const aliased = /^[@~$#]/.test(spec);
       const noSigil = spec.replace(/^(?:[@~]\/|[@~$#])/, '').replace(/\/+$/, '');
       if (exactOrIndex(noSigil)) return true;
-      if ((aliased || noSigil.includes('/')) && suffix(noSigil)) return true;
+      if ((aliased || noSigil.includes('/')) && (suffix(noSigil) || pkgSrcMatch(noSigil))) return true;
       if (aliased && noSigil.includes('/')) {
         const tail = noSigil.slice(noSigil.indexOf('/') + 1);
-        if (tail && (exactOrIndex(tail) || suffix(tail))) return true;
+        if (tail && (exactOrIndex(tail) || suffix(tail) || pkgSrcMatch(tail))) return true;
       }
     }
   }
   return false;
 }
 
-const PY_FROM = /^[ \t]*from[ \t]+(\.*)([a-zA-Z_][\w.]*)?[ \t]+import[ \t]+(?:\(([^)]{1,2000})\)|([^\n;#]{1,500}))/gm;
-const PY_IMPORT = /^[ \t]*import[ \t]+([^\n;#]{1,500})/gm;
+const PY_FROM = /(?:^|[:;])[ \t]*from[ \t]+(\.*)([a-zA-Z_][\w.]*)?[ \t]+import[ \t]+(?:\(([^)]{1,2000})\)|([^\n;#]{1,500}))/gm;
+const PY_IMPORT = /(?:^|[:;])[ \t]*import[ \t]+([^\n;#]{1,500})/gm;
 const PY_IMPORT_MODULE = /\bimport_module[ \t]*\([ \t]*['"]([a-zA-Z_][\w.]*)['"]/g;
 const PY_SOURCE_ROOTS = ['src', 'app', 'lib', 'backend', 'server', 'api'];
 
@@ -362,14 +515,30 @@ function splitRustCfgTest(code) {
       }
       break;
     }
+    const rest = code.slice(i);
+    const isItem = /^(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|default)\s+)*(?:mod|use|fn|struct|enum|trait|impl|type|const|static|extern)\b/.test(rest);
     let brace = 0;
+    let paren = 0;
+    let bracket = 0;
     for (; i < code.length; i++) {
       const lit = skipRustLiteral(code, i);
       if (lit >= 0) { i = lit; continue; }
-      if (code[i] === '{') brace++;
-      else if (code[i] === '}') {
-        if (brace > 0 && --brace === 0) { i++; break; }
-      } else if (code[i] === ';' && brace === 0) { i++; break; }
+      const ch = code[i];
+      if (ch === '{') brace++;
+      else if (ch === '}') {
+        if (brace > 0) { if (--brace === 0 && paren === 0 && bracket === 0) { i++; break; } }
+        else break;
+      } else if (ch === '(') paren++;
+      else if (ch === ')') {
+        if (paren > 0) paren--;
+        else break;
+      } else if (ch === '[') bracket++;
+      else if (ch === ']') {
+        if (bracket > 0) bracket--;
+        else break;
+      } else if (brace === 0 && paren === 0 && bracket === 0) {
+        if (ch === ';' || (!isItem && ch === ',')) { i++; break; }
+      }
     }
     prod += code.slice(at, start);
     test += `${code.slice(start, i)}\n`;
@@ -419,15 +588,20 @@ function goImports(importer, code, target) {
   return false;
 }
 
-const SH_SOURCE = /(?:^|[;&|\n])[ \t]*(?:source|\.)[ \t]+["']?([^"'\s;#]+)["']?/g;
-const SH_EXEC = /(?:^|[;&|\n])[ \t]*(?:(?:ba|z|da|a)?sh[ \t]+(?:-[a-zA-Z]+[ \t]+)*|exec[ \t]+)?["']?((?:\$\{?\w+\}?\/|\.\.?\/|[\w.-]+\/)*[\w.-]+\.(?:ba)?sh)["']?/g;
+const SH_PREFIX = String.raw`(?:^|[;&|(\n])[ \t]*(?:(?:if|then|else|elif|do|while|until|!)[ \t]+)*`;
+const SH_DQ_INNER = String.raw`(?:\$\([^)\n]{1,200}\)|(?!\$\()[^"\n;#]){1,300}`;
+const SH_SOURCE = new RegExp(String.raw`${SH_PREFIX}(?:source|\.)[ \t]+(?:"(${SH_DQ_INNER})"|'([^'\n;#]+)'|([^"'\s;#]+))`, 'g');
+const SH_EXEC = new RegExp(String.raw`${SH_PREFIX}(?:(?:ba|z|da|a)?sh[ \t]+(?:-[a-zA-Z]+[ \t]+)*|exec[ \t]+)?(?:"(${SH_DQ_INNER}\.(?:ba)?sh)"|'([^'\n;#]+\.(?:ba)?sh)'|((?:\$\{?\w+\}?\/|\.\.?\/|[\w.-]+\/)*[\w.-]+\.(?:ba)?sh))`, 'g');
 
 function shImports(importer, code, target) {
   const dir = path.posix.dirname(importer);
   for (const re of [SH_SOURCE, SH_EXEC]) {
-    for (const [, raw] of code.matchAll(re)) {
-      const stripped = raw.replace(/^(?:\$\{?\w+\}?\/)+/, '').replace(/^\.\//, '');
-      const resolved = path.posix.normalize(path.posix.join(dir, raw));
+    for (const m of code.matchAll(re)) {
+      const raw = m[1] ?? m[2] ?? m[3];
+      if (!raw) continue;
+      const expanded = raw.replace(/^(?:\$\([^)\n]{1,200}\)\/|\$\{[^}\n]{1,100}\}\/|\$\w+\/)+/, './');
+      const stripped = expanded.replace(/^\.\//, '');
+      const resolved = path.posix.normalize(path.posix.join(dir, expanded));
       if (resolved === target || stripped === target || (stripped.includes('/') && target.endsWith(`/${stripped}`))) return true;
     }
   }
@@ -474,7 +648,7 @@ function importerChecker(readFile, listFiles, onFailedRead) {
       for (const q of missing) {
         const text = batch?.get(q) ?? null;
         if (typeof text === 'string') chars += text.length;
-        contents.set(q, typeof text === 'string' ? withoutComments(text, q) : null);
+        contents.set(q, typeof text === 'string' ? stripCodeComments(text, q) : null);
       }
       return chars <= MAX_IMPORT_SCAN_CHARS;
     }
@@ -484,7 +658,7 @@ function importerChecker(readFile, listFiles, onFailedRead) {
         chars += text.length;
         if (chars > MAX_IMPORT_SCAN_CHARS) return false;
       }
-      contents.set(q, typeof text === 'string' ? withoutComments(text, q) : null);
+      contents.set(q, typeof text === 'string' ? stripCodeComments(text, q) : null);
     }
     return true;
   };
@@ -1088,12 +1262,13 @@ export function riskTier(diff, { extraPaths = [], readFile, listFiles, onFailedR
     if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
+      const sqlSides = f.hunks.map(hunk => stripCodeComments(hunk.map(([s, text]) => (s === '+' || s === ' ' ? text : '')).join('\n'), p).split('\n'));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
       let deletesSql = false;
       f.blocks.forEach((block, b) => {
         const { hunk, line, sign } = f.blockStarts[b];
         const read = sides[hunk][sign].slice(line, line + block.length);
-        if (sign === '+' && !deletesSql && sqlDeletesData(read.map(({ code }) => code))) deletesSql = true;
+        if (sign === '+' && !deletesSql && sqlDeletesData(sqlSides[hunk].slice(line, line + block.length))) deletesSql = true;
         const codeOnMarkedLines = block.map((l, i) => (COMMENT_OR_DECORATOR.test(l) ? read[i].code : ''));
         let readings;
         block.forEach((l, i) => {
