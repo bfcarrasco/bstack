@@ -18,6 +18,7 @@ import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } fro
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
+const PR_COMMITS = ['1', '2', '3', 'a'].map(c => c.repeat(40));
 const PR5 = 'https://github.com/o/r/pull/5';
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
@@ -46,6 +47,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
+    if (args.some(a => /^repos\/o\/r\/pulls\/5\/commits\b/.test(a))) return PR_COMMITS.map((sha, i) => `${sha} ${PR_COMMITS[i - 1] ?? OLD}`).join('\n');
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
     if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}`) return '{}';
