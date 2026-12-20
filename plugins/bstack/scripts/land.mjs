@@ -744,8 +744,8 @@ const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 // A stopped run ends its check, merges no further member and frees the claim.
 async function trainHere(base, deps) {
   const shell = shellRunner();
-  for (const signal of STOPS) process.on(signal, shell.stop);
   const own = trainDeps();
+  for (const signal of STOPS) process.on(signal, shell.stop);
   try {
     const train = await runTrain({ ...own, git: fetchTwice(own.git, deps.hold), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, git: fetchTwice(deps.git, deps.hold), stopping: shell.stopped }) }, { base });
     if (shell.stopped()) throw new Error('this run was stopped; what it merged stands, and the claim is free');
