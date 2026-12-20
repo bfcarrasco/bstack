@@ -248,6 +248,7 @@ function gate(pr, repo, cwd, deps) {
   const verdict = judged('verdict');
   let ownerOkd;
   const ownerOk = () => (ownerOkd ??= judged.carriedFrom(userOkShas(pr.comments), "owner's OK"));
+  const ownerSaw = ({ from }) => Boolean(ownerOk().from) && !(ownerOk().merges ?? []).includes(from);
   const allow = (results, by = ownerOk().from ? 'owner' : null) => postCarried(pr, risk, results, cwd, deps) ?? postOk(pr, verdict, by, cwd, deps);
   const atCap = () => {
     const by = ownerOk().from ? 'owner' : orchestratorOkFor(pr.comments, sha) ? 'orchestrator' : null;
@@ -265,7 +266,7 @@ function gate(pr, repo, cwd, deps) {
   const self = selfJudged(verdict, deps.asking ?? [], pr.url);
   if (self) return self;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
-  if (verdict.result.result === 'UNPROVEN' && !ownerOk().from) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN.${ownerOk().note ?? ''} Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
+  if (verdict.result.result === 'UNPROVEN' && !ownerSaw(verdict)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN.${ownerOk().from ? ` The owner's OK on ${ownerOk().from.slice(0, 7)} came before this verdict.` : ownerOk().note ?? ''} Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
   if (capped) return atCap();
   if (risk.tier === 2) {
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {

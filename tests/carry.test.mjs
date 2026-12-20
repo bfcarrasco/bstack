@@ -654,3 +654,11 @@ test('#645: at the cap, a fourth judge round stays refused, also with the owner 
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED), okFor(MERGE)] });
   assert.match(startOn('bstack:judge', github) ?? '', /had 3 rounds with blocking findings, so bstack:judge is not started on it/);
 });
+
+test('#645 F1: a carried owner OK covers the UNPROVEN it saw, not a fresh UNPROVEN judged after it', () => {
+  const unproven = (missing, at, when) => judgedAt({ result: 'UNPROVEN', missing, tier: 1 }, at, when);
+  const seen = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [unproven('a phone', JUDGED), okFor(JUDGED)] });
+  assert.equal(merge(seen), null);
+  const fresh = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [unproven('a phone', JUDGED), okFor(JUDGED), unproven('a car', MERGE, '2026-11-25T14:00:00Z')] });
+  assert.match(merge(fresh) ?? '', /latest verdict for 5555555 is UNPROVEN\. The owner's OK on 2222222 came before this verdict\..*a car.*bstack-user-ok sha=5{40}/s);
+});

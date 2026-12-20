@@ -280,7 +280,8 @@ function verdictOf(ctx, deps) {
   const capped = rounds >= INTERROGATE_ROUNDS;
   if (capped || latest?.result === 'UNPROVEN' || (passed && ctx.risk.policyChange)) {
     const comments = ownComments(ctx, gh);
-    if (carriedFrom(ctx, sha => userOkFor(comments, sha), deps) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
+    const okd = carriedFrom(ctx, sha => userOkFor(comments, sha), deps);
+    if ((okd && (passed || capped || isAncestor(deps.git, from, okd))) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
     const okLine = `the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`;
     if (capped) return { owner: askOwner('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it? To merge, ${okLine}`, { findings: openFindings(pr, ctx, gh) }) };
     if (!passed) return { owner: askOwner('unproven', unprovenText(latest.missing, ctx.head)) };
