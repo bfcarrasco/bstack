@@ -1,7 +1,6 @@
 // #238: posting judge results, as the SubagentStop hook and the merge gate do it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
@@ -24,11 +23,11 @@ const judgeLine = (result = 'PASS') => `bstack-judge: ${result} pr=7 sha=${SHA}`
 // GitHub as the hook sees it: the PR, an empty status read and diff, and the two posts.
 function hookGitHub({ commentFails = null, statusFails = null } = {}) {
   const comments = [];
-  const gh = (_cwd, args) => {
+  const gh = (_cwd, args, input) => {
     if (args[1] === 'view') return JSON.stringify({ number: 7, url: PR, headRefOid: SHA, comments: [] });
     if (args[1] === 'comment') {
       if (commentFails) throw commentFails;
-      comments.push(fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8'));
+      comments.push(input);
       return COMMENT;
     }
     if (args[0] === 'api' && args[1].includes('/statuses/') && statusFails) throw statusFails;
@@ -142,6 +141,18 @@ test('#248: a comment GitHub refuses is not reported as GitHub not answering', (
   const out = run(`Works.${NONE}${judgeLine()}`, hookGitHub({ commentFails: new Error('Command failed: gh pr comment\nGraphQL: Body is too long (maximum is 65536 characters) (addComment)') }));
   assert.doesNotMatch(out.systemMessage, /did not answer/);
   assert.match(out.systemMessage, /Body is too long/);
+});
+
+test('#512: a FAIL this machine cannot post for want of disk space says so and is saved for the retry', () => {
+  for (const code of ['ENOSPC', 'EDQUOT']) {
+    const saved = [];
+    const full = Object.assign(new Error(`${code}: no space left on device, write`), { code });
+    const out = run(`Broken.${block([finding(1, 'regression')])}${judgeLine('FAIL')}`, hookGitHub({ commentFails: full }), saved);
+    assert.match(out.systemMessage, new RegExp(`this machine could not post the comment \\(${code}: no space left on device, write\\), so the judge for PR 7 in o/r \\(ccccccc\\) was saved locally`));
+    assert.doesNotMatch(out.systemMessage, /GitHub refused/);
+    assert.equal(saved.length, 1);
+    assert.match(saved[0].body, /^bstack-judge: FAIL tier=\d blocking=1 sha=c{40}$|^bstack-judge: FAIL blocking=1 sha=c{40}$/m);
+  }
 });
 
 test('#248: a long report quoting an opening findings fence in its prose is read back after the middle is cut', () => {

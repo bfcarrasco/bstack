@@ -809,18 +809,18 @@ function writeRule(target) {
 // hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and one
 // saved-verdict post at 30 + 60 s each.
 export function retryOnTimeout(run, timeouts = [30000, 60000]) {
-  return (cwd, args) => {
+  return (cwd, args, input) => {
     try {
-      return run(cwd, args, timeouts[0]);
+      return run(cwd, args, timeouts[0], input);
     } catch (e) {
       if (e?.code !== 'ETIMEDOUT') throw e;
-      return run(cwd, args, timeouts[1]);
+      return run(cwd, args, timeouts[1], input);
     }
   };
 }
 
 const envWithoutGhRepo = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'GH_REPO'));
-const runGh = (cwd, args, timeout) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
+const runGh = (cwd, args, timeout, input) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
 const gh = retryOnTimeout(runGh);
 
 // Before an agent starts, each GitHub read gets one short try: a stall gives the safe default (start
@@ -833,11 +833,7 @@ export const realDeps = {
   pending: pendingStore(),
   mergeLock: mergeLock(),
   briefs: briefStore(),
-  postComment: (cwd, url, body) => {
-    const file = path.join(os.tmpdir(), `bstack-saved-verdict-${process.pid}-${Date.now()}.md`);
-    fs.writeFileSync(file, body, 'utf8');
-    try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
-  },
+  postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
   postStatus: (cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, judgedAt, by) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', judgedAt, by)),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
