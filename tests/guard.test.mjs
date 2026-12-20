@@ -1305,6 +1305,14 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
       `cat > a.md <<EOF\n\${X:-$(${command})}\nEOF`,
       `cat > a.md <<'EOF'\nnotes\nEOF\ncat > b.md <<EOF\n$(${command})\nEOF`,
       `cat > s.sh <<'EOF'\n${command}\nEOF\nbash s.sh`,
+      `cat <<'EOF' | xargs -L1 env\n${command}\nEOF`,
+      `make -f - <<'EOF'\nall:\n\t${command}\nEOF`,
+      `parallel <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | pwsh -Command -\n${command}\nEOF`,
+      `cat <<'EOF' | sudo -s\n${command}\nEOF`,
+      `alias r=bash; r <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | awk '{ system($0) }'\n${command}\nEOF`,
+      `ssh host <<'EOF'\n${command}\nEOF`,
       `cat > s.sh <<'EOF'\n${command}\nEOF\nchmod +x s.sh && ./s.sh`,
       `cat > "$D/s.sh" <<'EOF'\n${command}\nEOF\n"$D/s.sh"`,
     ];
@@ -1315,7 +1323,7 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
 test('#517: listing or reading the merge-locks folder is no write, a write to it still is', () => {
   const locks = '~/.claude/bstack/merge-locks';
   for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`]) allowed(shell(command));
-  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
+  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
     assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
   }
   allowed(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));

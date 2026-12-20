@@ -455,7 +455,7 @@ const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCK
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 function pendingRule(c) {
-  const paths = [...(READ_ONLY.has(c.cmd) ? [] : pathArgs(c)), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
+  const paths = [c.program ?? '', ...(READ_ONLY.has(c.cmd) ? [] : pathArgs(c)), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
