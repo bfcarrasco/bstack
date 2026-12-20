@@ -20,4 +20,3 @@ plugins/bstack/scripts/lib/verdicts.mjs
 plugins/bstack/skills/verify/browser-check-run.mjs
 plugins/bstack/skills/verify/browser-check.js
 plugins/bstack/skills/verify/browser-status.mjs
-plugins/bstack/skills/verify/find-browser.mjs
