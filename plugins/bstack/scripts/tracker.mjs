@@ -3,7 +3,8 @@
 //   labels [-R owner/repo]           create the bstack labels a repo lacks; never edits or deletes one
 //   next [<parent>] [-R owner/repo]  the frontier: open tickets with no open blocker and no assignee,
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
-//                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable
+//                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable;
+//                                    only single command-shaped words there count, prose is ignored
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
 //                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
 //                                    names the lists that came back at their limit, so may miss work; reads only
@@ -73,7 +74,8 @@ const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIs
 const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
 const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
 export const missingTools = (body, has = onPath) => proofSurface(body).filter(c => !has(c));
-const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => c.trim()).filter(Boolean);
+const COMMAND_WORD = /^`?([A-Za-z0-9][\w.+-]*)`?$/;
+const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => COMMAND_WORD.exec(c.trim())?.[1]).filter(Boolean);
 
 export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
   if (tickets) {
