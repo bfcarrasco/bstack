@@ -626,6 +626,10 @@ test('browser check runner names the status of a start page that answers with a 
 });
 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
+const profileRoots = tmp => (process.platform === 'win32' ? [tmp] : [tmp, '/tmp']);
+const profilesOf = (tmp, ...runs) => profileRoots(tmp).flatMap(root => fs.readdirSync(root)
+  .filter(name => runs.some(run => name.startsWith(`browser-check-${run.child.pid}-`)))
+  .map(name => path.join(root, name)));
 
 test('browser check runner whose reader closes before the report still removes its profile and keeps its exit code', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
@@ -657,12 +661,13 @@ test('browser check runner keeps the profile of a concurrent run, and that run c
   const requested = once(server, 'held-requested');
   const first = runAsync([origin, '/held'], env);
   await requested;
-  const [profile] = profilesIn(tmp);
-  const second = await runAsync([origin, '/clean'], env);
-  const kept = fs.existsSync(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, first);
+  const concurrent = runAsync([origin, '/clean'], env);
+  const second = await concurrent;
+  const kept = fs.existsSync(profile);
   releaseHeld();
   const run = await first;
-  const left = profilesIn(tmp);
+  const left = profilesOf(tmp, first, concurrent);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(second.status, 0, second.stderr);
   assert.ok(kept, `${profile} was removed while its run was going`);
@@ -687,10 +692,10 @@ test('browser check runner ends at once when the page renderer crashes, exits 2 
   const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   await requested;
-  const [profile] = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
-  await killRenderers(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, running);
+  await killRenderers(profile);
   const run = await running;
-  const left = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
+  const left = profilesOf(tmp, running);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /the page crashed while checking \/hanging-image/);
@@ -720,7 +725,7 @@ test('#641: the runner checks a page under a 150-character TMPDIR and leaves no 
   const running = runAsync([origin, '/clean'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   const run = await running;
   const left = fs.readdirSync(tmp);
-  const profilesLeft = fs.readdirSync('/tmp').filter(name => name.startsWith(`browser-check-${running.child.pid}-`));
+  const profilesLeft = profilesOf(tmp, running);
   fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { findings: [], breakpoints: [] });
