@@ -1934,3 +1934,82 @@ test('PR 656 F5: MAX_IMPORT_SCAN_CHARS cap stays fail-closed across 3+ files via
   const r = riskTier(diff, { readFile: ghFileReader(gh, 'o/r', sha) });
   assert.deepEqual(r, { tier: 2, reasons: ['a', 'b', 'c'].map(k => SQL_DELETE(`helpers/${k}.py`)) });
 });
+
+test('PR 656 F6: non-HTML comments and docstrings with -->, #}, or /* never hide SQL deletions or production imports', () => {
+  for (const [p, add] of [
+    ['app/db.py', ['conn.execute("DELETE FROM orders")  # active --> deleted']],
+    ['src/db.rs', ['sqlx::query("DELETE FROM orders");', 'let _ = S { a: r#"x"#};']],
+  ]) {
+    const r = riskTier(file(p, { add }));
+    assert.equal(r.tier, 2, `${p}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE(p)), `${p}: ${r.reasons.join('; ')}`);
+  }
+  const run = files => riskTier(file('helpers/db.py', { add: ['conn.execute("DELETE FROM orders")'] }), {
+    readFile: k => files[k] ?? null, listFiles: () => Object.keys(files),
+  });
+  for (const main of [
+    'from helpers.db import reset\n# client --> server\n',
+    '"""Handles /* routes."""\nfrom helpers.db import reset\n',
+  ]) {
+    const r = run({ 'helpers/db.py': 'def reset(c): pass\n', 'app/main.py': main, 'tests/test_db.py': 'from helpers.db import reset\n' });
+    assert.equal(r.tier, 2, `${main}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE('helpers/db.py')), `${main}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F7: Rust #[cfg(test)] on a struct field, enum variant, or match arm does not swallow later production imports', () => {
+  const diff = file('crates/app/src/db_helper.rs', { add: ['sqlx::query("DELETE FROM orders");'] });
+  for (const [kind, lib] of [
+    ['struct', 'struct Cfg {\n  #[cfg(test)]\n  fake: bool,\n  url: String,\n}\npub mod db_helper;\n'],
+    ['struct-no-comma', 'struct Cfg {\n  #[cfg(test)]\n  fake: bool\n}\npub mod db_helper;\n'],
+    ['enum', 'enum Mode {\n  #[cfg(test)]\n  Mock,\n  Prod,\n}\npub mod db_helper;\n'],
+    ['match', 'fn run(x: i32) {\n  match x {\n    #[cfg(test)]\n    0 => (),\n    _ => db_helper::r(),\n  }\n}\n'],
+  ]) {
+    const files = { 'crates/app/src/db_helper.rs': 'pub fn r(){}\n', 'crates/app/src/lib.rs': lib, 'crates/app/tests/api.rs': 'use app::db_helper::r;\n' };
+    const r = riskTier(diff, { readFile: p => files[p] ?? null, listFiles: () => Object.keys(files) });
+    assert.equal(r.tier, 2, `${kind}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE('crates/app/src/db_helper.rs')), `${kind}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F8: CLI --, double-quoted /* ... */, and single-quoted /* */ before SQL keep SQL that deletes data', () => {
+  for (const [p, add] of [
+    ['scripts/run.sh', ['kubectl exec db -- psql -c "DELETE FROM orders"']],
+    ['src/app.ts', ['const route = "/api/*";', 'db.exec("DELETE FROM orders");', 'const glob = "*/old";']],
+    ['app/db.py', ["conn.execute(' /* cleanup */ DELETE FROM orders')"]],
+  ]) {
+    const r = riskTier(file(p, { add }));
+    assert.equal(r.tier, 2, `${p} ${add.join(' / ')}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE(p)), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F9: TRUNCATE with {}, escaped newline, digit/space-quoted tables, and DELETE FROM after $$ or EXPLAIN ANALYZE VERBOSE stay tier 2', () => {
+  for (const line of [
+    'conn.execute("TRUNCATE {}".format(table))',
+    'conn.execute("TRUNCATE orders\\nSELECT 1")',
+    'conn.execute(\'TRUNCATE "2024_orders"\')',
+    'conn.execute(\'TRUNCATE "order items"\')',
+    'conn.execute("CREATE FUNCTION clean() RETURNS void LANGUAGE sql AS $$ DELETE FROM orders; $$")',
+    'conn.execute("EXPLAIN ANALYZE VERBOSE DELETE FROM orders")',
+  ]) {
+    const r = riskTier(file('app/db.py', { add: [line] }));
+    assert.equal(r.tier, 2, `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE('app/db.py')), `${line}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F10: shell dirname/if invocations, ES2025 import options, monorepo package imports, and inline Python imports stay tier 2', () => {
+  const run = (p, line, files) => riskTier(file(p, { add: [line] }), { readFile: k => files[k] ?? null, listFiles: () => Object.keys(files) });
+  for (const [p, line, files] of [
+    ['helpers/db.sh', 'psql -c "DELETE FROM orders"', { 'helpers/db.sh': '#!/bin/sh\n', 'helpers/run.sh': 'source "$(dirname "$0")/db.sh"\n', 'tests/db.sh': 'source helpers/db.sh\n' }],
+    ['helpers/db.sh', 'psql -c "DELETE FROM orders"', { 'helpers/db.sh': '#!/bin/sh\n', 'scripts/run.sh': 'if ./helpers/db.sh; then echo ok; fi\n', 'tests/db.sh': 'source helpers/db.sh\n' }],
+    ['src/db.mjs', 'db.exec("DELETE FROM orders");', { 'src/db.mjs': 'export const r = () => {};\n', 'src/app.mjs': "await import('./db.mjs', { with: {} });\n", 'tests/db.test.mjs': "import { r } from '../src/db.mjs';\n" }],
+    ['packages/pkg/src/db.ts', 'db.exec("DELETE FROM orders");', { 'packages/pkg/src/db.ts': 'export const r = () => {};\n', 'apps/web/src/app.ts': "import { r } from '@acme/pkg/db';\n", 'tests/db.test.ts': "import { r } from '../packages/pkg/src/db';\n" }],
+    ['helpers/db.py', 'conn.execute("DELETE FROM orders")', { 'helpers/db.py': 'def r(): pass\n', 'app/main.py': 'if True: from helpers.db import r\n', 'tests/test_db.py': 'from helpers.db import r\n' }],
+  ]) {
+    const r = run(p, line, files);
+    assert.equal(r.tier, 2, `${p}: ${JSON.stringify(files)} -> ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE(p)), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
