@@ -662,7 +662,7 @@ test('a tip with nothing but merges of the base as git makes them has no work of
   fs.writeFileSync(path.join(repo.main, 'own.txt'), 'work\n');
   repo.git(['add', '-A']);
   repo.git(['commit', '-q', '--amend', '--no-edit']);
-  assert.equal(holds('HEAD'), false, 'a file added to the merge commit is work');
+  assert.equal(holds(repo.git(['rev-parse', 'HEAD']).trim()), false, 'a file added to the merge commit is work');
   repo.reset(tip);
   assert.equal(holds(repo.commit('more', { 'own.txt': 'work\n' })), false);
 });
