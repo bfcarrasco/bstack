@@ -85,8 +85,14 @@ test('short output is kept whole but for its passed tests and colours', () => {
 });
 
 test('a failure line with the word PASSED is kept, a passed pytest test is not', () => {
-  const output = 't.py::test_refund PASSED      [ 50%]\nPASSED t.py::test_total\nnot ok 2 - status stays PASSED after a refund\nexit';
-  assert.deepEqual(decisiveLines(output), ['not ok 2 - status stays PASSED after a refund', 'exit']);
+  const passed = ['t.py::test_refund PASSED      [ 50%]', 'PASSED t.py::test_total', '[gw0] [ 50%] PASSED t.py::test_x', 'tests\\t.py::Cls::test_y[a-1] PASSED'];
+  const failures = [
+    'not ok 2 - status stays PASSED after a refund',
+    "thread 'refund' panicked at src/lib.rs:5:9: expected Status::FAILED, got Status::PASSED",
+    "ERROR t.py::test_x - assert 'PASSED' == 'FAILED'",
+    "FAILED t.py::test_y - assert 'OPEN' == 'PASSED'",
+  ];
+  assert.deepEqual(decisiveLines([...passed, ...failures].join('\n')), failures);
 });
 
 test('lines left out of long output leave a mark', () => {
