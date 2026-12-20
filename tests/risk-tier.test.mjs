@@ -1855,3 +1855,82 @@ test('#643: long SQL-like lines are classified in linear time', () => {
   }
   assert.ok(performance.now() - started < 1000);
 });
+
+test('PR 656 F2: TRUNCATE with schema-qualified quoted tables, quoted interpolations, placeholders or single-quoted comments stays tier 2', () => {
+  for (const [p, line] of [
+    ['app/db.py', 'conn.execute(\'TRUNCATE "public"."orders"\')'],
+    ['app/db.py', 'conn.execute("TRUNCATE [dbo].[orders]")'],
+    ['app/db.py', 'conn.execute("TRUNCATE `mydb`.`orders`")'],
+    ['app/db.py', 'conn.execute(\'TRUNCATE public."orders"\')'],
+    ['app/db.py', 'conn.execute(\'TRUNCATE "public".orders\')'],
+    ['app/db.py', 'conn.execute(f\'TRUNCATE "{table}"\')'],
+    ['src/db.ts', 'db.exec(`TRUNCATE "${table}"`);'],
+    ['app/db.py', 'conn.execute("TRUNCATE %s")'],
+    ['app/db.py', "conn.execute('TRUNCATE orders -- clear')"],
+  ]) {
+    const r = riskTier(file(p, { add: [line] }));
+    assert.equal(r.tier, 2, `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE(p)), `${line}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F3: standard production import syntax in Rust, Go, Python, JS/TS and shell keeps SQL that deletes data', () => {
+  const run = (p, line, files) => riskTier(file(p, { add: [line] }), { readFile: k => files[k] ?? null, listFiles: () => Object.keys(files) });
+  const cases = [
+    ['crates/app/src/foo/db_helper.rs', 'sqlx::query("DELETE FROM orders");', { 'crates/app/src/foo/db_helper.rs': 'pub fn r(){}\n', 'crates/app/src/foo.rs': 'pub mod db_helper;\n', 'crates/app/tests/api.rs': 'use app::foo::db_helper::r;\n' }],
+    ['crates/app/src/db_helper.rs', 'sqlx::query("DELETE FROM orders");', { 'crates/app/src/db_helper.rs': 'pub fn r(){}\n', 'crates/app/src/main.rs': 'use crate::{\n    db_helper::r,\n};\n', 'crates/app/tests/api.rs': 'use app::db_helper::r;\n' }],
+    ['crates/app/src/db_helper.rs', 'sqlx::query("DELETE FROM orders");', { 'crates/app/src/db_helper.rs': 'pub fn r(){}\n', 'crates/cli/src/main.rs': 'fn run() { app::db_helper::r(); }\n', 'crates/app/tests/api.rs': 'use app::db_helper::r;\n' }],
+    ['crates/app/src/db_helper.rs', 'sqlx::query("DELETE FROM orders");', { 'crates/app/src/db_helper.rs': 'pub fn r(){}\n', 'crates/app/src/lib.rs': 'const NOTE: &str = "#[cfg(test)]";\npub mod db_helper;\n', 'crates/app/tests/api.rs': 'use app::db_helper::r;\n' }],
+    ['pkg/testdb/reset.go', 'db.Exec("DELETE FROM orders")', { 'pkg/testdb/reset.go': 'package testdb\n', 'pkg/api/server.go': 'package api\nimport tdb "example.com/mod/pkg/testdb"\n', 'pkg/api/api_test.go': 'package api\nimport "example.com/mod/pkg/testdb"\n' }],
+    ['pkg/testdb/reset.go', 'db.Exec("DELETE FROM orders")', { 'pkg/testdb/reset.go': 'package testdb\n', 'pkg/api/server.go': 'package api\nimport _ "example.com/mod/pkg/testdb"\n', 'pkg/api/api_test.go': 'package api\nimport "example.com/mod/pkg/testdb"\n' }],
+    ['pkg/testdb/reset.go', 'db.Exec("DELETE FROM orders")', { 'pkg/testdb/reset.go': 'package testdb\n', 'pkg/api/server.go': 'package api\nimport . "example.com/mod/pkg/testdb"\n', 'pkg/api/api_test.go': 'package api\nimport "example.com/mod/pkg/testdb"\n' }],
+    ['helpers/db/__init__.py', 'conn.execute("DELETE FROM orders")', { 'helpers/db/__init__.py': 'x = 1\n', 'helpers/db/queries.py': 'def q(): pass\n', 'app/main.py': 'from helpers.db.queries import q\n', 'tests/test_db.py': 'import helpers.db\n' }],
+    ['helpers/db.py', 'conn.execute("DELETE FROM orders")', { 'helpers/db.py': 'def r(): pass\n', 'app/main.py': 'from helpers import a, \\\n    db\n', 'tests/test_db.py': 'from helpers import db\n' }],
+    ['app/db.py', 'conn.execute("DELETE FROM orders")', { 'app/db.py': 'def r(): pass\n', 'app/main.py': 'from db import r\n', 'tests/test_db.py': 'from app.db import r\n' }],
+    ['src/lib/db.ts', 'db.exec("DELETE FROM orders");', { 'src/lib/db.ts': 'export const r = () => {};\n', 'src/routes/page.ts': "import { r } from '$lib/db';\n", 'tests/db.test.ts': "import { r } from '../src/lib/db';\n" }],
+    ['src/db.ts', 'db.exec("DELETE FROM orders");', { 'src/db.ts': 'export const r = () => {};\n', 'src/routes/page.ts': "import { r } from '@app/db';\n", 'tests/db.test.ts': "import { r } from '../src/db';\n" }],
+    ['src/db.ts', 'db.exec("DELETE FROM orders");', { 'src/db.ts': 'export const r = () => {};\n', 'src/routes/page.ts': "import {\n  r\n}\nfrom '../db';\n", 'tests/db.test.ts': "import { r } from '../src/db';\n" }],
+    ['src/lib/db.ts', 'db.exec("DELETE FROM orders");', { 'src/lib/db.ts': 'export const r = () => {};\n', 'src/routes/Page.svelte': "<script>import { r } from '$lib/db';</script>\n", 'tests/db.test.ts': "import { r } from '../src/lib/db';\n" }],
+    ['src/db.mjs', 'db.exec("DELETE FROM orders");', { 'src/db.mjs': 'export const r = () => {};\n', 'src/app.mjs': 'await import(`./db.mjs`);\n', 'tests/db.test.mjs': "import { r } from '../src/db.mjs';\n" }],
+    ['helpers/db.sh', 'psql -c "DELETE FROM orders"', { 'helpers/db.sh': '#!/bin/sh\n', 'scripts/run.sh': 'bash helpers/db.sh\n', 'tests/db.sh': 'source helpers/db.sh\n' }],
+    ['helpers/db.sh', 'psql -c "DELETE FROM orders"', { 'helpers/db.sh': '#!/bin/sh\n', 'scripts/run.sh': 'source "$ROOT/helpers/db.sh"\n', 'tests/db.sh': 'source helpers/db.sh\n' }],
+  ];
+  for (const [p, line, files] of cases) {
+    const r = run(p, line, files);
+    assert.equal(r.tier, 2, `${p}: ${JSON.stringify(files)} -> ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE(p)), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
+
+test('PR 656 F4: DELETE FROM and TRUNCATE after EXPLAIN ANALYZE, PREPARE ... AS, DO INSTEAD or escaped newline stay tier 2', () => {
+  for (const line of [
+    'conn.execute("EXPLAIN ANALYZE DELETE FROM orders")',
+    'conn.execute("PREPARE d(int) AS DELETE FROM orders WHERE id = $1")',
+    'conn.execute("CREATE RULE r AS ON INSERT TO t DO INSTEAD DELETE FROM orders")',
+    'conn.execute("BEGIN;\\n DELETE FROM orders")',
+  ]) {
+    const r = riskTier(file('app/db.py', { add: [line] }));
+    assert.equal(r.tier, 2, `${line}: ${r.reasons.join('; ')}`);
+    assert.ok(r.reasons.includes(SQL_DELETE('app/db.py')), `${line}: ${r.reasons.join('; ')}`);
+  }
+  assert.deepEqual(riskTier(file('app/queries.py', { add: ['SELECT a AS delete FROM t'] })), { tier: 1, reasons: [] });
+});
+
+test('PR 656 F5: MAX_IMPORT_SCAN_CHARS cap stays fail-closed across 3+ files via ghFileReader', () => {
+  const sha = 'a'.repeat(40);
+  const files = {
+    'helpers/a.py': 'x\n', 'helpers/b.py': 'x\n', 'helpers/c.py': 'x\n',
+    'tests/test_all.py': 'from helpers import a, b, c\n',
+    'app/huge.py': 'x = 1\n'.repeat(400000),
+  };
+  const gh = args => {
+    if (args[1]?.includes('git/trees')) return JSON.stringify({ truncated: false, tree: Object.keys(files).map(p => ({ path: p, type: 'blob' })) });
+    const q = args.find(x => x.startsWith('query='));
+    const data = {};
+    for (const [, alias, p] of q.matchAll(/(f\d+): object\(expression: "[^:]+:([^"]+)"\)/g)) data[alias] = { text: files[p], isBinary: false };
+    return JSON.stringify({ data: { repository: data } });
+  };
+  const diff = ['a', 'b', 'c'].map(k => file(`helpers/${k}.py`, { add: [`conn.execute("DELETE FROM ${k}")`] })).join('\n');
+  const r = riskTier(diff, { readFile: ghFileReader(gh, 'o/r', sha) });
+  assert.deepEqual(r, { tier: 2, reasons: ['a', 'b', 'c'].map(k => SQL_DELETE(`helpers/${k}.py`)) });
+});

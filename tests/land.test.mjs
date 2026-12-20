@@ -878,3 +878,12 @@ test('the script prints one JSON object and exits 2 on arguments it does not kno
   assert.equal(status, 2, stderr);
   assert.equal(JSON.parse(stdout).state, 'refused');
 });
+
+test('PR 656 F1: land treats a DELETE in a helper imported only by tests as tier 1', async () => {
+  const { first: { answer } } = await opened({
+    base: { 'helpers/db.py': 'def reset(): pass\n', 'tests/test_api.py': 'from helpers.db import reset\n' },
+    files: { 'helpers/db.py': 'def reset(c):\n    c.execute("DELETE FROM orders")\n' },
+  });
+  assert.equal(answer.tier, 1, JSON.stringify(answer));
+  assert.deepEqual(answer.reasons, []);
+});

@@ -125,3 +125,24 @@ test('the CLI prints the table and --json the same as data, and changes nothing 
   ]);
   assert.equal(state(), before);
 });
+
+test('PR 656 F1: replayRepo treats a DELETE in a helper imported only by tests as no tier 2 rule', () => {
+  const dir = tempFolder('risk-rules-helper-');
+  const git = (args, env = {}) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...process.env, ...env } });
+  try {
+    git(['init', '-q', '-b', 'main']);
+    fs.mkdirSync(path.join(dir, 'helpers'));
+    fs.mkdirSync(path.join(dir, 'tests'));
+    fs.writeFileSync(path.join(dir, 'helpers', 'db.py'), 'def reset(): pass\n');
+    fs.writeFileSync(path.join(dir, 'tests', 'test_api.py'), 'from helpers.db import reset\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'chore: start'], { GIT_COMMITTER_DATE: daysAgo(10) });
+    fs.writeFileSync(path.join(dir, 'helpers', 'db.py'), 'def reset(c):\n    c.execute("DELETE FROM orders")\n');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'test(db): clear orders in helper (#1)'], { GIT_COMMITTER_DATE: daysAgo(1) });
+    const r = replayRepo({ dir, days: 60, gh: fakeGh });
+    assert.deepEqual(r.prs.map(p => [p.pr, p.rules]), [[1, []]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
