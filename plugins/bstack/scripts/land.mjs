@@ -703,10 +703,22 @@ function failure(e, argv) {
 
 const COMMANDS = { ship, wait: waitFor, clean: ({ pr }, deps) => clean({ ...repoHere(deps), pr }, deps) };
 
+const FETCH_AGAIN_MS = 3000;
+const REF_NOT_SEEN_YET = /couldn't find remote ref/i;
+
+// GitHub can list a ref a moment before it serves it, and the network can drop a fetch: one fetch more, a moment later (#634).
+const fetchTwice = (git, hold) => (args, options) => {
+  try { return git(args, options); } catch (e) {
+    if (args[0] !== 'fetch' || !(REF_NOT_SEEN_YET.test(String(e?.message)) || unreachable(e))) throw e;
+    hold(FETCH_AGAIN_MS);
+    return git(args, options);
+  }
+};
+
 export async function land(argv, deps) {
   try {
     const opts = parseArgs(argv);
-    return { answer: await COMMANDS[opts.command ?? 'ship'](opts, deps), code: 0 };
+    return { answer: await COMMANDS[opts.command ?? 'ship'](opts, { ...deps, git: fetchTwice(deps.git, deps.hold) }), code: 0 };
   } catch (e) {
     return e instanceof Stop ? { answer: e.answer, code: e.code } : { answer: failure(e, argv), code: 1 };
   }
@@ -733,8 +745,9 @@ const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 async function trainHere(base, deps) {
   const shell = shellRunner();
   for (const signal of STOPS) process.on(signal, shell.stop);
+  const own = trainDeps();
   try {
-    const train = await runTrain({ ...trainDeps(), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, stopping: shell.stopped }) }, { base });
+    const train = await runTrain({ ...own, git: fetchTwice(own.git, deps.hold), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, git: fetchTwice(deps.git, deps.hold), stopping: shell.stopped }) }, { base });
     if (shell.stopped()) throw new Error('this run was stopped; what it merged stands, and the claim is free');
     return train;
   } finally {
@@ -760,6 +773,7 @@ export function realDeps() {
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
     folder, stopPreview,
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
+    hold: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   };
   return { ...deps, train: base => trainHere(base, deps) };
 }
