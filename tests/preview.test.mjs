@@ -206,7 +206,7 @@ test('an app that exits or never answers is reported with a non-zero exit and no
   assert.match(missing.stderr, /the app could not start|exited with code/);
 });
 
-test('an app that dies later takes server.json, its launcher and its child processes with it', async () => {
+test('an app that dies later takes server.json and its child processes with it', async () => {
   const root = repo('dies');
   const started = start(root);
   const { url, pid } = await started.server();
