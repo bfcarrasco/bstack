@@ -51,7 +51,7 @@ export async function recordBrowserCheck({ pr, pages, inspectHead, inspectBase }
   if (blocked) return notPosted(blocked);
 
   let exitCode = 2;
-  let outcome = { state: 'failure', summary: NO_RESULT };
+  let outcome;
   try {
     const report = await inspected(inspectHead, inspectBase);
     const added = report.newFindings.length;
@@ -60,6 +60,7 @@ export async function recordBrowserCheck({ pr, pages, inspectHead, inspectBase }
     outcome = { state: added ? 'failure' : 'success', summary: `${counted(pages.length, 'page')} checked, ${counted(added, 'new finding')}` };
   } catch (error) {
     warn(error.message);
+    outcome = { state: 'failure', summary: error.summary ?? NO_RESULT };
   }
 
   const after = look();

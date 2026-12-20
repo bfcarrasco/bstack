@@ -30,16 +30,32 @@ test('browser check runner rejects a flag without a value, bad widths, a bad tim
 
 const macBrowsers = process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths that PATH cannot hide';
 
+const without = (nowhere, tmp) => ({ PATH: nowhere, HOME: nowhere, USERPROFILE: nowhere, PROGRAMFILES: nowhere, 'PROGRAMFILES(X86)': nowhere, LOCALAPPDATA: nowhere, TMPDIR: tmp, TEMP: tmp, TMP: tmp, SystemRoot: process.env.SystemRoot ?? '' });
+
 test('browser check runner without any browser exits 2 and leaves no temp profile', { skip: macBrowsers }, () => {
   const tmp = shortTemp();
   const nowhere = path.join(tmp, 'nowhere');
-  const env = { PATH: nowhere, PROGRAMFILES: nowhere, 'PROGRAMFILES(X86)': nowhere, LOCALAPPDATA: nowhere, TMPDIR: tmp, TEMP: tmp, TMP: tmp, SystemRoot: process.env.SystemRoot ?? '' };
-  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9'], { encoding: 'utf8', env });
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9'], { encoding: 'utf8', env: without(nowhere, tmp) });
   const left = fs.readdirSync(tmp);
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.equal(run.status, 2);
-  assert.match(run.stderr, /no Chrome or Edge found/);
+  assert.match(run.stderr, /^no browser found: /);
   assert.deepEqual(left, []);
+});
+
+test('#578: on Linux, the runner starts Chromium from Playwright\'s cache without --browser', { skip: process.platform !== 'linux' && 'the fake browser is a shell script in the Linux layout' }, () => {
+  const tmp = shortTemp();
+  const home = path.join(tmp, 'home');
+  const chrome = path.join(home, '.cache', 'ms-playwright', 'chromium-1140', 'chrome-linux', 'chrome');
+  const started = path.join(tmp, 'started');
+  fs.mkdirSync(path.dirname(chrome), { recursive: true });
+  fs.writeFileSync(chrome, `#!/bin/sh\necho "$@" > '${started}'\nexit 3\n`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9'], { encoding: 'utf8', env: { ...without(path.join(tmp, 'nowhere'), tmp), HOME: home } });
+  const args = fs.existsSync(started) && fs.readFileSync(started, 'utf8');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /browser exited \(3\) before DevTools was ready/);
+  assert.match(args, /--headless=new .*--remote-debugging-port=0/);
 });
 
 test('browser check runner removes the profiles of dead runs and keeps those of live runs', () => {
@@ -266,7 +282,7 @@ await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
 const deadPort = closed.address().port;
 await new Promise(resolve => closed.close(resolve));
 const deadOrigin = await runAsync([`http://127.0.0.1:${deadPort}`]);
-const noBrowser = /no Chrome or Edge found/.test(deadOrigin.stderr) && 'no Chrome or Edge on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
+const noBrowser = /^no browser found/.test(deadOrigin.stderr) && 'no browser on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
 
 async function keepBusy(dir) {
   if (process.platform !== 'win32') {

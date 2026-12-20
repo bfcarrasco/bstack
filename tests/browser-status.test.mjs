@@ -7,6 +7,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newFindings, recordBrowserCheck } from '../plugins/bstack/skills/verify/browser-status.mjs';
+import { findBrowser } from '../plugins/bstack/skills/verify/find-browser.mjs';
 
 const RUNNER = fileURLToPath(new URL('../plugins/bstack/skills/verify/browser-check-run.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -111,6 +112,15 @@ test('#531: a run that ends without a result on the head or the base posts failu
     assert.match(run.status.description, /^no result: .*: \/ \/orders$/);
     assert.match(run.warned[0], /no result within 120 s/);
   }
+});
+
+test('#578: a run that finds no browser posts failure saying so, and exits 2', async () => {
+  const nowhere = path.join(tempFolder('nb-'), 'nowhere');
+  const run = await record({ head: async () => findBrowser({ env: {}, home: nowhere }) });
+  assert.equal(run.code, 2);
+  assert.equal(run.status.state, 'failure');
+  assert.equal(run.status.description, 'no browser found: / /orders');
+  assert.match(run.warned[0], /^no browser found: /);
 });
 
 test('#531: pages that do not fit the status are listed whole in a comment it links', async () => {
@@ -249,8 +259,12 @@ after(() => {
 const runner = (...args) => runnerAt(originOf('head'), ...args);
 
 function runnerAt(...args) {
+  return runnerWith({ ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` }, ...args);
+}
+
+function runnerWith(env, ...args) {
   fs.rmSync(calls, { force: true });
-  const child = spawn(process.execPath, [RUNNER, ...args], { cwd: repo, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  const child = spawn(process.execPath, [RUNNER, ...args], { cwd: repo, env });
   const out = { stdout: '', stderr: '' };
   for (const stream of ['stdout', 'stderr']) child[stream].on('data', chunk => { out[stream] += chunk; });
   return new Promise(resolve => child.on('close', code => {
@@ -259,10 +273,20 @@ function runnerAt(...args) {
   }));
 }
 
-const hasNoBrowser = async () => /no Chrome or Edge found/.test((await runner('/clean')).stderr);
-const skip = process.platform === 'win32'
-  ? 'Windows cannot run the fake gh, a shebang script, without a shell'
-  : await hasNoBrowser() && 'no Chrome or Edge on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
+const fakeGh = process.platform === 'win32' && 'Windows cannot run the fake gh, a shebang script, without a shell';
+const hasNoBrowser = async () => /^no browser found/.test((await runner('/clean')).stderr);
+const skip = fakeGh || (await hasNoBrowser() && 'no browser on this machine; set BROWSER_CHECK_BROWSER to run the browser tests');
+
+test('#578: the runner on a machine without a browser posts failure with no browser found, and exits 2', { skip: fakeGh || (process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths') }, async () => {
+  const tools = path.join(bin, 'tools');
+  fs.mkdirSync(tools, { recursive: true });
+  const git = process.env.PATH.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));
+  fs.symlinkSync(git, path.join(tools, 'git'));
+  const run = await runnerWith({ PATH: [bin, tools].join(path.delimiter), HOME: path.join(bin, 'nowhere'), TMPDIR: process.env.TMPDIR }, originOf('head'), '/clean', '--pr', '12');
+  assert.equal(run.code, 2, run.stderr);
+  assert.match(run.stderr, /^no browser found: /m);
+  assert.match(run.post, /state=failure .*description=no browser found: \/clean/);
+});
 
 test('#531: in a browser, findings that only moved or were restyled are the base\'s own', { skip }, async () => {
   const run = await runner('/moved', '--pr', '12', '--base', originOf('base'));
