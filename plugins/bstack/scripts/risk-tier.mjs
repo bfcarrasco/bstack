@@ -192,10 +192,14 @@ function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFi
 }
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
-const SQL_START = String.raw`(?:^|(?<!\bclass(?:Name)?[ \t]{0,20}=[ \t]{0,20})["'` + '`' + String.raw`]|[();]|\b(?:BEGIN|THEN|ELSE|DO|ROW)\b)[ \t]*`;
-const SQL_IDENT = String.raw`(?:\\?["'` + '`' + String.raw`\[][a-z_][\w$.-]{0,100}\\?["'` + '`' + String.raw`\]]|\$?\{[^}\s]{1,100}\}|[a-z_][\w$]{0,100}(?:\.[a-z_][\w$]{0,100}){0,3})`;
+const SQL_START = String.raw`(?:^|(?<!\bclass(?:Name)?[ \t]{0,20}=[ \t]{0,20})["'` + '`' + String.raw`]|[();]|\\[rn]|\b(?:BEGIN|THEN|ELSE|DO|ROW|ANALYZE|INSTEAD|ALSO)\b|\bPREPARE[ \t]+[\w$]{1,100}(?:[ \t]*\([^)\n]{0,200}\))?[ \t]+AS\b)[ \t]*`;
+const SQL_PLAIN = String.raw`[a-z_][\w$]{0,100}`;
+const SQL_QUOTED = String.raw`(?:\\?["'` + '`' + String.raw`\[](?:[a-z_][\w$.-]{0,100}|\$?\{[^}\s]{1,100}\})\\?["'` + '`' + String.raw`\]])`;
+const SQL_PLACEHOLDER = String.raw`(?:\$?\{[^}\s]{1,100}\}|%[sd]\b|:\w{1,50}|\$\d{1,3})`;
+const SQL_NAME = String.raw`(?:${SQL_QUOTED}|${SQL_PLACEHOLDER}|${SQL_PLAIN})`;
+const SQL_IDENT = String.raw`${SQL_NAME}(?:\.${SQL_NAME}){0,3}`;
 const SQL_DROP_TARGET = String.raw`(?:(?:COLUMN|PARTITION)\b|(?:IF[ \t]+EXISTS[ \t]+)?${SQL_IDENT}(?![ \t]*[(=:]))`;
-const SQL_TRUNCATE_END = String.raw`(?=[ \t]*(?:[;,"'` + '`' + String.raw`\n*]|$|\b(?:RESTART|CONTINUE|CASCADE|RESTRICT|DROP|REUSE|PRESERVE|PURGE|WITH|NOWAIT|IMMEDIATE|PARTITION)\b))`;
+const SQL_TRUNCATE_END = String.raw`(?=[ \t]*(?:[;,"'` + '`' + String.raw`\n*]|--|$|\b(?:RESTART|CONTINUE|CASCADE|RESTRICT|DROP|REUSE|PRESERVE|PURGE|WITH|NOWAIT|IMMEDIATE|PARTITION)\b))`;
 const SQL_DELETE_DATA = new RegExp([
   String.raw`${SQL_START}DELETE[ \t]+(?:(?:LOW_PRIORITY|QUICK|IGNORE)[ \t]+|TOP[ \t]*(?:\([ \t]*\d+[ \t]*\)|\d+)[ \t]+)*FROM\b`,
   String.raw`${SQL_START}TRUNCATE[ \t]+(?:TABLE\b|(?:ONLY[ \t]+)?${SQL_IDENT}${SQL_TRUNCATE_END})`,
@@ -216,9 +220,9 @@ const isTestOrHelperPath = p => TEST_PATH.test(p) || TEST_HELPER_PATH.test(p);
 const JS_EXT = /\.[cm]?[jt]sx?$/i;
 const JS_IMPORTER = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
 const JS_SPECIFIERS = [
-  /(?:^|[;{}\n])[ \t]*(?:import|export)[ \t]+(?:type[ \t]+)?(?:\*(?:[ \t]+as[ \t]+[\w$]+)?|\{[^}]{0,1000}\}|[\w$]+(?:[ \t]*,[ \t]*(?:\{[^}]{0,1000}\}|\*[ \t]+as[ \t]+[\w$]+))?)[ \t]+from[ \t]+(['"])([^'"\n]+)\1/g,
-  /(?:^|[;{}\n])[ \t]*import[ \t]+(['"])([^'"\n]+)\1/g,
-  /\b(?:require|import)[ \t]*\([ \t]*(['"])([^'"\n]+)\1[ \t]*\)/g,
+  /(?:^|[;{}\n>])[ \t]*(?:import|export)\s+(?:type\s+)?(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]{0,1000}\}|[\w$]+(?:\s*,\s*(?:\{[^}]{0,1000}\}|\*\s+as\s+[\w$]+))?)\s+from\s+(['"])([^'"\n]+)\1/g,
+  /(?:^|[;{}\n>])[ \t]*import\s+(['"])([^'"\n]+)\1/g,
+  /\b(?:require|import)\s*\(\s*(['"`])([^'"`\n]+)\1\s*\)/g,
 ];
 
 function jsImports(importer, code, target) {
@@ -226,19 +230,24 @@ function jsImports(importer, code, target) {
   const targetNoExt = strip(target);
   const targetIndex = /\/index\.[cm]?[jt]sx?$/i.test(target) ? target.replace(/\/index\.[cm]?[jt]sx?$/i, '') : null;
   const dir = path.posix.dirname(importer);
+  const exactOrIndex = s => s === target || strip(s) === targetNoExt || (targetIndex !== null && s === targetIndex);
+  const suffix = s => targetNoExt.endsWith(`/${strip(s)}`) || (targetIndex !== null && targetIndex.endsWith(`/${s}`));
   for (const re of JS_SPECIFIERS) {
     for (const m of code.matchAll(re)) {
       const spec = m[2];
       if (spec.startsWith('.')) {
         const resolved = path.posix.normalize(path.posix.join(dir, spec)).replace(/\/+$/, '');
-        if (resolved === target || strip(resolved) === targetNoExt || (targetIndex !== null && resolved === targetIndex)) return true;
+        if (exactOrIndex(resolved)) return true;
         continue;
       }
-      const aliased = /^(?:[@~]\/|#)/.test(spec);
-      const cleaned = spec.replace(/^(?:[@~]\/|#)/, '').replace(/\/+$/, '');
-      const cleanNoExt = strip(cleaned);
-      if (cleaned === target || cleanNoExt === targetNoExt || (targetIndex !== null && cleaned === targetIndex)) return true;
-      if ((aliased || cleaned.includes('/')) && (targetNoExt.endsWith(`/${cleanNoExt}`) || (targetIndex !== null && targetIndex.endsWith(`/${cleaned}`)))) return true;
+      const aliased = /^[@~$#]/.test(spec);
+      const noSigil = spec.replace(/^(?:[@~]\/|[@~$#])/, '').replace(/\/+$/, '');
+      if (exactOrIndex(noSigil)) return true;
+      if ((aliased || noSigil.includes('/')) && suffix(noSigil)) return true;
+      if (aliased && noSigil.includes('/')) {
+        const tail = noSigil.slice(noSigil.indexOf('/') + 1);
+        if (tail && (exactOrIndex(tail) || suffix(tail))) return true;
+      }
     }
   }
   return false;
@@ -246,21 +255,39 @@ function jsImports(importer, code, target) {
 
 const PY_FROM = /^[ \t]*from[ \t]+(\.*)([a-zA-Z_][\w.]*)?[ \t]+import[ \t]+(?:\(([^)]{1,2000})\)|([^\n;#]{1,500}))/gm;
 const PY_IMPORT = /^[ \t]*import[ \t]+([^\n;#]{1,500})/gm;
+const PY_IMPORT_MODULE = /\bimport_module[ \t]*\([ \t]*['"]([a-zA-Z_][\w.]*)['"]/g;
+const PY_SOURCE_ROOTS = ['src', 'app', 'lib', 'backend', 'server', 'api'];
 
 function pyImports(importer, code, target) {
+  const joined = code.replace(/\\\r?\n/g, ' ');
   const targetNoExt = target.replace(/\.pyi?$/i, '');
   const targetPkg = /\/__init__\.pyi?$/i.test(target) ? target.replace(/\/__init__\.pyi?$/i, '') : null;
-  const exact = m => m === targetNoExt || (targetPkg !== null && m === targetPkg);
-  const matchesAbs = m => exact(m)
-    || (m.includes('/') ? targetNoExt.endsWith(`/${m}`) || (targetPkg !== null && targetPkg.endsWith(`/${m}`))
-      : targetNoExt === `src/${m}` || (targetPkg !== null && targetPkg === `src/${m}`));
+  const exact = m => m === targetNoExt || (targetPkg !== null && (m === targetPkg || m.startsWith(`${targetPkg}/`)));
   const dir = path.posix.dirname(importer);
-  for (const [, dots, mod = '', grouped, plain] of code.matchAll(PY_FROM)) {
+  const dirParts = dir === '.' ? [] : dir.split('/');
+  const ancestorPrefixes = dirParts.map((_, i) => dirParts.slice(0, i + 1).join('/'));
+  const matchesAbs = m => {
+    if (exact(m)) return true;
+    const parts = m.split('/');
+    for (let len = parts.length; len >= 1; len--) {
+      const pre = parts.slice(0, len).join('/');
+      const isPrefix = len < parts.length;
+      if (isPrefix && targetPkg === null) continue;
+      if (pre.includes('/')) {
+        if (!isPrefix && targetNoExt.endsWith(`/${pre}`)) return true;
+        if (targetPkg !== null && (targetPkg === pre || targetPkg.endsWith(`/${pre}`))) return true;
+      } else {
+        if (ancestorPrefixes.some(a => exact(`${a}/${m}`))) return true;
+        if (PY_SOURCE_ROOTS.some(r => exact(`${r}/${m}`))) return true;
+      }
+    }
+    return false;
+  };
+  for (const [, dots, mod = '', grouped, plain] of joined.matchAll(PY_FROM)) {
     const names = (grouped ?? plain ?? '').split(',').map(s => s.trim().split(/\s+/)[0]).filter(Boolean);
     if (dots) {
-      const parts = dir === '.' ? [] : dir.split('/');
-      if (dots.length - 1 > parts.length) continue;
-      const base = parts.slice(0, parts.length - (dots.length - 1)).join('/');
+      if (dots.length - 1 > dirParts.length) continue;
+      const base = dirParts.slice(0, dirParts.length - (dots.length - 1)).join('/');
       const modPath = [base, mod.replace(/\./g, '/')].filter(Boolean).join('/');
       if (mod && exact(modPath)) return true;
       if (names.some(n => exact([modPath, n].filter(Boolean).join('/')))) return true;
@@ -270,26 +297,64 @@ function pyImports(importer, code, target) {
     const modPath = mod.replace(/\./g, '/');
     if (matchesAbs(modPath) || names.some(n => matchesAbs(`${modPath}/${n}`))) return true;
   }
-  for (const [, list] of code.matchAll(PY_IMPORT)) {
+  for (const [, list] of joined.matchAll(PY_IMPORT)) {
     for (const item of list.split(',')) {
       const mod = item.trim().split(/\s+/)[0];
       if (mod && matchesAbs(mod.replace(/\./g, '/'))) return true;
     }
   }
+  for (const [, mod] of joined.matchAll(PY_IMPORT_MODULE)) {
+    if (matchesAbs(mod.replace(/\./g, '/'))) return true;
+  }
   return false;
 }
 
-const RUST_CFG_TEST = /#[ \t]*\[[ \t]*cfg[ \t]*\([ \t]*test[ \t]*\)[ \t]*\]/g;
+const RUST_CFG_TEST_AT = /^#[ \t]*\[[ \t]*cfg[ \t]*\([ \t]*test[ \t]*\)[ \t]*\]/;
+
+function skipRustLiteral(code, i) {
+  const ch = code[i];
+  const rawAt = ch === 'r' ? i : ((ch === 'b' || ch === 'c') && code[i + 1] === 'r' ? i + 1 : -1);
+  if (rawAt >= 0 && (code[rawAt + 1] === '"' || code[rawAt + 1] === '#')) {
+    let hashes = 0;
+    let j = rawAt + 1;
+    while (code[j] === '#') { hashes++; j++; }
+    if (code[j] === '"') {
+      const end = code.indexOf(`"${'#'.repeat(hashes)}`, j + 1);
+      return end < 0 ? code.length : end + hashes;
+    }
+  }
+  if (ch === '"') {
+    for (let j = i + 1; j < code.length; j++) {
+      if (code[j] === '\\') j++;
+      else if (code[j] === '"') return j;
+    }
+    return code.length;
+  }
+  if (ch === "'" && (code[i + 2] === "'" || (code[i + 1] === '\\' && code[i + 3] === "'"))) {
+    return i + (code[i + 1] === '\\' ? 3 : 2);
+  }
+  return -1;
+}
 
 function splitRustCfgTest(code) {
-  const ranges = [];
-  for (const m of code.matchAll(RUST_CFG_TEST)) {
-    let i = m.index + m[0].length;
+  let prod = '';
+  let test = '';
+  let at = 0;
+  for (let i = 0; i < code.length; i++) {
+    const skipped = skipRustLiteral(code, i);
+    if (skipped >= 0) { i = skipped; continue; }
+    if (code[i] !== '#') continue;
+    const m = RUST_CFG_TEST_AT.exec(code.slice(i));
+    if (!m) continue;
+    const start = i;
+    i += m[0].length;
     while (i < code.length) {
       while (i < code.length && /\s/.test(code[i])) i++;
       if (code[i] === '#' && code[i + 1] === '[') {
         let depth = 0;
         for (; i < code.length; i++) {
+          const lit = skipRustLiteral(code, i);
+          if (lit >= 0) { i = lit; continue; }
           if (code[i] === '[') depth++;
           else if (code[i] === ']' && --depth === 0) { i++; break; }
         }
@@ -299,43 +364,17 @@ function splitRustCfgTest(code) {
     }
     let brace = 0;
     for (; i < code.length; i++) {
-      const ch = code[i];
-      if (ch === 'r' && (code[i + 1] === '"' || code[i + 1] === '#')) {
-        let hashes = 0;
-        let j = i + 1;
-        while (code[j] === '#') { hashes++; j++; }
-        if (code[j] === '"') {
-          const end = code.indexOf(`"${'#'.repeat(hashes)}`, j + 1);
-          i = end < 0 ? code.length : end + hashes;
-          continue;
-        }
-      }
-      if (ch === '"') {
-        for (i++; i < code.length; i++) {
-          if (code[i] === '\\') i++;
-          else if (code[i] === '"') break;
-        }
-        continue;
-      }
-      if (ch === "'" && (code[i + 2] === "'" || (code[i + 1] === '\\' && code[i + 3] === "'"))) {
-        i += code[i + 1] === '\\' ? 3 : 2;
-        continue;
-      }
-      if (ch === '{') brace++;
-      else if (ch === '}') {
+      const lit = skipRustLiteral(code, i);
+      if (lit >= 0) { i = lit; continue; }
+      if (code[i] === '{') brace++;
+      else if (code[i] === '}') {
         if (brace > 0 && --brace === 0) { i++; break; }
-      } else if (ch === ';' && brace === 0) { i++; break; }
+      } else if (code[i] === ';' && brace === 0) { i++; break; }
     }
-    ranges.push([m.index, i]);
-  }
-  let prod = '';
-  let test = '';
-  let at = 0;
-  for (const [start, end] of ranges) {
-    if (start < at) continue;
     prod += code.slice(at, start);
-    test += `${code.slice(start, end)}\n`;
-    at = end;
+    test += `${code.slice(start, i)}\n`;
+    at = i;
+    i--;
   }
   return { prod: prod + code.slice(at), test };
 }
@@ -346,8 +385,8 @@ function rsMatchesCode(importer, code, target) {
   if (!modName || modName === '.') return false;
   const esc = escapeRegex(modName);
   const parentDir = isModRs ? path.posix.dirname(path.posix.dirname(target)) : path.posix.dirname(target);
-  if (path.posix.dirname(importer) === parentDir && new RegExp(String.raw`\bmod[ \t]+${esc}[ \t]*;`).test(code)) return true;
-  if (new RegExp(String.raw`\buse[ \t]+[^;\n]{0,300}\b${esc}\b|\b(?:crate|super|self)::(?:[\w:]{0,200}::)?${esc}::`).test(code)) return true;
+  if ((path.posix.dirname(importer) === parentDir || importer === `${parentDir}.rs`) && new RegExp(String.raw`\bmod[ \t]+${esc}[ \t]*;`).test(code)) return true;
+  if (new RegExp(String.raw`\buse\s+[^;]{0,1000}\b${esc}\b|\b${esc}::`).test(code)) return true;
   for (const [, rel] of code.matchAll(/#[ \t]*\[[ \t]*path[ \t]*=[ \t]*"([^"\n]+)"[ \t]*\]/g)) {
     if (path.posix.normalize(path.posix.join(path.posix.dirname(importer), rel)) === target) return true;
   }
@@ -357,30 +396,40 @@ function rsMatchesCode(importer, code, target) {
 function rsImports(importer, code, target) {
   if (isTestOrHelperPath(importer)) return rsMatchesCode(importer, code, target) ? 'test' : null;
   const { prod, test } = splitRustCfgTest(code);
-  if (rsMatchesCode(importer, prod, target)) return 'prod';
+  if (rsMatchesCode(importer, prod, target)) {
+    const isModRs = /\/mod\.rs$/i.test(target);
+    const modName = isModRs ? path.posix.basename(path.posix.dirname(target)) : path.posix.basename(target, '.rs');
+    const parentDir = isModRs ? path.posix.dirname(path.posix.dirname(target)) : path.posix.dirname(target);
+    if ((path.posix.dirname(importer) === parentDir || importer === `${parentDir}.rs`)
+      && new RegExp(String.raw`\bpub(?:\s*\([^)]*\))?\s+mod[ \t]+${escapeRegex(modName)}[ \t]*;`).test(prod)) return 'public';
+    return 'prod';
+  }
   return rsMatchesCode(importer, test, target) ? 'test' : null;
 }
 
-const GO_IMPORT_BLOCK = /\bimport[ \t]+(?:\(([^)]{0,4000})\)|"([^"\n]+)")/g;
+const GO_IMPORT_BLOCK = /\bimport[ \t]+(?:\(([^)]{0,4000})\)|(?:(?:[._]|[a-zA-Z_]\w*)[ \t]+)?(["`])([^"`\n]+)\2)/g;
 
 function goImports(importer, code, target) {
   const targetDir = path.posix.dirname(target);
   if (targetDir === '.' || path.posix.dirname(importer) === targetDir) return false;
-  for (const [, block, single] of code.matchAll(GO_IMPORT_BLOCK)) {
-    const specs = single ? [single] : [...(block ?? '').matchAll(/"([^"\n]+)"/g)].map(m => m[1]);
+  for (const [, block, , single] of code.matchAll(GO_IMPORT_BLOCK)) {
+    const specs = single ? [single] : [...(block ?? '').matchAll(/(["`])([^"`\n]+)\1/g)].map(m => m[2]);
     if (specs.some(s => s === targetDir || s.endsWith(`/${targetDir}`))) return true;
   }
   return false;
 }
 
 const SH_SOURCE = /(?:^|[;&|\n])[ \t]*(?:source|\.)[ \t]+["']?([^"'\s;#]+)["']?/g;
+const SH_EXEC = /(?:^|[;&|\n])[ \t]*(?:(?:ba|z|da|a)?sh[ \t]+(?:-[a-zA-Z]+[ \t]+)*|exec[ \t]+)?["']?((?:\$\{?\w+\}?\/|\.\.?\/|[\w.-]+\/)*[\w.-]+\.(?:ba)?sh)["']?/g;
 
 function shImports(importer, code, target) {
   const dir = path.posix.dirname(importer);
-  for (const [, raw] of code.matchAll(SH_SOURCE)) {
-    const clean = raw.replace(/^\.\//, '');
-    const resolved = path.posix.normalize(path.posix.join(dir, raw));
-    if (resolved === target || clean === target) return true;
+  for (const re of [SH_SOURCE, SH_EXEC]) {
+    for (const [, raw] of code.matchAll(re)) {
+      const stripped = raw.replace(/^(?:\$\{?\w+\}?\/)+/, '').replace(/^\.\//, '');
+      const resolved = path.posix.normalize(path.posix.join(dir, raw));
+      if (resolved === target || stripped === target || (stripped.includes('/') && target.endsWith(`/${stripped}`))) return true;
+    }
   }
   return false;
 }
@@ -416,6 +465,7 @@ function importerChecker(readFile, listFiles, onFailedRead) {
   };
 
   const loadTexts = paths => {
+    if (chars > MAX_IMPORT_SCAN_CHARS) return false;
     const missing = paths.filter(q => !contents.has(q));
     if (!missing.length) return true;
     if (readFile?.readMany) {
@@ -458,7 +508,7 @@ function importerChecker(readFile, listFiles, onFailedRead) {
         continue;
       }
       const kind = family.match(q, code, target);
-      if (kind) found.push({ path: q, inTestOnly: kind === 'test' });
+      if (kind) found.push({ path: q, kind });
     }
     return found;
   };
@@ -468,8 +518,8 @@ function importerChecker(readFile, listFiles, onFailedRead) {
     visiting.add(target);
     const importers = findImporters(target);
     if (!importers || !importers.length) return false;
-    return importers.every(({ path: importer, inTestOnly }) =>
-      inTestOnly || isTestOrHelperPath(importer) || isOnlyByTests(importer, new Set(visiting)));
+    return importers.every(({ path: importer, kind }) =>
+      kind !== 'public' && (kind === 'test' || isTestOrHelperPath(importer) || isOnlyByTests(importer, new Set(visiting))));
   };
 
   return p => isTestOrHelperPath(p) || isOnlyByTests(p);

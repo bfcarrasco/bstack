@@ -190,7 +190,12 @@ function riskOf({ base, head, intoDefault }, onBase, { git }) {
   const extraPaths = policyLines(onBase.read(RISK_PATHS));
   const exposure = exposureOf(onBase.read(EXPOSURE));
   const diff = diffOf(git, base, head);
-  const risk = riskTier(diff, { extraPaths, exposure, readFile: p => git(['show', `${head}:${p}`]) });
+  const risk = riskTier(diff, {
+    extraPaths,
+    exposure,
+    readFile: p => git(['show', `${head}:${p}`]),
+    listFiles: () => git(['ls-tree', '-r', '--full-tree', '--name-only', '-z', head]).split('\0').filter(Boolean),
+  });
   const { policyChange } = gatePlan(diff, risk.tier, { extraPaths });
   return { ...risk, policyChange, extraPaths, fastLane: intoDefault && uiOnly(diff, risk, { exposure }).uiOnly };
 }

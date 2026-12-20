@@ -89,7 +89,12 @@ export function memoryRepo() {
     'rev-parse': args => (args.includes('--show-toplevel') ? '/memory' : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
     status: () => at.left,
     'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
-    'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
+    'ls-tree': args => {
+      const dash = args.indexOf('--');
+      const files = Object.keys(treeOf(resolve(dash < 0 ? args.at(-1) : args[dash - 1])));
+      const kept = dash < 0 ? files : files.filter(file => args.slice(dash + 1).some(p => file === p || file.startsWith(`${p}/`)));
+      return kept.join(args.includes('-z') ? '\0' : '\n');
+    },
     show: ([spec]) => { const [ref, file] = [spec.slice(0, spec.indexOf(':')), spec.slice(spec.indexOf(':') + 1)]; const text = treeOf(resolve(ref))[file]; if (text === undefined) throw failed(`fatal: path '${file}' does not exist`); return text; },
     diff: args => (args.includes('--name-only') ? at.conflicts.join('\n') : diff(args.at(-1))),
     merge: args => {

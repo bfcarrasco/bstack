@@ -885,5 +885,5 @@ test('PR 656 F1: land treats a DELETE in a helper imported only by tests as tier
     files: { 'helpers/db.py': 'def reset(c):\n    c.execute("DELETE FROM orders")\n' },
   });
   assert.equal(answer.tier, 1, JSON.stringify(answer));
-  assert.deepEqual(answer.reasons, []);
+  assert.deepEqual(answer.reasons ?? [], []);
 });

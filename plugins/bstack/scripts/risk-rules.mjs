@@ -24,10 +24,10 @@ const defaultGh = (cwd, args) => JSON.parse(execFileSync('gh', args, { cwd, enco
 const firstLine = e => String(e?.stderr || e?.message || e).trim().split('\n')[0];
 
 // riskTier shows a capped number of reasons per diff; one file's reasons stay under that cap.
-export function tierTwoRules(diff, { extraPaths = [], readFile, exposure = 'external' } = {}) {
+export function tierTwoRules(diff, { extraPaths = [], readFile, listFiles, exposure = 'external' } = {}) {
   const rules = new Set();
   for (const file of String(diff).split(/^(?=diff --git )/m)) {
-    const risk = riskTier(file, { extraPaths, readFile, exposure });
+    const risk = riskTier(file, { extraPaths, readFile, listFiles, exposure });
     if (risk.tier < 2) continue;
     for (const reason of risk.reasons.filter(r => !TIER_1_REASONS.test(r))) {
       const rule = reason.slice(0, reason.indexOf(': '));
@@ -75,6 +75,7 @@ export function replayRepo({ dir, days, now = Date.now(), git = defaultGit, gh =
       extraPaths: policyLines(atCommit(git, dir, base, RISK_PATHS)),
       exposure: exposureOf(atCommit(git, dir, base, EXPOSURE)),
       readFile: p => git(dir, ['show', `${c.hash}:${p}`]),
+      listFiles: () => git(dir, ['ls-tree', '-r', '--full-tree', '--name-only', '-z', c.hash]).split('\0').filter(Boolean),
     });
     return { pr: c.pr, subject: c.subject, rules, blocking: judge.blocked ? judge.blocked.has(c.pr) : null, followUp: followed.has(c.pr) };
   });
