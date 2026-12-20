@@ -30,7 +30,7 @@ import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
-const LISTS_NAMES = new Set(['ls', 'dir', 'get-childitem', 'gci']);
+const lists = c => c.cmd === 'ls' && c.dialect === 'posix';
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
@@ -368,8 +368,7 @@ function resolvedDir(target, here, dialect, paths) {
   return paths.resolvePath(here ?? '', literal, dialect);
 }
 
-// Programs that never run what they read. An interpreter runs only the script it is given, which may be the text, and only
-// inline code or its input counts. git is none of them: its hooks, aliases and config (core.fsmonitor, grep -O) run what the line wrote.
+// Programs that never run what they read. git is none of them: its hooks, aliases and config (core.fsmonitor, grep -O) run what the line wrote.
 const KEEPS_INPUT_AS_DATA = new Set(['', 'cat', 'tee', 'grep', 'head', 'tail', 'wc', 'ls', 'cd', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod',
   'echo', 'printf', 'test', '[', 'true', 'false', 'sleep', 'for', 'done', 'fi']);
 const GH_KEEPS_INPUT_AS_DATA = new Set(['pr create', 'pr view', 'pr comment', 'pr edit', 'pr list', 'pr checks', 'pr diff', 'pr review', 'pr ready',
@@ -380,13 +379,22 @@ const OPENS_BROWSER = /^(-w|--web)$/;
 // gh runs git in the working tree, and git runs what the repo's config and hooks name, so next to gh no word may name one or hide its name.
 const GIT_SETUP_NAME = /(?:^|[\\/=])(?:\.git\w*|config(?:\.\w+)?|HEAD|hooks|\.husky)(?:[\\/]|$)|^GIT_/;
 const GLOB = /[*?[]|\{[^}]*(?:,|\.\.)/;
-const INTERPRETERS = new Set(['node', 'python3', 'python']);
-const RUNS_INLINE_OR_INPUT = new Set(['-e', '--eval', '-p', '--print', '-c', '-', '-v', '-V', '--version']);
+const INLINE_CODE = { node: new Set(['-e', '--eval', '-p', '--print']), python3: new Set(['-c']), python: new Set(['-c']) };
+const ONLY_A_HEREDOC = /^<<-? ?[^<>&|\s]+$/;
+// Words with which inline code can reach a file, its input, a module or code built at run time.
+const REACHES_OUT = /require|import|process|global|constructor|prototype|module|eval|function|reflect|read|load|open|stdin|input|breakpoint|help|exec|compile|getattr|spawn|system|popen|subprocess|\b(?:this|fs|os|sys|vars|dir|io|pty|shutil|pathlib)\b|__|[[\\`]/i;
+
+// An interpreter runs text it reads as its program, so only two forms count: python reading its program from the line's own heredoc
+// (python3 - <<'E'), and inline code that cannot reach what the line wrote.
+function interpreterKeepsData(c) {
+  if (c.cmd !== 'node' && c.args[0] === '-') return !c.pipedFrom && ONLY_A_HEREDOC.test(c.args.slice(1).join(' '));
+  return !c.pipedFrom && c.args.length === 2 && INLINE_CODE[c.cmd].has(c.args[0]) && !REACHES_OUT.test(c.args[1]);
+}
 const WRITES_ITS_WORDS = new Set(['cp', 'mv', 'tee']);
 
 function keepsInputAsData(c) {
   if (NAMED_BY_PATH_OR_VARIABLE.test(c.program ?? '') || Object.keys(c.env ?? {}).length) return false;
-  if (INTERPRETERS.has(c.cmd)) return !c.args.length || RUNS_INLINE_OR_INPUT.has(c.args[0]);
+  if (Object.hasOwn(INLINE_CODE, c.cmd)) return interpreterKeepsData(c);
   if (c.cmd !== 'gh') return KEEPS_INPUT_AS_DATA.has(c.cmd);
   const [group, action] = ghSubcommand(c.args);
   return GH_KEEPS_INPUT_AS_DATA.has(group === 'api' ? group : `${group} ${action}`) && !c.args.some(a => OPENS_BROWSER.test(a));
@@ -397,11 +405,14 @@ const hidesGitSetup = c => words(c.text, c.dialect, c.reading).some(w => w.expan
 const lastPart = text => text.split(/[\\/]/).pop();
 const writtenWords = c => [...redirectTargets(c.text, c.dialect, c.reading), ...(WRITES_ITS_WORDS.has(c.cmd) ? words(c.text, c.dialect, c.reading).slice(1) : [])];
 
-// A file the line writes may be a program the line then runs by name, from a folder on PATH; gh runs git.
+// A file the line writes may be a program the line then runs by name, from a folder on PATH; gh runs git, and git runs git-* programs.
 function plantsProgram(commands) {
   const runs = new Set(commands.map(c => c.cmd).filter(Boolean));
-  if (runs.has('gh')) runs.add('git');
-  return commands.flatMap(writtenWords).some(w => /[$`]/.test(lastPart(w.text)) || GLOB.test(lastPart(w.unquoted)) || runs.has(lastPart(w.text).toLowerCase().replace(/\.(exe|cmd|bat)$/, '')));
+  const gh = runs.has('gh');
+  return commands.flatMap(writtenWords).some(w => {
+    const name = lastPart(w.text).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+    return /[$`]/.test(name) || GLOB.test(lastPart(w.unquoted)) || runs.has(name) || (gh && /^git(-|$)/.test(name));
+  });
 }
 
 const keepsTextAsData = (commands, line) => !ELEVATES.test(line) && commands.every(keepsInputAsData) && !plantsProgram(commands)
@@ -495,12 +506,13 @@ const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCK
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 const NULL_DEVICE = /^(\/dev\/null|nul|\$null)$/i;
-const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && !LISTS_NAMES.has(d.cmd) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
+const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && !lists(d) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
 
-// A listing may name a guarded folder only when no other command of the line can take the names it prints as paths.
+// A bash ls may name a guarded folder only when no other command of the line can take the names it prints as paths. A PowerShell
+// listing is objects whose methods delete the files, as in (Get-ChildItem <folder>).Delete().
 function pendingRule(c, commands) {
   const redirects = redirectTargets(c.text, c.dialect, c.reading).map(w => w.text);
-  const listsOnly = LISTS_NAMES.has(c.cmd) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
+  const listsOnly = lists(c) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
   const readOnly = READ_ONLY.has(c.cmd) || listsOnly;
   const paths = [c.program ?? '', ...(readOnly ? [] : pathArgs(c)), ...redirects];
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;

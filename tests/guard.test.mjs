@@ -1272,7 +1272,7 @@ const withTargetDir = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/sha
 test('#517: text in quoted heredocs that only writes files is data, whatever commands it names', () => {
   const files = GUARDED_TEXTS.map((text, i) => `cat > t${String(i + 1).padStart(2, '0')}.md <<'EOF'\n${text}\nEOF`);
   assert.equal(files.length, 11);
-  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log(require('fs').readdirSync('.').length)"`), withTargetDir);
+  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log('eleven files')"`), withTargetDir);
   allowed(shell(`python3 - <<'E'\nopen('f', 'w').write(${JSON.stringify(GUARDED_TEXTS.join('\n'))})\nE\ngh pr create --title t --body-file f`), withTargetDir);
   for (const open of ['<<"EOF"', '<<\\EOF', "<<-'EOF'", '<< \'EOF\'', '<<E"O"F']) {
     for (const text of GUARDED_TEXTS) allowed(shell(`cat > body.md ${open}\n${text}\nEOF\ngh pr create --title t --body-file body.md`), withTargetDir);
@@ -1346,6 +1346,17 @@ test('#517: a guarded command is refused wherever bash runs it, also next to a q
       `cat > s.js <<'E'\n${command}\nE\nnode s.js`,
       `cat > s.py <<'E'\n${command}\nE\npython3 -m s`,
       `cat > s.js <<'E'\n${command}\nE\nnode -r ./s.js -e 1`,
+      `cat > s.js <<'E'\n${command}\nE\nnode --eval 1 --require ./s.js`,
+      `cat > s.py <<'E'\n${command}\nE\npython3 -v s.py`,
+      `cat > s <<'E'\n${command}\nE\nnode -e "require('child_process').execSync(require('fs').readFileSync('s', 'utf8'))"`,
+      `cat > s <<'E'\n${command}\nE\npython3 -c "import os; os.system(open('s').read())"`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "exec(input())"`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -`,
+      `node - <<'E'\n${command}\nE`,
+      `cat <<'E' | node\n${command}\nE`,
+      `python3 - < s <<'E'\n${command}\nE`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "breakpoint()"`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git-lfs\ngh pr create --title t --body x`,
     ];
     for (const line of ran) assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
   }
@@ -1358,7 +1369,9 @@ test('#517: listing or reading the merge-locks folder is no write, a write to it
   for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls -d ${locks}/* | xargs rm -f`, `ls ${locks} | grep o | xargs rm`, `ls ${locks} > list; xargs rm < list`, `x=$(ls -d ${locks}/*); rm $x`, `for f in ${locks}/*; do rm "$f"; done`, `rm $(ls -d ${locks}/*)`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
     assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
   }
-  allowed(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));
+  blocked(ps(`(Get-ChildItem $HOME\\.claude\\bstack\\merge-locks).Delete()`));
+  blocked(ps(`(ls $HOME\\.claude\\bstack\\merge-locks).Delete()`));
   blocked(ps(`Remove-Item $HOME\\.claude\\bstack\\merge-locks\\o_r.json`));
   blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | Remove-Item`));
   blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | ForEach-Object { Remove-Item $_ }`));
