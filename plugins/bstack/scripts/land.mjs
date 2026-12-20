@@ -224,7 +224,7 @@ function repoHere({ gh }) {
 
 function prOfBranch({ repo, branch, head }, wantedBase, { gh, git }) {
   const all = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'all', '--limit', '100', '--json', 'number,url,title,body,state,headRefOid,baseRefName,isCrossRepository']))
-    .filter(pr => !pr.isCrossRepository).sort((a, b) => b.number - a.number);
+    .filter(pr => !pr.isCrossRepository && (pr.state === 'OPEN' || !wantedBase || pr.baseRefName === wantedBase)).sort((a, b) => b.number - a.number);
   const everyOpen = all.filter(pr => pr.state === 'OPEN');
   const open = everyOpen.length > 1 && wantedBase ? everyOpen.filter(pr => pr.baseRefName === wantedBase) : everyOpen;
   if (open.length === 1 && wantedBase && open[0].baseRefName !== wantedBase) refuse(`PR #${open[0].number} of ${branch} goes into ${open[0].baseRefName}, not ${wantedBase}: change it first with gh pr edit ${open[0].number} --base ${wantedBase}`);
