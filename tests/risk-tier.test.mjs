@@ -1123,7 +1123,7 @@ test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixe
     for (const config of [[['diff.mnemonicPrefix', 'true']], [['diff.noprefix', 'true']], [['diff.srcPrefix', 'X/'], ['diff.dstPrefix', 'Y/']]]) {
       const r = cli(config);
       assert.deepEqual(r.reasons, [
-        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'code that removes files: app/new.py',
+        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'SQL that deletes data: drop.sql', 'code that removes files: app/new.py',
       ], String(config));
       assert.equal(r.tier, 2, String(config));
     }
@@ -1727,7 +1727,7 @@ test('#643: removing columns from a SELECT or reading data gives no SQL deletion
     ['src/ui.ts', { add: ['const label = "Click delete from the menu";', 'const hint = "drag and drop table rows";'] }],
     ['app/queries.py', { add: ['x = query("SELECT id FROM items")  # replaces DELETE FROM old'] }],
     ['src/queries.ts', { add: ['const q = "SELECT id FROM items"; // DELETE FROM old', '/* DROP TABLE old */'] }],
-    ['app/queries.py', { add: ['    -- DELETE FROM old', '    SELECT id FROM items -- TRUNCATE old', 'ALTER TABLE t ADD COLUMN x int -- DROP COLUMN y'] }],
+    ['app/queries.py', { add: ['    -- DELETE FROM old', '    SELECT id FROM items -- TRUNCATE old', 'ALTER TABLE t ADD COLUMN x int -- DROP COLUMN y', "conn.execute('ALTER TABLE t ADD COLUMN x int -- DROP COLUMN y')"] }],
     ['app/queries.py', { del: ['conn.execute("DELETE FROM old_cache")', 'conn.execute("TRUNCATE old_cache")', 'conn.execute("DROP TABLE old_cache")', 'conn.execute("ALTER TABLE t DROP COLUMN old")'] }],
   ];
   for (const [p, opts] of cases) {
@@ -1765,6 +1765,7 @@ test('#643: DELETE in a helper imported only by tests gives no SQL deletion reas
   const rsHelper = 'crates/app/src/db_helper.rs';
   const rsDiff = file(rsHelper, { add: ['sqlx::query("DELETE FROM orders").execute(pool).await?;'] });
   assert.deepEqual(repoRisk(rsDiff, { [rsHelper]: 'pub fn reset() {}\n', 'crates/app/src/lib.rs': '#[cfg(test)]\nmod db_helper;\n' }), { tier: 1, reasons: [] });
+  assert.deepEqual(repoRisk(rsDiff, { [rsHelper]: 'pub fn reset() {}\n', 'crates/app/src/lib.rs': '#[cfg(test)]\nmod tests { fn q() { let _ = \'"\'; let _ = r#""}"#; crate::db_helper::reset(); } }\n' }), { tier: 1, reasons: [] });
   assert.deepEqual(repoRisk(rsDiff, { [rsHelper]: 'pub fn reset() {}\n', 'crates/app/src/lib.rs': 'pub mod db_helper;\n' }), { tier: 2, reasons: [SQL_DELETE(rsHelper)] });
 
   const goHelper = 'pkg/testdb/reset.go';
@@ -1832,6 +1833,9 @@ test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added to application code 
     ['app/db.py', ['conn.execute("""', '    ALTER TABLE orders', '    DROP COLUMN legacy', '""")']],
     ['app/db.py', ['conn.execute("""', '    ALTER TABLE orders', '    DROP legacy', '""")']],
     ['src/db.ts', ['await db.query("SELECT 1; DELETE FROM orders");']],
+    ['src/db.ts', ['const x = a - --b; db.exec("DELETE FROM orders");']],
+    ['app/db.py', ['conn.execute("SELECT \' -- \' FROM orders; DELETE FROM orders")']],
+    ['app/db.py', ['conn.execute("TRUNCATE \\"orders\\"")']],
   ];
   for (const [p, add] of cases) {
     for (const exposure of ['external', 'internal']) {

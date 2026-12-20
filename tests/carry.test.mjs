@@ -41,7 +41,8 @@ const POLICY_READ = /\/contents\/\.github\/(risk-paths\.txt|bstack-exposure\.txt
 const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endpoint}`); };
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql /;
-const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
+const TREE_READ = /\/git\/trees\/[0-9a-f]{40}\?recursive=1$/;
+const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c) && !TREE_READ.test(c);
 
 function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, unreadAt = null, postFails = false, statusFails = false, base = 'main', onCommits = {} }) {
   const posted = [];

@@ -214,7 +214,8 @@ test('an exposure file only on the PR head is never read: the base decides', () 
   assert.equal(merge(g), null);
   const reads = g.calls.map(a => String(a.at(-1))).filter(e => /bstack-exposure/.test(e));
   assert.ok(reads.length > 0 && reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
-  assert.ok(!g.calls.some(a => !isStatusRead(a) && a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
+  const isTreeRead = a => a[0] === 'api' && /\/git\/trees\/[0-9a-f]{40}\?recursive=1$/.test(String(a.at(-1)));
+  assert.ok(!g.calls.some(a => !isStatusRead(a) && !isTreeRead(a) && a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
 });
 
 test('a PR that changes a policy file keeps rounds until clean and needs the owner OK for the head', () => {

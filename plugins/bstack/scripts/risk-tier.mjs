@@ -192,12 +192,294 @@ function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFi
 }
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
+const SQL_START = String.raw`(?:^|(?<!\bclass(?:Name)?[ \t]{0,20}=[ \t]{0,20})["'` + '`' + String.raw`]|[();]|\b(?:BEGIN|THEN|ELSE|DO|ROW)\b)[ \t]*`;
+const SQL_IDENT = String.raw`(?:\\?["'` + '`' + String.raw`\[][a-z_][\w$.-]{0,100}\\?["'` + '`' + String.raw`\]]|\$?\{[^}\s]{1,100}\}|[a-z_][\w$]{0,100}(?:\.[a-z_][\w$]{0,100}){0,3})`;
+const SQL_DROP_TARGET = String.raw`(?:(?:COLUMN|PARTITION)\b|(?:IF[ \t]+EXISTS[ \t]+)?${SQL_IDENT}(?![ \t]*[(=:]))`;
+const SQL_TRUNCATE_END = String.raw`(?=[ \t]*(?:[;,"'` + '`' + String.raw`\n*]|$|\b(?:RESTART|CONTINUE|CASCADE|RESTRICT|DROP|REUSE|PRESERVE|PURGE|WITH|NOWAIT|IMMEDIATE|PARTITION)\b))`;
+const SQL_DELETE_DATA = new RegExp([
+  String.raw`${SQL_START}DELETE[ \t]+(?:(?:LOW_PRIORITY|QUICK|IGNORE)[ \t]+|TOP[ \t]*(?:\([ \t]*\d+[ \t]*\)|\d+)[ \t]+)*FROM\b`,
+  String.raw`${SQL_START}TRUNCATE[ \t]+(?:TABLE\b|(?:ONLY[ \t]+)?${SQL_IDENT}${SQL_TRUNCATE_END})`,
+  String.raw`${SQL_START}DROP[ \t]+(?:TEMPORARY[ \t]+)?(?:TABLE|DATABASE|SCHEMA|COLUMN|PARTITION)\b`,
+  String.raw`${SQL_START}ALTER[ \t]+(?:TABLE|DATABASE|SCHEMA)\b(?:(?!--[ \t])[^;\n]){0,300}\bDROP[ \t]+${SQL_DROP_TARGET}`,
+].join('|'), 'i');
+const SQL_MULTILINE_ALTER_DROP = new RegExp(String.raw`${SQL_START}ALTER[ \t]+(?:TABLE|DATABASE|SCHEMA)\b[^;]{0,500}\n[ \t]*DROP[ \t]+${SQL_DROP_TARGET}`, 'im');
+const SQL_COMMENT_OR_SINGLE_QUOTE = /'[^'\n]*'|(\/\*[^*]*\*+(?:[^/*][^*]*\*+)*\/|(?:^|[ \t])--(?:[ \t][^\n]*|$))/gm;
+
+function sqlDeletesData(lines) {
+  const cleaned = lines.join('\n').replace(SQL_COMMENT_OR_SINGLE_QUOTE, (m, comment) => (comment ? blankKeepingLines(m) : m));
+  return cleaned.split('\n').some(l => SQL_DELETE_DATA.test(l)) || SQL_MULTILINE_ALTER_DROP.test(cleaned);
+}
+
+const TEST_HELPER_PATH = /(^|\/)(tests?|__tests__|specs?|testing|test[-_]?helpers?|test[-_]?utils?|test[-_]?support|e2e)\/|(^|\/)conftest\.py$/i;
+const isTestOrHelperPath = p => TEST_PATH.test(p) || TEST_HELPER_PATH.test(p);
+
+const JS_EXT = /\.[cm]?[jt]sx?$/i;
+const JS_IMPORTER = /\.(?:[cm]?[jt]sx?|vue|svelte)$/i;
+const JS_SPECIFIERS = [
+  /(?:^|[;{}\n])[ \t]*(?:import|export)[ \t]+(?:type[ \t]+)?(?:\*(?:[ \t]+as[ \t]+[\w$]+)?|\{[^}]{0,1000}\}|[\w$]+(?:[ \t]*,[ \t]*(?:\{[^}]{0,1000}\}|\*[ \t]+as[ \t]+[\w$]+))?)[ \t]+from[ \t]+(['"])([^'"\n]+)\1/g,
+  /(?:^|[;{}\n])[ \t]*import[ \t]+(['"])([^'"\n]+)\1/g,
+  /\b(?:require|import)[ \t]*\([ \t]*(['"])([^'"\n]+)\1[ \t]*\)/g,
+];
+
+function jsImports(importer, code, target) {
+  const strip = s => s.replace(JS_EXT, '');
+  const targetNoExt = strip(target);
+  const targetIndex = /\/index\.[cm]?[jt]sx?$/i.test(target) ? target.replace(/\/index\.[cm]?[jt]sx?$/i, '') : null;
+  const dir = path.posix.dirname(importer);
+  for (const re of JS_SPECIFIERS) {
+    for (const m of code.matchAll(re)) {
+      const spec = m[2];
+      if (spec.startsWith('.')) {
+        const resolved = path.posix.normalize(path.posix.join(dir, spec)).replace(/\/+$/, '');
+        if (resolved === target || strip(resolved) === targetNoExt || (targetIndex !== null && resolved === targetIndex)) return true;
+        continue;
+      }
+      const aliased = /^(?:[@~]\/|#)/.test(spec);
+      const cleaned = spec.replace(/^(?:[@~]\/|#)/, '').replace(/\/+$/, '');
+      const cleanNoExt = strip(cleaned);
+      if (cleaned === target || cleanNoExt === targetNoExt || (targetIndex !== null && cleaned === targetIndex)) return true;
+      if ((aliased || cleaned.includes('/')) && (targetNoExt.endsWith(`/${cleanNoExt}`) || (targetIndex !== null && targetIndex.endsWith(`/${cleaned}`)))) return true;
+    }
+  }
+  return false;
+}
+
+const PY_FROM = /^[ \t]*from[ \t]+(\.*)([a-zA-Z_][\w.]*)?[ \t]+import[ \t]+(?:\(([^)]{1,2000})\)|([^\n;#]{1,500}))/gm;
+const PY_IMPORT = /^[ \t]*import[ \t]+([^\n;#]{1,500})/gm;
+
+function pyImports(importer, code, target) {
+  const targetNoExt = target.replace(/\.pyi?$/i, '');
+  const targetPkg = /\/__init__\.pyi?$/i.test(target) ? target.replace(/\/__init__\.pyi?$/i, '') : null;
+  const exact = m => m === targetNoExt || (targetPkg !== null && m === targetPkg);
+  const matchesAbs = m => exact(m)
+    || (m.includes('/') ? targetNoExt.endsWith(`/${m}`) || (targetPkg !== null && targetPkg.endsWith(`/${m}`))
+      : targetNoExt === `src/${m}` || (targetPkg !== null && targetPkg === `src/${m}`));
+  const dir = path.posix.dirname(importer);
+  for (const [, dots, mod = '', grouped, plain] of code.matchAll(PY_FROM)) {
+    const names = (grouped ?? plain ?? '').split(',').map(s => s.trim().split(/\s+/)[0]).filter(Boolean);
+    if (dots) {
+      const parts = dir === '.' ? [] : dir.split('/');
+      if (dots.length - 1 > parts.length) continue;
+      const base = parts.slice(0, parts.length - (dots.length - 1)).join('/');
+      const modPath = [base, mod.replace(/\./g, '/')].filter(Boolean).join('/');
+      if (mod && exact(modPath)) return true;
+      if (names.some(n => exact([modPath, n].filter(Boolean).join('/')))) return true;
+      continue;
+    }
+    if (!mod) continue;
+    const modPath = mod.replace(/\./g, '/');
+    if (matchesAbs(modPath) || names.some(n => matchesAbs(`${modPath}/${n}`))) return true;
+  }
+  for (const [, list] of code.matchAll(PY_IMPORT)) {
+    for (const item of list.split(',')) {
+      const mod = item.trim().split(/\s+/)[0];
+      if (mod && matchesAbs(mod.replace(/\./g, '/'))) return true;
+    }
+  }
+  return false;
+}
+
+const RUST_CFG_TEST = /#[ \t]*\[[ \t]*cfg[ \t]*\([ \t]*test[ \t]*\)[ \t]*\]/g;
+
+function splitRustCfgTest(code) {
+  const ranges = [];
+  for (const m of code.matchAll(RUST_CFG_TEST)) {
+    let i = m.index + m[0].length;
+    while (i < code.length) {
+      while (i < code.length && /\s/.test(code[i])) i++;
+      if (code[i] === '#' && code[i + 1] === '[') {
+        let depth = 0;
+        for (; i < code.length; i++) {
+          if (code[i] === '[') depth++;
+          else if (code[i] === ']' && --depth === 0) { i++; break; }
+        }
+        continue;
+      }
+      break;
+    }
+    let brace = 0;
+    for (; i < code.length; i++) {
+      const ch = code[i];
+      if (ch === 'r' && (code[i + 1] === '"' || code[i + 1] === '#')) {
+        let hashes = 0;
+        let j = i + 1;
+        while (code[j] === '#') { hashes++; j++; }
+        if (code[j] === '"') {
+          const end = code.indexOf(`"${'#'.repeat(hashes)}`, j + 1);
+          i = end < 0 ? code.length : end + hashes;
+          continue;
+        }
+      }
+      if (ch === '"') {
+        for (i++; i < code.length; i++) {
+          if (code[i] === '\\') i++;
+          else if (code[i] === '"') break;
+        }
+        continue;
+      }
+      if (ch === "'" && (code[i + 2] === "'" || (code[i + 1] === '\\' && code[i + 3] === "'"))) {
+        i += code[i + 1] === '\\' ? 3 : 2;
+        continue;
+      }
+      if (ch === '{') brace++;
+      else if (ch === '}') {
+        if (brace > 0 && --brace === 0) { i++; break; }
+      } else if (ch === ';' && brace === 0) { i++; break; }
+    }
+    ranges.push([m.index, i]);
+  }
+  let prod = '';
+  let test = '';
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start < at) continue;
+    prod += code.slice(at, start);
+    test += `${code.slice(start, end)}\n`;
+    at = end;
+  }
+  return { prod: prod + code.slice(at), test };
+}
+
+function rsMatchesCode(importer, code, target) {
+  const isModRs = /\/mod\.rs$/i.test(target);
+  const modName = isModRs ? path.posix.basename(path.posix.dirname(target)) : path.posix.basename(target, '.rs');
+  if (!modName || modName === '.') return false;
+  const esc = escapeRegex(modName);
+  const parentDir = isModRs ? path.posix.dirname(path.posix.dirname(target)) : path.posix.dirname(target);
+  if (path.posix.dirname(importer) === parentDir && new RegExp(String.raw`\bmod[ \t]+${esc}[ \t]*;`).test(code)) return true;
+  if (new RegExp(String.raw`\buse[ \t]+[^;\n]{0,300}\b${esc}\b|\b(?:crate|super|self)::(?:[\w:]{0,200}::)?${esc}::`).test(code)) return true;
+  for (const [, rel] of code.matchAll(/#[ \t]*\[[ \t]*path[ \t]*=[ \t]*"([^"\n]+)"[ \t]*\]/g)) {
+    if (path.posix.normalize(path.posix.join(path.posix.dirname(importer), rel)) === target) return true;
+  }
+  return false;
+}
+
+function rsImports(importer, code, target) {
+  if (isTestOrHelperPath(importer)) return rsMatchesCode(importer, code, target) ? 'test' : null;
+  const { prod, test } = splitRustCfgTest(code);
+  if (rsMatchesCode(importer, prod, target)) return 'prod';
+  return rsMatchesCode(importer, test, target) ? 'test' : null;
+}
+
+const GO_IMPORT_BLOCK = /\bimport[ \t]+(?:\(([^)]{0,4000})\)|"([^"\n]+)")/g;
+
+function goImports(importer, code, target) {
+  const targetDir = path.posix.dirname(target);
+  if (targetDir === '.' || path.posix.dirname(importer) === targetDir) return false;
+  for (const [, block, single] of code.matchAll(GO_IMPORT_BLOCK)) {
+    const specs = single ? [single] : [...(block ?? '').matchAll(/"([^"\n]+)"/g)].map(m => m[1]);
+    if (specs.some(s => s === targetDir || s.endsWith(`/${targetDir}`))) return true;
+  }
+  return false;
+}
+
+const SH_SOURCE = /(?:^|[;&|\n])[ \t]*(?:source|\.)[ \t]+["']?([^"'\s;#]+)["']?/g;
+
+function shImports(importer, code, target) {
+  const dir = path.posix.dirname(importer);
+  for (const [, raw] of code.matchAll(SH_SOURCE)) {
+    const clean = raw.replace(/^\.\//, '');
+    const resolved = path.posix.normalize(path.posix.join(dir, raw));
+    if (resolved === target || clean === target) return true;
+  }
+  return false;
+}
+
+const IMPORT_FAMILIES = [
+  { target: JS_EXT, importer: JS_IMPORTER, match: (q, c, t) => (jsImports(q, c, t) ? (isTestOrHelperPath(q) ? 'test' : 'prod') : null) },
+  { target: /\.pyi?$/i, importer: /\.pyi?$/i, match: (q, c, t) => (pyImports(q, c, t) ? (isTestOrHelperPath(q) ? 'test' : 'prod') : null) },
+  { target: /\.rs$/i, importer: /\.rs$/i, match: rsImports },
+  { target: /\.go$/i, importer: /\.go$/i, match: (q, c, t) => (goImports(q, c, t) ? (isTestOrHelperPath(q) ? 'test' : 'prod') : null) },
+  { target: /\.(?:ba)?sh$/i, importer: /\.(?:ba)?sh$/i, match: (q, c, t) => (shImports(q, c, t) ? (isTestOrHelperPath(q) ? 'test' : 'prod') : null) },
+];
+
+const MAX_IMPORT_SCAN_FILES = 500;
+const MAX_IMPORT_SCAN_CHARS = 2000000;
+
+function importerChecker(readFile, listFiles, onFailedRead) {
+  const list = listFiles ?? readFile?.listFiles;
+  let allFiles;
+  const contents = new Map();
+  let chars = 0;
+
+  const loadFiles = () => {
+    if (allFiles !== undefined) return allFiles;
+    if (!list) { allFiles = null; return null; }
+    try {
+      const found = list();
+      allFiles = Array.isArray(found) ? found.map(p => String(p).replace(/\\/g, '/')) : null;
+    } catch (e) {
+      onFailedRead(e);
+      allFiles = null;
+    }
+    return allFiles;
+  };
+
+  const loadTexts = paths => {
+    const missing = paths.filter(q => !contents.has(q));
+    if (!missing.length) return true;
+    if (readFile?.readMany) {
+      let batch;
+      try { batch = readFile.readMany(missing); } catch (e) { onFailedRead(e); return false; }
+      for (const q of missing) {
+        const text = batch?.get(q) ?? null;
+        if (typeof text === 'string') chars += text.length;
+        contents.set(q, typeof text === 'string' ? withoutComments(text, q) : null);
+      }
+      return chars <= MAX_IMPORT_SCAN_CHARS;
+    }
+    for (const q of missing) {
+      const text = readText(readFile, q, onFailedRead);
+      if (typeof text === 'string') {
+        chars += text.length;
+        if (chars > MAX_IMPORT_SCAN_CHARS) return false;
+      }
+      contents.set(q, typeof text === 'string' ? withoutComments(text, q) : null);
+    }
+    return true;
+  };
+
+  const findImporters = target => {
+    const family = IMPORT_FAMILIES.find(f => f.target.test(target));
+    if (!family || !readFile) return null;
+    const files = loadFiles();
+    if (!files) return null;
+    if (/\.go$/i.test(target)) {
+      const dir = path.posix.dirname(target);
+      if (files.some(q => q !== target && /\.go$/i.test(q) && path.posix.dirname(q) === dir && !isTestOrHelperPath(q))) return null;
+    }
+    const candidates = files.filter(q => q !== target && family.importer.test(q));
+    if (candidates.length > MAX_IMPORT_SCAN_FILES || !loadTexts(candidates)) return null;
+    const found = [];
+    for (const q of candidates) {
+      const code = contents.get(q);
+      if (code === null) {
+        if (!isTestOrHelperPath(q)) return null;
+        continue;
+      }
+      const kind = family.match(q, code, target);
+      if (kind) found.push({ path: q, inTestOnly: kind === 'test' });
+    }
+    return found;
+  };
+
+  const isOnlyByTests = (target, visiting = new Set()) => {
+    if (visiting.has(target)) return false;
+    visiting.add(target);
+    const importers = findImporters(target);
+    if (!importers || !importers.length) return false;
+    return importers.every(({ path: importer, inTestOnly }) =>
+      inTestOnly || isTestOrHelperPath(importer) || isOnlyByTests(importer, new Set(visiting)));
+  };
+
+  return p => isTestOrHelperPath(p) || isOnlyByTests(p);
+}
+
 const PYTHON = /\.pyi?$/i;
 
 const EXCEPT_APP_WRITES = true;
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
-  [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
   [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
   [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
@@ -705,7 +987,7 @@ export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
 const readText = (readFile, p, onFailedRead) => { try { return readFile?.(p) ?? null; } catch (e) { return onFailedRead(e); } };
 
 // A file that cannot be read counts as executed, which raises the tier; onFailedRead throws where a tier too high opens the gate.
-export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () => null, exposure = 'external' } = {}) {
+export function riskTier(diff, { extraPaths = [], readFile, listFiles, onFailedRead = () => null, exposure = 'external' } = {}) {
   const files = parseDiff(diff);
   const reasons = new Set();
   let tier = 0;
@@ -715,6 +997,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   const weakened = why => raise(1, WEAKENED + why);
   const extra = pathMatcher(extraPaths);
   const left = { characters: MOST_READ_PER_CHANGE };
+  const isTestHelper = importerChecker(readFile, listFiles, onFailedRead);
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
@@ -756,9 +1039,11 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
+      let deletesSql = false;
       f.blocks.forEach((block, b) => {
         const { hunk, line, sign } = f.blockStarts[b];
         const read = sides[hunk][sign].slice(line, line + block.length);
+        if (sign === '+' && !deletesSql && sqlDeletesData(read.map(({ code }) => code))) deletesSql = true;
         const codeOnMarkedLines = block.map((l, i) => (COMMENT_OR_DECORATOR.test(l) ? read[i].code : ''));
         let readings;
         block.forEach((l, i) => {
@@ -770,6 +1055,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
           }
         });
       });
+      if (deletesSql && !isTestHelper(p)) risky('SQL that deletes data', p);
     }
   }
   if (!files.length) reasons.add('empty diff');
@@ -829,8 +1115,60 @@ export function uiOnly(diff, { tier, reasons }, { exposure = 'external' } = {}) 
   return files.some(f => uiKind(f.path) === 'ui') ? { uiOnly: true, notUiOnly: null } : because('only tests or documents');
 }
 
-export const ghFileReader = (gh, repo, sha) => p =>
-  gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`]);
+export function ghFileReader(gh, repo, sha) {
+  const reader = p =>
+    gh(['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${p.split('/').map(encodeURIComponent).join('/')}?ref=${sha}`]);
+  let tree;
+  const blobCache = new Map();
+  reader.listFiles = () => {
+    if (tree !== undefined) return tree;
+    try {
+      const data = JSON.parse(gh(['api', `repos/${repo}/git/trees/${sha}?recursive=1`]));
+      tree = data && !data.truncated && Array.isArray(data.tree)
+        ? data.tree.filter(e => e.type === 'blob' && typeof e.path === 'string').map(e => e.path)
+        : null;
+    } catch (e) {
+      if (/Not Found \(HTTP 404\)|unexpected gh\b/.test(`${e?.message ?? e}\n${e?.stderr ?? ''}`)) { tree = null; return null; }
+      throw e;
+    }
+    return tree;
+  };
+  reader.readMany = paths => {
+    const out = new Map();
+    const pending = [];
+    for (const p of paths) {
+      if (blobCache.has(p)) out.set(p, blobCache.get(p));
+      else pending.push(p);
+    }
+    const [owner, name] = String(repo).split('/');
+    for (let i = 0; i < pending.length; i += 50) {
+      const batch = pending.slice(i, i + 50);
+      const fields = batch.map((p, j) => `f${j}: object(expression: ${JSON.stringify(`${sha}:${p}`)}) { ... on Blob { text isBinary } }`).join(' ');
+      let data = null;
+      if (owner && name && /^[0-9a-f]{40}$/i.test(String(sha))) {
+        try {
+          data = JSON.parse(gh(['api', 'graphql', '-f', `query=query($o:String!,$n:String!){repository(owner:$o,name:$n){${fields}}}`, '-f', `o=${owner}`, '-f', `n=${name}`]))?.data?.repository ?? null;
+        } catch { data = null; }
+      }
+      if (!data) {
+        for (const p of batch) {
+          const text = reader(p);
+          blobCache.set(p, text);
+          out.set(p, text);
+        }
+        continue;
+      }
+      batch.forEach((p, j) => {
+        const blob = data[`f${j}`];
+        const text = blob && !blob.isBinary && typeof blob.text === 'string' ? blob.text : null;
+        blobCache.set(p, text);
+        out.set(p, text);
+      });
+    }
+    return out;
+  };
+  return reader;
+}
 
 function main() {
   const args = process.argv.slice(2);
@@ -839,7 +1177,7 @@ function main() {
   let diff;
   let policy;
   let exposure = '';
-  let readFile = p => fs.readFileSync(path.join(run('git', ['rev-parse', '--show-toplevel']).trim(), p), 'utf8');
+  let readFile;
   if (opt('--pr')) {
     diff = run('gh', ['pr', 'diff', opt('--pr')]);
     const pr = JSON.parse(run('gh', ['pr', 'view', opt('--pr'), '--json', 'url,headRefOid,baseRefName']));
@@ -847,6 +1185,10 @@ function main() {
     policy = readBasePolicy(a => run('gh', a), repoOfUrl(pr.url), pr.baseRefName, RISK_PATHS);
     try { exposure = readBasePolicy(a => run('gh', a), repoOfUrl(pr.url), pr.baseRefName, EXPOSURE); } catch { exposure = ''; }
   } else {
+    const top = run('git', ['rev-parse', '--show-toplevel']).trim();
+    readFile = p => fs.readFileSync(path.join(top, p), 'utf8');
+    readFile.listFiles = () => run('git', ['-C', top, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'])
+      .split('\0').filter(p => p && fs.existsSync(path.join(top, p)));
     let base = opt('--base');
     if (!base) {
       try { base = run('git', ['symbolic-ref', '--short', 'refs/remotes/origin/HEAD']).trim(); } catch { base = 'origin/main'; }
