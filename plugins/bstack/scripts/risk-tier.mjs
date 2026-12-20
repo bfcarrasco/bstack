@@ -47,7 +47,7 @@ const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
   [SCHEMA_FILE, 'schema or migration file'],
   [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q)],
+  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q) || isProse(q)],
   [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
 ];
 

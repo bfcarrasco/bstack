@@ -510,8 +510,16 @@ test('a stylesheet named like auth code is not auth or secrets code', () => {
   }
 });
 
+test('a text file named like auth code is not auth or secrets code (#626)', () => {
+  for (const p of ['plugins/bstack/skills/mode/playbooks/ui-session.md', 'docs/login.rst', 'notes/secrets.txt', 'guide/oauth.adoc']) {
+    const r = riskTier(file(p, { add: ['Show each tweak before the next.'] }));
+    assert.ok(r.tier < 2, `${p}: ${r.tier}`);
+    assert.ok(!r.reasons.some(x => x.startsWith('auth or secrets code')), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
+
 test('auth code keeps tier 2 next to the stylesheet exemption', () => {
-  for (const p of ['auth/token.py', 'src/session.ts']) {
+  for (const p of ['auth/token.py', 'src/session.ts', 'app/auth.py', 'requirements-auth.txt']) {
     const r = riskTier(file(p, { add: ['x = 1'] }));
     assert.equal(r.tier, 2, p);
     assert.ok(r.reasons.includes(`auth or secrets code: ${p}`), r.reasons.join());
