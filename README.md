@@ -100,7 +100,7 @@ A new commit changes the head SHA, so an old verdict no longer counts, with one 
 - the checks are green and the risk tier is not higher on the current head, and
 - at tier 2, the base branch changed none of the code files the PR changes.
 
-The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The checks on the merged head are the only guard against that.
+The guard then posts a comment with both heads, the merge commits and the diff fingerprint they share. The owner's OK line carries by the same rule: an OK on an older head lets the current head merge when only such merges of the base branch follow it, so a merge of main at the round cap asks the owner nothing new, while a commit that changes the PR's own files needs a new OK. The cap still refuses a fourth judge round. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The checks on the merged head are the only guard against that.
 
 ### Required statuses on GitHub
 
