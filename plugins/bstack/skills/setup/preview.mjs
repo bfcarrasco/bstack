@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Runs this worktree's app on fixture data, on a port of its own, so several worktrees run side by side.
 // bstack:setup copies this file into a repo and replaces it when it changes: edit it in bstack, not here.
-//   node .claude/preview.mjs start [--timeout <seconds>]   runs until the app ends or is stopped; default 120 s to answer, and as long to seed
+//   node .claude/preview.mjs start [--timeout <seconds>]   default 120 s to answer, and as long to seed
 //   node .claude/preview.mjs stop                          ends the app and its child processes from any shell
+// In a terminal, start runs until the app ends or is stopped, and ending start ends the app. Elsewhere, such as an agent's
+// shell, start returns once the app answers, and the app runs on after that shell ends, its output in .preview/out.log and
+// .preview/err.log, until stop.
 // Command, port and environment come from the first configuration in .claude/launch.json. Its extra key `seed`, a
 // list like ["python", "tools/seed.py"], runs once per data folder with PREVIEW_URL set. When the app answers and the
 // seed is done, .preview/server.json holds { url, port, pid }; pid is this launcher, which lives as long as the app.
@@ -27,6 +30,8 @@ const SEED_MARK = '.preview-seeded';
 const DEFAULT_DATA_DIR = '.preview/data';
 const KEEP_APP = 'keep-built-app';
 const APP_RUNNER = 'BSTACK_APP_RUNNER';
+const HOP = 'detach-hop';
+const DETACHED = 'detached-start';
 const CARGO_VALUED_OPTIONS = new Set(['--color', '--config', '--manifest-path', '-Z', '-C']);
 
 const sleep = ms => new Promise(resolve => { setTimeout(resolve, ms); });
@@ -287,8 +292,13 @@ async function end(find) {
 
 const filesOf = root => {
   const dir = path.join(root, '.preview');
-  return { dir, run: path.join(dir, 'run.json'), server: path.join(dir, 'server.json') };
+  return { dir, run: path.join(dir, 'run.json'), server: path.join(dir, 'server.json'), out: path.join(dir, 'out.log'), err: path.join(dir, 'err.log') };
 };
+
+function prepare(files) {
+  fs.mkdirSync(files.dir, { recursive: true });
+  fs.writeFileSync(path.join(files.dir, '.gitignore'), '*\n');
+}
 
 function readRun(file) {
   try {
@@ -359,8 +369,7 @@ async function start(root, seconds) {
   const config = readConfig(root);
   if (!config) throw new Error('there is no .claude/launch.json to start the app from');
   const files = filesOf(root);
-  fs.mkdirSync(files.dir, { recursive: true });
-  fs.writeFileSync(path.join(files.dir, '.gitignore'), '*\n');
+  prepare(files);
   const run = { launcher: process.pid, roots: [], began: Date.now(), seen: Date.now() };
   if (await claim(files, run)) {
     say(fs.existsSync(files.server) ? `already running at ${readJson(files.server).url}` : 'already starting');
@@ -420,8 +429,8 @@ async function start(root, seconds) {
       else say(`the seed ${seeded.how}; the app runs on, and the next start seeds again`);
       if (seed.pid) await retire(seed);
     }
-    writeJson(files.server, { url: answer.url, port: app.port, pid: process.pid });
     say(`running at ${answer.url}`);
+    writeJson(files.server, { url: answer.url, port: app.port, pid: process.pid });
     return gone;
   };
 
@@ -441,13 +450,94 @@ async function start(root, seconds) {
   throw new Error(result.why);
 }
 
+// A tool that ends its shell ends every process below it, so the launcher runs below a process that has already exited.
+const startNode = (args, stdio, root) => spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], { cwd: root, stdio, detached: true, windowsHide: true });
+
+async function hop(root, args) {
+  const files = filesOf(root);
+  const launcher = startNode([DETACHED, ...args], ['ignore', fs.openSync(files.out, 'a'), fs.openSync(files.err, 'a')], root);
+  launcher.unref();
+  await new Promise(resolve => { process.stdout.write(String(launcher.pid ?? ''), resolve); });
+  return 0;
+}
+
+const statusOf = (root, waiting) => path.join(filesOf(root).dir, `start-${waiting}`);
+
+async function detachedStart(root, waiting, seconds) {
+  const code = await start(root, seconds).catch(e => { console.error(`preview: ${e.message}`); return 1; });
+  const status = statusOf(root, waiting);
+  if (!signal(waiting, 0)) {
+    remove(status);
+    return code;
+  }
+  try {
+    fs.writeFileSync(status, String(code), { flag: 'r+' });
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  return code;
+}
+
+function echoNew(log) {
+  const size = fs.statSync(log.file, { throwIfNoEntry: false })?.size ?? 0;
+  if (size <= log.at) return;
+  const text = Buffer.alloc(size - log.at);
+  const fd = fs.openSync(log.file, 'r');
+  try { fs.readSync(fd, text, 0, text.length, log.at); } finally { fs.closeSync(fd); }
+  log.at = size;
+  log.stream.write(text);
+}
+
+const readText = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
+
+async function detach(root, startArgs) {
+  const files = filesOf(root);
+  prepare(files);
+  const status = statusOf(root, process.pid);
+  fs.writeFileSync(status, '');
+  const logs = [[files.out, process.stdout], [files.err, process.stderr]]
+    .map(([file, stream]) => ({ file, stream, at: fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0 }));
+  const echo = () => logs.forEach(echoNew);
+  try {
+    const hopper = startNode([HOP, String(process.pid), ...startArgs], ['ignore', 'pipe', 'inherit'], root);
+    let pid = '';
+    hopper.stdout.on('data', d => { pid += d; });
+    await new Promise(resolve => { hopper.once('error', resolve); hopper.once('close', resolve); });
+    const launcher = Number(pid);
+    if (!launcher) throw new Error('the launcher could not be started in the background');
+    for (;;) {
+      const alive = signal(launcher, 0);
+      const code = readText(status);
+      const server = readText(files.server);
+      echo();
+      if (code) return Number(code);
+      if (server && parseJson(server).pid === launcher) {
+        say('the app runs on after this command and its shell end; node .claude/preview.mjs stop ends it');
+        return 0;
+      }
+      if (!alive) throw new Error('the launcher ended before the app answered');
+      await sleep(100);
+    }
+  } finally {
+    echo();
+    remove(status);
+  }
+}
+
+function secondsOf([flag, value, ...more]) {
+  if (flag === undefined) return 120;
+  const seconds = Number(value);
+  return flag === '--timeout' && !more.length && seconds > 0 && seconds <= 86400 ? seconds : null;
+}
+
 async function main(args) {
   const root = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), '..');
-  const [verb, flag, value] = args;
-  if (verb === KEEP_APP) return keepBuiltApp(args.slice(1));
-  if (verb === 'stop' && args.length === 1) return stop(root);
-  const seconds = args.length === 1 ? 120 : Number(value);
-  if (verb === 'start' && (args.length === 1 || (flag === '--timeout' && args.length === 3)) && seconds > 0 && seconds <= 86400) return start(root, seconds);
+  const [verb, ...rest] = args;
+  if (verb === KEEP_APP) return keepBuiltApp(rest);
+  if (verb === HOP) return hop(root, rest);
+  if (verb === 'stop' && !rest.length) return stop(root);
+  if (verb === DETACHED) return detachedStart(root, Number(rest[0]), secondsOf(rest.slice(1)));
+  if (verb === 'start' && secondsOf(rest)) return process.stdout.isTTY ? start(root, secondsOf(rest)) : detach(root, rest);
   console.error('usage: node .claude/preview.mjs start [--timeout <seconds>] | stop');
   return 2;
 }

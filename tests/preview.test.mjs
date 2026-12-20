@@ -1,5 +1,6 @@
 // #527, #528: the preview launcher runs one app per worktree, on a port and data folder of its own, and leaves nothing
-// behind. Each test starts real processes in a fixture repo whose path has a space in it.
+// behind. #584: without a terminal, the app outlives the shell that started it. Each test starts real processes in a
+// fixture repo whose path has a space in it.
 import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,12 +28,13 @@ const mode = process.env.MODE;
 if (mode === 'exit') { console.error('no database'); process.exit(3); }
 const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
 fs.writeFileSync('.preview/pids.json', JSON.stringify([process.pid, helper.pid]));
-if (mode === 'silent') setInterval(() => {}, 1000);
-else http.createServer((req, res) => {
+const serve = () => http.createServer((req, res) => {
   if (req.url === '/crash') process.exit(5);
   res.statusCode = req.url === '/' ? 500 : 200;
   res.end(JSON.stringify({ argv: process.argv.slice(2), env: process.env }));
 }).listen(Number(process.argv[2].split('=')[1]), mode === 'v6' ? '::1' : '127.0.0.1');
+if (mode === 'silent') setInterval(() => {}, 1000);
+else setTimeout(serve, mode === 'slow' ? 8000 : 0);
 `;
 
 const SEED = `import fs from 'node:fs';
@@ -90,8 +92,9 @@ function start(root, ...args) {
   child.once('close', (code, signal) => { started.code = code ?? signal; });
   started.ended = () => until(`launcher to end: ${started.output}`, () => started.code !== undefined);
   started.server = () => until(`server.json: ${started.output}`, () => {
+    if (fs.existsSync(serverFile(root))) return readJson(serverFile(root));
     if (started.code !== undefined) throw new Error(`the launcher ended: ${started.output}`);
-    return fs.existsSync(serverFile(root)) && readJson(serverFile(root));
+    return null;
   });
   return started;
 }
@@ -203,14 +206,15 @@ test('an app that exits or never answers is reported with a non-zero exit and no
   assert.match(missing.stderr, /the app could not start|exited with code/);
 });
 
-test('an app that dies later takes server.json and its child processes with it', async () => {
+test('an app that dies later takes server.json, its launcher and its child processes with it', async () => {
   const root = repo('dies');
   const started = start(root);
-  const { url } = await started.server();
-  await fetch(`${url}/crash`).catch(() => {});
+  const { url, pid } = await started.server();
   await started.ended();
-  assert.equal(started.code, 1);
-  assert.match(started.output, /the app exited with code 5/);
+  assert.equal(started.code, 0);
+  await fetch(`${url}/crash`).catch(() => {});
+  await until('the launcher to end', () => !isAlive(pid) && !fs.existsSync(serverFile(root)));
+  assert.match(fs.readFileSync(path.join(root, '.preview', 'err.log'), 'utf8'), /the app exited with code 5/);
   assertNothingLeft(root);
 });
 
@@ -260,6 +264,47 @@ test('a launcher killed the hard way is cleaned up by stop, and by the next star
   }
 });
 
+function killTree(pid) {
+  if (WINDOWS) {
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)]);
+    return;
+  }
+  const table = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8' }).trim().split('\n').map(row => row.trim().split(/\s+/).map(Number));
+  const tree = [pid];
+  for (const member of tree) for (const [child, parent] of table) if (parent === member) tree.push(child);
+  for (const name of ['SIGTERM', 'SIGKILL']) for (const member of tree) try { process.kill(member, name); } catch {}
+}
+
+test('without a terminal, the app outlives the shell that started it, also one killed before the app answered, until stop', async () => {
+  const root = repo('outlives', { env: { MODE: 'slow' } });
+  const shell = spawn(`"${process.execPath}" "${launcherIn(root)}" start`, { cwd: temp, shell: true, stdio: 'ignore' });
+  await new Promise(r => { setTimeout(r, 5000); });
+  assert.equal(fs.existsSync(serverFile(root)), false);
+  killTree(shell.pid);
+  await until('the shell to end', () => !isAlive(shell.pid));
+  const { url, pid } = await until('server.json', () => fs.existsSync(serverFile(root)) && readJson(serverFile(root)));
+  await new Promise(r => { setTimeout(r, 2000); });
+  assert.equal((await fetch(url)).status, 500);
+
+  const stopped = run(root, 'stop');
+  assert.equal(stopped.status, 0, stopped.stderr);
+  assert.equal(isAlive(pid), false);
+  assertNothingLeft(root);
+});
+
+const noScript = { skip: (WINDOWS || spawnSync('script', ['--version']).status !== 0) && 'no util-linux script to give a terminal' };
+
+test('in a terminal, start stays attached, and ending it ends the app', noScript, async () => {
+  const root = repo('terminal');
+  const terminal = spawn('script', ['-qec', `"${process.execPath}" "${launcherIn(root)}" start`, '/dev/null'], { cwd: temp, stdio: ['pipe', 'pipe', 'pipe'] });
+  const closed = new Promise(resolve => { terminal.once('close', resolve); });
+  const { pid } = await until('server.json', () => fs.existsSync(serverFile(root)) && readJson(serverFile(root)));
+  assert.equal(fs.existsSync(path.join(root, '.preview', 'out.log')), false);
+  process.kill(pid, 'SIGTERM');
+  await closed;
+  assertNothingLeft(root);
+});
+
 test('stop leaves a process alone that got the pid of one that ended', () => {
   const root = repo('reused');
   const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: !WINDOWS });
@@ -293,11 +338,11 @@ test('stop while the app is still starting ends it', async () => {
 test('two starts at once give one app', async () => {
   const root = repo('double');
   const both = [start(root), start(root)];
-  await until('server.json', () => fs.existsSync(serverFile(root)));
-  await until('one to give up', () => both.some(s => s.code !== undefined));
-  assert.deepEqual(both.map(s => s.code).filter(c => c !== undefined), [0]);
-  run(root, 'stop');
   await Promise.all(both.map(s => s.ended()));
+  assert.deepEqual(both.map(s => s.code), [0, 0]);
+  assert.ok(both.some(s => /already (running|starting)/.test(s.output)));
+  assert.ok(fs.existsSync(serverFile(root)));
+  run(root, 'stop');
 });
 
 test('a .cmd or script launcher such as npm starts, with its arguments whole', async () => {
