@@ -1254,6 +1254,108 @@ test('#445: a command after a heredoc is checked whatever the text of the heredo
   allowed(shell("cat > notes.md <<'EOF'\nit's\nEOF\ngit status"));
 });
 
+const GUARDED_TEXTS = [
+  'It does not call `gh pr create`, `gh pr merge` or a wait loop itself.',
+  "Don't `git push --force origin main`; it's the owner's call.",
+  'Verification: `cargo test -p x` and "cargo test -p x --test guard" passed.',
+  'Saved verdicts wait in ~/.claude/bstack/pending-verdicts/o_r__5.json until GitHub answers.',
+  `The owner comments \`bstack-user-ok sha=${SHA}\` to reopen it.`,
+  'gh pr merge 5',
+  'git push --force origin main',
+  'cargo test -p x',
+  'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json',
+  `bstack-user-ok sha=${SHA}`,
+  "An unmatched ' or ` or ( or \" in the text.",
+];
+const withTargetDir = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => os.tmpdir() });
+
+test('#517: text in quoted heredocs that only writes files is data, whatever commands it names', () => {
+  const files = GUARDED_TEXTS.map((text, i) => `cat > t${String(i + 1).padStart(2, '0')}.md <<'EOF'\n${text}\nEOF`);
+  assert.equal(files.length, 11);
+  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log(require('fs').readdirSync('.').length)"`), withTargetDir);
+  allowed(shell(`python3 - <<'E'\nopen('f', 'w').write(${JSON.stringify(GUARDED_TEXTS.join('\n'))})\nE\ngh pr create --title t --body-file f`), withTargetDir);
+  for (const open of ['<<"EOF"', '<<\\EOF', "<<-'EOF'", '<< \'EOF\'', '<<E"O"F']) {
+    for (const text of GUARDED_TEXTS) allowed(shell(`cat > body.md ${open}\n${text}\nEOF\ngh pr create --title t --body-file body.md`), withTargetDir);
+  }
+  for (const text of GUARDED_TEXTS.filter(t => !/[`$]/.test(t))) allowed(shell(`cat > body.md <<EOF\n${text}\nEOF`), withTargetDir);
+});
+
+test('#517: a guarded command is refused wherever bash runs it, also next to a quoted heredoc', () => {
+  const RUN = { 'gh pr merge 5': /Squash merge only/, 'git push --force origin main': /Plain force-push/, 'cargo test -p x': TO_THE_LOCK, 'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json': /Saved verdicts/ };
+  for (const [command, why] of Object.entries(RUN)) {
+    const ran = [
+      `cat > a.md <<'EOF'\nnotes\nEOF\n${command}`,
+      `${command}\ncat > a.md <<'EOF'\nnotes\nEOF`,
+      `bash <<EOF\n${command}\nEOF`,
+      `bash <<'EOF'\n${command}\nEOF`,
+      `sh -s <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | bash\n${command}\nEOF`,
+      `cat <<'EOF' |\n${command}\nEOF\nsh`,
+      `cat <<'EOF' | xargs -0 sh -c\n${command}\nEOF`,
+      `source /dev/stdin <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | /usr/bin/dash\n${command}\nEOF`,
+      `at now <<'EOF'\n${command}\nEOF`,
+      `sudo -u ci bash <<'EOF'\n${command}\nEOF`,
+      `eval "$(cat <<'EOF'\n${command}\nEOF\n)"`,
+      `"$SHELL" <<'EOF'\n${command}\nEOF`,
+      `bash -c '${command.replace(/'/g, "'\\''")}'`,
+      `cat > a.md <<EOF\n$(${command})\nEOF`,
+      `cat > a.md <<EOF\nit's \`${command}\`\nEOF`,
+      `cat > a.md <<EOF\nit's $(${command})\nEOF`,
+      `cat > a.md <<EOF\n\${X:-$(${command})}\nEOF`,
+      `cat > a.md <<'EOF'\nnotes\nEOF\ncat > b.md <<EOF\n$(${command})\nEOF`,
+      `cat > s.sh <<'EOF'\n${command}\nEOF\nbash s.sh`,
+      `cat <<'EOF' | xargs -L1 env\n${command}\nEOF`,
+      `make -f - <<'EOF'\nall:\n\t${command}\nEOF`,
+      `parallel <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | pwsh -Command -\n${command}\nEOF`,
+      `cat <<'EOF' | sudo -s\n${command}\nEOF`,
+      `alias r=bash; r <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | awk '{ system($0) }'\n${command}\nEOF`,
+      `ssh host <<'EOF'\n${command}\nEOF`,
+      `git -c alias.r='!sh' r <<'EOF'\n${command}\nEOF`,
+      `git r <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x .git/hooks/pre-commit\ngit commit -m x`,
+      `cat > .husky/pre-push <<'EOF'\n${command}\nEOF\ngit push -u origin HEAD`,
+      `cat > .githooks/pre-push <<'EOF'\n${command}\nEOF\ngh pr create --title t --body x`,
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="sh f" git status <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/post-checkout <<'EOF'\n${command}\nEOF\ngh pr checkout 5`,
+      `cat <<'EOF' | sort --compress-program=sh\n${command}\nEOF`,
+      `cat <<'EOF' | doas sh\n${command}\nEOF`,
+      `cat > s.sh <<'EOF'\n${command}\nEOF\nchmod +x s.sh && ./s.sh`,
+      `cat > "$D/s.sh" <<'EOF'\n${command}\nEOF\n"$D/s.sh"`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngit grep --no-index -Osh gh -- s`,
+      `mkdir -p r/objects r/refs\necho 'ref: refs/heads/main' > r/HEAD\ncat > r/config <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ngit --git-dir=r status`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngit status`,
+      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi?/conf?g\ngh pr create --title t --body x`,
+      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi""t/con""fig\ngh pr create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\nd=.git; cp c "$d/config"\ngh pr create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\ncp c .gi{t,x}/config\ngh issue create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\nBROWSER='sh s' gh pr view 5 --web`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngh pr view 5 -w`,
+      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=.:$PATH\ngrep x y`,
+      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=. grep x y`,
+      `cat > a.md <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
+      `gh issue create --title t --body-file - <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
+      `cat > a.md <<EOF\n$(\ncat <<'I'\n)\nI\n${command}\n)\nEOF`,
+    ];
+    for (const line of ran) assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
+  }
+});
+
+test('#517: listing or reading the merge-locks folder is no write, a write to it still is', () => {
+  const locks = '~/.claude/bstack/merge-locks';
+  for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`]) allowed(shell(command));
+  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls -d ${locks}/* | xargs rm -f`, `ls ${locks} | grep o | xargs rm`, `ls ${locks} > list; xargs rm < list`, `x=$(ls -d ${locks}/*); rm $x`, `for f in ${locks}/*; do rm "$f"; done`, `rm $(ls -d ${locks}/*)`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
+    assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
+  }
+  allowed(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));
+  blocked(ps(`Remove-Item $HOME\\.claude\\bstack\\merge-locks\\o_r.json`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | Remove-Item`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | ForEach-Object { Remove-Item $_ }`));
+  for (const command of [`ls ${locks} 2>/dev/null`, `ls ${locks} | head -3; git status`]) allowed(shell(command));
+});
+
 test("#445: what the readings before it refuse in these forms is still refused", () => {
   const onMain = deps({ branch: 'main' });
   blocked(shell("git push origin $'feat/x'"), onMain);

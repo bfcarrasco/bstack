@@ -338,7 +338,8 @@ function innerArithmeticClose(line, open, known, reading) {
 
 const HEREDOC_WORD_ESCAPE = { '"': /["\\$`]/, unquoted: /[^]/ };
 
-// The heredoc whose << starts here, with its end word as bash compares it: without quotes and backslashes.
+// The heredoc whose << starts here, with its end word as bash compares it: without quotes and backslashes. Any quote or
+// backslash in the end word makes its text literal, so bash expands nothing in it.
 function heredocAt(line, i) {
   if (!line.startsWith('<<', i) || line[i + 2] === '<' || line[i - 1] === '<') return null;
   const tabs = line[i + 2] === '-';
@@ -347,14 +348,15 @@ function heredocAt(line, i) {
   const start = at;
   let word = '';
   let quote = null;
+  let literal = false;
   for (; at < line.length && (quote || !WORD_BREAK.test(line[at])); at++) {
     const ch = line[at];
     if (ch === quote) quote = null;
-    else if (ch === '\\' && quote !== "'" && HEREDOC_WORD_ESCAPE[quote ?? 'unquoted'].test(line[at + 1] ?? '')) word += line[++at];
-    else if (!quote && (ch === '"' || ch === "'")) quote = ch;
+    else if (ch === '\\' && quote !== "'" && HEREDOC_WORD_ESCAPE[quote ?? 'unquoted'].test(line[at + 1] ?? '')) { word += line[++at]; literal = true; }
+    else if (!quote && (ch === '"' || ch === "'")) { quote = ch; literal = true; }
     else if (quote || ch !== '$' || !/['"]/.test(line[at + 1] ?? '')) word += ch;
   }
-  return quote || at === start ? null : { tabs, word: word.replace(/\r$/, ''), end: at };
+  return quote || at === start ? null : { tabs, word: word.replace(/\r$/, ''), literal, end: at };
 }
 
 // The newline that ends the texts of these heredocs, which start after this one. A missing end word makes the rest text, as in bash.
@@ -491,7 +493,8 @@ export function splitSegments(line, dialect = 'posix', reading = READINGS.bash) 
 }
 
 // Cut a line into segments at ; && || | & newlines and ( ) { } groups, outside quotes and a closed ${...}; a substitution's commands come first.
-function segmentsOf(line, dialect, reading) {
+// The exact reading adds to heredocTexts where the text of each heredoc outside a substitution starts and ends.
+function segmentsOf(line, dialect, reading, heredocTexts = []) {
   const segments = [];
   let cur = '';
   let pipedFrom;
@@ -549,7 +552,9 @@ function segmentsOf(line, dialect, reading) {
     if (heredoc) { heredocs.push(heredoc); cur += line.slice(i, heredoc.end); i = heredoc.end - 1; continue; }
     if (ch === '\n' && heredocs.length) {
       emit();
-      i = heredocTextEnd(line, i, heredocs);
+      const end = heredocTextEnd(line, i, heredocs);
+      heredocTexts.push({ from: i + 1, to: end, literal: heredocs.every(h => h.literal) });
+      i = end;
       heredocs = [];
       continue;
     }
@@ -830,16 +835,17 @@ function heredocWords(text, state) {
   return words;
 }
 
+// The exact scan knows a heredoc in the $( ), whose text may hold a lone ); the other may close where the exact one errs. Both count.
 function substitutionsIn(body) {
   const found = [];
   for (let i = 0; i < body.length; i++) {
     if (body[i] === '\\') { i++; continue; }
     const dollar = body.startsWith('$(', i);
     if (!dollar && body[i] !== '`') continue;
-    const close = dollar ? closingParen(body, i + 1) : closingBacktick(body, i);
-    if (close < 0) return [body.slice(i)];
-    found.push(body.slice(i + (dollar ? 2 : 1), close));
-    i = close;
+    const closes = dollar ? [closingParen(body, i + 1, 'posix', emptyCloses(), READINGS.exact), closingParen(body, i + 1)] : [closingBacktick(body, i)];
+    if (closes.some(close => close < 0)) return [...found, body.slice(i)];
+    found.push(...new Set(closes.map(close => body.slice(i + (dollar ? 2 : 1), close))));
+    i = Math.min(...closes);
   }
   return found;
 }
@@ -969,6 +975,25 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     out.push(command);
   }
   return out;
+}
+
+// Of a heredoc's text bash runs only the substitutions, and none when its end word is quoted.
+function withHeredocTextsAsData(line) {
+  const texts = [];
+  segmentsOf(line, 'posix', READINGS.exact, texts);
+  return texts.reduceRight((out, { from, to, literal }) => out.slice(0, from) + (literal ? '' : substitutionsIn(line.slice(from, to)).join('\n')) + out.slice(to), line);
+}
+
+// The commands the guard checks, one list per reading. The older readings do not know heredocs, so of each heredoc outside a
+// substitution they read only what bash runs, and the whole text too unless keepsTextAsData(commands, line) says no command runs it.
+export function guardedCommands(line, dialect, keepsTextAsData) {
+  const data = dialect === 'posix' ? withHeredocTextsAsData(line) : line;
+  return Object.values(READINGS).map(reading => {
+    const read = text => commandsIn(text, 0, dialect, '', { n: 0 }, false, reading);
+    if (reading.exact || data === line) return read(line);
+    const commands = read(data);
+    return keepsTextAsData(commands, data) ? commands : [...commands, ...read(line)];
+  });
 }
 
 const OUTLINE = Object.freeze({ ...READINGS.exact, outline: { depth: 0 } });
