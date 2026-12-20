@@ -13,7 +13,7 @@ if (!command) {
   process.exit(2);
 }
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-temp-leaks-'));
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-'));
 const run = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
 const left = fs.readdirSync(temp);
 fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

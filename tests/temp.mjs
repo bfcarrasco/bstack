@@ -1,12 +1,14 @@
-// Every temp folder a test makes lives in one run folder per test process, `bstack-tests-<pid>-*` in the system temp folder.
+// Every temp folder a test makes lives in one run folder per test process, `bstack-<pid>-XXXXXX` in the system temp folder.
 // Importing this module points TMPDIR, TEMP and TMP at that folder, so scripts the tests start write there too. The folder
 // is removed when the process exits, passed or failed; a process that was killed leaves it, and the next process that
 // imports this module takes it over once its pid is gone. Import it before any module that reads the temp folder on load.
+// The names are short because Windows paths stop at 260 characters and Chrome's socket path in the profile at 108.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const RUN_PREFIX = 'bstack-tests-';
+export const RUN_PREFIX = 'bstack-';
+const RUN_NAME = /^bstack-(\d+)-[A-Za-z0-9]{6}$/;
 
 export function removeTree(dir) {
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -16,8 +18,6 @@ function fail(what, dir, err) {
   console.error(`tests/temp.mjs: could not ${what} ${dir}: ${err.message}`);
   process.exitCode = 1;
 }
-
-const runPid = name => Number(name.slice(RUN_PREFIX.length).split('-')[0]);
 
 function alive(pid) {
   try {
@@ -30,8 +30,8 @@ function alive(pid) {
 
 export function takeOverStale(parent, into) {
   for (const name of fs.readdirSync(parent)) {
-    const pid = runPid(name);
-    if (!name.startsWith(RUN_PREFIX) || !(pid > 0) || alive(pid)) continue;
+    const pid = Number(RUN_NAME.exec(name)?.[1]);
+    if (!(pid > 0) || alive(pid)) continue;
     const stale = path.join(parent, name);
     try {
       fs.renameSync(stale, path.join(into, `stale-${name}`));

@@ -1,4 +1,4 @@
-import { removeTree, runFolder, tempFolder } from './temp.mjs';
+import { removeTree, RUN_PREFIX, runFolder, tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -57,9 +57,12 @@ test('a run that was killed leaves its folder, and the next run removes it', asy
   child.kill('SIGKILL');
   await exited(child);
   assert.deepEqual(fs.readdirSync(temp), [path.basename(printed)]);
+  const pid = path.basename(printed).split('-')[1];
+  const others = ['bstack-runs-bc', `bstack-${pid}-longer-name`, `bstack-${pid}-abc`, `bstack-verdict-${pid}-1.md`];
+  for (const name of others) fs.mkdirSync(path.join(temp, name));
   const next = node(temp, `import ${JSON.stringify(helper)};`);
   assert.equal(next.status, 0, next.stderr);
-  assert.deepEqual(fs.readdirSync(temp), []);
+  assert.deepEqual(fs.readdirSync(temp).sort(), others.sort());
 });
 
 test('a run that is still going keeps its folder while another run starts and ends', async () => {
@@ -102,7 +105,7 @@ const dir = tempFolder('locked-'); fs.writeFileSync(dir + '/file', 'x'); fs.chmo
 
 test('a killed run folder that cannot be taken over is named and fails the process', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
   const temp = tempFolder('stuck-');
-  const stale = path.join(temp, `bstack-tests-${spawnSync(process.execPath, ['-e', '0']).pid}-stuck`);
+  const stale = path.join(temp, `${RUN_PREFIX}${spawnSync(process.execPath, ['-e', '0']).pid}-stuck1`);
   fs.mkdirSync(stale, { mode: 0o500 });
   const run = node(temp, `import ${JSON.stringify(helper)};`);
   fs.chmodSync(stale, 0o700);
