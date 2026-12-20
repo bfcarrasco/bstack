@@ -518,6 +518,15 @@ function startRun(seconds, devToolsOpen) {
 }
 
 const PROFILE_PREFIX = 'browser-check-';
+const SOCKET_PATH_LIMIT = 100;
+const LONGEST_SOCKET_IN_PROFILE = '/com.microsoft.edgemac.Canary.XXXXXX/SingletonSocket';
+const SHORT_PROFILE_ROOT = '/tmp';
+
+function profileRoot() {
+  const tmp = os.tmpdir();
+  const socket = path.join(tmp, `${PROFILE_PREFIX}${process.pid}-XXXXXX`) + LONGEST_SOCKET_IN_PROFILE;
+  return process.platform === 'win32' || Buffer.byteLength(socket) < SOCKET_PATH_LIMIT ? tmp : SHORT_PROFILE_ROOT;
+}
 const LONGEST_RUN_MS = 86400 * 1000 + 60000;
 
 function isRunning(pid) {
@@ -544,13 +553,14 @@ function isStale(dir, name) {
 const removeProfile = dir => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 
 function removeStaleProfiles() {
-  const tmp = os.tmpdir();
-  for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const dir = path.join(tmp, entry.name);
-    try {
-      if (isStale(dir, entry.name)) removeProfile(dir);
-    } catch {}
+  for (const root of new Set([os.tmpdir(), profileRoot()])) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(root, entry.name);
+      try {
+        if (isStale(dir, entry.name)) removeProfile(dir);
+      } catch {}
+    }
   }
 }
 
@@ -581,7 +591,7 @@ const capture = command => args => execFileSync(command, args, { encoding: 'utf8
 async function inspect(args) {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = args.browser || findBrowser();
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
+  const profile = fs.mkdtempSync(path.join(profileRoot(), `${PROFILE_PREFIX}${process.pid}-`));
   const { child, endpoint, devToolsOpen } = launch(browser, profile);
   const run = startRun(args.timeoutSeconds, devToolsOpen);
   let cdp;
