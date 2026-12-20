@@ -311,10 +311,26 @@ test('#321: only a build lane with two failed lanes selects the strongest model,
 test('#321: an unknown kind, bad arguments or a ticket that cannot be read exit with the usage line', async () => {
   const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
   const ask = args => modelOf(['lane', ...args], github({ issues: { 12: ticket(1) } }).d, '/repo');
-  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13']]) {
+  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r', 'x'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13'], ['build', '12', '-R', 'o/r', '13']]) {
     assert.throws(() => ask(args), /usage: model\.mjs/, JSON.stringify(args));
   }
   assert.throws(() => ask(['build', '13', '-R', 'o/r']), /cannot read ticket o\/r#13[\s\S]*usage: model\.mjs/);
+});
+
+test('#635: a lane given -R without an issue answers as without -R, and the issue may stand before or after -R', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
+  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
+  for (const kind of ['build', 'research', 'mechanical']) {
+    assert.deepEqual(lane([kind, '-R', 'o/r']), lane([kind]), kind);
+    assert.deepEqual(lane([kind, '-R', 'o/r', '--failed', '2']), lane([kind, '--failed', '2']), kind);
+    assert.deepEqual(lane([kind, '-R', 'o/r', '12'], internal), lane([kind, '12', '-R', 'o/r'], internal), kind);
+  }
+  assert.deepEqual(lane(['build', '-R', 'o/r', '12'], internal), { model: 'sonnet', effort: 'medium' });
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/model.mjs', import.meta.url));
+  const cli = spawnSync(process.execPath, [script, 'lane', 'research', '-R', 'o/r'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout), { model: 'sonnet', effort: 'medium' });
 });
 
 test('#333: a repeated flag exits 2 and the message names the flag, whatever its second value', () => {
