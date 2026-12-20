@@ -629,3 +629,36 @@ test('#161: the note about a dropped result is posted before the entry goes, and
   assert.match(refused.answer, /dropped the judge verdict PASS it saved for 2222222.*HTTP 403.*[Rr]etry the merge/);
   assert.deepEqual(refused.removed, ['f0']);
 });
+
+const atCap = [sha('a'), sha('b'), JUDGED].map((at, i) => judgedAt({ result: 'FAIL', blocking: 1, tier: 1 }, at, `2026-11-25T12:3${i}:00Z`));
+
+test('#645: at the cap, an owner OK on a head carries to a merge of main that keeps the PR diff', () => {
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED)] });
+  assert.equal(merge(github), null);
+  const judge = github.written.filter(s => s.context === 'bstack/judge' && s.sha === MERGE).at(-1);
+  assert.match(judge?.description ?? '', /^owner-ok judge=FAIL/);
+  const several = fakeGitHub({ head: MERGE2, commits: [...MERGED_ONCE, commit(MERGE2, MERGE, MAIN_TIP2)], diffs: { [JUDGED]: JUDGED_CODE, [MERGE2]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED)] });
+  assert.equal(merge(several), null);
+});
+
+test('#645: an owner OK does not carry to a head that changes the PR\'s own files', () => {
+  const changed = diffOf(codeFile(CODE, { pre: '5555555', at: 40, added: 'x = 2' }), changelog('- feat: from main'));
+  const reason = merge(fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: changed }, comments: [...atCap, okFor(JUDGED)] })) ?? '';
+  assert.match(reason, /3 rounds found blocking findings.*The owner's OK on 2222222 does not carry to 5555555: the PR diff changed in app\/main\.py\..*bstack-user-ok sha=5{40}/s);
+  const commits = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(EXTRA, JUDGED), commit(MERGE, EXTRA, MAIN_TIP)];
+  const ownCommit = merge(fakeGitHub({ commits, diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED)] })) ?? '';
+  assert.match(ownCommit, /The owner's OK on 2222222 does not carry to 5555555: the commits after it are not only merges of main\./);
+});
+
+test('#645: at the cap, a fourth judge round stays refused, also with the owner OK carried to the head', () => {
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED), okFor(MERGE)] });
+  assert.match(startOn('bstack:judge', github) ?? '', /had 3 rounds with blocking findings, so bstack:judge is not started on it/);
+});
+
+test('#645 F1: a carried owner OK covers the UNPROVEN it saw, not a fresh UNPROVEN judged after it', () => {
+  const unproven = (missing, at, when) => judgedAt({ result: 'UNPROVEN', missing, tier: 1 }, at, when);
+  const seen = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [unproven('a phone', JUDGED), okFor(JUDGED)] });
+  assert.equal(merge(seen), null);
+  const fresh = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [unproven('a phone', JUDGED), okFor(JUDGED), unproven('a car', MERGE, '2026-11-25T14:00:00Z')] });
+  assert.match(merge(fresh) ?? '', /latest verdict for 5555555 is UNPROVEN\. The owner's OK on 2222222 came before this verdict\..*a car.*bstack-user-ok sha=5{40}/s);
+});
