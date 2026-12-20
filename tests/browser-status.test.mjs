@@ -1,9 +1,9 @@
+import { tempFolder } from './temp.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newFindings, recordBrowserCheck } from '../plugins/bstack/skills/verify/browser-status.mjs';
@@ -224,7 +224,7 @@ for (const [name, routes] of Object.entries(sites)) {
 }
 const originOf = name => `http://127.0.0.1:${servers[name].address().port}`;
 
-const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-status-'));
+const repo = tempFolder('browser-status-');
 const bin = path.join(repo, '..', `${path.basename(repo)}-bin`);
 const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd: repo, encoding: 'utf8' }).trim();
 git('init', '-q');

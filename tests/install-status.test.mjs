@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -11,7 +12,7 @@ const OLD = 'b'.repeat(40);
 const NO_MANAGED = path.join(os.tmpdir(), 'no-such-managed-settings.json');
 
 function profile({ installed, autoUpdate, settings = true } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-profile-'));
+  const dir = tempFolder('bstack-profile-');
   fs.mkdirSync(path.join(dir, 'plugins'));
   if (installed) {
     const plugins = { 'bstack@bstack': [{ scope: 'user', gitCommitSha: installed }] };

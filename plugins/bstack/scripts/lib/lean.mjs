@@ -1,5 +1,5 @@
-// The lean profile (#601) is a second Claude config dir and T3 provider instance beside the normal one of the same
-// account, both named after it with this suffix, so either is found from the other on any machine.
+// The lean profile (#601) is a second Claude config dir and T3 provider instance beside the normal one, which may be
+// logged in to another account (#638), both named after it with this suffix, so either is found from the other on any machine.
 const LEAN = '-lean';
 
 export const isLean = name => name.endsWith(LEAN) && name.length > LEAN.length;

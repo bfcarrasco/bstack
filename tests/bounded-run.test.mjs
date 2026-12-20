@@ -1,9 +1,9 @@
 // #594: one command runs a long command, returns in time, and prints the decisive lines or a handle to wait on.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LONGEST_WAIT_S, STILL_RUNNING } from '../plugins/bstack/scripts/bounded-run.mjs';
@@ -12,7 +12,7 @@ import { decisiveLines } from '../plugins/bstack/scripts/lib/decisive.mjs';
 
 const BOUNDED_RUN = fileURLToPath(new URL('../plugins/bstack/scripts/bounded-run.mjs', import.meta.url));
 
-const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-bounded-run-')));
+const tmp = fs.realpathSync.native(tempFolder('bstack-bounded-run-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 const outside = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['CARGO_TARGET_DIR', 'NODE_TEST_CONTEXT'].includes(name.toUpperCase())));
 const isolated = { ...outside, TMPDIR: tmp, TEMP: tmp, TMP: tmp };

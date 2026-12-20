@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -10,7 +11,7 @@ const source = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const missing = path.join(os.tmpdir(), 'bstack-no-such-names-file');
 
 function fixture(files = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-check-plugin-'));
+  const root = tempFolder('bstack-check-plugin-');
   fs.cpSync(path.join(source, 'plugins'), path.join(root, 'plugins'), { recursive: true });
   const namesFile = path.join(root, '..', `${path.basename(root)}-names.txt`);
   fs.writeFileSync(namesFile, '# made-up name\nacme-secret-co\n');

@@ -14,19 +14,18 @@ concurrency:
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: check (ubuntu-latest)
+    runs-on: ubuntu-latest
     timeout-minutes: 10
-    steps:
+    env:
+      TEST_FILES: 'tests/*.test.mjs'
+    steps: &check-steps
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Tests (guard, risk tier, verdict hook, shell parsing)
-        run: node --test "tests/*.test.mjs"
+      - name: Tests (guard, risk tier, verdict hook, shell parsing), failing on anything left in the temp folder
+        run: node tools/temp-leaks.mjs node --test '${{ env.TEST_FILES }}'
       - name: Plugin structure, markdown total and public-content check
         env:
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
@@ -38,6 +37,34 @@ jobs:
           node plugins/bstack/scripts/context.mjs session | node -e "JSON.parse(require('fs').readFileSync(0,'utf8')).hookSpecificOutput.additionalContext.length > 500 || process.exit(1)"
           echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"."}' | node plugins/bstack/scripts/guard.mjs && exit 1 || test $? -eq 2
           echo '{"tool_name":"PowerShell","tool_input":{"command":"git status"},"cwd":"."}' | node plugins/bstack/scripts/guard.mjs
+
+  windows-part:
+    name: windows part (${{ matrix.part }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: browser
+            tests: browser-check-run
+          - part: real cargo
+            tests: '@(cargo-lock|cargo-lock-cleanup|preview)'
+          - part: the rest
+            tests: '!(browser-check-run|cargo-lock|cargo-lock-cleanup|preview)'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      TEST_FILES: 'tests/${{ matrix.tests }}.test.mjs'
+    steps: *check-steps
+
+  windows:
+    name: check (windows-latest)
+    needs: windows-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every Windows part passed
+        run: test "${{ needs.windows-part.result }}" = success
 
   validate:
     runs-on: ubuntu-latest

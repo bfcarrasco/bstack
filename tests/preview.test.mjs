@@ -1,5 +1,6 @@
 // #527, #528: the preview launcher runs one app per worktree, on a port and data folder of its own, and leaves nothing
 // behind. Each test starts real processes in a fixture repo whose path has a space in it.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -12,7 +13,7 @@ import { firstPort, onPort, readConfig } from '../plugins/bstack/skills/setup/pr
 
 const LAUNCHER = fileURLToPath(new URL('../plugins/bstack/skills/setup/preview.mjs', import.meta.url));
 const WINDOWS = process.platform === 'win32';
-const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack preview-')));
+const temp = fs.realpathSync(tempFolder('bstack preview-'));
 const roots = [];
 after(() => {
   for (const root of roots) if (fs.existsSync(launcherIn(root))) run(root, 'stop');

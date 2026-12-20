@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -466,7 +467,7 @@ test('a change to the repo risk policy file is tier 2, a nested file of that nam
 });
 
 test('risk-tier.mjs without --pr takes risk-paths.txt from the base ref, not the working tree, from any directory', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-cli-'));
+  const repo = tempFolder('bstack-tier-cli-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const listed = 'listed in .github/risk-paths.txt: app/main.py';
   const tier2FromRootAndSubdir = () => {
@@ -1101,7 +1102,7 @@ test('#197: any exposure but internal is external', () => {
 });
 
 test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixes in git config', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-prefix-'));
+  const repo = tempFolder('bstack-tier-prefix-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const cli = config => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: String(config.length), ...Object.fromEntries(config.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]])) },

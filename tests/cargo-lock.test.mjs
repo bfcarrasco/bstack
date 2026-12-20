@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -26,7 +26,7 @@ console.log(ran === mine ? 'ok ' + mine : 'FAILED: ' + mine + ' ran ' + ran);
 process.exitCode = ran === mine ? 0 : 1;
 `;
 
-const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-cargo-lock-'));
+const tempRoot = tempFolder('bstack-cargo-lock-');
 // The Windows runner's agent holds the fake cargo.exe open for seconds after it ran (#297).
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 const tempDir = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));

@@ -1,8 +1,8 @@
 // A bare git repo as the origin, with pull refs as GitHub keeps them, and the gh answers a merge train asks
 // for: each PR has green checks and a judge PASS on its head unless told otherwise.
+import { tempFolder } from './temp.mjs';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { mergeMembers } from '../plugins/bstack/scripts/lib/land-merge.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -43,7 +43,7 @@ function writerIn(author) {
 let template;
 function startingRepo() {
   if (template) return template;
-  template = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-train-template-'));
+  template = tempFolder('bstack-train-template-');
   process.on('exit', () => removed(template));
   gitIn(template)(['init', '-q', '--bare', '-b', 'main', 'origin.git']);
   gitIn(template)(['init', '-q', '-b', 'main', 'author']);
@@ -55,7 +55,7 @@ function startingRepo() {
 }
 
 export function world(t, { files } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-train-test-'));
+  const dir = tempFolder('bstack-train-test-');
   t.after(() => removed(dir));
   fs.cpSync(startingRepo(), dir, { recursive: true });
   const origin = path.join(dir, 'origin.git');

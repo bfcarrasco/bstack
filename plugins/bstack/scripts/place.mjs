@@ -19,7 +19,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { isMain } from './lib/is-main.mjs';
-import { isLean, leanOf, normalOf } from './lib/lean.mjs';
+import { isLean, normalOf } from './lib/lean.mjs';
 import { capsOf, HOLDS_A_PROCESS, laneOf, laneRef, machineName, plural, repoOfRef, ticketsIn } from './lib/lane-threads.mjs';
 import { realGh, sharedBuilds } from './queue.mjs';
 
@@ -30,11 +30,26 @@ const PROBE_ARGS = ['-p', '--model', 'haiku', '--output-format', 'stream-json', 
 export const settingsFile = () => path.join(os.homedir(), '.t3', 'userdata', 'settings.json');
 const expandHome = dir => (/^~($|[\\/])/.test(dir) ? path.join(os.homedir(), dir.slice(1)) : dir);
 
-export function accounts(settings) {
-  const enabled = Object.entries(settings.providerInstances ?? {}).filter(([, p]) => p.driver === CLAUDE_DRIVER && p.enabled !== false);
-  const ids = new Set(enabled.map(([id]) => id));
-  return enabled.filter(([id]) => !isLean(id) || !ids.has(normalOf(id)))
-    .map(([id, p]) => ({ id: normalOf(id), configDir: expandHome(p.config?.homePath ?? '~/.claude') }));
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+
+const realAccountId = configDir => {
+  try {
+    return readJson(path.join(configDir, '.claude.json')).oauthAccount?.accountUuid ?? null;
+  } catch {
+    return null;
+  }
+};
+
+export function accounts(settings, accountIdOf = realAccountId) {
+  const enabled = Object.entries(settings.providerInstances ?? {}).filter(([, p]) => p.driver === CLAUDE_DRIVER && p.enabled !== false)
+    .sort(([a], [b]) => a.localeCompare(b));
+  const firstOn = new Map();
+  return enabled.map(([id, p]) => {
+    const configDir = expandHome(p.config?.homePath ?? '~/.claude');
+    const accountId = accountIdOf(configDir);
+    if (accountId && !firstOn.has(accountId)) firstOn.set(accountId, id);
+    return { id, configDir, account: accountId ? firstOn.get(accountId) : id, read: Boolean(accountId) };
+  });
 }
 
 export function quotaOf(streamJson) {
@@ -56,9 +71,15 @@ const realProbe = configDir => spawnSync('claude', PROBE_ARGS, {
   env: { ...process.env, CLAUDE_CONFIG_DIR: configDir },
 }).stdout ?? '';
 
-export function quota(settings, probe = realProbe) {
-  return Object.fromEntries(accounts(settings).map(a => [a.id, quotaOf(probe(a.configDir))]));
+const UNREAD = { status: 'unknown', why: 'its account could not be read' };
+
+export function quota(settings, probe = realProbe, accountIdOf = realAccountId) {
+  const all = accounts(settings, accountIdOf);
+  const probed = new Map(all.filter(a => a.read && a.account === a.id).map(a => [a.id, quotaOf(probe(a.configDir))]));
+  return Object.fromEntries(all.map(a => [a.id, { account: a.account, ...(a.read ? probed.get(a.account) : UNREAD) }]));
 }
+
+const accountsIn = (q = {}) => id => q[id]?.account ?? normalOf(id);
 
 const utc = epoch => `${new Date(epoch * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const repoOf = ref => ref.slice(0, ref.lastIndexOf('#'));
@@ -120,7 +141,8 @@ export function machines(round, repos, currentName = name => name) {
 const claudeIds = env => (env.capabilities?.providers ?? []).filter(p => p.driverKind === CLAUDE_DRIVER && p.canRunChildTask).map(p => p.providerInstanceId);
 
 function slotsOf({ repo, keepsNormal, environments, quota: q = {}, now, currentName }) {
-  const accountIds = [...new Set(environments.flatMap(claudeIds).map(normalOf))].sort();
+  const accountOf = accountsIn(q);
+  const accountIds = [...new Set(environments.flatMap(claudeIds).map(accountOf))].sort();
   const accountName = id => `account ${accountIds.indexOf(id) + 1}`;
   const slots = [];
   const skipped = [];
@@ -128,8 +150,10 @@ function slotsOf({ repo, keepsNormal, environments, quota: q = {}, now, currentN
     const project = projectOf(env, repo, currentName);
     if (!project) { skipped.push(`${machineName(env.environmentId)} has no clone of the repo`); continue; }
     const ids = claudeIds(env);
-    for (const id of new Set(ids.map(normalOf))) {
-      const profile = [...(keepsNormal ? [] : [leanOf(id)]), id].find(name => ids.includes(name));
+    for (const id of new Set(ids.map(accountOf))) {
+      const profiles = ids.filter(other => accountOf(other) === id);
+      const normal = profiles.find(other => !isLean(other));
+      const profile = keepsNormal ? normal : profiles.find(isLean) ?? normal;
       if (!profile) { skipped.push(`${machineName(env.environmentId)} has only the lean profile of ${accountName(id)}`); continue; }
       const account = q[id] ?? { status: 'unknown' };
       const reset = Number.isFinite(account.resetsAt) ? account.resetsAt : null;
@@ -138,7 +162,7 @@ function slotsOf({ repo, keepsNormal, environments, quota: q = {}, now, currentN
         continue;
       }
       slots.push({ environmentId: env.environmentId, projectId: project.id, providerInstanceId: profile,
-        left: typeof account.left === 'number' ? account.left : null, name: `${machineName(env.environmentId)}, ${accountName(id)}${isLean(profile) ? ', lean profile' : ''}` });
+        left: typeof account.left === 'number' ? account.left : null, unread: account.why ? `the quota of ${accountName(id)} is unknown: ${account.why}` : null, name: `${machineName(env.environmentId)}, ${accountName(id)}${isLean(profile) ? ', lean profile' : ''}` });
     }
   }
   return { slots, skipped: [...new Set(skipped)] };
@@ -154,6 +178,7 @@ function reasonFor(best, slots, skipped) {
   const percent = left => (left === null ? 'unknown' : `${Math.round(left * 100)} %`);
   if (best.left !== null && tied.some(s => (s.left ?? -1) < best.left)) parts.push(`most quota left in the tie (${percent(best.left)}, against ${tied.map(s => percent(s.left)).join(', ')})`);
   else if (tied.length) parts.push('a tie, taken in id order');
+  if (best.unread) parts.push(`placed by running lanes alone: ${best.unread}`);
   if (skipped.length) parts.push(`skipped: ${skipped.join('; ')}`);
   return parts.join('; ');
 }
@@ -167,7 +192,8 @@ function boardOf({ environments, quota, now, builders, shared = {}, machines: qu
   const sharedBy = new Set(Object.keys(shared).map(repo => repo.toLowerCase()));
   const isShared = ref => sharedBy.has(repoOfRef(ref));
   const refOf = ({ ref, repo, batch }) => (batch ? laneRef(batch) : String(ref).includes('#') ? String(ref) : `${repo}#${ref}`).toLowerCase();
-  const keyOf = s => `${s.environmentId} ${normalOf(s.providerInstanceId)}`;
+  const accountOf = accountsIn(quota);
+  const keyOf = s => `${s.environmentId} ${accountOf(s.providerInstanceId)}`;
   const load = new Map();
   for (const { environmentId, threads = [] } of environments) {
     for (const { providerInstanceId } of threads.filter(t => t.providerInstanceId && HOLDS_A_PROCESS.has(t.status))) {
@@ -271,7 +297,6 @@ function settingsArg(args) {
   throw new Error(USAGE);
 }
 
-const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
 const STDIN = 0;
 
 function roundArgs(args, allowed) {

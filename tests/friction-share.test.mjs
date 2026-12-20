@@ -1,9 +1,9 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { friction, mergedReport, readCalls } from '../plugins/bstack/scripts/friction-report.mjs';
@@ -133,7 +133,7 @@ test('merge sums each plugin version over both machines and warns when two versi
 });
 
 test('aliases and private names come from the machine-local config, and a bad private-name line stops the post', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'friction-share-'));
+  const home = tempFolder('friction-share-');
   assert.deepEqual(shareConfig(home), { aliases: {}, privateNames: [] });
   fs.mkdirSync(path.join(home, '.config', 'bstack'), { recursive: true });
   fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '{"work-shop":"shop"}');

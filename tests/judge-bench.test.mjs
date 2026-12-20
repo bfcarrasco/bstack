@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -241,7 +242,7 @@ test('options refuse a variant that is not a judge and unknown flags', () => {
 });
 
 test('an --out that is an existing file is refused in one line with the other arguments', () => {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bench-file-')), 'out.txt');
+  const file = path.join(tempFolder('bench-file-'), 'out.txt');
   fs.writeFileSync(file, 'x');
   const run = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--out', file], { encoding: 'utf8' });
   assert.equal(run.status, 2);
@@ -308,7 +309,7 @@ test('an unknown --only id is an error that names it', () => {
 });
 
 function scratchRepo() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-'));
+  const root = tempFolder('bench-');
   const repo = path.join(root, 'secret-client-repo');
   const g = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { encoding: 'utf8' }).trim();
   fs.mkdirSync(repo);
@@ -518,7 +519,7 @@ for (const [signal, toGroup] of [['SIGINT', true], ['SIGTERM', false], ['SIGHUP'
 }
 
 test('the default --out is accepted when the checkout around it is the home directory itself', () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bench-home-'));
+  const home = tempFolder('bench-home-');
   execFileSync('git', ['-C', home, 'init', '--quiet']);
   const env = { ...process.env, HOME: home, USERPROFILE: home, XDG_CACHE_HOME: path.join(home, '.cache') };
   const run = spawnSync('node', [script, '--dry-run', '--only', 'pr198-clean', '--variant', 'bstack:judge/haiku/low'], { encoding: 'utf8', env, cwd: path.join(here, '..') });

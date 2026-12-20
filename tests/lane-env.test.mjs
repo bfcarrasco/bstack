@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { bashLane, cacheRoot, envFileLine, laneDirs, laneRoot, prepareLane, prun
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
-const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
+const tempRoot = fs.realpathSync(tempFolder('bstack-lane-env-'));
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
 const fresh = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 

@@ -2,6 +2,7 @@
 // stands in for the full list only on a head whose new commits are merges of the base, and merges run one
 // at a time per repo. The real case: a PR checked and judged on a head without the PR merged just before
 // it was merged as clean, and the base branch stopped compiling.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -35,7 +36,7 @@ const verdict = (at = JUDGED) => ({ body: commentBody('verdict', 'PASS', at, 're
 
 const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
-const lockDir = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-merge-lock-test-')); tempDirs.push(dir); return dir; };
+const lockDir = () => { const dir = tempFolder('bstack-merge-lock-test-'); tempDirs.push(dir); return dir; };
 
 // GitHub for repo o/r: PRs by number, each { head, commits, behind, rollup, comments }; diffs and the
 // latest bstack/checks per commit.

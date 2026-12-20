@@ -1,16 +1,16 @@
 // #527: setup adds the preview launcher and its t3.json script to a repo, and the same script to the list a T3
 // project has saved, without losing what is there. A second run changes nothing.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SETUP = fileURLToPath(new URL('../plugins/bstack/skills/setup/t3-preview.mjs', import.meta.url));
 const LAUNCHER = fileURLToPath(new URL('../plugins/bstack/skills/setup/preview.mjs', import.meta.url));
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack t3-preview-'));
+const temp = tempFolder('bstack t3-preview-');
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 
 const SCRIPT = { name: 'Preview', command: 'node .claude/preview.mjs start', icon: 'play', runOnWorktreeCreate: true, stopOnSettle: true, async: true };

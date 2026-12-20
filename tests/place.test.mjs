@@ -1,5 +1,6 @@
 // #325: the orchestrator spreads lanes over the machine and account pairs T3 reports, fewest running
 // lanes first, more quota left in a tie, and never on an account at its limit.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -117,14 +118,18 @@ test('each enabled Claude account in T3 settings is probed with its own config d
     off: { driver: 'claudeAgent', enabled: false },
     codex: { driver: 'codex', enabled: true },
   } };
-  assert.deepEqual(accounts(settings), [
-    { id: 'main', configDir: path.join(os.homedir(), '.claude') },
-    { id: 'second', configDir: path.join(os.homedir(), '.claude-second') },
+  const accountIdOf = dir => `uuid of ${path.basename(dir)}`;
+  assert.deepEqual(accounts(settings, accountIdOf), [
+    { id: 'main', configDir: path.join(os.homedir(), '.claude'), account: 'main', read: true },
+    { id: 'second', configDir: path.join(os.homedir(), '.claude-second'), account: 'second', read: true },
   ]);
   const seen = [];
-  const result = quota(settings, dir => { seen.push(dir); return dir.endsWith('second') ? REJECTED_STREAM : ALLOWED_STREAM; });
+  const result = quota(settings, dir => { seen.push(dir); return dir.endsWith('second') ? REJECTED_STREAM : ALLOWED_STREAM; }, accountIdOf);
   assert.equal(seen.length, 2);
-  assert.deepEqual(result, { main: { status: 'allowed_warning', left: 0.19, resetsAt: 1796612400 }, second: { status: 'rejected', left: 0, resetsAt: 1796706000 } });
+  assert.deepEqual(result, {
+    main: { account: 'main', status: 'allowed_warning', left: 0.19, resetsAt: 1796612400 },
+    second: { account: 'second', status: 'rejected', left: 0, resetsAt: 1796706000 },
+  });
 });
 
 test('the command prints placements as JSON or exits 1 with the reason', () => {
@@ -255,7 +260,7 @@ test('#537: one repo without a slot waits by name while the others are placed; a
 });
 
 test('#537: the commands read the round and the queue from files and refuse what they cannot use', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'place-'));
+  const dir = tempFolder('place-');
   const file = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
   const roundFile = file('round.json', round([env('mach1'), env('mach2')]));
   const queueFile = file('queue.json', { start: [{ ref: 'o/r#1', notOn: ['mach1'] }], machines: [{ machine: 'mach1', free: 1 }, { machine: 'mach2', free: 1 }], shared: {} });
@@ -373,11 +378,54 @@ test('#601: a UI session keeps the normal profile beside lanes on the lean one, 
   assert.throws(() => pickRound({ ...input, start: [{ ref: 'o/r#2' }], environments: [env('mach1', { providers: [claude('acctA-lean')] })] }), /machine mach1 has only the lean profile of account 1/);
 });
 
-test('#601: an account with two profiles is probed once, under its normal id', () => {
-  const instance = (homePath, enabled = true) => ({ driver: 'claudeAgent', enabled, config: { homePath } });
-  const both = { main: instance('/c'), 'main-lean': instance('/c-lean') };
-  assert.deepEqual(accounts({ providerInstances: both }), [{ id: 'main', configDir: '/c' }]);
-  assert.deepEqual(accounts({ providerInstances: { ...both, main: instance('/c', false) } }), [{ id: 'main', configDir: '/c-lean' }]);
+// #638: an instance shares a quota only with the instances logged in to the same account.
+const instance = (homePath, enabled = true) => ({ driver: 'claudeAgent', enabled, config: { homePath } });
+const PROFILES = { providerInstances: { claudeInno: instance('/c'), 'claudeInno-lean': instance('/c-lean') } };
+const usedStream = utilization => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: utilization >= 1 ? 'rejected' : 'allowed', resetsAt: RESET, utilization } });
+const probeOf = used => { const seen = []; return { seen, probe: dir => { seen.push(dir); return usedStream(used[dir]); } }; };
+const leanBox = () => env('mach1', { providers: [claude('claudeInno'), claude('claudeInno-lean')] });
+
+test('#638: a lean profile on another account is probed for its own quota and placed on it', () => {
+  const other = { '/c': 'uuid-1', '/c-lean': 'uuid-2' };
+  const { seen, probe } = probeOf({ '/c': 0.99, '/c-lean': 0.4 });
+  const q = quota(PROFILES, probe, dir => other[dir]);
+  assert.deepEqual(seen, ['/c', '/c-lean']);
+  assert.deepEqual(q, {
+    claudeInno: { account: 'claudeInno', status: 'allowed', left: 0.01, resetsAt: RESET },
+    'claudeInno-lean': { account: 'claudeInno-lean', status: 'allowed', left: 0.6, resetsAt: RESET },
+  });
+  const [placed] = pick({ repo: 'o/r', tickets: [1], environments: [leanBox()], quota: q, now: NOW });
+  assert.equal(placed.providerInstanceId, 'claudeInno-lean');
+  assert.equal(placed.line, 'Placement: machine mach1, account 2, lean profile. Reason: fewest running lanes (0, against 0); most quota left in the tie (60 %, against 1 %).');
+  const limited = quota(PROFILES, probeOf({ '/c': 1, '/c-lean': 0.4 }).probe, dir => other[dir]);
+  const both = pick({ repo: 'o/r', tickets: [1, 2], environments: [leanBox()], quota: limited, now: NOW });
+  assert.deepEqual(both.map(p => p.providerInstanceId), ['claudeInno-lean', 'claudeInno-lean']);
+  assert.match(both[0].line, /skipped: account 1 at its limit until /);
+});
+
+test('#638: two instances on the same account share one probe, one quota and one lane count', () => {
+  const { seen, probe } = probeOf({ '/c': 1, '/c-lean': 0 });
+  const q = quota(PROFILES, probe, () => 'uuid-1');
+  assert.deepEqual(seen, ['/c']);
+  assert.deepEqual(q['claudeInno-lean'], { ...q.claudeInno, account: 'claudeInno' });
+  assert.throws(() => pick({ repo: 'o/r', tickets: [1], environments: [leanBox()], quota: q, now: NOW }), /no slot for o\/r: account 1 at its limit/);
+  const open = quota(PROFILES, probeOf({ '/c': 0.5 }).probe, () => 'uuid-1');
+  const placed = pick({ repo: 'o/r', tickets: [1, 2], environments: [leanBox()], quota: open, now: NOW });
+  assert.deepEqual(placed.map(p => p.providerInstanceId), ['claudeInno-lean', 'claudeInno-lean']);
+  const busy = env('mach1', { providers: [claude('claudeInno'), claude('claudeInno-lean'), claude('acctB')], running: [...threads('claudeInno', 1), ...threads('claudeInno-lean', 1), ...threads('acctB', 1)] });
+  assert.equal(pick({ repo: 'o/r', tickets: [1], environments: [busy], quota: open, now: NOW })[0].providerInstanceId, 'acctB');
+  const disabled = { providerInstances: { ...PROFILES.providerInstances, claudeInno: instance('/c', false) } };
+  assert.deepEqual(accounts(disabled, () => 'uuid-1'), [{ id: 'claudeInno-lean', configDir: '/c-lean', account: 'claudeInno-lean', read: true }]);
+});
+
+test('#638: an instance whose account cannot be read is not probed and is placed by running lanes, said in its line', () => {
+  const { seen, probe } = probeOf({ '/c': 1 });
+  const q = quota(PROFILES, probe, dir => (dir === '/c' ? 'uuid-1' : null));
+  assert.deepEqual(seen, ['/c']);
+  assert.deepEqual(q['claudeInno-lean'], { account: 'claudeInno-lean', status: 'unknown', why: 'its account could not be read' });
+  const [placed] = pick({ repo: 'o/r', tickets: [1], environments: [leanBox()], quota: q, now: NOW });
+  assert.equal(placed.providerInstanceId, 'claudeInno-lean');
+  assert.match(placed.line, /^Placement: machine mach1, account 2, lean profile\. Reason: fewest running lanes \(0\); placed by running lanes alone: the quota of account 2 is unknown: its account could not be read; skipped: account 1 at its limit until .* UTC\.$/);
 });
 
 // #603: a batch of the queue is one lane.

@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { failCause, findingItems, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
@@ -178,7 +178,7 @@ test('#252: a bstack:judge run is counted under judge with the result the hook p
 });
 
 test('#238: only bstack agents count: acme:judge, acme:reviewer and acme:worker transcripts are not read', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-judges-kind-'));
+  const dir = tempFolder('bstack-judges-kind-');
   after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const subagents = path.join(dir, 'projects', '-home-u-work-x', 's1', 'subagents');
   fs.mkdirSync(subagents, { recursive: true });

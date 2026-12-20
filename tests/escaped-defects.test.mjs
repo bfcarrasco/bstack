@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { escapedDefects, escapedReport, nightlyFailures, passedBy } from '../plugins/bstack/scripts/escaped-defects.mjs';
@@ -28,7 +28,7 @@ const HISTORY = [
 ];
 
 before(() => {
-  home = fs.mkdtempSync(path.join(os.tmpdir(), 'escaped-'));
+  home = tempFolder('escaped-');
   repo = path.join(home, 'work', 'shop');
   const git = (args, env = {}) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { env: { ...process.env, ...env } });
   fs.mkdirSync(repo, { recursive: true });
