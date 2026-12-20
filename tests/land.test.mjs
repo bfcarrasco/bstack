@@ -81,14 +81,14 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     throw new Error(`unexpected gh ${call}`);
   };
   const post = (sha, state, description) => (hub.statuses[sha] ??= []).unshift({ context: CHECKS, state, description, created_at: new Date(clock).toISOString() });
-  const runs = { started: [], states: {}, start: (command, handle) => { runs.started.push({ command, handle }); runs.states[handle] = { running: true, code: null, log: path.join(dir, handle, 'output.log') }; }, stateOf: handle => runs.states[handle] ?? null, running: () => runs.started.filter(({ handle }) => runs.states[handle]?.running).map(({ command, handle }) => ({ command, handle, cwd: '.' })) };
+  const runs = { started: [], states: {}, start: (command, handle) => { runs.started.push({ command, handle }); runs.states[handle] = { running: true, code: null, log: path.join(dir, handle, 'output.log') }; }, stateOf: handle => runs.states[handle] ?? null, running: () => runs.started.filter(({ handle }) => runs.states[handle]?.running).map(({ command, handle }) => ({ command, handle, cwd: '/memory' })) };
   const fast = { failing: false, ran: [] };
   const lock = mergeLock(path.join(dir, 'locks'), () => clock);
   const trees = { previews: [] };
   const deps = {
     gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
     folder: { exists: () => repo.hasTree(), hasFiles: () => true },
-    stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; }, goTo: at => { trees.wentTo = at; },
+    stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => { if (args[0] === 'push') hub.pushes++; return repo.git(args, options); },
     gh, runs, machine: 'here', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, now: () => clock, pause: async ms => { clock += ms; await hub.onPause?.(); },
     run: command => { fast.ran.push(command); return fast.failing ? { status: 1, output: 'b.js:1:1: error: unused b\n' } : { status: 0, output: '' }; },
@@ -462,8 +462,9 @@ test('a judged, green head is merged, read back, cleaned up and its ticket read 
   w.end('success', '1 command passed');
   const { answer, code } = await w.land();
   assert.equal(code, 0);
-  assert.deepEqual(answer, { state: 'merged', next: 'done', pr: 1, url: 'https://github.com/o/r/pull/1', head: w.head(), commit: w.repo.remote('main'), tickets: ['#5'], removed: ['origin/feat/it', '/memory', 'feat/it'], gone: [] });
-  assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree(), w.trees], [null, false, { previews: ['/memory'], wentTo: '/main' }]);
+  const kept = [{ what: '/memory', why: 'the shell stands in it, so it waits on origin/main for the next branch (git switch -c <branch>). Once the session is done with it, run the command', command: 'git -C "/main" worktree remove "/memory"' }];
+  assert.deepEqual(answer, { state: 'merged', next: 'done', pr: 1, url: 'https://github.com/o/r/pull/1', head: w.head(), commit: w.repo.remote('main'), tickets: ['#5'], removed: ['origin/feat/it', 'feat/it'], gone: [], kept });
+  assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree(), w.repo.git(['rev-parse', 'HEAD']), w.trees], [null, true, w.repo.remote('main'), { previews: [] }]);
   assert.ok(w.lock.take(REPO, { pr: 'other', head: 'x' }, () => false).held, 'the merge lock is free again');
 });
 
@@ -477,12 +478,62 @@ test('the clean-up on real git: branch, worktree and remote branch are gone, the
   repo.checkout('main');
   const tree = path.join(path.dirname(repo.main), 'tree').replaceAll('\\', '/');
   repo.git(['worktree', 'add', '-q', tree, 'feat/it']);
-  const wentTo = [];
-  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => null, goTo: dir => wentTo.push(dir) };
-  const merged = { branch: 'feat/it', head, baseName: 'main', usedBy: [] };
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => null };
+  const merged = { branch: 'feat/it', head, baseName: 'main', usedBy: [], here: repo.main.replaceAll('\\', '/') };
   assert.deepEqual(cleanUp(merged, deps), { removed: ['origin/feat/it', tree, 'feat/it'], gone: [], left: [] });
-  assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree), wentTo], [null, false, [repo.main.replaceAll('\\', '/')]]);
+  assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree)], [null, false]);
   assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+});
+
+test('#639: two tickets as two PRs from one lane worktree, on real git: the worktree the shell stands in stays for the next branch', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  const tree = path.join(path.dirname(repo.main), 'lane').replaceAll('\\', '/');
+  repo.git(['worktree', 'add', '-q', '-b', 'feat/one', tree, 'main']);
+  repo.detach('main');
+  const inTree = args => repo.git(['-C', tree, ...args]);
+  const build = (branch, file) => {
+    fs.writeFileSync(path.join(tree, file), `${file}\n`);
+    inTree(['add', '-A']);
+    inTree(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', branch]);
+    inTree(['push', '-q', 'origin', branch]);
+    const head = inTree(['rev-parse', 'HEAD']).trim();
+    repo.git(['push', '-q', 'origin', `${head}:refs/heads/main`]);
+    inTree(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+    return head;
+  };
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => assert.fail('the kept worktree keeps its preview') };
+  const remove = `git -C "${repo.main.replaceAll('\\', '/')}" worktree remove "${tree}"`;
+  for (const [branch, file] of [['feat/one', 'one.js'], ['feat/two', 'two.js']]) {
+    if (branch === 'feat/two') inTree(['switch', '-q', '-c', branch, 'origin/main']);
+    const head = build(branch, file);
+    const cleaned = cleanUp({ branch, head, baseName: 'main', usedBy: [], here: tree }, deps);
+    assert.deepEqual([cleaned.removed, cleaned.left, cleaned.kept.map(k => [k.what, k.command])], [[`origin/${branch}`, branch], [], [[tree, remove]]], branch);
+    assert.deepEqual([fs.existsSync(tree), inTree(['rev-parse', 'HEAD']).trim(), inTree(['branch', '--show-current']).trim(), repo.remote(branch)], [true, head, '', null], branch);
+    assert.equal(repo.git(['branch', '--list', branch]).trim(), '', `${branch} is gone, and no worktree is on it`);
+  }
+  repo.git(['switch', '-q', 'main']);
+  assert.equal(repo.git(['branch', '--show-current']).trim(), 'main', 'the main checkout can still take the base branch');
+  repo.git(['-C', repo.main, 'worktree', 'remove', tree]);
+  assert.equal(fs.existsSync(tree), false, 'the command land gives removes it once the session is done');
+});
+
+test('a second worktree on the merged branch, a dead lane\'s with changes, keeps the branch, on real git', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  repo.branch('feat/it');
+  const head = repo.commit('change', { 'b.js': 'b\n' });
+  repo.push('feat/it');
+  repo.checkout('main');
+  const [done, dead] = ['a-done', 'b-dead'].map(name => path.join(path.dirname(repo.main), name).replaceAll('\\', '/'));
+  for (const tree of [done, dead]) repo.git(['worktree', 'add', '-q', '-f', tree, 'feat/it']);
+  fs.writeFileSync(path.join(dead, 'notes.txt'), 'x\n');
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => null };
+  const cleaned = cleanUp({ branch: 'feat/it', head, baseName: 'main', usedBy: [], here: repo.main.replaceAll('\\', '/') }, deps);
+  assert.deepEqual([cleaned.removed, cleaned.left.map(l => l.what)], [['origin/feat/it', done], [dead, 'feat/it']]);
+  assert.deepEqual([repo.git(['-C', dead, 'branch', '--show-current']).trim(), repo.git(['rev-parse', 'feat/it']).trim()], ['feat/it', head]);
 });
 
 test('a tip with nothing but merges of the base as git makes them has no work of its own, on real git: images and lines near the base\'s too', () => {
@@ -563,6 +614,7 @@ test('a merge GitHub refuses is a fix with its reason and frees the lock; one it
 test('a PR another session merged is cleaned up the same way, and a clean-up stopped anywhere goes on', async () => {
   const w = await ready();
   w.merged(1, w.head());
+  w.repo.standIn('/main');
   w.hub.previewStays = 'port in use';
   const stuck = (await w.land()).answer;
   assert.deepEqual([stuck.next, stuck.state, stuck.removed, stuck.left.map(l => l.what)], ['fix', 'cleanup-left', ['origin/feat/it'], ['/memory', 'feat/it']]);
@@ -607,7 +659,7 @@ test('a ticket GitHub left open is a fix, after the clean-up', async () => {
   const w = await ready();
   w.hub.closes = [];
   const { answer } = await w.land();
-  assert.deepEqual([answer.next, answer.state, answer.open, answer.command, answer.removed.length], ['fix', 'ticket-open', ['#5'], 'gh issue close 5 -R o/r', 3]);
+  assert.deepEqual([answer.next, answer.state, answer.open, answer.command, answer.removed.length], ['fix', 'ticket-open', ['#5'], 'gh issue close 5 -R o/r', 2]);
 });
 
 test('#603: every ticket a PR closes is read back, and one GitHub left open is named', async () => {
@@ -635,6 +687,14 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
   assert.match(answer.question, /code that removes files.*bstack-user-ok sha=/);
   assert.match(answer.command, /--revert-undoes$/);
   assert.deepEqual(brief(await w.land('--revert-undoes')), ['done', 'merged']);
+
+  const { first: { answer: running } } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } }, '--revert-undoes');
+  assert.match(running.wait.command, /land\.mjs" wait 1 [0-9a-f]{40} --revert-undoes$/);
+  const waited = await made();
+  const { answer: green } = await waited.land('wait', '1', waited.head(), '--revert-undoes');
+  assert.deepEqual([green.next, green.state], ['fix', 'ready-to-merge']);
+  assert.match(green.command, /land\.mjs" --revert-undoes$/);
+  assert.deepEqual(brief(await waited.land('--revert-undoes')), ['done', 'merged']);
 
   const okd = await made();
   okd.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${okd.head()}` });
@@ -776,8 +836,8 @@ test('a PR merged while its lane merges the base in is cleaned up, with the merg
       return git(args, options);
     };
     const { answer } = await w.land();
-    assert.deepEqual([answer.next, answer.state, answer.head, answer.removed], ['done', 'merged', old, ['origin/feat/it', '/memory', 'feat/it']]);
-    assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree()], [null, false]);
+    assert.deepEqual([answer.next, answer.state, answer.head, answer.removed, answer.kept[0].what], ['done', 'merged', old, ['origin/feat/it', 'feat/it'], '/memory']);
+    assert.deepEqual([w.repo.remote('feat/it'), w.repo.hasTree()], [null, true]);
   }
   const w = await ready();
   const old = w.head();
@@ -816,7 +876,7 @@ test('a base the train broke is a fix that names its issue, with the own PR clea
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, answer.issue.url, answer.failed[0].command, w.repo.hasTree()], ['fix', 'base-broken', 'https://github.com/o/r/issues/9', 'npm test', true]);
   const own = await withTrain([w => { w.merged(1, w.head()); return { ...broke, merged: [{ pr: 2 }, { pr: 1 }] }; }]);
-  assert.deepEqual([...brief(await own.land()), own.repo.hasTree()], ['fix', 'base-broken', false]);
+  assert.deepEqual([...brief(await own.land()), own.repo.remote('feat/it')], ['fix', 'base-broken', null]);
 });
 
 test('a PR that must not ride goes its own way: no check list, no session, a verdict of this session, no verdict', async () => {
@@ -874,7 +934,12 @@ test('a run bounded-run starts under a given handle is found again by that handl
 });
 
 test('the script prints one JSON object and exits 2 on arguments it does not know', () => {
-  const { status, stdout, stderr } = spawnSync(process.execPath, [LAND, '--force'], { encoding: 'utf8' });
-  assert.equal(status, 2, stderr);
-  assert.equal(JSON.parse(stdout).state, 'refused');
+  const head = 'a'.repeat(40);
+  for (const args of [['--force'], ['wait', '1', head, '--force'], ['wait', '1', head, '--revert-undoes', '--revert-undoes'], ['wait', '1', head, '--fast-passed']]) {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [LAND, ...args], { encoding: 'utf8' });
+    assert.equal(status, 2, stderr);
+    const answer = JSON.parse(stdout);
+    assert.equal(answer.state, 'refused');
+    assert.match(answer.problems[0], /land\.mjs wait <pr> <head> \[--revert-undoes\]/);
+  }
 });

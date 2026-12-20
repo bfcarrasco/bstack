@@ -41,19 +41,20 @@ function remoteBranch({ branch, head, usedBy, holds }, { git }) {
   return [{ what, removed: true }];
 }
 
+const dirty = (tree, git) => git(['-C', tree.path, 'status', '--porcelain']).trim() !== '';
+
 function leaveBranch(tree, baseName, git) {
-  if (attempt(() => git(['-C', tree.path, 'switch', '-q', baseName])) === null) git(['-C', tree.path, 'switch', '-q', '--detach', `origin/${baseName}`]);
+  if (!tree.main || attempt(() => git(['-C', tree.path, 'switch', '-q', baseName])) === null) git(['-C', tree.path, 'switch', '-q', '--detach', `origin/${baseName}`]);
   attempt(() => git(['-C', tree.path, 'merge', '-q', '--ff-only', `origin/${baseName}`]));
 }
 
 // git forgets a worktree also when Windows keeps its folder, because a program still runs in it.
-function removeWorktree(tree, main, { git, folder, stopPreview, goTo }) {
+function removeWorktree(tree, main, { git, folder, stopPreview }) {
   const what = tree.path;
   if (!folder.exists(what)) { git(['-C', main, 'worktree', 'remove', what]); return { what, gone: true }; }
-  if (git(['-C', what, 'status', '--porcelain']).trim()) return { what, left: 'it has uncommitted or untracked changes' };
+  if (dirty(tree, git)) return { what, left: 'it has uncommitted or untracked changes' };
   const running = stopPreview(what);
   if (running) return { what, left: `its preview server could not be stopped: ${running}` };
-  goTo(main);
   try { git(['-C', main, 'worktree', 'remove', what]); } catch (e) {
     if (worktreesOf(args => git(['-C', main, ...args])).some(t => t.path === what)) return { what, left: firstLine(e) };
   }
@@ -61,7 +62,19 @@ function removeWorktree(tree, main, { git, folder, stopPreview, goTo }) {
   return folder.hasFiles(what) ? { what, left: 'git has removed the worktree, but a program still holds files in the folder: delete the folder once it has ended' } : { what, removed: true, emptyFolder: true };
 }
 
-function localBranch({ branch, head, baseName, usedBy, holds }, deps) {
+// The shell keeps the worktree it stands in (#639, #662): its next branch starts there, and a removed folder fails every
+// later command of that shell. It waits detached, so the main checkout can still switch to the base branch.
+function freeWorktree(tree, main, { baseName, here }, deps) {
+  const what = tree.path;
+  if (!tree.main && what !== here) return removeWorktree(tree, main, deps);
+  if (dirty(tree, deps.git)) return { what, left: 'it has uncommitted or untracked changes' };
+  leaveBranch(tree, baseName, deps.git);
+  if (tree.main) return {};
+  return { what, kept: `the shell stands in it, so it waits on origin/${baseName} for the next branch (git switch -c <branch>). Once the session is done with it, run the command`, command: `git -C "${main}" worktree remove "${what}"` };
+}
+
+function localBranch(merged, deps) {
+  const { branch, head, usedBy, holds } = merged;
   const { git } = deps;
   const ref = `refs/heads/${branch}`;
   const tip = attempt(() => git(['rev-parse', '--verify', '-q', ref]).trim());
@@ -69,27 +82,23 @@ function localBranch({ branch, head, baseName, usedBy, holds }, deps) {
   if (tip !== head && !holds?.(tip)) return [{ what: branch, left: `its tip ${short(tip)} is not the merged head ${short(head)}, so it and its worktree stay` }];
   if (usedBy.length) return [{ what: branch, left: `${usedBy.map(n => `#${n}`).join(', ')} is open from the same branch` }];
   const trees = worktreesOf(git);
-  const tree = trees.find(t => t.branch === branch);
-  const steps = [];
-  if (tree?.main) {
-    if (git(['-C', tree.path, 'status', '--porcelain']).trim()) return [{ what: branch, left: `${tree.path} has uncommitted or untracked changes` }];
-    leaveBranch(tree, baseName, git);
-  } else if (tree) {
-    steps.push(removeWorktree(tree, trees[0].path, deps));
-    if (steps[0].left && worktreesOf(args => git(['-C', trees[0].path, ...args])).some(t => t.branch === branch)) return [...steps, { what: branch, left: 'its worktree is still there' }];
-  }
-  const inMain = args => git(['-C', trees[0].path, ...args]);
+  const main = trees[0].path;
+  const steps = trees.filter(t => t.branch === branch).map(tree => freeWorktree(tree, main, merged, deps)).filter(step => step.what);
+  const inMain = args => git(['-C', main, ...args]);
+  if (worktreesOf(inMain).some(t => t.branch === branch)) return [...steps, { what: branch, left: 'a worktree is still on it' }];
   inMain(['update-ref', '-d', ref, tip]);
   attempt(() => inMain(['config', '--remove-section', `branch.${branch}`]));
   return [...steps, { what: branch, removed: true }];
 }
 
-// One step that fails does not keep the next from running. Returns { removed, gone, left: [{ what, why }], emptyFolder? }.
+// One step that fails does not keep the next from running. Returns { removed, gone, left: [{ what, why }], kept?: [{ what, why,
+// command }], emptyFolder? }.
 export function cleanUp(merged, deps) {
   const steps = [[`origin/${merged.branch}`, remoteBranch], [merged.branch, localBranch]].flatMap(([what, step]) => {
     try { return step(merged, deps); } catch (e) { return [{ what, left: firstLine(e) }]; }
   });
   const named = kind => steps.filter(s => s[kind]).map(s => s.what);
   const [emptyFolder] = named('emptyFolder');
-  return { removed: named('removed'), gone: named('gone'), left: steps.filter(s => s.left).map(s => ({ what: s.what, why: s.left })), ...(emptyFolder ? { emptyFolder } : {}) };
+  const kept = steps.filter(s => s.kept).map(s => ({ what: s.what, why: s.kept, command: s.command }));
+  return { removed: named('removed'), gone: named('gone'), left: steps.filter(s => s.left).map(s => ({ what: s.what, why: s.left })), ...(kept.length ? { kept } : {}), ...(emptyFolder ? { emptyFolder } : {}) };
 }
