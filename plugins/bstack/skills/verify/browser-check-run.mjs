@@ -6,25 +6,12 @@ import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { recordBrowserCheck } from './browser-status.mjs';
+import { findBrowser } from './find-browser.mjs';
 
 const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]... [--pr <number> [--base <origin>]]';
 const HEIGHT = 900;
 const DEFAULT_WIDTHS = [375, 768, 1280];
 const [SWEEP_FROM, SWEEP_TO] = [320, 1600];
-const CANDIDATES = {
-  win32: [
-    `${process.env['PROGRAMFILES(X86)']}\\Microsoft\\Edge\\Application\\msedge.exe`,
-    `${process.env.PROGRAMFILES}\\Microsoft\\Edge\\Application\\msedge.exe`,
-    `${process.env.PROGRAMFILES}\\Google\\Chrome\\Application\\chrome.exe`,
-    `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`,
-  ],
-  darwin: [
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    '/Applications/Chromium.app/Contents/MacOS/Chromium',
-  ],
-  linux: ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'],
-};
 
 function parseArgs(argv) {
   const args = { paths: [], widths: undefined, browser: process.env.BROWSER_CHECK_BROWSER, timeoutSeconds: 120, cookies: [] };
@@ -90,16 +77,6 @@ function onBase(args) {
     return url.origin === head.origin ? origin + pathOf(url) : url.href;
   };
   return { ...args, origin, paths: args.paths.map(moved), login: args.login && moved(args.login), skipMissing: true };
-}
-
-function findBrowser(explicit) {
-  if (explicit) return explicit;
-  const onPath = name => (process.env.PATH ?? '').split(path.delimiter).map(dir => path.join(dir, name)).find(p => fs.existsSync(p));
-  for (const candidate of CANDIDATES[process.platform] ?? CANDIDATES.linux) {
-    const found = path.isAbsolute(candidate) ? (fs.existsSync(candidate) && candidate) : onPath(candidate);
-    if (found) return found;
-  }
-  throw new Error('no Chrome or Edge found; pass --browser <exe>');
 }
 
 function launch(exe, profile) {
@@ -603,7 +580,7 @@ const capture = command => args => execFileSync(command, args, { encoding: 'utf8
 
 async function inspect(args) {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
-  const browser = findBrowser(args.browser);
+  const browser = args.browser || findBrowser();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
   const { child, endpoint, devToolsOpen } = launch(browser, profile);
   const run = startRun(args.timeoutSeconds, devToolsOpen);
