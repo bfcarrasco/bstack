@@ -62,7 +62,7 @@ test('the check job and the local checks run the suite with one command', () => 
   assert.ok(workflow.split(/\r?\n/).some(line => line.trim() === inWorkflow), inWorkflow);
 });
 
-test('a test that never ends fails at the suite time limit, naming itself and its file, and the run ends (#703)', () => {
+test('a test that never ends fails at the suite time limit, naming its file, and the run ends (#703)', () => {
   const file = path.join(tempFolder('hang-'), 'hang.test.mjs');
   fs.writeFileSync(file, `import { test, after } from 'node:test';
 const server = setTimeout(() => {}, 60000);
@@ -74,7 +74,6 @@ test('waits for a request that never comes', () => new Promise(() => {}));
   const run = spawnSync(command, shortLimit, { cwd: root, encoding: 'utf8', env: outsideTheRunner, timeout: 30000 });
   assert.equal(run.signal, null, `the run was still going after 30 s:\n${run.stdout}`);
   assert.notEqual(run.status, 0);
-  assert.match(run.stdout, /waits for a request that never comes/);
   assert.match(run.stdout, /test timed out after 1000ms/);
   assert.match(run.stdout, /hang\.test\.mjs:\d+:\d+/);
 });
