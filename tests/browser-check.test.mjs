@@ -19,18 +19,47 @@ test('browser check fixtures exist', () => {
 
 const location = { href: 'http://app.test/start' };
 
-const framed = ({ landedAt, status }) => {
+const pageDocument = () => ({
+  readyState: 'complete',
+  createElement: () => ({}),
+  head: { append() {} },
+  documentElement: { scrollWidth: 375, clientWidth: 375 },
+});
+
+const framed = ({ landedAt, status, leavesAfterMs }) => {
   const frame = {
     style: {},
-    contentDocument: { readyState: 'complete' },
+    contentDocument: pageDocument(),
     contentWindow: { location: { href: landedAt }, performance: { getEntriesByType: () => [{ responseStatus: status }] } },
     setAttribute() {},
     addEventListener(_, onLoad) { this.onLoad = onLoad; },
     remove() {},
   };
-  const document = { createElement: () => frame, body: { append: f => setTimeout(() => f.onLoad()) } };
+  const leave = f => {
+    f.contentWindow.location.href = 'http://app.test/login';
+    f.contentDocument = pageDocument();
+  };
+  const loadThenMaybeLeave = f => {
+    f.onLoad();
+    if (leavesAfterMs !== undefined) setTimeout(() => leave(f), leavesAfterMs);
+  };
+  const document = { createElement: () => frame, body: { append: f => setTimeout(() => loadThenMaybeLeave(f)) } };
   return vm.runInNewContext(source, { document, location, URL, setTimeout });
 };
+
+const OVERFLOW_ONLY = { paths: ['/page'], widths: [375], statics: false, sweep: false };
+
+test('browser check reads a framed page that stays put, with no findings', async () => {
+  const result = await framed({ landedAt: 'http://app.test/page', status: 200 })(OVERFLOW_ONLY);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { findings: [], breakpoints: [] });
+});
+
+test('browser check rejects a framed page that redirects 600 ms after it loaded, after the check read it (#570)', async () => {
+  await assert.rejects(
+    framed({ landedAt: 'http://app.test/page', status: 200, leavesAfterMs: 600 })(OVERFLOW_ONLY),
+    /^Error: \/page redirected to \/login after it was read; pass the page it lands on/,
+  );
+});
 
 test('browser check rejects with the path and the cause when a page refuses framing', async () => {
   const frame = {
@@ -60,7 +89,7 @@ const ways = {
 };
 
 for (const [way, [page, message]] of Object.entries(ways)) {
-  test(`browser check rejects a page that ends in , never an empty result`, async () => {
+  test(`browser check rejects a page that ends in ${way}, never an empty result`, async () => {
     await assert.rejects(framed(page)({ paths: ['/page'] }), message);
   });
 }
