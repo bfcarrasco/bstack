@@ -76,5 +76,5 @@ test('waits for a request that never comes', () => new Promise(() => {}));
   assert.notEqual(run.status, 0);
   assert.match(run.stdout, /waits for a request that never comes/);
   assert.match(run.stdout, /test timed out after 1000ms/);
-  assert.ok(run.stdout.includes(file), run.stdout);
+  assert.match(run.stdout, /hang\.test\.mjs:\d+:\d+/);
 });
