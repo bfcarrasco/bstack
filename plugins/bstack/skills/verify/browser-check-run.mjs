@@ -267,7 +267,7 @@ async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
   run.unanswered = withoutCredentials(url).href;
   const requested = run.waitForRequest();
-  documentRequested(cdp, sessionId).then(requested);
+  documentSent(cdp, sessionId).then(requested);
   const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
   requested();
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
@@ -276,10 +276,20 @@ async function visit(cdp, sessionId, url, shownPath, run) {
   return landedOn(cdp, sessionId, url);
 }
 
-async function documentRequested(cdp, sessionId) {
-  let request;
-  do request = await cdp.nextEvent('Network.requestWillBeSent', sessionId);
-  while (request.type !== 'Document');
+async function documentSent(cdp, sessionId) {
+  const [documents, headersSent] = [new Set(), new Set()];
+  let sent = false;
+  const collect = async (method, ids, wanted) => {
+    while (!sent) {
+      const params = await cdp.nextEvent(method, sessionId);
+      if (wanted(params)) ids.add(params.requestId);
+      sent = [...documents].some(id => headersSent.has(id));
+    }
+  };
+  await Promise.race([
+    collect('Network.requestWillBeSent', documents, params => params.type === 'Document'),
+    collect('Network.requestWillBeSentExtraInfo', headersSent, () => true),
+  ]);
 }
 
 async function landedOn(cdp, sessionId, url) {
