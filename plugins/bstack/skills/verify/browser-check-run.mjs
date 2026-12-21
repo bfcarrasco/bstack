@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -629,9 +629,19 @@ async function closeBrowser(child, cdp) {
   }
   cdp?.close();
   if (isOpen()) {
-    child.kill();
+    await killWithHelpers(child);
     await within(5000);
   }
+}
+
+const TASKKILL = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe');
+
+function killWithHelpers(browser) {
+  if (process.platform !== 'win32') return browser.kill();
+  return new Promise(resolve => execFile(TASKKILL, ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true }, error => {
+    if (error && browser.exitCode === null) browser.kill();
+    resolve();
+  }));
 }
 
 const stopWaitingForHelpers = browser => browser.stderr.destroy();
