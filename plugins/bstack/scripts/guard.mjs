@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, detaches, guardedCommands, parseGit, redirectTargets, words } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
-import { BRIEFS_NAME, briefStore, postedOn, roundBrief } from './lib/rounds.mjs';
+import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -203,23 +203,25 @@ function fixRound(prompt, cwd, deps) {
   if (!named) return '';
   const { pr, repo } = named;
   try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
-    const { headRefOid } = view;
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
+    const { headRefOid, baseRefName } = view;
     const posted = postedOn(view, repo, args => deps.gh(cwd, args));
     if (!posted.last) return '';
-    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, repo, cwd, deps));
+    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, { repo, base: baseRefName }, cwd, deps));
   } catch {
     return '';
   }
 }
 
-// GitHub compares from the merge base, which equals `git diff last head` only when the last judged head
-// is an ancestor of the head; after a rebase or amend, or at the API's 300-file cap, null (judge fresh).
+// The PR diffs compare from the merge base, so a merge of the base branch adds no file. The brief's `git diff
+// last head` needs the last judged head as an ancestor; after a rebase or amend, or at the 300-file cap, null.
 const COMPARE_FILES_CAP = 300;
-function changedSince(last, head, repo, cwd, deps) {
+function changedSince(last, head, { repo, base }, cwd, deps) {
   try {
-    const [status, ...files] = deps.gh(cwd, ['api', `repos/${repo}/compare/${last}...${head}`, '--jq', '.status, .files[].filename']).split(/\r?\n/).filter(Boolean);
-    return ['ahead', 'identical'].includes(status) && files.length < COMPARE_FILES_CAP ? files : null;
+    const compare = (from, to, jq) => deps.gh(cwd, ['api', `repos/${repo}/compare/${from}...${to}`, '--jq', jq]).split(/\r?\n/).filter(Boolean);
+    const [status] = compare(last, head, '.status');
+    const [atLast, atHead] = [last, head].map(sha => compare(base, sha, '.files[] | [.filename, .status, .patch // .sha] | @tsv'));
+    return ['ahead', 'identical'].includes(status) && atLast.length < COMPARE_FILES_CAP && atHead.length < COMPARE_FILES_CAP ? prDiffChanges(atLast, atHead) : null;
   } catch {
     return null;
   }

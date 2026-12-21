@@ -13,7 +13,7 @@ import { agentPlan, decide as guardDecide, judgeBrief, saveJudgeBrief } from '..
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { briefStore, newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
+import { briefStore, newFindings, outsideFindings, postedFindings, prDiffChanges, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -166,6 +166,13 @@ test('#516: a fix commit plus a merge of main lists only the files of the fix', 
   const { prompt } = startJudge({ comments: [judgedWith([F1])], changed: ['app/cart.py'], fromMain: ['lib/other.py'] });
   assert.match(prompt, new RegExp(`Judge only the diff ${OLD}\\.\\.${SHA} in the files the fix changed \\(git diff ${OLD} ${SHA} -- app/cart\\.py\\)`));
   assert.doesNotMatch(prompt, /lib\/other\.py|app\/main\.py|judge the whole PR fresh/, prompt);
+  assert.deepEqual(prDiffChanges(['a\tmodified\t1', 'b\tmodified\t2', 'gone\tadded\t3'], ['a\tmodified\t1', 'b\tmodified\t9', 'new\tadded\t4']), ['b', 'gone', 'new']);
+});
+
+test('#516: a PR file that main changed elsewhere is not listed when its hunks only moved', () => {
+  const hunk = at => `app/cart.py\tmodified\t@@ -${at},3 +${at},4 @@ def total():\\n     a = 1\\n+    b = 2`;
+  assert.deepEqual(prDiffChanges([hunk(10)], [hunk(42)]), []);
+  assert.deepEqual(prDiffChanges([hunk(10)], [hunk(42).replace('b = 2', 'b = 3')]), ['app/cart.py']);
 });
 
 test('round 2 F4: a file counts as named only by a whole path in the reproduction', () => {
