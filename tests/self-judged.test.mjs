@@ -27,6 +27,15 @@ const T3_THREAD = `t3-${'c9f77779-1e2d-4cb9-8b19-41024c6f6beb'.repeat(3)}`;
 
 const FAILED = { result: 'FAIL', blocking: 1, tier: 1 };
 
+function keepNewestPerContext(statuses, args) {
+  const field = name => args.find(a => String(a).startsWith(`${name}=`))?.slice(name.length + 1);
+  const posted = { sha: HEAD, context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-12-10T12:00:00Z' };
+  const older = statuses.findIndex(s => s.sha === posted.sha && s.context === posted.context);
+  if (older >= 0) statuses.splice(older, 1);
+  statuses.push(posted);
+  return '';
+}
+
 // GitHub for PR 5 in o/r: a tier 1 head with green checks, fresh against main, and one judge PASS status
 // whose description ends with the author part the verdict command writes (`by` null writes none).
 // result: what the judge found instead; earlier: judged commits before the head; comments: those on the PR.
@@ -47,7 +56,7 @@ function github(by, env = {}, { result = { result: 'PASS', blocking: 0, tier: 1 
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: comments.map(body => ({ author: { login: ACCOUNT }, body })) });
       if (args[0] === 'pr' && args[1] === 'diff') return DIFF;
       if (isAccountRead(args)) return ACCOUNT;
-      if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${HEAD}`) return '';
+      if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${HEAD}`) return keepNewestPerContext(statuses, args);
       if (args[0] === 'api' && args[1] === 'graphql') return statusLines(statuses);
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       if (endpoint === 'repos/o/r') return 'o/r';
@@ -120,6 +129,16 @@ for (const [what, judged] of OK_CASES) {
     assert.match(denied.reason, SELF);
     assert.match(denied.reason, /Start bstack:judge as a fresh session given only the PR/);
     assert.match(denied.reason, /An OK comment does not lift this/);
+  });
+}
+
+for (const [what, judged] of OK_CASES) {
+  test(`#482: after the owner's OK let another session merge ${what}, the owner-ok status still refuses the session that judged`, () => {
+    const deps = github(`antigravity/gemini-4-carbon/${JUDGE}`, {}, { ...judged, comments: [OWNER_OK] });
+    assert.deepEqual(ask(deps, BUILDER), { decision: 'allow' });
+    const denied = ask(deps, JUDGE);
+    assert.equal(denied.decision, 'deny', 'the merge at GitHub failed and the judging session asks to merge the same head');
+    assert.match(denied.reason, SELF);
   });
 }
 

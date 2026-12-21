@@ -323,6 +323,20 @@ test('#522: each saved text names its PR, so judges started side by side tell th
   assert.equal(judgeBrief({ session_id: 's1', agent_type: 'bstack:worker' }, { briefs }), '');
 });
 
+test('#568: a fix-round text whose rename Windows refuses twice as in use is saved on the third try', t => {
+  const briefs = briefsIn();
+  const rename = fs.renameSync;
+  const inUse = () => Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  let tries = 0;
+  t.mock.method(fs, 'renameSync', (...args) => {
+    if (++tries <= 2) throw inUse();
+    return rename(...args);
+  });
+  briefs.save('s1', { pr: '5', repo: 'o/r' }, 'five');
+  assert.equal(tries, 3);
+  assert.deepEqual(briefs.list('s1'), [{ pr: '5', repo: 'o/r', text: 'five' }]);
+});
+
 test('#522: agent.plan still adds the fix-round text to the task, for agents without a start hook', () => {
   const { task } = agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, github({ comments: [judgedWith([F1])] }));
   assert.match(task, /^PR 5 in o\/r\n\nbstack fix round: /);

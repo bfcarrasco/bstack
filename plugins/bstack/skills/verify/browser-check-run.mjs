@@ -228,6 +228,7 @@ async function openTab(cdp, paths, { stop }) {
   await cdp.send('Inspector.enable', {}, sessionId);
   await cdp.send('Page.enable', {}, sessionId);
   await cdp.send('Runtime.enable', {}, sessionId);
+  await cdp.send('Network.enable', {}, sessionId);
   cdp.on('Page.javascriptDialogOpening', msg => cdp.send('Page.handleJavaScriptDialog', { accept: true }, msg.sessionId).catch(() => {}));
   await cdp.send('Runtime.addBinding', { name: RESIZE_BINDING }, sessionId);
   cdp.on('Runtime.bindingCalled', ({ sessionId: from, params }) => {
@@ -265,11 +266,30 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
 async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
   run.unanswered = withoutCredentials(url).href;
+  const requested = run.waitForRequest();
+  documentSent(cdp, sessionId).then(requested);
   const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
+  requested();
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
   return landedOn(cdp, sessionId, url);
+}
+
+async function documentSent(cdp, sessionId) {
+  const [documents, headersSent] = [new Set(), new Set()];
+  let sent = false;
+  const collect = async (method, ids, wanted) => {
+    while (!sent) {
+      const params = await cdp.nextEvent(method, sessionId);
+      if (wanted(params)) ids.add(params.requestId);
+      sent = [...documents].some(id => headersSent.has(id));
+    }
+  };
+  await Promise.race([
+    collect('Network.requestWillBeSent', documents, params => params.type === 'Document'),
+    collect('Network.requestWillBeSentExtraInfo', headersSent, () => true),
+  ]);
 }
 
 async function landedOn(cdp, sessionId, url) {
@@ -491,13 +511,17 @@ async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
+const LEAST_BROWSER_WAIT_SECONDS = 30;
+
 function startRun(seconds) {
   const ending = new AbortController();
   const run = { unanswered: undefined, ended: ending.signal };
-  const browserDidNot = open => () => `the browser did not open ${open} within ${seconds} s (raise --timeout on a slow or busy machine)`;
+  const browserSeconds = Math.max(seconds, LEAST_BROWSER_WAIT_SECONDS);
+  const browserDidNot = act => `the browser did not ${act} within ${browserSeconds} s (raise --timeout on a slow or busy machine)`;
   const timedOut = {
-    openingDevTools: browserDidNot('DevTools'),
-    openingTab: browserDidNot('a tab'),
+    openingDevTools: () => browserDidNot('open DevTools'),
+    openingTab: () => browserDidNot('open a tab'),
+    requesting: () => browserDidNot(`request ${run.unanswered}`),
     checking: () => `no result within ${seconds} s; ${run.unanswered ? `${run.unanswered} did not answer` : 'a page or one of its resources may never finish loading'} (raise --timeout for a slow app)`,
   };
   let timer;
@@ -514,9 +538,18 @@ function startRun(seconds) {
   });
   run.startPhase = next => {
     phase = next;
-    stopAt(Date.now() + seconds * 1000);
+    stopAt(Date.now() + (next === 'checking' ? seconds : browserSeconds) * 1000);
   };
   run.extend = ms => stopAt(endsAt + ms);
+  run.waitForRequest = () => {
+    const pageLeft = endsAt - Date.now();
+    run.startPhase('requesting');
+    return () => {
+      if (phase !== 'requesting') return;
+      phase = 'checking';
+      stopAt(Date.now() + pageLeft);
+    };
+  };
   run.end = () => {
     clearTimeout(timer);
     ending.abort();

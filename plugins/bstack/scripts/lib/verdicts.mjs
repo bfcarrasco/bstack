@@ -286,10 +286,10 @@ export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge'
 export const fastLaneStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'fast lane (UI files only), judged after the merge');
 
 // The owner's or the orchestrator's OK on a head whose judge result is not a PASS. The text keeps that
-// result after `judge=`, so the gate and the rounds reader read the head as they did before.
+// result after `judge=` and its author, so the gate and the rounds reader read the head as before.
 const OK_STATUS = /^(?:owner|orchestrator)-ok(?: judge=)?/;
 export const okStatusArgs = (by, prUrl, sha, latest, carriedFrom, commentUrl) =>
-  statusArgs(prUrl, sha, 'judge', latest, carriedFrom, commentUrl, latest ? `${by}-ok judge=` : `${by}-ok`);
+  statusArgs(prUrl, sha, 'judge', latest, carriedFrom, commentUrl, latest ? `${by}-ok judge=` : `${by}-ok`, null, latest?.author);
 
 // A judge result is also the verdict of its head, and the interrogate result when it judged a tier 2
 // change and is not UNPROVEN.

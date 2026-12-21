@@ -3,13 +3,15 @@
 import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
+import { leftoverFolders } from '../plugins/bstack/scripts/lib/leftover-folders.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
@@ -90,7 +92,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const trees = { previews: [] };
   const deps = {
     gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
-    folder: { exists: () => repo.hasTree(), hasFiles: () => true },
+    folder: { exists: () => repo.hasTree(), hasFiles: () => true }, leftovers: leftoverFolders(path.join(dir, 'leftovers')),
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => {
       if (args[0] === 'push') hub.pushes++;
@@ -614,7 +616,7 @@ test('#639: two tickets as two PRs from one lane worktree, on real git: the work
     inTree(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
     return head;
   };
-  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => assert.fail('the kept worktree keeps its preview') };
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => assert.fail('the kept worktree keeps its preview'), leftovers: leftoverFolders(path.join(path.dirname(repo.main), 'leftovers')) };
   const remove = `git -C "${repo.main.replaceAll('\\', '/')}" worktree remove "${tree}"`;
   for (const [branch, file] of [['feat/one', 'one.js'], ['feat/two', 'two.js']]) {
     if (branch === 'feat/two') inTree(['switch', '-q', '-c', branch, 'origin/main']);
@@ -628,6 +630,36 @@ test('#639: two tickets as two PRs from one lane worktree, on real git: the work
   assert.equal(repo.git(['branch', '--show-current']).trim(), 'main', 'the main checkout can still take the base branch');
   repo.git(['-C', repo.main, 'worktree', 'remove', tree]);
   assert.equal(fs.existsSync(tree), false, 'the command land gives removes it once the session is done');
+});
+
+test('#585: the worktree a lane removes while its own shell stands in it leaves no folder after the next land run; a folder with a file stays', async () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  const tree = path.join(path.dirname(repo.main), 'lane').replaceAll('\\', '/');
+  repo.git(['worktree', 'add', '-q', '-b', 'feat/one', tree, 'main']);
+  const head = repo.git(['-C', tree, 'rev-parse', 'HEAD']).trim();
+  const leftovers = leftoverFolders(path.join(path.dirname(repo.main), 'leftovers'));
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => null, leftovers };
+  const { kept: [{ command }] } = cleanUp({ branch: 'feat/one', head, baseName: 'main', usedBy: [], here: tree }, deps);
+
+  const shell = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: tree, stdio: 'ignore' });
+  await once(shell, 'spawn');
+  spawnSync(command, { shell: true });
+  assert.equal(repo.git(['worktree', 'list', '--porcelain']).includes(tree), false, 'git forgets the worktree');
+  if (process.platform === 'win32') assert.equal(fs.existsSync(tree), true, 'Windows keeps the folder a process stands in');
+
+  const held = path.join(path.dirname(repo.main), 'held');
+  fs.mkdirSync(path.join(held, 'sub', 'empty'), { recursive: true });
+  fs.writeFileSync(path.join(held, 'sub', 'notes.txt'), 'x\n');
+  leftovers.add(held);
+  const w = world();
+  w.deps.leftovers = leftovers;
+  await w.land(...OPEN);
+  shell.kill();
+  await once(shell, 'exit');
+  await w.land();
+  assert.deepEqual([fs.existsSync(tree), fs.readFileSync(path.join(held, 'sub', 'notes.txt'), 'utf8'), fs.existsSync(path.join(held, 'sub', 'empty'))], [false, 'x\n', true]);
 });
 
 test('a second worktree on the merged branch, a dead lane\'s with changes, keeps the branch, on real git', () => {
