@@ -576,15 +576,34 @@ test('browser check runner gives up at --timeout on a page that never finishes l
   assert.deepEqual(left, []);
 });
 
+function requestOf(page) {
+  return new Promise(resolve => server.on('request', function seen(req) {
+    if (req.url !== page) return;
+    server.off('request', seen);
+    resolve();
+  }));
+}
+
+async function oneBrowserAtATime(runs, env) {
+  const started = [];
+  for (const [page, ...options] of runs) {
+    const requested = requestOf(page);
+    const run = runAsync([origin, page, ...options], env);
+    started.push(run);
+    await Promise.race([requested, run]);
+  }
+  return Promise.all(started);
+}
+
 test('browser check runner exits 2 in time and says the start page did not answer when the server accepts connections and stays silent (#165)', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const [silentPage, droppedPage] = ['/never?run=silent', '/unanswered-after-drop?run=timeout'];
-  const [silent, dropped, droppedByDefault] = await Promise.all([
-    runAsync([origin, silentPage, '--timeout', '5'], env),
-    runAsync([origin, droppedPage, '--timeout', '5'], env),
-    runAsync([origin, '/unanswered-after-drop?run=default'], env),
-  ]);
+  const [droppedByDefault, silent, dropped] = await oneBrowserAtATime([
+    ['/unanswered-after-drop?run=default'],
+    [silentPage, '--timeout', '5'],
+    [droppedPage, '--timeout', '5'],
+  ], env);
   const left = fs.readdirSync(tmp);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   for (const [run, page] of [[silent, silentPage], [dropped, droppedPage]]) {
