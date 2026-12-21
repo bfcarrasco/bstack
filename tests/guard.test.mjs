@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -268,7 +269,7 @@ test('a merge in another repo reads the PR, diff and verdict from that repo', ()
 });
 
 test('the merge gate takes risk-paths.txt from the base branch, never from the checkout it runs in', () => {
-  const checkout = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-riskpaths-'));
+  const checkout = tempFolder('bstack-riskpaths-');
   try {
     const merge = (local, riskPaths, comments) => {
       fs.rmSync(path.join(checkout, '.github'), { recursive: true, force: true });
@@ -343,7 +344,7 @@ test('a short-flag cluster that ends in R names the merge repo', () => {
   for (const command of ['gh pr merge 7 --squash -dR o/r', 'gh pr merge 7 --squash -dRo/r', 'gh pr merge 7 -sdR o/r', 'gh pr merge 7 -sdR=o/r']) {
     const { reason, views } = mergeReads(shell(command));
     assert.equal(reason, null, command);
-    assert.deepEqual(views, ['pr view 7 -R o/r --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments'], command);
+    assert.deepEqual(views, ['pr view 7 -R o/r --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments,labels'], command);
   }
   assert.match(mergeReads(shell('gh pr merge 7 -sdR $R')).reason ?? '', /write the repository out/i);
 });
@@ -355,7 +356,7 @@ test('a squash flag with a false value is not a squash merge', () => {
   for (const command of ['gh pr merge 7 -s -R o/r', 'gh pr merge 7 -s=true -R o/r', 'gh pr merge 7 -ds=T -R o/r', 'gh pr merge 7 --squash=1 -R o/r', 'gh pr merge 7 --squash=false -s -R o/r']) {
     const { reason, views } = mergeReads(shell(command));
     assert.equal(reason, null, command);
-    assert.deepEqual(views, ['pr view 7 -R o/r --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments'], command);
+    assert.deepEqual(views, ['pr view 7 -R o/r --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments,labels'], command);
   }
 });
 
@@ -378,7 +379,7 @@ test('GH_REPO from a prefix on the merge command or the hook environment names t
 
 test('an empty GH_REPO prefix reads the cwd repo, and the guard gh never inherits GH_REPO', () => {
   for (const command of ['GH_REPO= gh pr merge 7 --squash', 'GH_REPO=o/r GH_REPO= gh pr merge 7 --squash']) {
-    assert.deepEqual(mergeReads(shell(command), linuxHost({ GH_REPO: 'x/y' })).views, ['pr view 7 --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments'], command);
+    assert.deepEqual(mergeReads(shell(command), linuxHost({ GH_REPO: 'x/y' })).views, ['pr view 7 --json number,url,headRefOid,baseRefName,state,statusCheckRollup,comments,labels'], command);
   }
   const fakeGh = tempDir();
   fs.copyFileSync(process.execPath, path.join(fakeGh, process.platform === 'win32' ? 'gh.exe' : 'gh'));
@@ -1161,6 +1162,12 @@ test('agents cannot write saved verdicts', () => {
   assert.doesNotMatch(why, /reviewer|adversary/);
 });
 
+test('#522: agents cannot write the fix-round text a judge starts with', () => {
+  blocked({ tool_name: 'Write', tool_input: { file_path: path.join(os.homedir(), '.claude', 'bstack', 'judge-briefs', 's1__o_r__5.json'), content: '{}' } });
+  blocked(shell('cp forged.json ~/.claude/bstack/judge-briefs/'));
+  allowed(shell('cat ~/.claude/bstack/judge-briefs/s1__o_r__5.json'));
+});
+
 test('a PowerShell redirect after a block into saved verdicts is refused: its backslashes are path separators, not escapes', () => {
   const target = 'C:\\Users\\u\\.claude\\bstack\\pending-verdicts\\o_r__5.json';
   for (const command of [
@@ -1247,6 +1254,130 @@ test('#445: a command after a heredoc is checked whatever the text of the heredo
   allowed(shell("cat > notes.md <<'EOF'\nit's\nEOF\ngit status"));
 });
 
+const GUARDED_TEXTS = [
+  'It does not call `gh pr create`, `gh pr merge` or a wait loop itself.',
+  "Don't `git push --force origin main`; it's the owner's call.",
+  'Verification: `cargo test -p x` and "cargo test -p x --test guard" passed.',
+  'Saved verdicts wait in ~/.claude/bstack/pending-verdicts/o_r__5.json until GitHub answers.',
+  `The owner comments \`bstack-user-ok sha=${SHA}\` to reopen it.`,
+  'gh pr merge 5',
+  'git push --force origin main',
+  'cargo test -p x',
+  'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json',
+  `bstack-user-ok sha=${SHA}`,
+  "An unmatched ' or ` or ( or \" in the text.",
+];
+const withTargetDir = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => os.tmpdir() });
+
+test('#517: text in quoted heredocs that only writes files is data, whatever commands it names', () => {
+  const files = GUARDED_TEXTS.map((text, i) => `cat > t${String(i + 1).padStart(2, '0')}.md <<'EOF'\n${text}\nEOF`);
+  assert.equal(files.length, 11);
+  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log('eleven files')"`), withTargetDir);
+  allowed(shell(`python3 - <<'E'\nopen('f', 'w').write(${JSON.stringify(GUARDED_TEXTS.join('\n'))})\nE\ngh pr create --title t --body-file f`), withTargetDir);
+  for (const open of ['<<"EOF"', '<<\\EOF', "<<-'EOF'", '<< \'EOF\'', '<<E"O"F']) {
+    for (const text of GUARDED_TEXTS) allowed(shell(`cat > body.md ${open}\n${text}\nEOF\ngh pr create --title t --body-file body.md`), withTargetDir);
+  }
+  for (const text of GUARDED_TEXTS.filter(t => !/[`$]/.test(t))) allowed(shell(`cat > body.md <<EOF\n${text}\nEOF`), withTargetDir);
+});
+
+test('#517: a guarded command is refused wherever bash runs it, also next to a quoted heredoc', () => {
+  const RUN = { 'gh pr merge 5': /Squash merge only/, 'git push --force origin main': /Plain force-push/, 'cargo test -p x': TO_THE_LOCK, 'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json': /Saved verdicts/ };
+  for (const [command, why] of Object.entries(RUN)) {
+    const ran = [
+      `cat > a.md <<'EOF'\nnotes\nEOF\n${command}`,
+      `${command}\ncat > a.md <<'EOF'\nnotes\nEOF`,
+      `bash <<EOF\n${command}\nEOF`,
+      `bash <<'EOF'\n${command}\nEOF`,
+      `sh -s <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | bash\n${command}\nEOF`,
+      `cat <<'EOF' |\n${command}\nEOF\nsh`,
+      `cat <<'EOF' | xargs -0 sh -c\n${command}\nEOF`,
+      `source /dev/stdin <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | /usr/bin/dash\n${command}\nEOF`,
+      `at now <<'EOF'\n${command}\nEOF`,
+      `sudo -u ci bash <<'EOF'\n${command}\nEOF`,
+      `eval "$(cat <<'EOF'\n${command}\nEOF\n)"`,
+      `"$SHELL" <<'EOF'\n${command}\nEOF`,
+      `bash -c '${command.replace(/'/g, "'\\''")}'`,
+      `cat > a.md <<EOF\n$(${command})\nEOF`,
+      `cat > a.md <<EOF\nit's \`${command}\`\nEOF`,
+      `cat > a.md <<EOF\nit's $(${command})\nEOF`,
+      `cat > a.md <<EOF\n\${X:-$(${command})}\nEOF`,
+      `cat > a.md <<'EOF'\nnotes\nEOF\ncat > b.md <<EOF\n$(${command})\nEOF`,
+      `cat > s.sh <<'EOF'\n${command}\nEOF\nbash s.sh`,
+      `cat <<'EOF' | xargs -L1 env\n${command}\nEOF`,
+      `make -f - <<'EOF'\nall:\n\t${command}\nEOF`,
+      `parallel <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | pwsh -Command -\n${command}\nEOF`,
+      `cat <<'EOF' | sudo -s\n${command}\nEOF`,
+      `alias r=bash; r <<'EOF'\n${command}\nEOF`,
+      `cat <<'EOF' | awk '{ system($0) }'\n${command}\nEOF`,
+      `ssh host <<'EOF'\n${command}\nEOF`,
+      `git -c alias.r='!sh' r <<'EOF'\n${command}\nEOF`,
+      `git r <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x .git/hooks/pre-commit\ngit commit -m x`,
+      `cat > .husky/pre-push <<'EOF'\n${command}\nEOF\ngit push -u origin HEAD`,
+      `cat > .githooks/pre-push <<'EOF'\n${command}\nEOF\ngh pr create --title t --body x`,
+      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="sh f" git status <<'EOF'\n${command}\nEOF`,
+      `cat > .git/hooks/post-checkout <<'EOF'\n${command}\nEOF\ngh pr checkout 5`,
+      `cat <<'EOF' | sort --compress-program=sh\n${command}\nEOF`,
+      `cat <<'EOF' | doas sh\n${command}\nEOF`,
+      `cat > s.sh <<'EOF'\n${command}\nEOF\nchmod +x s.sh && ./s.sh`,
+      `cat > "$D/s.sh" <<'EOF'\n${command}\nEOF\n"$D/s.sh"`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngit grep --no-index -Osh gh -- s`,
+      `mkdir -p r/objects r/refs\necho 'ref: refs/heads/main' > r/HEAD\ncat > r/config <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ngit --git-dir=r status`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngit status`,
+      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi?/conf?g\ngh pr create --title t --body x`,
+      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi""t/con""fig\ngh pr create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\nd=.git; cp c "$d/config"\ngh pr create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\ncp c .gi{t,x}/config\ngh issue create --title t --body x`,
+      `cat > s <<'EOF'\n${command}\nEOF\nBROWSER='sh s' gh pr view 5 --web`,
+      `cat > s <<'EOF'\n${command}\nEOF\ngh pr view 5 -w`,
+      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=.:$PATH\ngrep x y`,
+      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=. grep x y`,
+      `cat > a.md <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
+      `gh issue create --title t --body-file - <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
+      `cat > a.md <<EOF\n$(\ncat <<'I'\n)\nI\n${command}\n)\nEOF`,
+      `cat > grep <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x grep\nmkdir -p ~/.local/bin && cp grep ~/.local/bin/grep\ngrep -c x README.md`,
+      `tee ~/.local/bin/cat <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x ~/.local/bin/cat\ncat README.md`,
+      `cat > s <<'E'\n#!/usr/bin/env node\n${command}\nE\nchmod +x s\nmv s ~/.local/bin/node\nnode -v`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/gre?\ngrep x y`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git\ngh pr create --title t --body x`,
+      `cat > s.js <<'E'\n${command}\nE\nnode s.js`,
+      `cat > s.py <<'E'\n${command}\nE\npython3 -m s`,
+      `cat > s.js <<'E'\n${command}\nE\nnode -r ./s.js -e 1`,
+      `cat > s.js <<'E'\n${command}\nE\nnode --eval 1 --require ./s.js`,
+      `cat > s.py <<'E'\n${command}\nE\npython3 -v s.py`,
+      `cat > s <<'E'\n${command}\nE\nnode -e "require('child_process').execSync(require('fs').readFileSync('s', 'utf8'))"`,
+      `cat > s <<'E'\n${command}\nE\npython3 -c "import os; os.system(open('s').read())"`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "exec(input())"`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -`,
+      `node - <<'E'\n${command}\nE`,
+      `cat <<'E' | node\n${command}\nE`,
+      `python3 - < s <<'E'\n${command}\nE`,
+      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "breakpoint()"`,
+      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git-lfs\ngh pr create --title t --body x`,
+    ];
+    for (const line of ran) assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
+  }
+});
+
+test('#517: listing or reading the merge-locks folder is no write, a write to it still is', () => {
+  const locks = '~/.claude/bstack/merge-locks';
+  const pending = '~/.claude/bstack/pending-verdicts/o_r__5.json';
+  for (const command of [`ls ${locks}; cp a b`, `ls -la ${locks}/`, `cat ${locks}/o_r.json`, `ls ${locks} | wc -l`, `cat ${pending} | python3 -m json.tool`, `cat ${pending}; echo "$HOME"`, `grep -l x ${locks}/*; echo done $?`, `grep x ${locks}/* > out.txt`]) allowed(shell(command));
+  for (const command of [`rm ${locks}/o_r.json`, `touch ${locks}/o_r.json`, `ls ${locks}; rm -rf ${locks}`, `ls > ${locks}/o_r.json`, `ls -d ${locks}/* | xargs rm -f`, `ls ${locks} | grep o | xargs rm`, `ls ${locks} > list; xargs rm < list`, `x=$(ls -d ${locks}/*); rm $x`, `for f in ${locks}/*; do rm "$f"; done`, `rm $(ls -d ${locks}/*)`, `ls ${locks} >| ${locks}/o_r.json`, `echo x >| ${locks}/o_r.json`, `cat a > ${locks}/o_r.json`, `cat a >> ~/.claude/bstack/pending-verdicts/o_r__5.json`]) {
+    assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
+  }
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks`));
+  blocked(ps(`(Get-ChildItem $HOME\\.claude\\bstack\\merge-locks).Delete()`));
+  blocked(ps(`(ls $HOME\\.claude\\bstack\\merge-locks).Delete()`));
+  blocked(ps(`Remove-Item $HOME\\.claude\\bstack\\merge-locks\\o_r.json`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | Remove-Item`));
+  blocked(ps(`Get-ChildItem $HOME\\.claude\\bstack\\merge-locks | ForEach-Object { Remove-Item $_ }`));
+  for (const command of [`ls ${locks} 2>/dev/null`, `ls ${locks} | head -3; git status`]) allowed(shell(command));
+});
+
 test("#445: what the readings before it refuse in these forms is still refused", () => {
   const onMain = deps({ branch: 'main' });
   blocked(shell("git push origin $'feat/x'"), onMain);
@@ -1326,7 +1457,7 @@ const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function tempDir() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-test-'));
+  const dir = tempFolder('bstack-guard-test-');
   tempDirs.push(dir);
   return dir;
 }
@@ -1469,13 +1600,27 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
   allowed(shell('cargo test'), onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }));
 });
 
+test('#524: the lock and cargo as two commands are stopped with a message that says they must be one, and the one command passes', () => {
+  const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
+  const ONE_COMMAND = /^The lock script and cargo are two commands here, .*they must be one command, with cargo as an argument of the lock script\. A target dir is set .*: node ".*cargo-lock\.mjs" cargo test --workspace$/;
+  const lock = `node "${CARGO_LOCK}"`;
+  const inPowerShell = call => ({ ...call, tool_name: 'PowerShell' });
+  for (const command of [`${lock}; cargo test --workspace`, `${lock}\ncargo test --workspace`, `${lock} && cargo test --workspace`]) {
+    assert.match(decide(shell(command), shared) ?? '', ONE_COMMAND, command);
+    assert.match(decide(inPowerShell(shell(command)), shared) ?? '', ONE_COMMAND, `PowerShell: ${command}`);
+  }
+  allowed(shell(`${lock} cargo test --workspace`), shared);
+  allowed(inPowerShell(shell(`${lock} cargo test --workspace`)), shared);
+  assert.doesNotMatch(decide(shell('cargo test --workspace'), shared) ?? '', /two commands/);
+});
+
 test('a call that waits on cargo builds runs in the background or with a timeout inside the cache lifetime', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
   const call = (command, tool_input, tool_name = 'Bash') => ({ ...shell(command), tool_name, tool_input: { command, ...tool_input } });
   const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
   for (const command of waiting) {
     for (const tool of ['Bash', 'PowerShell']) {
-      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.* sleeps of at most 240 s, .* at most 240000 ms\.$/, `${tool}: ${command}`);
+      assert.match(decide(call(command, { timeout: 600000 }, tool), shared) ?? '', /in the foreground for up to 600 s.*\/bounded-run\.mjs" run,.* at most 240000 ms\.$/, `${tool}: ${command}`);
       assert.match(decide(call(command, { timeout: MAX_WAIT_MS + 1 }, tool), shared) ?? '', /run_in_background/, `${tool}: ${command}`);
     }
     for (const tool_input of [{}, { timeout: MAX_WAIT_MS - 1 }, { timeout: MAX_WAIT_MS }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
@@ -1487,12 +1632,12 @@ test('#356: the judge and worker poll inside the same subagent cache lifetime th
   assert.equal(MAX_WAIT_MS, 240000);
   for (const agent of ['judge', 'worker']) {
     const text = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'agents', `${agent}.md`), 'utf8');
-    assert.match(text, new RegExp(`cached five minutes .*sleeps of at most ${MAX_WAIT_MS / 1000} s`), agent);
+    assert.match(text, new RegExp(`cached five minutes: .*bounded-run\\.mjs" run <command>\`, tool timeout ${MAX_WAIT_MS} ms`), agent);
   }
 });
 
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode and shell', () => {
-  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
@@ -1511,7 +1656,7 @@ test('#260: inside an agent worktree the lane keeps the shared target dir, so ca
 });
 
 test('#238: without a session target dir, cargo goes to the lock only when the command line itself gives it a non-empty CARGO_TARGET_DIR', () => {
-  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lane-')));
+  const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
   fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
@@ -1610,7 +1755,7 @@ test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is st
 });
 
 test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-guard-lockcmd-')));
+  const root = fs.realpathSync(tempFolder('bstack-guard-lockcmd-'));
   after(() => fs.rmSync(root, { recursive: true, force: true }));
   const target = path.join(root, 'shared target');
   const bin = path.join(root, 'bin');
@@ -1697,7 +1842,7 @@ test('#221: a docs-only merge writes the required bstack/judge status as a pass 
 });
 
 const PROMPT = 'PR 5 in o/r';
-const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt }, cwd: '/repo' });
+const startAgent = (subagent_type, prompt = PROMPT, tool_name = 'Agent') => ({ tool_name, tool_input: { description: 'judge', subagent_type, prompt, ...(subagent_type === 'bstack:judge' ? { model: 'opus' } : {}) }, cwd: '/repo' });
 function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
@@ -1916,10 +2061,10 @@ test('#221: an agent cannot write the owner-OK status itself', () => {
 test('#219: a judge may start again on a head whose verdict is UNPROVEN', () => {
   const statuses = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
   const gh = (_cwd, args) => (isStatusRead(args) ? statusNodes(statuses) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
+  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
   const passed = { [SHA]: [status('bstack/judge', 'PASS')] };
   const ghPassed = (_cwd, args) => (isStatusRead(args) ? statusNodes(passed) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
+  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
 });
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {
@@ -1981,7 +2126,7 @@ test('#215: a verdict status on another head does not open the gate', () => {
 });
 
 test('#215: an agent cannot write the verdict or interrogate status by hand', () => {
-  for (const context of ['bstack/verdict', 'bstack/interrogate']) {
+  for (const context of ['bstack/verdict', 'bstack/interrogate', 'bstack/browser']) {
     for (const command of [
       `gh api repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f description=PASS`,
       `gh api -X POST repos/o/r/statuses/${SHA} -f state=success -f context=${context} -f "description=confirmed=0 blocking=0"`,
@@ -1993,6 +2138,13 @@ test('#215: an agent cannot write the verdict or interrogate status by hand', ()
 test('#215: verdict statuses are not CI, so they neither make CI green nor red', () => {
   assert.match(ciState([{ __typename: 'StatusContext', context: 'bstack/verdict', state: 'SUCCESS' }]).detail, /no checks ran/);
   assert.equal(ciState([...GREEN, { __typename: 'StatusContext', context: 'bstack/interrogate', state: 'FAILURE' }]).ok, true);
+});
+
+test('#531: the browser status is not the checks: alone it leaves CI not green, and beside green checks it changes nothing', () => {
+  const browser = state => ({ __typename: 'StatusContext', context: 'bstack/browser', state });
+  assert.match(ciState([browser('SUCCESS')]).detail, /no checks ran/);
+  assert.equal(ciState([...GREEN, browser('SUCCESS')]).ok, true);
+  assert.equal(ciState([...GREEN, browser('FAILURE')]).ok, true);
 });
 
 test('#215: a saved verdict is posted as status and comment at the next merge', () => {

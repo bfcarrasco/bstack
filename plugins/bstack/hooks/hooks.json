@@ -1,5 +1,5 @@
 {
-  "description": "bstack: always-on rules at session and subagent start, a fail-closed guard on shell, file, subagent and MCP tools, a hook that frees the merge lock when the merge call is over, and a hook that posts judge verdicts.",
+  "description": "bstack: always-on rules at session and subagent start, the fix round at a judge's start, a fail-closed guard on shell, file, subagent and MCP tools, a hook that frees the merge lock when the merge call is over, and a hook that posts judge verdicts.",
   "hooks": {
     "SessionStart": [
       {
@@ -13,6 +13,12 @@
       {
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/context.mjs", "subagent"], "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "^bstack:judge$",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"], "timeout": 10 }
         ]
       }
     ],
@@ -44,7 +50,7 @@
       {
         "matcher": "mcp__.*",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"], "timeout": 10, "onFailure": "block" }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/guard.mjs"], "timeout": 300, "onFailure": "block" }
         ]
       }
     ],
@@ -54,11 +60,23 @@
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/merge-ended.mjs"], "timeout": 10 }
         ]
+      },
+      {
+        "matcher": "^mcp__t3-code__pull_request_merge$",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/merge-ended.mjs"], "timeout": 10 }
+        ]
       }
     ],
     "PostToolUseFailure": [
       {
         "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/merge-ended.mjs"], "timeout": 10 }
+        ]
+      },
+      {
+        "matcher": "^mcp__t3-code__pull_request_merge$",
         "hooks": [
           { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/merge-ended.mjs"], "timeout": 10 }
         ]

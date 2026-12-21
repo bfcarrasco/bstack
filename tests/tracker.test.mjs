@@ -112,6 +112,15 @@ test('a proof surface line ignores parentheses and may sit behind a list or quot
   assert.deepEqual(surface('Proof surface: (commands the proof needs, if any)'), [], 'the template copied unedited names no command');
 });
 
+test('a proof surface line counts only command-shaped words, so prose there leaves the ticket provable', () => {
+  const surface = body => frontier(fakeGh({ issues: { 41: issue(41, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body }) } }).gh, { has: cmd => cmd === 'node' || cmd === 'gh' }).unprovable.map(i => i.reason);
+  assert.deepEqual(surface('Proof surface: gh and T3 Code on two machines'), []);
+  assert.deepEqual(surface('Proof surface: `node --test ...` with the temp folder redirected'), []);
+  assert.deepEqual(surface('Proof surface: node, gh, cargo'), ['missing on PATH: cargo'], 'a list of commands still names the missing one');
+  assert.deepEqual(surface('Proof surface: `node`, `cargo`'), ['missing on PATH: cargo'], 'a command in backticks is still a command');
+  assert.deepEqual(surface('Proof surface: node, a browser with devtools'), [], 'prose beside a command is ignored');
+});
+
 test('an empty frontier says so instead of guessing', () => {
   const { gh } = fakeGh({ issues: {} });
   assert.equal(frontier(gh, {}).next, null);
@@ -191,6 +200,12 @@ test('board shows specs and maps with progress, claimed tickets with their PR, P
   assert.equal(r.prs[1].blockingRounds, 1);
   assert.deepEqual(r.readyForHuman.map(i => i.number), [4]);
   assert.deepEqual(r.next, { number: 5, title: 'ticket 5', url: 'https://github.com/o/r/issues/5' });
+});
+
+test('#603: board finds one PR from each ticket it closes', () => {
+  const issues = [3, 4, 5].map(n => issue(n, { assignees: ['someone'] }));
+  const prs = [{ ...openPr(10), closingIssuesReferences: [3, 4].map(number => ({ number, url: `https://github.com/o/r/issues/${number}` })) }];
+  assert.deepEqual(boardOf({ issues, prs }).claimed.map(c => [c.number, c.prs]), [[3, [10]], [4, [10]], [5, []]]);
 });
 
 test('board prints numbers, titles, states and links only, and writes nothing', () => {

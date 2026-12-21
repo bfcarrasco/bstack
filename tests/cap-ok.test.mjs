@@ -37,12 +37,14 @@ const FILED = { 12: issue(12, `Follow-up of ${PR5} F1: empty cart.`), 13: issue(
 const FOLLOW_UPS = ['--follow-up', 'F1=12', '--follow-up', 'F2=#13'];
 const okComment = (sha = SHA) => ({ body: orchestratorOkBody(sha, ['checked']), createdAt: '2026-12-04T10:00:00Z' });
 
-function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', checkout = { branch: 'main', head: 'f'.repeat(40) }, commits = [OLDER, SHA] } = {}) {
+function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', checkout = { branch: 'main', head: 'f'.repeat(40) }, commits = [OLDER, SHA], fails = () => null } = {}) {
   const posted = [];
   const statuses = [];
   const policy = { 'risk-paths.txt': riskPaths, 'bstack-exposure.txt': exposure };
   const gh = (_cwd, args) => {
     const end = String(args.at(-1));
+    const failure = fails(args.join(' '));
+    if (failure) throw failure;
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, state, headRefOid: SHA, headRefName: BRANCH, baseRefName: 'main', statusCheckRollup: rollup, comments: [...judgements, ...comments] });
     if (args.some(a => /^repos\/o\/r\/pulls\/5\/commits\b/.test(a))) {
       if (!commits) throw new Error('gh: Bad Gateway (HTTP 502)');
@@ -136,6 +138,15 @@ test('cap-ok refuses in a checkout at an older commit of the PR and names the co
   assert.deepEqual(deps.posted, []);
   assert.equal(capOk({ checkout: { branch: 'HEAD', head: 'f'.repeat(40) } }).code, 0, 'a checkout at an unrelated commit');
   assert.throws(() => capOk({ commits: null }), /HTTP 502/, 'unread commits never pass as unrelated');
+});
+
+test('#614: cap-ok stops when GitHub does not answer for a judge report, and refuses one GitHub refuses', () => {
+  const readOf72 = error => line => (line.startsWith('api repos/o/r/issues/comments/72 ') ? error : null);
+  assert.throws(() => capOk({ fails: readOf72(new Error('Command failed: gh api\ndial tcp: connection refused')) }), /connection refused/);
+  const gone = capOk({ fails: readOf72(NOT_FOUND()) });
+  assert.equal(gone.code, 1, gone.out);
+  assert.match(gone.out, /refused: the judge findings can be read/);
+  assert.deepEqual(gone.deps.posted, []);
 });
 
 test('cap-ok allows tier 2 in an internal repo when only listed paths raise it', () => {

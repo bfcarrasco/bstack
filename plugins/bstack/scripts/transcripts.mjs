@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
+import { leanOf, normalOf } from './lib/lean.mjs';
 
 const DAY = 86400000;
 const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
@@ -47,11 +48,26 @@ export async function firstVersion(file) {
   return null;
 }
 
+export const isHandback = block => block?.type === 'tool_use' && block.name === 'SubagentHandback';
+const contentOf = entry => (Array.isArray(entry?.message?.content) ? entry.message.content : []);
+export const writtenOf = block => (block?.type === 'text' ? block.text : isHandback(block) ? block.input?.message : null);
+
+// Everything an agent wrote or handed back in its transcript, newest first. A run that ends with the
+// SubagentHandback call has its report only in that call.
+export const reportTexts = entries => entries.filter(e => e.type === 'assistant').flatMap(contentOf)
+  .map(writtenOf).filter(Boolean).reverse();
+
 export async function* transcriptLines(file) {
   const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
   for await (const line of lines) {
     try { yield { line, o: JSON.parse(line) }; } catch { continue; }
   }
+}
+
+// Lanes write their transcripts in the lean profile, so a report on one profile of an account reads both.
+function ownConfigDirs() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  return [dir, ...[normalOf(dir), leanOf(dir)].filter(other => other !== dir && fs.existsSync(other))];
 }
 
 export function options(argv, flags = []) {
@@ -74,6 +90,6 @@ export function options(argv, flags = []) {
   }));
   const unknown = args.find(a => a.startsWith('--'));
   if (unknown) throw new Error(`unknown option ${unknown}`);
-  const configDirs = args.length ? args : [process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')];
+  const configDirs = args.length ? args : ownConfigDirs();
   return { since, until, configDirs, ...set };
 }

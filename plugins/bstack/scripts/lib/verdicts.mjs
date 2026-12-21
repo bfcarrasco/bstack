@@ -283,6 +283,7 @@ function stampOf(text, createdAt) {
 }
 
 export const docsOnlyStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'docs only (tier 0), no judge needed');
+export const fastLaneStatusArgs = (prUrl, sha) => statusArgs(prUrl, sha, 'judge', null, null, null, 'fast lane (UI files only), judged after the merge');
 
 // The owner's or the orchestrator's OK on a head whose judge result is not a PASS. The text keeps that
 // result after `judge=`, so the gate and the rounds reader read the head as they did before.
@@ -341,7 +342,8 @@ const USER_OK = /^bstack-user-ok sha=([0-9a-f]{40})$/i;
 // UNPROVEN is for the owner: the builder has nothing to fix.
 export const unprovenText = (missing, sha) => `the proof could not be run here: ${missing}; run the judge on a machine that has it, or give the owner's OK line as the whole PR comment: bstack-user-ok sha=${sha}`;
 
-export const userOkFor = (comments, sha) => (comments ?? []).some(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase() === sha);
+export const userOkShas = comments => new Set((comments ?? []).map(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase()).filter(Boolean));
+export const userOkFor = (comments, sha) => userOkShas(comments).has(sha);
 
 // The orchestrator's OK at the round cap (#327): a comment only the cap-ok script writes, opening with
 // its tag and this line, then the conditions it checked. The guard refuses the marker from agents.

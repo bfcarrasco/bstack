@@ -3,7 +3,7 @@
 //   0  docs only                                        -> nothing
 //   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict
 //   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
-// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps })
+// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps, uiOnly, notUiOnly })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -42,12 +42,12 @@ const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
 export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
-const WEAKENED = 'weakened check: ';
+export const WEAKENED = 'weakened check: ';
 const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
   [SCHEMA_FILE, 'schema or migration file'],
   [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q)],
+  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q) || isProse(q)],
   [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
 ];
 
@@ -195,9 +195,21 @@ const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLU
 const PYTHON = /\.pyi?$/i;
 
 const EXCEPT_APP_WRITES = true;
+const DELETES_DATA = [
+  /\bDELETE\s+FROM\b/i,
+  /(?<![\w.$])TRUNCATE(?:\s+(?![(=,;:)}\]]|FROM\b|AS\b)|\s*$)/i,
+  /\bDROP\s+(?:TABLE|DATABASE|SCHEMA|COLUMN)\b/i,
+];
+const ALTER_TABLE = /\bALTER\s+TABLE\b/i;
+const altersTableToDrop = line => line.split(';').some(statement => {
+  const at = statement.search(ALTER_TABLE);
+  return at >= 0 && /\bDROP\b/i.test(statement.slice(at));
+});
+const ADDED = [
+  [{ test: line => DELETES_DATA.some(re => re.test(line)) || altersTableToDrop(line) }, 'SQL that deletes data'],
+];
 const ADDED_OR_REMOVED = [
   [SCHEMA_STATEMENT, 'SQL schema statement'],
-  [/\bDELETE\s+FROM\b|\bTRUNCATE\b/i, 'SQL that deletes data'],
   [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
   [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
   [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
@@ -212,8 +224,21 @@ const ADDED_OR_REMOVED = [
   [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
 ];
 
+const RULES_BY_SIGN = { '+': [...ADDED_OR_REMOVED, ...ADDED], '-': ADDED_OR_REMOVED };
+
+const ONE_LINE_COMMENT = String.raw`\/\*.*?(?:\*\/|$)|\/\/.*`;
+const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED}|${ONE_LINE_COMMENT})|${oneLineStrings()}|(['"\x60])`, 'g');
+const blankInside = token => `${token[0]}${' '.repeat(token.length - 2)}${token.at(-1)}`;
+const outsideStrings = l => {
+  let unclosed = false;
+  const read = l.replace(STRING_OR_KEPT_TOKEN, (token, kept, lone) => {
+    unclosed ||= Boolean(lone);
+    return kept ?? lone ?? blankInside(token);
+  });
+  return unclosed ? l : read;
+};
 const WEAKENING_ADDED = [
-  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped'],
+  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped', outsideStrings],
   [/continue-on-error:\s*true|\|\|\s*true\b/, 'CI step allowed to fail'],
 ];
 const EMPTY_RETURN = /\breturn(?:\s+(?:None|null|undefined|Ok\(\(\)\)))?\s*(?:[;}#]|\/[/*]|$)/;
@@ -286,7 +311,7 @@ const JS_SKIPS = [
   String.raw`${STATEMENT_OR_VALUE}(?:t\.)?(?:it|test|describe|suite)\s*\(\s*(?:${TEST_TITLE}|[\w$.]{1,200})\s*,\s*\{[^{}]{0,500}?\bskip\s*:\s*(?:true\b|['"\x60][^'"\x60])`,
 ].map(source => new RegExp(source, 'm'));
 const skipsJsTest = f => f.addedBlocks.some(block => {
-  const text = block.filter(l => !isComment(l)).join('\n');
+  const text = block.filter(l => !isComment(l)).map(outsideStrings).join('\n');
   return JS_SKIPS.some(re => re.test(text));
 });
 
@@ -691,6 +716,8 @@ const STEPS = {
   rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the orchestrator\'s or the owner\'s OK)'],
 };
 
+const FAST_LANE_STEPS = ['checks green', 'bstack/browser success on the head', 'no verdict: the batch judges it after the merge into the default branch'];
+
 // flow is null below tier 2: the judge verdict is the whole gate.
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
@@ -707,7 +734,8 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   const files = parseDiff(diff);
   const reasons = new Set();
   let tier = 0;
-  const raise = (t, why) => { if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
+  let reachedTier2;
+  const raise = (t, why) => { if (t === 2) reachedTier2 ??= why; if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
   const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
   const weakened = why => raise(1, WEAKENED + why);
   const extra = pathMatcher(extraPaths);
@@ -739,7 +767,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     }
     const prose = isProse(p);
     const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
-    for (const l of f.added) for (const [re, why] of WEAKENING_ADDED) if (re.test(l) && executes(l, re)) weakened(`${why}: ${p}`);
+    for (const l of f.added) for (const [re, why, read = l => l] of WEAKENING_ADDED) if (re.test(prose ? l : read(l)) && executes(l, re)) weakened(`${why}: ${p}`);
     if (TEST_SKIPPED_BY_LANGUAGE.some(([language, skips]) => language.test(p) && skips(f))) weakened(`test skipped: ${p}`);
     if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
     if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
@@ -761,7 +789,7 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
         block.forEach((l, i) => {
           const graded = !COMMENT_OR_DECORATOR.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
           if (!graded) return;
-          for (const [re, why, exceptAppWrites, onlyIn] of ADDED_OR_REMOVED) {
+          for (const [re, why, exceptAppWrites, onlyIn] of RULES_BY_SIGN[sign]) {
             if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
             if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
           }
@@ -771,7 +799,59 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   }
   if (!files.length) reasons.add('empty diff');
   let others = 0;
-  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN) };
+  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN || why === reachedTier2) };
+}
+
+const WEB_FILE = /\.(?:css|scss|sass|less|x?html?(?:\.(?:j2|jinja2?|njk|tera|hbs|mustache|liquid))?|png|jpe?g|gif|webp|avif|bmp|ico|svg|woff2?|ttf|otf|eot)$/i;
+const PROJECT = String.raw`^(?:(?:apps|crates|packages|projects|services|sites)\/[^/]+\/)?`;
+const WEB_FOLDER = String.raw`(?:(?:client|frontend|site|ui|web|www)\/)?`;
+const BROWSER_SCRIPT = new RegExp(String.raw`${PROJECT}(?:(?:${WEB_FOLDER}|(?:app|src)\/)static\/(?:js\/)?|${WEB_FOLDER}(?:public|wwwroot)\/js\/)([^/]+)\.m?js$`, 'i');
+const ORDINARY_NAME = /^[\p{L}\d][^[\]()]*$/u;
+const NOT_FOR_THE_BROWSER = new Set(['server', 'ssr', 'node', 'middleware', 'build', 'config', 'conf', 'gulpfile', 'gruntfile', 'webpack', 'rollup', 'vite', 'esbuild']);
+const wordsOf = name => name.replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase().split(/[^\p{L}\d]+/u);
+const SERVER_FILE_OF_AN_APP_FOLDER = new RegExp(String.raw`${PROJECT}app\/(?:.*\/)?(?:route|page|layout|template|default|loading|not-found|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image|actions?)\.m?js$`, 'i');
+const TEST_FOLDER = new RegExp(String.raw`${PROJECT}tests?\/`, 'i');
+const TEST_CODE_OR_DATA = /\.(?:pyi?|rs|go|[cm]?[jt]sx?|java|kt|cs|rb|php|json|csv|txt|snap)$/i;
+const SETTINGS_FILE = /(?:^|\/)(?:package(?:-lock)?|npm-shrinkwrap|composer|deno|jsr|lerna|nx|turbo|[jt]sconfig[^/]*|[^/]*(?:config|settings))\.jsonc?$|(?:^|\/)(?:requirements|constraints)[^/]*\.txt$|(?:^|\/)(?:conf|setup|noxfile|tasks|build)\.(?:py|rs)$|[._-](?:config|conf|setup)\.(?:[cm]?[jt]s|py)$/i;
+const DOCS_IMAGE = /^docs\/.*\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
+
+const runsInTheBrowser = p => {
+  const name = BROWSER_SCRIPT.exec(p)?.[1];
+  return name !== undefined && ORDINARY_NAME.test(name) && !SERVER_FILE_OF_AN_APP_FOLDER.test(p) && !wordsOf(name).some(word => NOT_FOR_THE_BROWSER.has(word));
+};
+
+const UI_KINDS = [
+  ['document', p => isDocs(p) || DOCS_IMAGE.test(p)],
+  [null, p => p.includes('\\') || /(?:^|\/)\./.test(p) || CONFIG.test(p) || SETTINGS_FILE.test(p)],
+  ['test', p => TEST_FOLDER.test(p) && (TEST_CODE_OR_DATA.test(p) || WEB_FILE.test(p))],
+  [null, p => TEST_PATH.test(p)],
+  ['ui', p => WEB_FILE.test(p) || runsInTheBrowser(p)],
+];
+const uiKind = p => UI_KINDS.find(([, matches]) => matches(p))?.[0] ?? null;
+
+function notUiFile(f) {
+  if (f.unparsed) return `cannot be parsed: ${f.path}`;
+  const other = [f.path, f.oldPath].filter(Boolean).find(p => !uiKind(p));
+  if (other !== undefined) return `not a UI file, a test or a document: ${other}`;
+  if (!f.modes.length || f.modes.some(m => m !== PLAIN_FILE_MODE)) return `not shown to be a plain file: ${f.path}`;
+  return f.binary || showsWhatChanged(f) ? null : `no change shown: ${f.path}`;
+}
+
+const LISTED = /^listed in /;
+
+export function uiOnly(diff, { tier, reasons }, { exposure = 'external' } = {}) {
+  const because = why => ({ uiOnly: false, notUiOnly: why });
+  if (exposure !== 'internal') return because('the base branch does not mark the repo internal');
+  if (!/^\s*diff --git /.test(diff)) return because('empty or unparsed diff');
+  if (!(tier < 2)) return because(`tier 2: ${reasons.find(why => LISTED.test(why) || INTERNAL_TIER_2.has(why.split(': ')[0])) ?? 'see reasons'}`);
+  const weakened = reasons.find(why => why.startsWith(WEAKENED));
+  if (weakened) return because(weakened);
+  const files = parseDiff(diff);
+  for (const f of files) {
+    const why = notUiFile(f);
+    if (why) return because(why);
+  }
+  return files.some(f => uiKind(f.path) === 'ui') ? { uiOnly: true, notUiOnly: null } : because('only tests or documents');
 }
 
 export const ghFileReader = (gh, repo, sha) => p =>
@@ -805,7 +885,8 @@ function main() {
   const extraPaths = policyLines(policy);
   const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
   const plan = gatePlan(diff, risk.tier, { extraPaths });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: plan.steps }, null, 2));
+  const ui = uiOnly(diff, risk, { exposure: exposureOf(exposure) });
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: ui.uiOnly ? FAST_LANE_STEPS : plan.steps, ...ui }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();

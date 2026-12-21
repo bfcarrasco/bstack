@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
@@ -266,7 +266,7 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
 });
 
 test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and the steps the gate requires', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-exposure-cli-'));
+  const repo = tempFolder('bstack-exposure-cli-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const cli = () => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], { cwd: repo, encoding: 'utf8' }));
   try {
@@ -287,7 +287,7 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'] });
+    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'], uiOnly: false, notUiOnly: 'not a UI file, a test or a document: app/notify.py' });
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
     assert.deepEqual([cli().tier, cli().flow], [2, 'once']);
   } finally {

@@ -1,7 +1,7 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
@@ -10,11 +10,12 @@ const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, kindOf, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
 
+const NO_NAMES = { patterns: [], invalid: [] };
 const SHA = 'c'.repeat(40);
 
 // An agent transcript as Claude Code writes it: one JSON entry per line.
 function transcript(entries) {
-  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-test-')), 'agent.jsonl');
+  const file = path.join(tempFolder('bstack-test-'), 'agent.jsonl');
   fs.writeFileSync(file, entries.map(e => JSON.stringify(e)).join('\n') + '\n');
   return file;
 }
@@ -125,7 +126,7 @@ test('a PR in another repo is read and posted there, whatever the cwd', () => {
     const file = transcript([prompt(text), handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), delivered]);
     const out = handle({ agent_type: 'bstack:judge', cwd: '/elsewhere/other-repo', agent_transcript_path: file }, gh);
     assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r'], text);
-    assert.deepEqual(commentArgs(out.post, 'body.md'), ['pr', 'comment', 'https://github.com/o/r/pull/7', '-R', 'o/r', '--body-file', 'body.md']);
+    assert.deepEqual(commentArgs(out.post), ['pr', 'comment', 'https://github.com/o/r/pull/7', '-R', 'o/r', '--body-file', '-']);
   }
 });
 
@@ -141,7 +142,7 @@ test('a repo named for another PR number is not used, and no repo keeps the cwd'
     const file = transcript([prompt(text), handback(`${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), delivered]);
     const out = handle({ agent_type: 'bstack:judge', cwd: '/repo', agent_transcript_path: file }, gh);
     assert.ok(!calls[0].args.includes('-R'), text);
-    assert.ok(!commentArgs(out.post, 'body.md').includes('-R'), text);
+    assert.ok(!commentArgs(out.post).includes('-R'), text);
   }
 });
 
@@ -194,7 +195,7 @@ const reviewed = () => ({
 
 test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
-  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: () => assert.fail('nothing should be saved') });
+  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
   assert.match(out.systemMessage, /verdict posted/);
   assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
@@ -229,7 +230,7 @@ test('a connection the remote end resets is transient on Windows and POSIX', () 
 });
 
 test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guard posts it at the next merge', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-pending-'));
+  const dir = tempFolder('bstack-pending-');
   const store = pendingStore(dir);
   const clock = outage(Infinity);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: store.save });
@@ -328,7 +329,7 @@ test('#215: the hook posts the comment, then the result as a commit status on th
       calls.push(args);
       return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
     };
-    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, save: () => assert.fail('nothing should be saved') });
+    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
     assert.match(out.systemMessage, /verdict posted/);
     assert.deepEqual(calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
     assert.deepEqual(calls[4], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
@@ -345,7 +346,7 @@ test('#215: a comment post that fails posts no status, and a failed status post 
       if (args[1] === failing) throw new Error('gh: Server Error (HTTP 502)');
       return '';
     };
-    deliver(reviewed(), { gh, save: e => saved.push(e) });
+    deliver(reviewed(), { gh, names: NO_NAMES, save: e => saved.push(e) });
     assert.deepEqual(calls, expected);
     assert.equal(saved.length, 1);
   }

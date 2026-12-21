@@ -1,5 +1,6 @@
 // #397: the guard's decisions are entry points that take a neutral request and return a neutral result,
 // callable in-process or as a command with JSON on stdin; the Claude Code hook only translates to them.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -44,14 +45,14 @@ function run(entry, request, env = process.env) {
 }
 
 test('#397: each entry point runs as a command with a JSON request on stdin and prints a JSON result', () => {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-decide-'));
+  const cwd = tempFolder('bstack-decide-');
   const noGh = { ...process.env, PATH: cwd, Path: cwd };
   try {
     assert.equal(run('guard.check', { kind: 'shell', command: 'git push origin main', dialect: 'posix', cwd }).decision, 'deny');
     assert.deepEqual(run('guard.check', { kind: 'shell', command: 'git status', dialect: 'powershell', cwd }), { decision: 'allow' });
     const wait = run('guard.check', { kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd, timeoutMs: 600000 });
     assert.equal(wait.decision, 'deny');
-    assert.match(wait.reason, /Run it in the background and poll/);
+    assert.match(wait.reason, /Run it in the background or through node ".*bounded-run\.mjs" run/);
     const merge = run('merge.check', { pr: 5, repo: 'o/r', cwd }, noGh);
     assert.equal(merge.decision, 'deny');
     assert.match(merge.reason, /could not read the PR.*fails closed/);

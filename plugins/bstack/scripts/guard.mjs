@@ -1,21 +1,22 @@
 #!/usr/bin/env node
 // PreToolUse guard for Bash, PowerShell, file writes, subagents and MCP tools. It blocks what a rule
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
-// branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
+// branches, merges of a head without the tip of its base that no merge train checked on it, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
 // without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
-// Exit 2 with a message that names the right alternative. A judge or worker that may start gets its
-// model from MODEL_TABLE.
+// Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
+// whose input changed after its review (#522). So a judge or worker that does not name the model from
+// MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, READINGS, UNRESOLVED, commandsIn, detaches, parseGit, redirectTargets } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, detaches, guardedCommands, parseGit, redirectTargets, words } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
-import { postedOn, roundBrief } from './lib/rounds.mjs';
+import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
@@ -29,6 +30,7 @@ import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
+const lists = c => c.cmd === 'ls' && c.dialect === 'posix';
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
@@ -39,14 +41,14 @@ const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision:
 const DIALECTS = new Set(['posix', 'powershell']);
 
 // { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session, provider, call }
-// | { kind: 'write', path } | { kind: 'mcp', tool, input }. backgroundOption names the agent's own
+// | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session, provider, call }. backgroundOption names the agent's own
 // way to run a call in the background, for the reason text; session, the asking session's id when its hook
 // names one, for the merge gate; provider, the agent asking when it is not Claude Code; call, the id the
 // agent's hook gets again when this call is over, which then frees the merge lock (merge-ended.mjs). A
 // request it cannot read is denied: it is an adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
-  if (kind === 'mcp') return verdictOf(mcpRule(String(request.tool ?? ''), request.input ?? {}));
+  if (kind === 'mcp') return verdictOf(mcpRule(request, deps));
   if (kind === 'write') return verdictOf(writeRule(request.path));
   if (kind === 'shell' && DIALECTS.has(request.dialect ?? 'posix')) return verdictOf(shellRule(request, deps));
   return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and a shell dialect posix or powershell (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
@@ -82,19 +84,40 @@ export function decide(input, deps) {
   const given = input.tool_input ?? {};
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
-  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given }, deps));
-  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps));
+  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
+  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps)) ?? modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (!SHELL_DIALECTS[tool]) return null;
   return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
 }
 
-export function agentInput(input, deps) {
-  const given = input.tool_input;
-  if (!STARTS_SUBAGENT.has(String(input.tool_name ?? '')) || !given || typeof given !== 'object') return null;
-  const plan = agentPlan({ agent: given.subagent_type, task: given.prompt, model: given.model, cwd: input.cwd }, deps);
-  if (!plan.model && !plan.task) return null;
-  return { ...given, ...(plan.model ? { model: plan.model } : {}), ...(plan.task ? { prompt: plan.task } : {}) };
+// A judge names the table's model, and no other effort than the table's: without one the agent file gives
+// it. A worker names the table's model or, as a cost choice, any other.
+function modelRule({ subagent_type: type, prompt, model, effort }, cwd, deps) {
+  const role = roleOf(type);
+  if (!role || (role === 'worker' && model)) return null;
+  const row = agentRow(role, String(prompt ?? ''), cwd, deps);
+  const name = [
+    row?.model && model !== row.model && `model: "${row.model}"`,
+    row?.effort && effort && effort !== row.effort && `effort: "${row.effort}"`,
+  ].filter(Boolean).join(', ');
+  if (!name) return null;
+  const choice = role === 'worker' ? ' Another model named on purpose also starts.' : '';
+  return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.${choice}`;
+}
+
+// The fix-round text of a judge about to start waits here until the judge's own start, where
+// judgeBrief hands it over: SubagentStart gets no prompt, so every text says which PR it is for.
+export function saveJudgeBrief(input, deps) {
+  const { subagent_type: type, prompt } = input.tool_input ?? {};
+  const task = String(prompt ?? '');
+  const named = STARTS_SUBAGENT.has(input.tool_name) && roleOf(type) === 'judge' && singlePr(task);
+  if (named) deps.briefs.save(input.session_id, named, fixRound(task, input.cwd || process.cwd(), deps));
+}
+
+export function judgeBrief({ session_id: session, agent_type: type }, { briefs }) {
+  if (roleOf(type) !== 'judge') return '';
+  return briefs.list(session).map(({ pr, repo, text }) => `This is for PR ${pr} in ${repo} only; skip it when you judge another PR.\n${text}`).join('\n\n');
 }
 
 // A line that does not run keeps no merge lock: a refusal or a crash gives back each one its merges took.
@@ -123,13 +146,13 @@ function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgro
   const hostDeps = { ...deps, host, session, provider, call: detaches(line, dialect ?? 'posix') ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
-  for (const reading of Object.values(READINGS)) {
-    const commands = located(commandsIn(line, 0, dialect ?? 'posix', '', { n: 0 }, false, reading), cwd, host);
+  for (const read of guardedCommands(line, dialect ?? 'posix', keepsTextAsData)) {
+    const commands = located(read, cwd, host);
     for (const [i, c] of commands.entries()) {
       const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
       if (checked.has(key)) continue;
       checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+      const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
       if (reason) return reason;
     }
   }
@@ -180,23 +203,25 @@ function fixRound(prompt, cwd, deps) {
   if (!named) return '';
   const { pr, repo } = named;
   try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid']));
-    const { headRefOid } = view;
+    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
+    const { headRefOid, baseRefName } = view;
     const posted = postedOn(view, repo, args => deps.gh(cwd, args));
     if (!posted.last) return '';
-    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, repo, cwd, deps));
+    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, { repo, base: baseRefName }, cwd, deps));
   } catch {
     return '';
   }
 }
 
-// GitHub compares from the merge base, which equals `git diff last head` only when the last judged head
-// is an ancestor of the head; after a rebase or amend, or at the API's 300-file cap, null (judge fresh).
+// The PR diffs compare from the merge base, so a merge of the base branch adds no file. The brief's `git diff
+// last head` needs the last judged head as an ancestor; after a rebase or amend, or at the 300-file cap, null.
 const COMPARE_FILES_CAP = 300;
-function changedSince(last, head, repo, cwd, deps) {
+function changedSince(last, head, { repo, base }, cwd, deps) {
   try {
-    const [status, ...files] = deps.gh(cwd, ['api', `repos/${repo}/compare/${last}...${head}`, '--jq', '.status, .files[].filename']).split(/\r?\n/).filter(Boolean);
-    return ['ahead', 'identical'].includes(status) && files.length < COMPARE_FILES_CAP ? files : null;
+    const compare = (from, to, jq) => deps.gh(cwd, ['api', `repos/${repo}/compare/${from}...${to}`, '--jq', jq]).split(/\r?\n/).filter(Boolean);
+    const [status] = compare(last, head, '.status');
+    const [atLast, atHead] = [last, head].map(sha => compare(base, sha, '.files[] | [.filename, .status, .patch // .sha] | @tsv'));
+    return ['ahead', 'identical'].includes(status) && atLast.length < COMPARE_FILES_CAP && atHead.length < COMPARE_FILES_CAP ? prDiffChanges(atLast, atHead) : null;
   } catch {
     return null;
   }
@@ -345,6 +370,56 @@ function resolvedDir(target, here, dialect, paths) {
   return paths.resolvePath(here ?? '', literal, dialect);
 }
 
+// Programs that never run what they read. git is none of them: its hooks, aliases and config (core.fsmonitor, grep -O) run what the line wrote.
+const KEEPS_INPUT_AS_DATA = new Set(['', 'cat', 'tee', 'grep', 'head', 'tail', 'wc', 'ls', 'cd', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod',
+  'echo', 'printf', 'test', '[', 'true', 'false', 'sleep', 'for', 'done', 'fi']);
+const GH_KEEPS_INPUT_AS_DATA = new Set(['pr create', 'pr view', 'pr comment', 'pr edit', 'pr list', 'pr checks', 'pr diff', 'pr review', 'pr ready',
+  'issue create', 'issue view', 'issue comment', 'issue edit', 'issue list', 'issue close', 'issue reopen', 'api', 'run view', 'run list']);
+const NAMED_BY_PATH_OR_VARIABLE = /[\\/$%`]/;
+const ELEVATES = /(?:^|[\s;&|(`])(?:sudo|doas|pkexec|run0)(?=\s|$)/m;
+const OPENS_BROWSER = /^(-w|--web)$/;
+// gh runs git in the working tree, and git runs what the repo's config and hooks name, so next to gh no word may name one or hide its name.
+const GIT_SETUP_NAME = /(?:^|[\\/=])(?:\.git\w*|config(?:\.\w+)?|HEAD|hooks|\.husky)(?:[\\/]|$)|^GIT_/;
+const GLOB = /[*?[]|\{[^}]*(?:,|\.\.)/;
+const INLINE_CODE = { node: new Set(['-e', '--eval', '-p', '--print']), python3: new Set(['-c']), python: new Set(['-c']) };
+const ONLY_A_HEREDOC = /^<<-? ?[^<>&|\s]+$/;
+// Words with which inline code can reach a file, its input, a module or code built at run time.
+const REACHES_OUT = /require|import|process|global|constructor|prototype|module|eval|function|reflect|read|load|open|stdin|input|breakpoint|help|exec|compile|getattr|spawn|system|popen|subprocess|\b(?:this|fs|os|sys|vars|dir|io|pty|shutil|pathlib)\b|__|[[\\`]/i;
+
+// An interpreter runs text it reads as its program, so only two forms count: python reading its program from the line's own heredoc
+// (python3 - <<'E'), and inline code that cannot reach what the line wrote.
+function interpreterKeepsData(c) {
+  if (c.cmd !== 'node' && c.args[0] === '-') return !c.pipedFrom && ONLY_A_HEREDOC.test(c.args.slice(1).join(' '));
+  return !c.pipedFrom && c.args.length === 2 && INLINE_CODE[c.cmd].has(c.args[0]) && !REACHES_OUT.test(c.args[1]);
+}
+const WRITES_ITS_WORDS = new Set(['cp', 'mv', 'tee']);
+
+function keepsInputAsData(c) {
+  if (NAMED_BY_PATH_OR_VARIABLE.test(c.program ?? '') || Object.keys(c.env ?? {}).length) return false;
+  if (Object.hasOwn(INLINE_CODE, c.cmd)) return interpreterKeepsData(c);
+  if (c.cmd !== 'gh') return KEEPS_INPUT_AS_DATA.has(c.cmd);
+  const [group, action] = ghSubcommand(c.args);
+  return GH_KEEPS_INPUT_AS_DATA.has(group === 'api' ? group : `${group} ${action}`) && !c.args.some(a => OPENS_BROWSER.test(a));
+}
+
+const hidesGitSetup = c => words(c.text, c.dialect, c.reading).some(w => w.expands || w.expression || GLOB.test(w.unquoted) || GIT_SETUP_NAME.test(w.text));
+
+const lastPart = text => text.split(/[\\/]/).pop();
+const writtenWords = c => [...redirectTargets(c.text, c.dialect, c.reading), ...(WRITES_ITS_WORDS.has(c.cmd) ? words(c.text, c.dialect, c.reading).slice(1) : [])];
+
+// A file the line writes may be a program the line then runs by name, from a folder on PATH; gh runs git, and git runs git-* programs.
+function plantsProgram(commands) {
+  const runs = new Set(commands.map(c => c.cmd).filter(Boolean));
+  const gh = runs.has('gh');
+  return commands.flatMap(writtenWords).some(w => {
+    const name = lastPart(w.text).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
+    return /[$`]/.test(name) || GLOB.test(lastPart(w.unquoted)) || runs.has(name) || (gh && /^git(-|$)/.test(name));
+  });
+}
+
+const keepsTextAsData = (commands, line) => !ELEVATES.test(line) && commands.every(keepsInputAsData) && !plantsProgram(commands)
+  && !(commands.some(c => c.cmd === 'gh') && commands.some(hidesGitSetup));
+
 function hiddenRule(c) {
   if (!c.hidden) return null;
   return `The guard cannot tell which command ${c.text.split(c.hidden)[0]}${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
@@ -403,15 +478,18 @@ function cargoLockRule(c, deps, lineSoFar) {
   const given = sessionValue(TARGET_DIR, deps.host) || lineGivesTargetDir(c, lineSoFar.slice(0, -1)) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
   if (!given) return null;
   const lock = `node "${CARGO_LOCK}"`;
-  return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
+  const aloneBefore = lineSoFar.slice(0, -1).some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
+  const asOne = aloneBefore ? `The lock script and cargo are two commands here, and a ; or a line break between them does not hold the lock for cargo: they must be one command, with cargo as an argument of the lock script. ` : '';
+  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
 }
 
+const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
 const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
 const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
 function foregroundWaitRule(c, timeout, background, backgroundOption) {
   if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
-  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} and poll with sleeps of at most ${MAX_WAIT_MS / 1000} s, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
+  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------
@@ -425,12 +503,21 @@ const OK_LINES = [
 
 const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
 const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
-const HOOK_PATHS = [[hookPath(PENDING_NAME), SAVED_VERDICTS], [hookPath(MERGE_LOCK_NAME), MERGE_LOCKS]];
+const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about its fix round; it reads it from the posted verdicts when the judge starts.';
+const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
+const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
-function pendingRule(c) {
-  if (READ_ONLY.has(c.cmd)) return null;
-  const paths = [...pathArgs(c), ...redirectTargets(c.text, c.dialect, c.reading).map(w => w.text)];
-  return HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
+const NULL_DEVICE = /^(\/dev\/null|nul|\$null)$/i;
+const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && !lists(d) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
+
+// A bash ls may name a guarded folder only when no other command of the line can take the names it prints as paths. A PowerShell
+// listing is objects whose methods delete the files, as in (Get-ChildItem <folder>).Delete().
+function pendingRule(c, commands) {
+  const redirects = redirectTargets(c.text, c.dialect, c.reading).map(w => w.text);
+  const listsOnly = lists(c) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
+  const readOnly = READ_ONLY.has(c.cmd) || listsOnly;
+  const paths = [c.program ?? '', ...(readOnly ? [] : pathArgs(c)), ...redirects];
+  return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
 // The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
@@ -683,9 +770,31 @@ function apiRule(args, filled = []) {
 export { ciState };
 
 // --- MCP and file writes ----------------------------------------------------------------------------
-function mcpRule(tool, input) {
+const T3_MERGE_TOOL = 'mcp__t3-code__pull_request_merge';
+const T3_MERGE_FORM = 'Call pull_request_merge with number, repository: "owner/repo", method: "squash" and expectedHeadSha: the full SHA of the PR\'s head.';
+const T3_MERGE_INPUT = [
+  [({ auto }) => !auto, 'auto is blocked: it would merge later without the verdict check. Leave auto out and merge once CI and the verdict are in.'],
+  [({ stack }) => !stack, 'stack is blocked: it merges PRs the gate did not check. Leave stack out and merge one PR at a time.'],
+  [({ url, host }) => url === undefined && (host === undefined || host === 'github.com'), 'url, and a host other than github.com, are blocked: they can name another PR than the one the gate reads. Leave url out, and send host: "github.com" if T3 Code asks for a host.'],
+  [({ method }) => method === 'squash', 'Squash merge only: send method: "squash".'],
+  [({ number }) => Number.isInteger(number) && number > 0, 'number is missing or no PR number, so the gate cannot tell which PR merges.'],
+  [({ repository }) => typeof repository === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repository), 'repository is missing or not owner/repo, so the gate cannot tell which PR merges.'],
+  [({ expectedHeadSha }) => typeof expectedHeadSha === 'string' && /^[0-9a-f]{40}$/.test(expectedHeadSha), 'expectedHeadSha is missing or no full commit SHA, so the merge is not tied to the head the gate checks.'],
+];
+
+function t3MergeRule({ input, cwd, session, provider, call }, deps) {
+  const refused = T3_MERGE_INPUT.find(([holds]) => !holds(input))?.[1];
+  if (refused) return `${refused} ${T3_MERGE_FORM}`;
+  const { number: pr, repository: repo, expectedHeadSha: expectedHead } = input;
+  return mergeRule({ pr, repo, expectedHead, cwd: cwd || process.cwd(), session, provider }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
+}
+
+function mcpRule(request, deps) {
+  const tool = String(request.tool ?? '');
+  const input = request.input ?? {};
   if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
   if (ORCHESTRATOR_OK_MARKER.test(JSON.stringify(input))) return ORCHESTRATOR_OK_BY_HAND;
+  if (tool === T3_MERGE_TOOL) return t3MergeRule({ ...request, input }, deps);
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
@@ -695,24 +804,25 @@ function mcpRule(tool, input) {
 
 function writeRule(target) {
   const file = String(target ?? '');
-  return PENDING_NAME.test(file) ? SAVED_VERDICTS : MERGE_LOCK_NAME.test(file) ? MERGE_LOCKS : null;
+  return HOOK_PATHS.find(([name]) => name.test(file))?.[1] ?? null;
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
-// hooks.json gives the shell guard 300 s: the PR read, the diff and one saved-verdict post at 30 + 60 s each.
+// hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and one
+// saved-verdict post at 30 + 60 s each.
 export function retryOnTimeout(run, timeouts = [30000, 60000]) {
-  return (cwd, args) => {
+  return (cwd, args, input) => {
     try {
-      return run(cwd, args, timeouts[0]);
+      return run(cwd, args, timeouts[0], input);
     } catch (e) {
       if (e?.code !== 'ETIMEDOUT') throw e;
-      return run(cwd, args, timeouts[1]);
+      return run(cwd, args, timeouts[1], input);
     }
   };
 }
 
 const envWithoutGhRepo = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== 'GH_REPO'));
-const runGh = (cwd, args, timeout) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
+const runGh = (cwd, args, timeout, input) => execFileSync('gh', args, { cwd, env: envWithoutGhRepo(), encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout, maxBuffer: 64 << 20 });
 const gh = retryOnTimeout(runGh);
 
 // Before an agent starts, each GitHub read gets one short try: a stall gives the safe default (start
@@ -724,11 +834,8 @@ export const realDeps = {
   gh,
   pending: pendingStore(),
   mergeLock: mergeLock(),
-  postComment: (cwd, url, body) => {
-    const file = path.join(os.tmpdir(), `bstack-saved-verdict-${process.pid}-${Date.now()}.md`);
-    fs.writeFileSync(file, body, 'utf8');
-    try { gh(cwd, ['pr', 'comment', url, '--body-file', file]); } finally { fs.rmSync(file, { force: true }); }
-  },
+  briefs: briefStore(),
+  postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
   postStatus: (cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, judgedAt, by) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', judgedAt, by)),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
@@ -745,14 +852,18 @@ async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw || '{}');
+  if (input.hook_event_name === 'SubagentStart') {
+    const additionalContext = judgeBrief(input, realDeps);
+    if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } }));
+    return;
+  }
   const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentStartDeps() : realDeps;
   const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
     process.exit(2);
   }
-  const updatedInput = agentInput(input, deps);
-  if (updatedInput) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput } }));
+  saveJudgeBrief(input, deps);
 }
 
 if (isMain(import.meta.url)) {

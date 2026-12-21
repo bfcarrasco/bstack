@@ -1,10 +1,10 @@
 // #399: the session-start text comes from one entry point, context.text, for a given scripts folder;
 // the Claude Code hook is an adapter over it.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contextText } from '../plugins/bstack/scripts/context.mjs';
@@ -12,7 +12,7 @@ import { contextText } from '../plugins/bstack/scripts/context.mjs';
 const DECIDE = fileURLToPath(new URL('../plugins/bstack/scripts/decide.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
-const cache = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-context-'));
+const cache = tempFolder('bstack-context-');
 const decide = input => spawnSync(process.execPath, [DECIDE, 'context.text'], { input, encoding: 'utf8' });
 const hook = (start, env = {}) => {
   const { CARGO_TARGET_DIR, ...rest } = process.env;
@@ -34,7 +34,8 @@ test('#399: context.text as a command prints the session-start text naming the s
 test('#399: a subagent gets the rules without the answer style; a shared cargo target adds the lock line for that folder', () => {
   const { text } = contextText({ scripts: '/opt/bstack/scripts', start: 'subagent', sharedCargoTarget: true });
   assert.doesNotMatch(text, /# Answer style/);
-  assert.ok(text.includes('`node "/opt/bstack/scripts/cargo-lock.mjs"` right before every cargo build'));
+  assert.ok(text.includes('`node "/opt/bstack/scripts/cargo-lock.mjs" cargo test --workspace`'));
+  assert.ok(text.includes('Wrong: `node "/opt/bstack/scripts/cargo-lock.mjs"; cargo test`'));
   assert.doesNotMatch(contextText({ scripts: '/opt/bstack/scripts' }).text, /cargo-lock/);
 });
 
@@ -53,4 +54,10 @@ test('#399: the Claude Code hook prints what context.text returns for its own sc
     assert.equal(out.additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts'), start, sharedCargoTarget: true }).text);
   }
   assert.equal(hook('session').additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts') }).text);
+});
+
+test('#602: the main session and a subagent both start with the line on batched reads', () => {
+  for (const start of ['session', 'subagent']) {
+    assert.match(hook(start).additionalContext, /^- Independent reads and commands go in one request; read files whole, not in slices\.$/m, start);
+  }
 });

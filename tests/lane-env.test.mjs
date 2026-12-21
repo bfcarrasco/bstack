@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -11,7 +12,7 @@ import { bashLane, cacheRoot, envFileLine, laneDirs, laneRoot, prepareLane, prun
 const HOOK = fileURLToPath(new URL('../plugins/bstack/scripts/lane-env.mjs', import.meta.url));
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
-const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-lane-env-')));
+const tempRoot = fs.realpathSync(tempFolder('bstack-lane-env-'));
 after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 5 }));
 const fresh = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 
@@ -30,7 +31,9 @@ async function waitFor(done, ms = 15000) {
 }
 const q = s => `'${s.replaceAll("'", "'\\''")}'`;
 
-const cacheEnv = (cache, extra = {}) => ({ ...process.env, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, ...extra });
+const NO_SHELL_STARTUP_FILES = { HOME: fresh('home'), SHLVL: '1', BASH_ENV: '', ENV: '' };
+const shellEnv = { ...process.env, ...NO_SHELL_STARTUP_FILES };
+const cacheEnv = (cache, extra = {}) => ({ ...shellEnv, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, ...extra });
 
 const bashLaneScript = (cwd, cache) => spawnSync(process.execPath, [HOOK, '--bash-lane', cwd], { encoding: 'utf8', env: cacheEnv(cache) });
 
@@ -59,7 +62,7 @@ test("#260: in every mode, a Bash call inside a worktree keeps the shared target
     const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
     assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${path.join(laneDir(cache, root), 'tmp')}|0\n`, ''], cwd);
   }
-  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8' }).stdout;
+  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8', env: shellEnv }).stdout;
   assert.equal(runInSession('ulimit -Hc', root, cache).stdout, hard, 'only the soft core limit changes');
 });
 
@@ -105,7 +108,7 @@ test('#265: a Bash call outside agent worktrees, in the same session, keeps its 
   const repo = fresh('plain');
   fs.mkdirSync(path.join(repo, '.claude', 'worktrees', 'w1'), { recursive: true });
   const inherited = fresh('inherited-tmp');
-  const core = spawnSync('bash', ['-c', 'ulimit -Sc'], { encoding: 'utf8' }).stdout.trim();
+  const core = spawnSync('bash', ['-c', 'ulimit -Sc'], { encoding: 'utf8', env: shellEnv }).stdout.trim();
   for (const cwd of [repo, path.join(repo, '.claude'), path.join(repo, '.claude', 'worktrees')]) {
     const out = runInSession(SHOW_LANE, cwd, cache, { CARGO_TARGET_DIR: '/shared', TMPDIR: inherited });
     assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${inherited}|${core}\n`, ''], cwd);

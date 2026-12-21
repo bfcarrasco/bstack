@@ -1,16 +1,16 @@
 // #434: a defect in bstack itself becomes one clean issue in the public repo, or nothing is sent.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { KINDS, bstackVersion, localRepoNames, reportDefect } from '../plugins/bstack/scripts/report-defect.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/report-defect.mjs', import.meta.url));
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-report-defect-'));
+const temp = tempFolder('bstack-report-defect-');
 test.after(() => fs.rmSync(temp, { recursive: true, force: true }));
 
 const REPORT = {

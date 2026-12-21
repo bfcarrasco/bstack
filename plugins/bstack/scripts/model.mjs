@@ -60,10 +60,9 @@ function laneArgs(rest) {
     const [arg, value] = [rest[i], rest[i + 1]];
     if (arg === '-R' && REPO.test(value ?? '')) { out.repo = value; i++; }
     else if (arg === '--failed' && COUNT.test(value ?? '')) { out.failed = Number(value); i++; }
-    else if (COUNT.test(arg) && i === 0) out.issue = arg;
+    else if (COUNT.test(arg) && !out.issue) out.issue = arg;
     else throw new Error(USAGE);
   }
-  if (out.repo && !out.issue) throw new Error(USAGE);
   return out;
 }
 

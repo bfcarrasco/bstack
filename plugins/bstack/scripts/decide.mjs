@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The guard's decisions for any agent: reads one JSON request on stdin, prints one JSON result.
 // Usage: node decide.mjs <entry point> < request.json
-//   guard.check     { kind: 'shell', command, dialect, cwd, timeoutMs, background, backgroundOption, session?, call? } | { kind: 'write', path } | { kind: 'mcp', tool, input }
+//   guard.check     { kind: 'shell', command, dialect, cwd, timeoutMs, background, backgroundOption, session?, call? } | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session?, call? }
 //   merge.check     { pr, repo, cwd, session? }
 //   judge.mayStart  { agent, task, cwd } or { agent, pr, repo, cwd }
 //   agent.plan      { agent, task, model, cwd } -> { model?, task? }

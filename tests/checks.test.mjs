@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checks, realDeps } from '../plugins/bstack/scripts/checks.mjs';
@@ -13,8 +13,9 @@ const BASE = 'b'.repeat(40);
 const PR = { number: 12, url: 'https://github.com/acme/widgets/pull/12', title: 'feat(api): add items', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN' };
 
 function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree = '', failing = [], dirtiedBy = null, mergeBase = BASE, postError = null } = {}) {
-  const seen = { run: [], gh: [], log: [], read: [] };
+  const seen = { run: [], gh: [], log: [], read: [], sleep: [] };
   const deps = {
+    sleep: ms => seen.sleep.push(ms),
     env: { PATH: '/bin', BSTACK_PR: 'stale', BSTACK_BASE_SHA: 'stale' },
     readFile: p => {
       seen.read.push(p);
@@ -86,13 +87,43 @@ test('a dirty tree runs the commands, posts nothing and says why', () => {
   assert.deepEqual(w.notPosted(), ['not posted: uncommitted or untracked changes']);
 });
 
-test('a head that differs from the PR head posts nothing and says why', () => {
+test('#588: a local head the PR never had posts nothing and exits 2 after reading the PR head again for a bounded wait', () => {
   const w = world({ head: 'c'.repeat(40), failing: ['npm test'] });
-  assert.equal(checks([], w.deps), 1);
+  assert.equal(checks([], w.deps), 2);
   assert.equal(w.seen.run.length, 2);
   assert.deepEqual(w.posts(), []);
   assert.equal(w.notPosted().length, 1);
-  assert.match(w.notPosted()[0], /head .* differs from the PR head/);
+  assert.match(w.notPosted()[0], /^not posted: head differs from the PR head: ccccccc here, aaaaaaa on #12 after 30 s/);
+  assert.deepEqual(w.seen.sleep, Array(10).fill(3000));
+});
+
+test('#588: a PR head the API shows late gets the status of the run that already checked it, without running again', () => {
+  const NEW = 'c'.repeat(40);
+  const w = world({ head: NEW });
+  let prReads = 0;
+  w.deps.gh = (gh => args => (args[0] === 'pr' ? JSON.stringify({ ...PR, headRefOid: ++prReads <= 4 ? HEAD : NEW }) : gh(args)))(w.deps.gh);
+  assert.equal(checks([], w.deps), 0);
+  assert.equal(w.seen.run.length, 2);
+  assert.equal(w.seen.sleep.length, 3);
+  assert.deepEqual(w.notPosted(), []);
+  assert.equal(w.posts().length, 1);
+  assert.equal(w.posts()[0][1], `repos/acme/widgets/statuses/${NEW}`);
+  assert.equal(w.field(w.posts()[0], 'state'), 'success');
+});
+
+test('#588: a PR head that stays old for the whole wait exits non-zero with the reason, and a failing run still says it failed', () => {
+  const w = world({ head: 'c'.repeat(40), failing: ['npm run lint'] });
+  assert.notEqual(checks([], w.deps), 0);
+  assert.deepEqual(w.posts(), []);
+  assert.match(w.seen.log.join('\n'), /^bstack\/checks: 1 of 2 failed: npm run lint$/m);
+  assert.match(w.notPosted()[0], /^not posted: head differs from the PR head/);
+});
+
+test('#588: a dirty tree is not waited on', () => {
+  const w = world({ head: 'c'.repeat(40), tree: '?? scratch.txt\n' });
+  checks([], w.deps);
+  assert.deepEqual(w.seen.sleep, []);
+  assert.deepEqual(w.posts(), []);
 });
 
 test('no PR posts nothing, says why and leaves the PR variables unset', () => {
@@ -118,6 +149,18 @@ test('a command that dirties the tree posts nothing and says why', () => {
   assert.equal(checks([], w.deps), 0);
   assert.deepEqual(w.posts(), []);
   assert.deepEqual(w.notPosted(), ['not posted: a check changed the tree']);
+});
+
+test('#595: a result is for the head the checks began on, so a commit made meanwhile gets none', () => {
+  const w = world();
+  const { git, run } = w.deps;
+  let moved = false;
+  w.deps.git = args => (moved && args.join(' ') === 'rev-parse HEAD' ? `${'c'.repeat(40)}\n` : git(args));
+  w.deps.run = (...args) => { moved = true; return run(...args); };
+  w.deps.gh = (gh => args => (args[0] === 'pr' && moved ? JSON.stringify({ ...PR, headRefOid: 'c'.repeat(40) }) : gh(args)))(w.deps.gh);
+  assert.equal(checks([], w.deps), 0);
+  assert.deepEqual(w.posts(), []);
+  assert.match(w.notPosted()[0], /the checks ran on aaaaaaa, and the head is ccccccc now/);
 });
 
 test('a missing checks file is a setup error and nothing runs', () => {
@@ -206,7 +249,7 @@ test('a status GitHub refuses is a setup error with its message', () => {
 });
 
 test('the CLI runs every command in a real repo and reports why nothing was posted', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-'));
+  const dir = tempFolder('bstack-checks-');
   try {
     const repo = path.join(dir, 'repo');
     const bin = path.join(dir, 'bin');
@@ -249,7 +292,7 @@ test('a cargo command runs under the target lock, any other command as written',
 // #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists or
 // the ignored deps/ (installed dependencies, as node_modules) is missing.
 function baseFixture({ badOnBase, newCheck = false }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-checks-base-'));
+  const dir = tempFolder('bstack-checks-base-');
   const origin = path.join(dir, 'origin.git');
   const repo = path.join(dir, 'repo');
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8', stdio: 'pipe' });

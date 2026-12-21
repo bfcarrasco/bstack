@@ -1,9 +1,9 @@
 // #398: a judge that is not a Claude Code subagent checks and posts its verdict by command.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
@@ -39,7 +39,7 @@ const commentFile = calls => calls.find(a => a[1] === 'comment');
 test('#398: the command posts the same comment and status as the Claude Code hook for the same report', () => {
   const hook = recording();
   const bodies = [];
-  const keep = calls => (cwd, args) => { if (args[1] === 'comment') bodies.push(fs.readFileSync(args.at(-1), 'utf8')); return calls.gh(cwd, args); };
+  const keep = calls => (cwd, args, input) => { if (args[1] === 'comment') bodies.push(input); return calls.gh(cwd, args); };
   deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: PASSING }, { gh: keep(hook), read: () => [], save: () => assert.fail('nothing should be saved') });
   const command = recording();
   const out = verdictPost({ report: PASSING, cwd: '/repo' }, { gh: keep(command), save: () => assert.fail('nothing should be saved') });
@@ -167,7 +167,7 @@ test('#398: the author comes from the environment when the caller names none', (
 
 // gh is node itself under that name, so `gh pr ...` and `gh api ...` run the files pr and api in the cwd.
 function fakeGh() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-command-'));
+  const dir = tempFolder('bstack-verdict-command-');
   const bin = path.join(dir, 'bin');
   const work = path.join(dir, 'work');
   const log = path.join(dir, 'gh.log');
@@ -178,24 +178,53 @@ function fakeGh() {
   else fs.symlinkSync(process.execPath, gh);
   const record = cmd => `require('fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(cmd)} + ' ' + process.argv.slice(2).join(' ') + '\\n');\n`;
   const view = JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, baseRefName: 'main', comments: [] });
-  fs.writeFileSync(path.join(work, 'pr'), `${record('pr')}if (process.argv[2] === 'view') process.stdout.write(${JSON.stringify(view)});\n`);
+  const body = path.join(dir, 'body.md');
+  const keepBody = `if (process.argv[2] === 'comment') { require('fs').writeFileSync(${JSON.stringify(body)}, require('fs').readFileSync(0)); process.stdout.write(${JSON.stringify(`${PR7}#issuecomment-99`)}); }\n`;
+  fs.writeFileSync(path.join(work, 'pr'), `${record('pr')}${keepBody}if (process.argv[2] === 'view') process.stdout.write(${JSON.stringify(view)});\n`);
   fs.writeFileSync(path.join(work, 'api'), record('api'));
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: dir, USERPROFILE: dir, CLAUDECODE: '', T3CODE_THREAD_ID: '', CLAUDE_CODE_SESSION_ID: '' };
   const reportFile = text => { const file = path.join(dir, 'report.md'); fs.writeFileSync(file, text); return file; };
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
-  return { work, env, reportFile, calls };
+  const posted = () => (fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '');
+  return { dir, work, env, reportFile, calls, posted };
 }
+
+test('#512: with no writable temp folder the stop hook still posts a FAIL on the PR and tells the session', () => {
+  const { dir, work, env, calls, posted } = fakeGh();
+  const full = path.join(dir, 'full-temp');
+  fs.writeFileSync(full, '');
+  const tempAtQuota = { ...env, TMPDIR: full, TEMP: full, TMP: full };
+  const failing = `PR 7 in o/r breaks checkout.${block([REGRESSION])}${LINE}: FAIL pr=7 sha=${SHA}`;
+  const run = spawnSync(process.execPath, [VERDICT], { cwd: work, env: tempAtQuota, encoding: 'utf8', input: JSON.stringify({ agent_type: 'bstack:judge', cwd: work, last_assistant_message: failing }) });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(JSON.parse(run.stdout).systemMessage, `bstack: verdict posted on ${PR7}`);
+  assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file -$/m);
+  assert.match(posted(), new RegExp(`^bstack-judge: FAIL (tier=\\d )?blocking=1 sha=${SHA}$`, 'm'));
+  assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=failure `, 'm'));
+});
+
+test('#512: with no writable temp folder the guard still posts a saved verdict at the merge', () => {
+  const { dir, work, env, calls, posted } = fakeGh();
+  const full = path.join(dir, 'full-temp');
+  fs.writeFileSync(full, '');
+  const guard = new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url).href;
+  const script = `const { realDeps } = await import(${JSON.stringify(guard)}); realDeps.postComment(process.cwd(), ${JSON.stringify(PR7)}, 'saved verdict body');`;
+  const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { cwd: work, env: { ...env, TMPDIR: full, TEMP: full, TMP: full }, encoding: 'utf8' });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(calls(), new RegExp(`^pr comment ${PR7.replace(/[./]/g, '\\$&')} --body-file -$`, 'm'));
+  assert.equal(posted(), 'saved verdict body');
+});
 
 test('#398: verdict.mjs post with a report file posts the comment and the status, exit 0', () => {
   const { work, env, reportFile, calls } = fakeGh();
   const run = spawnSync(process.execPath, [VERDICT, 'post', reportFile(PASSING), '--provider', 'antigravity', '--model', 'gemini-4-carbon', '--session', 'thread-1'], { cwd: work, env, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { posted: PR7 });
-  assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file /m);
+  assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file -$/m);
   assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=antigravity/gemini-4-carbon/thread-1 `, 'm'));
 });
 
-const PLUGIN = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-verdict-antigravity-'));
+const PLUGIN = tempFolder('bstack-verdict-antigravity-');
 after(() => fs.rmSync(PLUGIN, { recursive: true, force: true }));
 
 test('#416: an Antigravity judge that runs its skill\'s command with the id the session-start hook gave it is recorded by that id', () => {
@@ -254,6 +283,7 @@ for (const [misuse, args, message] of MISUSES) {
 
 test('#408: a failure in the SubagentStop hook still says the hook failed', () => {
   const run = spawnSync(process.execPath, [VERDICT], { input: 'not json', encoding: 'utf8' });
-  assert.equal(run.status, 1);
+  assert.equal(run.status, 0);
   assert.match(run.stderr, /^bstack verdict hook failed: /);
+  assert.match(JSON.parse(run.stdout).systemMessage, /^bstack: the verdict hook failed \(.+\), so the judge's verdict may not be posted\. Run a fresh bstack:judge agent for it\.$/);
 });

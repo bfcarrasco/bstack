@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -67,7 +68,7 @@ test('--require-list: no list is exit 2 with a message, a list that holds no pat
 });
 
 test('--names wins over the env variable, which wins over the default file', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'public-text-'));
+  const dir = tempFolder('public-text-');
   const file = path.join(dir, 'names.txt');
   fs.writeFileSync(file, 'nomatchanywhere\n');
   const defaultFile = path.join(dir, 'default.txt');

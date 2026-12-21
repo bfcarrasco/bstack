@@ -9,7 +9,7 @@ import { dayRange } from './transcripts.mjs';
 export const CODE = /^(feat|fix|refactor|perf)(\(|!|:)/i;
 const FIX = /^fix(\(|!|:)/i;
 const REVERT = /^revert/i;
-const INTRODUCED_BY = /^Introduced-by:\s*#(\d+)\s*$/gim;
+export const INTRODUCED_BY = /^Introduced-by:\s*#(\d+)\s*$/gim;
 const LOG_FORMAT = '--format=%x1e%h%x1f%cI%x1f%s%x1f%b';
 
 export function parseLog(raw) {
@@ -22,8 +22,9 @@ export function parseLog(raw) {
 const numbers = (text, re) => new Set([...text.matchAll(re)].map(m => Number(m[1])));
 
 // commits oldest first. A named PR counts only when it is an earlier code PR in the log;
-// an `Introduced-by` line counts as written, also for a PR older than the log.
-export function followUps(commits) {
+// an `Introduced-by` line counts as written, also for a PR older than the log. `counted` says
+// which commits are PRs that can be named; the default is the code PRs.
+export function followUps(commits, counted = c => CODE.test(c.subject)) {
   const out = [];
   commits.forEach((c, i) => {
     const introducedBy = numbers(c.body, INTRODUCED_BY);
@@ -35,7 +36,7 @@ export function followUps(commits) {
     const signal = REVERT.test(c.subject) ? 'revert' : FIX.test(c.subject) ? 'names' : null;
     if (!signal) return;
     const named = numbers(`${c.subject}\n${c.body}`, /#(\d+)\b/g);
-    const earlier = new Set(commits.slice(0, i).filter(t => t.pr && CODE.test(t.subject)).map(t => t.pr));
+    const earlier = new Set(commits.slice(0, i).filter(t => t.pr && counted(t)).map(t => t.pr));
     for (const pr of named) if (pr !== c.pr && earlier.has(pr)) out.push({ fix: c, introduced: pr, signal });
   });
   return out;

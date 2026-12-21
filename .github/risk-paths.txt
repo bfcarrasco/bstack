@@ -1,5 +1,6 @@
 plugins/bstack/scripts/guard.mjs
 plugins/bstack/scripts/risk-tier.mjs
+plugins/bstack/scripts/train.mjs
 plugins/bstack/hooks/hooks.json
 plugins/bstack/scripts/lib/base-policy.mjs
 plugins/bstack/scripts/lib/cap-ok.mjs
@@ -14,4 +15,8 @@ plugins/bstack/scripts/lib/paths.mjs
 plugins/bstack/scripts/lib/pending.mjs
 plugins/bstack/scripts/lib/rounds.mjs
 plugins/bstack/scripts/lib/shell.mjs
+plugins/bstack/scripts/lib/train.mjs
 plugins/bstack/scripts/lib/verdicts.mjs
+plugins/bstack/skills/verify/browser-check-run.mjs
+plugins/bstack/skills/verify/browser-check.js
+plugins/bstack/skills/verify/browser-status.mjs

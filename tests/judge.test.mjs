@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { agentInput, agentPlan, decide as guardDecide, judgeMayStart } from '../plugins/bstack/scripts/guard.mjs';
+import { agentPlan, decide as guardDecide, judgeMayStart } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, kindOf, latestFor, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -155,7 +155,7 @@ test('old reviewer verdicts and adversary results still satisfy the gate on thei
 const resultRecords = comments => statusRecords(resultStatuses(comments, PR5).split('\n').filter(Boolean).map(l => JSON.parse(l)), PR5);
 
 test('a judge is not started twice on a judged head', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
   assert.match(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
   assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
@@ -163,34 +163,36 @@ test('a judge is not started twice on a judged head', () => {
   assert.equal(start('bstack:judge', [judged({ result: 'PASS' }, { sha: OLD })]), null);
 });
 
-const startJudge = (opts, prompt = 'PR 5 in o/r', model) => agentInput({ tool_name: 'Agent', tool_input: { description: 'judge', subagent_type: 'bstack:judge', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
+// The model a refused start asks for, or null when the call starts as it is.
+const askedModel = (input, d) => /model: "(\w+)"/.exec(guardDecide(input, d) ?? '')?.[1] ?? null;
+const startJudge = (opts, prompt = 'PR 5 in o/r', model) => askedModel({ tool_name: 'Agent', tool_input: { description: 'judge', subagent_type: 'bstack:judge', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
 
 test('the judge starts on opus for tier 2 and risk paths, on sonnet otherwise, whatever the caller asked', () => {
-  assert.equal(startJudge({ diff: DATA_DIFF }).model, 'opus');
-  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: 'app/**\n' }).model, 'opus');
-  assert.equal(startJudge({ diff: CODE_DIFF }).model, 'sonnet');
-  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'opus').model, 'sonnet');
-  assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'haiku').model, 'opus');
-  assert.equal(startJudge({ diff: OUTBOUND_DIFF }).model, 'opus');
-  assert.equal(startJudge({ diff: OUTBOUND_DIFF, exposure: 'internal\n' }).model, 'sonnet', 'an internal repo lowers an outbound call to tier 1');
-  assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }).model, 'opus', 'but not a deletion');
-  const kept = startJudge({ diff: CODE_DIFF });
-  assert.deepEqual({ ...kept, model: undefined }, { description: 'judge', subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', model: undefined }, 'the rest of the input is kept');
+  assert.equal(startJudge({ diff: DATA_DIFF }), 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: 'app/**\n' }), 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF }), 'sonnet');
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'opus'), 'sonnet');
+  assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'haiku'), 'opus');
+  assert.equal(startJudge({ diff: OUTBOUND_DIFF }), 'opus');
+  assert.equal(startJudge({ diff: OUTBOUND_DIFF, exposure: 'internal\n' }), 'sonnet', 'an internal repo lowers an outbound call to tier 1');
+  assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }), 'opus', 'but not a deletion');
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'sonnet'), null, 'the model the table gives starts');
+  assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'opus'), null);
 });
 
 test('a judge whose PR cannot be read or named starts on opus', () => {
-  assert.equal(startJudge({ diff: CODE_DIFF }, 'Judge the branch feat/x.').model, 'opus');
-  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: () => new Error('HTTP 502') }).model, 'opus');
-  assert.equal(startJudge({ diff: '' }).model, 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'Judge the branch feat/x.'), 'opus');
+  assert.equal(startJudge({ diff: CODE_DIFF, riskPaths: () => new Error('HTTP 502') }), 'opus');
+  assert.equal(startJudge({ diff: '' }), 'opus');
 });
 
-const startWorker = (opts, prompt, model) => agentInput({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
+const startWorker = (opts, prompt, model) => askedModel({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
 const ticket = tier => ({ body: `## What to build\nX.\n\nExpected tier: ${tier}\n`, url: 'https://github.com/o/r/issues/12' });
 
 test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an internal repo, else on the session model', () => {
   const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
-  assert.equal(startWorker(internal, 'Build #12.').model, 'sonnet');
-  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.').model, 'sonnet');
+  assert.equal(startWorker(internal, 'Build #12.'), 'sonnet');
+  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.'), 'sonnet');
   const session = [
     [{ ...internal, issues: { 12: ticket(2) } }, 'Build #12.'],
     [{ issues: { 12: ticket(1) } }, 'Build #12.'],
@@ -210,7 +212,7 @@ test('#238: a worker builds on sonnet only when every ticket it references, by #
   const internal = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(1), 14: ticket(0) } };
   const prompts = ['Build #12, see also #14.', 'After #14 merges, build #12.', 'Build https://github.com/o/r/issues/12.',
     'Build https://github.com/o/r/issues/12#issuecomment-99.', 'Build https://github.com/o/r/issues/12/ now.', 'Build o/r#12 after #14 merges.'];
-  for (const prompt of prompts) assert.equal(startWorker(internal, prompt)?.model, 'sonnet', prompt);
+  for (const prompt of prompts) assert.equal(startWorker(internal, prompt), 'sonnet', prompt);
   const high = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(2), 14: ticket(0) } };
   for (const prompt of ['After #14 merges, build #12.', 'Step #1: build #12.', 'Build https://github.com/o/r/issues/14 and #12.']) {
     assert.equal(startWorker(high, prompt), null, `${prompt} keeps the session model: #12 is tier 2`);
@@ -226,8 +228,8 @@ test('#238: a worker prompt with many references makes a bounded number of gh ca
   const issues = Object.fromEntries(Array.from({ length: 60 }, (_, k) => [100 + k, ticket(0)]));
   const many = (extra, prompt) => {
     const { d, calls } = github({ exposure: 'internal\n', issues: { 12: ticket(1), ...issues, ...extra } });
-    const out = agentInput({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt }, cwd: '/repo' }, d);
-    return { model: out?.model ?? null, calls: calls.length };
+    const out = askedModel({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt }, cwd: '/repo' }, d);
+    return { model: out, calls: calls.length };
   };
   const pasted = `Build #12. Context: ${Array.from({ length: 60 }, (_, k) => `#${100 + k}`).join(' ')}`;
   const long = many({}, pasted);
@@ -244,9 +246,9 @@ test('#238: a worker prompt with many references makes a bounded number of gh ca
 test('other agents start unchanged and read nothing', () => {
   const { d, calls } = github({});
   for (const type of ['Explore', 'bstack:reviewer', 'bstack:adversary', 'general-purpose', undefined]) {
-    assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null);
+    assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null);
   }
-  assert.equal(agentInput({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: '/repo' }, d), null);
+  assert.equal(askedModel({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: '/repo' }, d), null);
   assert.deepEqual(calls, []);
 });
 
@@ -309,10 +311,26 @@ test('#321: only a build lane with two failed lanes selects the strongest model,
 test('#321: an unknown kind, bad arguments or a ticket that cannot be read exit with the usage line', async () => {
   const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
   const ask = args => modelOf(['lane', ...args], github({ issues: { 12: ticket(1) } }).d, '/repo');
-  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13']]) {
+  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r', 'x'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13'], ['build', '12', '-R', 'o/r', '13']]) {
     assert.throws(() => ask(args), /usage: model\.mjs/, JSON.stringify(args));
   }
   assert.throws(() => ask(['build', '13', '-R', 'o/r']), /cannot read ticket o\/r#13[\s\S]*usage: model\.mjs/);
+});
+
+test('#635: a lane given -R without an issue answers as without -R, and the issue may stand before or after -R', async () => {
+  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
+  const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
+  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
+  for (const kind of ['build', 'research', 'mechanical']) {
+    assert.deepEqual(lane([kind, '-R', 'o/r']), lane([kind]), kind);
+    assert.deepEqual(lane([kind, '-R', 'o/r', '--failed', '2']), lane([kind, '--failed', '2']), kind);
+    assert.deepEqual(lane([kind, '-R', 'o/r', '12'], internal), lane([kind, '12', '-R', 'o/r'], internal), kind);
+  }
+  assert.deepEqual(lane(['build', '-R', 'o/r', '12'], internal), { model: 'sonnet', effort: 'medium' });
+  const script = fileURLToPath(new URL('../plugins/bstack/scripts/model.mjs', import.meta.url));
+  const cli = spawnSync(process.execPath, [script, 'lane', 'research', '-R', 'o/r'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.deepEqual(JSON.parse(cli.stdout), { model: 'sonnet', effort: 'medium' });
 });
 
 test('#333: a repeated flag exits 2 and the message names the flag, whatever its second value', () => {
@@ -342,7 +360,7 @@ test('PR 267 F1: a blocking result on a head closes the gate for that head, what
 });
 
 test('PR 267 F1: no judge is started on a head that already has a blocking result, old reviewer and adversary results included', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   for (const type of ['bstack:judge']) {
     for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
       assert.match(start(type, blocked) ?? '', /for head aaaaaaa, a blocking result.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
@@ -359,7 +377,7 @@ test('PR 267 F2: the owner OK on a judge UNPROVEN does not merge past a blocking
 });
 
 test('PR 267 F3: a judge on a tier 0 PR starts on the smaller model, and the gate still asks no verdict', () => {
-  assert.equal(startJudge({ diff: DOCS_DIFF }, 'PR 5 in o/r', 'opus').model, 'sonnet');
+  assert.equal(startJudge({ diff: DOCS_DIFF }, 'PR 5 in o/r', 'opus'), 'sonnet');
   assert.equal(merge({ diff: DOCS_DIFF }), null);
 });
 
@@ -367,7 +385,7 @@ test('PR 267: the guard reads GitHub with a short timeout before an agent starts
   const { agentDeps } = await import('../plugins/bstack/scripts/guard.mjs');
   const seen = [];
   const deps = agentDeps((cwd, args, timeout) => { seen.push(timeout); throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }); });
-  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, deps).model, 'opus');
+  assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, deps), 'opus');
   assert.ok(seen.length > 0 && seen.every(t => t <= 10000), JSON.stringify(seen));
 });
 
@@ -395,10 +413,10 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
 test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
   const { d, calls } = github({ diff: DATA_DIFF, exposure: 'internal\n', issues: { 12: ticket(1) } });
   for (const type of ['worker', 'judge', 'acme:worker', 'acme:judge', 'bstack:workers']) {
-    assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null, type);
+    assert.deepEqual(agentPlan({ agent: type, task: 'PR 5 in o/r, #12', model: 'haiku', cwd: '/repo' }, d), {}, type);
   }
   assert.deepEqual(calls, []);
-  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d).model, 'sonnet');
+  assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d), 'sonnet');
 });
 
 test('PR 267 round 5 F1: only a judge that ran on a tier 2 change counts as the interrogate result', () => {
@@ -438,7 +456,7 @@ test('PR 267 round 5 F2: a model the caller names for a worker wins; for a judge
   const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
   for (const model of ['fable', 'haiku', 'opus', 'sonnet']) assert.equal(startWorker(internal, 'Build #12.', model), null, model);
   assert.equal(startWorker({ ...internal, issues: { 12: ticket(2) } }, 'Build #12.', 'haiku'), null);
-  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable').model, 'sonnet');
+  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable'), 'sonnet');
 });
 
 test('#397: judge.mayStart takes { agent, task, cwd } or { agent, pr, repo, cwd } and denies a second judge on a judged head', () => {
@@ -456,5 +474,23 @@ test('#397: agent.plan takes { agent, task, model, cwd } and returns only the mo
   assert.deepEqual(agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, d), { model: 'sonnet' });
   assert.deepEqual(agentPlan({ agent: 'bstack:worker', task: 'Build #12.', model: 'haiku', cwd: '/repo' }, d), {});
   assert.deepEqual(agentPlan({ agent: 'Explore', task: 'PR 5 in o/r', cwd: '/repo' }, d), {});
-  assert.equal(agentInput({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, d).model, 'sonnet');
+  assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, d), 'sonnet');
+});
+
+test('#522: a judge on a wrong or missing model or a wrong effort is refused with the values to name, and the same call with them starts', () => {
+  const start = given => guardDecide({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', ...given }, cwd: '/repo' }, github({ diff: CODE_DIFF }).d);
+  assert.match(start({}) ?? '', /Nothing was started.*same call again with model: "sonnet" and everything else unchanged/);
+  assert.match(start({ model: 'opus' }) ?? '', /model: "sonnet"/);
+  assert.match(start({ model: 'opus', effort: 'low' }) ?? '', /model: "sonnet", effort: "medium"/);
+  const effortOnly = start({ model: 'sonnet', effort: 'max' }) ?? '';
+  assert.match(effortOnly, /effort: "medium"/);
+  assert.doesNotMatch(effortOnly, /model: "/);
+  assert.equal(start({ model: 'sonnet' }), null, 'without an effort the agent file gives it');
+  assert.equal(start({ model: 'sonnet', effort: 'medium' }), null);
+});
+
+test('#522: the judge rows and the agent file give the same effort', () => {
+  const agent = fs.readFileSync(new URL('../plugins/bstack/agents/judge.md', import.meta.url), 'utf8');
+  const [effort] = /(?<=^effort: )\w+/m.exec(agent);
+  assert.deepEqual([...new Set(MODEL_TABLE.judge.map(r => r.effort))], [effort]);
 });

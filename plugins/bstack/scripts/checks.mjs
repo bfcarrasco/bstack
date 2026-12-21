@@ -4,14 +4,15 @@
 // `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
 // the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
 // the repo has one, unless --full. A command that fails runs again with the base tip checked out, so
-// the output tells a broken base (#421) from a failure the change caused. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
+// the output tells a broken base (#421) from a failure the change caused. When the PR still shows an older
+// head, it reads the PR again for a while and exits 2 if the head it checked never shows. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
-import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
+import { CHECKS_CONTEXT, ghFirstLine as firstLine, headState, postBlocker } from './lib/checks-context.mjs';
 import { commentRatchet } from './lib/ratchet.mjs';
 import { BASELINE } from './comments.mjs';
 import { isMain } from './lib/is-main.mjs';
@@ -21,13 +22,17 @@ import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
 const DESCRIPTION_MAX = 140;
-const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,baseRefOid,state';
 const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
 const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
+const HEAD_READS = 10;
+const HEAD_READ_GAP_MS = 3000;
 
-const firstLine = err => String(err?.stderr || err?.message || err).trim().split(/\r?\n/)[0];
 const short = sha => String(sha).slice(0, 7);
+const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// Right after a push the API can still show the old PR head; nothing else stands in the way of posting.
+const prLags = state => Boolean(state.pr) && state.head !== state.pr.headRefOid && !postBlocker({ ...state, head: state.pr.headRefOid });
 
 export const commandsOf = text => text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
 
@@ -63,7 +68,7 @@ export function withBaseNote(description, { base, tip, failing, failed }) {
   return description.slice(0, DESCRIPTION_MAX - note.length) + note;
 }
 
-export function checks(argv, { git, gh, run, readFile, env, log }) {
+export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }) {
   let opts;
   try { opts = parseArgs(argv); } catch (err) { log(err.message); return 2; }
 
@@ -76,23 +81,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   for (const [file, set] of [[CHECKS_FILE, list => { commands = list; }], [FAST_CHECKS_FILE, list => { fastCommands = list; }]]) {
     try { set(listed(file)); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${file}: ${firstLine(err)}`); return 2; } }
   }
-  const snapshot = () => {
-    const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
-    try {
-      state.pr = JSON.parse(gh(['pr', 'view', ...(opts.pr ? [opts.pr] : []), ...(opts.repo ? ['-R', opts.repo] : []), '--json', PR_FIELDS]));
-    } catch (err) {
-      state.prError = firstLine(err);
-    }
-    return state;
-  };
-  const blocker = ({ head, dirty, pr, prError }) => {
-    if (!pr) return `no PR (${prError})`;
-    if (pr.state !== 'OPEN') return `no open PR (#${pr.number} is ${String(pr.state).toLowerCase()})`;
-    if (!repoOfUrl(pr.url)) return `no repo in the PR url ${pr.url}`;
-    if (head !== pr.headRefOid) return `head ${short(head)} differs from the PR head ${short(pr.headRefOid)}`;
-    if (dirty) return 'uncommitted or untracked changes';
-    return null;
-  };
+  const snapshot = () => headState(opts, { git, gh });
 
   const mergeBase = pr => { try { return git(['merge-base', 'HEAD', pr.baseRefOid || `origin/${pr.baseRefName}`]).trim(); } catch { return null; } };
 
@@ -112,7 +101,7 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
     if (base) childEnv.BSTACK_BASE_SHA = base;
   }
 
-  const fastOn = fastCommands.length && !opts.full && !blocker(before) ? fastBasis(before.pr, gh, log) : null;
+  const fastOn = fastCommands.length && !opts.full && !postBlocker(before) ? fastBasis(before.pr, gh, log) : null;
   if (fastOn) commands = fastCommands;
 
   const results = [];
@@ -134,8 +123,18 @@ export function checks(argv, { git, gh, run, readFile, env, log }) {
   if (onBase?.failing.length) description = withBaseNote(description, { ...onBase, failed: failedCommands.length });
   log(`${CONTEXT}: ${description}`);
 
-  const after = snapshot();
-  const reason = blocker(before) ?? (after.dirty ? 'a check changed the tree' : blocker(after));
+  let after = snapshot();
+  const waitSeconds = HEAD_READS * HEAD_READ_GAP_MS / 1000;
+  if (after.head === before.head && prLags(after)) {
+    log(`#${after.pr.number} shows ${short(after.pr.headRefOid)} as its head, not ${short(after.head)}: reading it again for up to ${waitSeconds} s`);
+    for (let read = 0; read < HEAD_READS && prLags(after); read++) { sleep(HEAD_READ_GAP_MS); after = snapshot(); }
+  }
+  const moved = after.head !== before.head ? `the checks ran on ${short(before.head)}, and the head is ${short(after.head)} now` : null;
+  if (!moved && prLags(after)) {
+    log(`not posted: head differs from the PR head: ${short(after.head)} here, ${short(after.pr.headRefOid)} on #${after.pr.number} after ${waitSeconds} s. Push this commit, then run the checks again.`);
+    return 2;
+  }
+  const reason = (prLags(before) ? null : postBlocker(before)) ?? moved ?? (after.dirty ? 'a check changed the tree' : postBlocker(after));
   if (reason) {
     log(`not posted: ${reason}`);
     return passed ? 0 : 1;
@@ -232,6 +231,7 @@ export function realDeps() {
     readFile: file => fs.readFileSync(file, 'utf8'),
     env: process.env,
     log: line => console.log(line),
+    sleep: pause,
   };
 }
 

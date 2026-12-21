@@ -13,6 +13,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | How or why does something work; no change | [investigate](playbooks/investigate.md) |
 | Something is broken | [bug-fix](playbooks/bug-fix.md) |
 | New behaviour | [feature](playbooks/feature.md) |
+| A request to change how a page looks, reads or is laid out, or several such tweaks | [ui-session](playbooks/ui-session.md) |
 | Same behaviour, better shape | [refactor](playbooks/refactor.md) |
 | Schema, stored data, or a file or payload format others read | [migration](playbooks/migration.md) |
 | An issue to build, or "the next ticket" | [ticket](playbooks/ticket.md) |
@@ -21,13 +22,14 @@ description: The engineering method for every code task (bug fix, feature, refac
 | A goal to run without the user in T3 Code (its delegate tools are loaded), or work across repos | the `bstack:orchestrator` skill; a lane it started (a brief with a Result form) is a ticket |
 | "Keep going until X", or a run without the user outside T3 Code | [autonomous-run](playbooks/autonomous-run.md) |
 | Review or clean up a whole repo | the `bstack:audit` skill |
+| The scheduled fast-lane batch of a repo | [fast-lane-batch](playbooks/fast-lane-batch.md) |
 | Incoming issues to sort | the `bstack:triage` skill |
 
 When several fit, the riskiest wins. Every route that changes code ends in ship, except a vibe branch the user discards (always for a `plan:prototype` ticket). A change to CI workflows also follows [ci](ci.md).
 
 ## Risk tier
 
-Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff (or `--pr <n>`); it prints the gate steps. The guard recomputes it from the PR diff. Treat a change as riskier, never as safer.
+Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff; it prints the gate steps. Land and the guard recompute it from the PR diff. Treat a change as riskier, never as safer.
 
 - **0** docs only: nothing.
 - **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.
@@ -39,8 +41,8 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 
 Spend weekly quota where risk is.
 - Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
-- Worker and judge: the guard sets `model` from a table in code unless a worker call names one. On another provider, `model.mjs judge|worker ... --provider <name>` prints it.
-- Mechanical work you delegate (polling CI, bulk renames): a Haiku subagent is enough.
+- Worker and judge: name the `model` that `node "<bstack scripts>/model.mjs" judge <pr>|worker <issue> -R owner/repo` prints (`session`: name none). The guard refuses a judge on another, and a worker without one the table asks for; a worker may name its own. `--provider <name>` prints it for another provider.
+- Mechanical work you delegate (bulk renames): a Haiku subagent is enough.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
 
 ## Subagents
@@ -49,7 +51,7 @@ Delegate when it pays: independent pieces that can run in parallel (a `bstack:wo
 
 - The judge is never optional: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- A new ticket gets a fresh worker when a worker builds it. At most three builders at once where builds share a target dir (`CARGO_TARGET_DIR`): more only queue on its lock.
+- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
 - Parallel work in one repo uses one worktree per agent.
 
 ## Gates

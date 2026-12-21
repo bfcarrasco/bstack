@@ -1,4 +1,4 @@
-(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true } = {}) => {
+(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true, keys = false } = {}) => {
   const IGNORED = '[hidden], [aria-hidden="true"], dialog:not([open]), template';
   const PLACEHOLDER = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}/g;
   const CONTROLS = 'input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea';
@@ -16,6 +16,20 @@
     return chain.join(' > ');
   };
 
+  const oneLine = text => text?.replace(/\s+/g, ' ').trim();
+
+  const FINDING_KEYS = {
+    'duplicate-id': ({ id, count }) => Array(count - 1).fill([id]),
+    'unlabeled-input': ({ el }) => [[el.tagName, ...['name', 'type', 'placeholder'].map(name => el.getAttribute(name))]],
+    'href-hash': ({ el, text }) => [[text, ...['title', 'aria-label'].map(name => el.getAttribute(name))]],
+    'template-placeholder': ({ text }) => [[text]],
+  };
+
+  const staticFinding = ({ el, ...shown }) => ({
+    ...shown,
+    ...(keys && { keys: FINDING_KEYS[shown.check]({ ...shown, el }).map(key => JSON.stringify([shown.check, shown.path, ...key.map(oneLine)])) }),
+  });
+
   const freeze = doc => {
     const style = doc.createElement('style');
     style.textContent = FREEZE;
@@ -29,6 +43,36 @@
     return { doc: document, size: resize, close() {} };
   };
 
+  const REST_MS = 300;
+  const REST_LIMIT_MS = 2000;
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const samePage = (a, b) => a.origin + a.pathname.replace(/\/$/, '') === b.origin + b.pathname.replace(/\/$/, '');
+
+  const settle = async frame => {
+    let doc = frame.contentDocument;
+    let quiet = 0;
+    for (let waited = 0; quiet < REST_MS && waited < REST_LIMIT_MS; waited += 50) {
+      await pause(50);
+      const now = frame.contentDocument;
+      if (now !== doc || now?.readyState !== 'complete') {
+        doc = now;
+        quiet = 0;
+      } else quiet += 50;
+    }
+  };
+
+  const refusal = async (frame, path) => {
+    if (!frame.contentDocument) return `${path} refuses framing (X-Frame-Options or CSP frame-ancestors) or is on another origin; the check loads each page in an iframe`;
+    await settle(frame);
+    const win = frame.contentWindow;
+    const landed = win?.location && new URL(win.location.href);
+    const status = win?.performance?.getEntriesByType('navigation')[0]?.responseStatus;
+    if (!landed) return `${path} cannot be read in the frame; use the headless check`;
+    if (!samePage(landed, new URL(path, location.href))) return `${path} redirected to ${landed.pathname + landed.search}; pass the page it lands on, or run the headless check, which can sign in`;
+    if (!status) return `${path} did not tell its status to the browser; use the headless check`;
+    if (status >= 400) return `${path} answered ${status} without a page to check`;
+  };
+
   const openInFrame = async (path, width) => {
     const frame = document.createElement('iframe');
     frame.setAttribute('aria-hidden', 'true');
@@ -37,11 +81,12 @@
     frame.src = path;
     document.body.append(frame);
     await loaded;
-    const doc = frame.contentDocument;
-    if (!doc) {
+    const refused = await refusal(frame, path);
+    if (refused) {
       frame.remove();
-      throw new Error(`${path} refuses framing (X-Frame-Options or CSP frame-ancestors) or is on another origin; the check loads each page in an iframe`);
+      throw new Error(refused);
     }
+    const doc = frame.contentDocument;
     await freeze(doc);
     return { doc, size: async w => { frame.style.width = `${w}px`; }, close: () => frame.remove() };
   };
@@ -71,8 +116,8 @@
       seen.set(el.id, [...(seen.get(el.id) ?? []), el]);
     }
     for (const [id, els] of seen) if (els.length > 1) found.push({ check: 'duplicate-id', id, count: els.length });
-    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el) });
-    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim() });
+    for (const el of doc.querySelectorAll(CONTROLS)) if (!ignored(el) && !labelled(el)) found.push({ check: 'unlabeled-input', element: describe(el), el });
+    for (const el of doc.querySelectorAll('a[href="#"]')) if (!ignored(el)) found.push({ check: 'href-hash', element: describe(el), text: el.textContent.trim(), el });
     const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -152,7 +197,7 @@
       const view = await open(path, width);
       const over = overflow(view.doc);
       if (over) findings.push({ check: 'overflow', path, width, ...over });
-      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => ({ path, ...f })));
+      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => staticFinding({ path, ...f })));
       view.close();
     }
     if (sweep) report.push(...await breakpoints(path));

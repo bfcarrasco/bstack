@@ -3,7 +3,8 @@
 //   labels [-R owner/repo]           create the bstack labels a repo lacks; never edits or deletes one
 //   next [<parent>] [-R owner/repo]  the frontier: open tickets with no open blocker and no assignee,
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
-//                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable
+//                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable;
+//                                    only single command-shaped words there count, prose is ignored
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
 //                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
 //                                    names the lists that came back at their limit, so may miss work; reads only
@@ -29,7 +30,11 @@ export const LABELS = [
   ['needs-info', 'd876e3', 'Waiting for the reporter'],
   ['bug', 'd73a4a', 'Something is broken'],
   ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
+  ['overlap-lane', 'bfdadc', 'PR built while a ticket that shares files with it was built on another machine'],
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
+  ['fast-lane', '0052cc', 'Merged on green checks and a clean browser check, without a verdict'],
+  ['fast-lane-judged', 'bfdadc', 'The scheduled batch has judged this fast-lane PR'],
+  ['merge-train', '1d76db', 'Handed to the merge train, which checks it together with the other PRs that carry this'],
   ['wontfix', 'ffffff', 'Will not be done; the closing comment says why'],
 ];
 
@@ -54,6 +59,7 @@ export function ensureLabels(gh, repo) {
 const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary,body';
 
 const openBlockers = issue => (issue.blockedBy?.nodes ?? issue.blockedBy ?? []).filter(b => (b.state ?? 'OPEN') === 'OPEN');
+const blockerRefs = issue => openBlockers(issue).map(b => b.url ?? b.number);
 
 function classify(issue) {
   if (issue.state && issue.state !== 'OPEN') return 'closed';
@@ -67,7 +73,9 @@ const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIs
 
 const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
 const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
-const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => c.trim()).filter(Boolean);
+export const missingTools = (body, has = onPath) => proofSurface(body).filter(c => !has(c));
+const COMMAND_WORD = /^`?([A-Za-z0-9][\w.+-]*)`?$/;
+const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => COMMAND_WORD.exec(c.trim())?.[1]).filter(Boolean);
 
 export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
   if (tickets) {
@@ -92,10 +100,10 @@ function sort(issues, has) {
   const out = { ready: [], blocked: [], claimed: [], unprovable: [] };
   for (const i of issues) {
     const kind = classify(i);
-    const missing = kind === 'ready' ? proofSurface(i.body).filter(c => !has(c)) : [];
+    const missing = kind === 'ready' ? missingTools(i.body, has) : [];
     if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
-    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees) });
-    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: openBlockers(i).map(b => b.url ?? b.number) });
+    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
+    else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
     else if (kind !== 'closed') out[kind].push(brief(i));
   }
   return { next: out.ready[0] ?? null, ...out };

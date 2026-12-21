@@ -1,16 +1,16 @@
 // #400: the Antigravity plugin is built from the Claude Code plugin's sources, a check names a stale
 // copy, and its session-start hook injects context.text for the built plugin's own scripts folder.
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
 const BUILDER = path.join(PLUGIN, 'scripts', 'antigravity-plugin.mjs');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-antigravity-'));
+const temp = tempFolder('bstack-antigravity-');
 after(() => fs.rmSync(temp, { recursive: true, force: true }));
 
 const run = (args, opts = {}) => spawnSync(process.execPath, args, { encoding: 'utf8', ...opts });
@@ -173,7 +173,7 @@ test('#403: the built plugin has a judge skill made from the judge agent, ending
   for (const line of agentBody(agent).split('\n').filter(l => l && !/CLAUDE_PLUGIN_ROOT|never commit, push or post|As a subagent/.test(l))) {
     assert.ok(skill.includes(line), `the judge agent's line is in the skill: ${line}`);
   }
-  assert.doesNotMatch(skill, /CLAUDE_PLUGIN_ROOT|a hook posts|the guard picks/);
+  assert.doesNotMatch(skill, /CLAUDE_PLUGIN_ROOT|a hook posts|name the model/);
   const [command] = /node "<bstack scripts>\/verdict\.mjs" post .*$/m.exec(skill);
   const paragraphs = skill.trimEnd().split('\n\n');
   assert.match(paragraphs.at(-1), /^When it refuses, it exits 1 and nothing is posted: .*Correct the report file and run the same command again, in this session/);

@@ -1,8 +1,8 @@
+import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { checks } from '../plugins/bstack/scripts/checks.mjs';
 import { commentRatchet } from '../plugins/bstack/scripts/lib/ratchet.mjs';
@@ -17,7 +17,7 @@ const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function pr(files, baseline) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-ratchet-test-'));
+  const dir = tempFolder('bstack-ratchet-test-');
   tempDirs.push(dir);
   const git = (args, { input, buffer } = {}) => execFileSync('git', ['-C', dir, ...args], {
     encoding: buffer ? undefined : 'utf8', input, maxBuffer: 256 << 20, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
@@ -61,6 +61,7 @@ function checksRun(repo, head, { file = 'npm test\n', pr = true, baseRefOid } = 
     },
     env: {},
     log: line => log.push(line),
+    sleep: () => {},
   });
   const field = name => posts[0]?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   return { code, log: log.join('\n'), state: field('state'), description: field('description') };
@@ -88,10 +89,10 @@ test('#238: a local head ahead of the pushed PR head is counted and labelled as 
   repo.write('app.py', THREE);
   repo.commit('feat: more');
   const run = checksRun(repo, pushed);
-  assert.equal(run.code, 1);
+  assert.equal(run.code, 2);
   assert.match(run.log, /app\.py: baseline 1, local head 3\n/);
   assert.doesNotMatch(run.log, /: baseline \d+, PR head 3\n/);
-  assert.match(run.log, /not posted: head .* differs from the PR head/);
+  assert.match(run.log, /not posted: head differs from the PR head/);
 });
 
 test('#218: the checks run passes a PR that stays inside the baseline, and a repo without a baseline file is unaffected', () => {

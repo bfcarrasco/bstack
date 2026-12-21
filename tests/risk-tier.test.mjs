@@ -1,3 +1,4 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -466,7 +467,7 @@ test('a change to the repo risk policy file is tier 2, a nested file of that nam
 });
 
 test('risk-tier.mjs without --pr takes risk-paths.txt from the base ref, not the working tree, from any directory', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-cli-'));
+  const repo = tempFolder('bstack-tier-cli-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const listed = 'listed in .github/risk-paths.txt: app/main.py';
   const tier2FromRootAndSubdir = () => {
@@ -509,8 +510,16 @@ test('a stylesheet named like auth code is not auth or secrets code', () => {
   }
 });
 
+test('a text file named like auth code is not auth or secrets code (#626)', () => {
+  for (const p of ['plugins/bstack/skills/mode/playbooks/ui-session.md', 'docs/login.rst', 'notes/secrets.txt', 'guide/oauth.adoc']) {
+    const r = riskTier(file(p, { add: ['Show each tweak before the next.'] }));
+    assert.ok(r.tier < 2, `${p}: ${r.tier}`);
+    assert.ok(!r.reasons.some(x => x.startsWith('auth or secrets code')), `${p}: ${r.reasons.join('; ')}`);
+  }
+});
+
 test('auth code keeps tier 2 next to the stylesheet exemption', () => {
-  for (const p of ['auth/token.py', 'src/session.ts']) {
+  for (const p of ['auth/token.py', 'src/session.ts', 'app/auth.py', 'requirements-auth.txt']) {
     const r = riskTier(file(p, { add: ['x = 1'] }));
     assert.equal(r.tier, 2, p);
     assert.ok(r.reasons.includes(`auth or secrets code: ${p}`), r.reasons.join());
@@ -1101,7 +1110,7 @@ test('#197: any exposure but internal is external', () => {
 });
 
 test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixes in git config', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-tier-prefix-'));
+  const repo = tempFolder('bstack-tier-prefix-');
   const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { encoding: 'utf8' });
   const cli = config => JSON.parse(execFileSync(process.execPath, [SCRIPT, '--base', 'main'], {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_COUNT: String(config.length), ...Object.fromEntries(config.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]])) },
@@ -1122,7 +1131,8 @@ test('#197: risk-tier.mjs reads the diff whatever the user sets for diff prefixe
     for (const config of [[['diff.mnemonicPrefix', 'true']], [['diff.noprefix', 'true']], [['diff.srcPrefix', 'X/'], ['diff.dstPrefix', 'Y/']]]) {
       const r = cli(config);
       assert.deepEqual(r.reasons, [
-        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'code that removes files: app/new.py',
+        'SQL that deletes data: app/db.py', 'schema or migration file: drop.sql', 'SQL schema statement: drop.sql', 'SQL that deletes data: drop.sql',
+        'code that removes files: app/new.py',
       ], String(config));
       assert.equal(r.tier, 2, String(config));
     }
@@ -1310,6 +1320,35 @@ test('#202: code that only looks like a skipped test is quiet', () => {
   ];
   for (const [p, ...add] of ordinary) assert.deepEqual(reasonsOf(p, { add }), [], `${p}: ${add.join(' ')}`);
   for (const [p, line] of [['web/api.test.ts', "it.only('x', () => {});"], ['conftest.py', 'collect_ignore = ["test_slow.py"]']]) assert.deepEqual(reasonsOf(p, { del: [line] }), [], `removed: ${line}`);
+});
+
+test('#617: a skip marker inside a string literal is not a skipped test', () => {
+  const quoted = [
+    ['tests/judge-packet.test.mjs', "const HEAD = commit({ 'tests/test_app.py': 'import pytest\\n@pytest.mark.skip\\ndef test_a():\\n    assert 1\\n' });"],
+    ['tests/ui-only.test.mjs', "  no(withTest({ [UI_TEST]: suite.replace('test(', 'test.skip(') }), /^weakened check: test/);"],
+    ['tests/risk-tier.test.mjs', `  ['tests/api.test.mjs', "it.skip('flaky', () => {});"],`],
+    ['tests/api.test.mjs', "const source = `test.skip('x', () => {});`;"],
+    ['tests/api.test.mjs', 'const source = "describe.skip(\\"a\\", run); xit(\\"b\\", run);";'],
+    ['tests/api.test.mjs', "write('a.test.js', '{ it.only(\"x\", run); }');"],
+    ['tests/test_api.py', "write('tests/test_a.py', \"@pytest.mark.skip\\ndef test_a(): pass\")"],
+    ['crates/app/tests/api.rs', 'let source = "#[ignore]\\nfn slow() {}";'],
+  ];
+  for (const [p, ...add] of quoted) assert.deepEqual(reasonsOf(p, { add }), [], `${p}: ${add.join(' ')}`);
+});
+
+test('#617: a real skip still counts beside a string or a regex literal', () => {
+  const real = [
+    ['tests/api.test.mjs', "test.skip('x', () => {});"],
+    ['tests/api.test.mjs', "  it.skip(\"it's flaky\", () => {});"],
+    ['tests/api.test.mjs', "const name = 'x'; it.skip(name, () => {});"],
+    ['tests/api.test.mjs', "if (/['\"]/.test(x)) it.skip('a', () => {});"],
+    ['tests/api.test.mjs', "/* don't */ it.skip('a', () => {});"],
+    ['tests/api.test.mjs', `const s = '${'x'.repeat(1100)}'; it.skip('a', () => {});`],
+    ['tests/test_api.py', '@pytest.mark.skip(reason="it\'s slow")'],
+    ['crates/app/tests/api.rs', '#[ignore]'],
+    ['crates/app/tests/api.rs', '#[ignore = "slow"]'],
+  ];
+  for (const [p, ...add] of real) assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], `${p}: ${add.join(' ')}`);
 });
 
 test('#202: collect_ignore counts only for a path it did not ignore before', () => {
@@ -1710,4 +1749,57 @@ test('#471: a crafted line under the reading limit costs seconds at most and is 
     assert.ok(performance.now() - started < 10000, unit);
     assert.deepEqual([ci.reasons.includes(STEP_REMOVED), sh.tier], [true, 2], unit);
   }
+});
+
+const DELETES_DATA = 'SQL that deletes data';
+const deletesData = (p, opts) => riskTier(file(p, opts)).reasons.includes(`${DELETES_DATA}: ${p}`);
+
+test('#643: a diff that removes columns from a SELECT, or removes SQL, gives no SQL that deletes data', () => {
+  const unflagged = [
+    ['app/report.py', { del: ['    "SELECT id, name, TRUNCATE(price, 2) AS price, notes FROM orders"'], add: ['    "SELECT id, TRUNCATE(price, 2) AS price FROM orders"'] }],
+    ['app/report.py', { del: ['    "SELECT id, notes FROM orders WHERE id IN (SELECT id FROM carts)"', '    conn.execute("DELETE FROM carts")'], add: ['    "SELECT id FROM orders"'] }],
+    ['app/db.py', { del: ['conn.execute("DROP TABLE carts")', 'conn.execute("TRUNCATE orders")'] }],
+    ['crates/app/src/list.rs', { del: ['    rows.truncate(10);'], add: ['    rows.truncate(20);'] }],
+    ['web/src/text.ts', { add: ['const short = truncate(title, 40);'] }],
+    ['web/src/text.ts', { add: ["import { truncate } from 'lodash';", 'const opts = { truncate, width };', 'const t = truncate;'] }],
+  ];
+  for (const [p, opts] of unflagged) assert.equal(deletesData(p, opts), false, `${p} ${JSON.stringify(opts)}`);
+});
+
+test('#643: a DELETE in a test helper in a test folder gives no SQL that deletes data', () => {
+  for (const p of ['tests/helpers/db.py', 'crates/app/tests/common/mod.rs', 'web/src/__tests__/seed.ts', 'spec/support/db.js', 'app/db_test.go']) {
+    assert.equal(deletesData(p, { add: ['conn.execute("DELETE FROM orders")', 'conn.execute("TRUNCATE TABLE carts")'] }), false, p);
+  }
+});
+
+test('#643: DELETE, DROP, TRUNCATE and ALTER ... DROP added or changed in application code give SQL that deletes data', () => {
+  const statements = [
+    'conn.execute("DELETE FROM orders WHERE id = ?")',
+    'sqlx::query!("delete from orders where id = $1")',
+    'conn.execute("DROP TABLE carts")',
+    'conn.execute("drop table if exists carts")',
+    'conn.execute("DROP DATABASE shop")',
+    'conn.execute("DROP SCHEMA archive CASCADE")',
+    'conn.execute("TRUNCATE orders")',
+    'conn.execute("truncate table orders")',
+    'conn.execute("truncate orders")',
+    'cur.execute(f"TRUNCATE {table}")',
+    'db.query("TRUNCATE " + table)',
+    'db.query(`TRUNCATE ${table} CASCADE`)',
+    'let sql = format!("TRUNCATE {}", table);',
+    '        TRUNCATE',
+    'conn.execute("ALTER TABLE carts ADD c INT; ALTER TABLE orders DROP notes")',
+    'conn.execute("ALTER TABLE orders DROP COLUMN notes")',
+    'conn.execute("ALTER TABLE orders DROP notes")',
+    '    DROP COLUMN notes;',
+  ];
+  for (const line of statements) assert.equal(deletesData('app/db.py', { add: [line] }), true, line);
+  assert.equal(deletesData('app/db.py', { del: ['conn.execute("DELETE FROM orders WHERE id = 1")'], add: ['conn.execute("DELETE FROM orders WHERE id = 2")'] }), true);
+  assert.equal(deletesData('db/migrations/004_drop.sql', { add: ['DROP TABLE carts;'] }), true);
+});
+
+test('#643: a crafted line of repeated ALTER TABLE is read in linear time', () => {
+  const started = Date.now();
+  assert.equal(deletesData('app/a.py', { add: ['ALTER TABLE '.repeat(7500)] }), false);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
 });

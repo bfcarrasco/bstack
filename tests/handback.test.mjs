@@ -1,5 +1,6 @@
 // #282: a judge that hands back a report whose findings block fails validation is asked to restate
 // it while it still runs, since a SubagentStop block after a hand-back never reaches the agent.
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -24,7 +25,7 @@ const refused = reason => ({ type: 'user', message: { role: 'user', content: [{ 
 
 // The session layout Claude Code writes: <session>.jsonl, and the subagent's run under <session>/subagents.
 function session(entries) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-handback-'));
+  const dir = tempFolder('bstack-handback-');
   const main = path.join(dir, 'sess.jsonl');
   fs.writeFileSync(main, '');
   const agent = path.join(dir, 'sess', 'subagents', 'agent-a1.jsonl');
@@ -244,7 +245,7 @@ test('#288: a moved head whose commits cannot be read sends the judge back, then
 // execFileSync('gh') does not run a gh.cmd on Windows, so the fake gh below is POSIX only.
 test('#288: the hand-back hook asks GitHub for the PR head', { skip: process.platform === 'win32' && 'fake gh is a shell script' }, () => {
   const s = session([prompt]);
-  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-fake-gh-'));
+  const bin = tempFolder('bstack-fake-gh-');
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1" in api) printf '%s\\n' '${SHA} ${'e'.repeat(40)}' '${PUSHED} ${SHA}';; *) printf '%s' '${prAt(PUSHED)}';; esac\n`, { mode: 0o755 });
   const script = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
   const input = JSON.stringify({ ...preToolUse(s.main, report([NOTE])), cwd: bin });
