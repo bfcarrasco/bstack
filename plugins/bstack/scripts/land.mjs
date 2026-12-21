@@ -394,7 +394,7 @@ const READY = 'ready-to-merge';
 // --- the answer -----------------------------------------------------------------------------------------------------
 const waitCall = ({ pr, head, revertUndoes }) => ({ command: `node "${SELF}" wait ${pr} ${head}${revertUndoes ? ' --revert-undoes' : ''}`, background: true });
 
-// Why the judge waits for the checks, or null when ship lets the two run together.
+// Where land decides whether the judge runs beside the checks: why it waits for them, or null when the two run together.
 function judgeAfterChecks(ctx, view, checks) {
   if (ctx.checks.shared) return 'the checks and the judge build into one shared cargo target dir';
   if (!(ctx.fastPassed || checks.own?.fastPassed)) return `no fast checks passed before the push: ${FAST_CHECKS_FILE} is missing and --fast-passed was not given`;
