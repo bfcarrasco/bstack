@@ -221,7 +221,8 @@ async function watchRest(cdp, sessionId) {
 }
 
 async function openTab(cdp, paths, { stop }) {
-  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+  const { targetInfos } = await cdp.send('Target.getTargets');
+  const { targetId } = targetInfos.find(target => target.type === 'page') ?? await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   cdp.on('Inspector.targetCrashed', msg => msg.sessionId === sessionId && stop(new Error(`the page crashed while checking ${paths.join(', ')}`)));
   await cdp.send('Inspector.enable', {}, sessionId);
