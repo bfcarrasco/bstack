@@ -9,6 +9,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBrowser } from '../plugins/bstack/skills/verify/find-browser.mjs';
 
 // No prefix: Chrome's socket path inside the profile stops at 107 characters on Linux.
 const shortTemp = () => tempFolder('');
@@ -622,7 +623,8 @@ test('browser check runner names the status of a start page that answers with a 
 test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
   const tmp = shortTemp();
   const browser = path.join(tmp, 'slow-browser');
-  fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
+  const realBrowser = process.env.BROWSER_CHECK_BROWSER || findBrowser();
+  fs.writeFileSync(browser, `#!/bin/sh\nsleep 3\nexec '${realBrowser.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
   const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.equal(run.status, 2, run.stderr);
