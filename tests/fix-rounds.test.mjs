@@ -13,7 +13,7 @@ import { agentPlan, decide as guardDecide, judgeBrief, saveJudgeBrief } from '..
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { briefStore, newFindings, outsideFindings, postedFindings, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
+import { briefStore, newFindings, outsideFindings, postedFindings, prDiffChanges, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -40,7 +40,11 @@ const commentReadFails = error => args => (/^api repos\/o\/r\/issues\/comments\/
 const NO_ANSWER = commentReadFails(() => new Error('Command failed: gh api\ndial tcp: connection refused'));
 const throwIf = error => { if (error) throw error; };
 
-function github({ comments = [], changed = ['app/cart.py'], status = 'ahead', fails = () => null } = {}) {
+// The PR diff GitHub gives for base...sha: each `changed` file has another blob on the head than on the
+// last judged head, each `kept` file the same blob on both.
+const prDiffAt = (sha, changed, kept) => [...kept.map(f => `${f}\tmodified\t${'e'.repeat(40)}`), ...changed.map(f => `${f}\tmodified\t${(sha === SHA ? 'd' : 'c').repeat(40)}`)].join('\n');
+
+function github({ comments = [], changed = ['app/cart.py'], kept = ['app/main.py'], fromMain = [], status = 'ahead', fails = () => null } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
     calls.push(args);
@@ -51,7 +55,11 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead', fa
     if (isAccountRead(args)) return ACCOUNT;
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? (() => { throw NOT_FOUND(); })();
-    if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
+    if (args[0] === 'api' && /\/compare\//.test(args[1])) {
+      if (!changed) throw NOT_FOUND();
+      const [from, to] = args[1].split('/compare/')[1].split('...');
+      return from === 'main' ? `${prDiffAt(to, changed, kept)}\n` : `${[status, ...changed, ...fromMain].join('\n')}\n`;
+    }
     if (args.some(a => /^repos\/o\/r\/pulls\/5\/commits\b/.test(a))) return PR_COMMITS.map((sha, i) => `${sha} ${PR_COMMITS[i - 1] ?? OLD}`).join('\n');
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
@@ -144,6 +152,27 @@ test('round 2 F3: the range is narrowed only when the last judged head is an anc
     assert.match(startJudge({ comments: [judgedWith([F1])], status }).prompt, /judge the whole PR fresh/, status);
   }
   assert.match(startJudge({ comments: [judgedWith([F1])], status: 'ahead' }).prompt, /Judge only the diff/);
+});
+
+test('#516: a head that only merged main, touching files outside the PR, lists no changed files and asks for no fresh judgement', () => {
+  const deps = github({ comments: [judgedWith([F1])], changed: [], fromMain: ['lib/other.py', 'docs/x.md'] });
+  const { prompt } = startJudge(null, deps);
+  assert.doesNotMatch(prompt, /judge the whole PR fresh|lib\/other\.py|docs\/x\.md/, prompt);
+  assert.match(prompt, /The PR diff is the same as on b{40}: the files changed since came in from the base branch/);
+  assert.ok(['main...' + OLD, 'main...' + SHA].every(range => deps.calls.some(a => a[1] === `repos/o/r/compare/${range}`)), 'both PR diffs are read from the base');
+});
+
+test('#516: a fix commit plus a merge of main lists only the files of the fix', () => {
+  const { prompt } = startJudge({ comments: [judgedWith([F1])], changed: ['app/cart.py'], fromMain: ['lib/other.py'] });
+  assert.match(prompt, new RegExp(`Judge only the diff ${OLD}\\.\\.${SHA} in the files the fix changed \\(git diff ${OLD} ${SHA} -- app/cart\\.py\\)`));
+  assert.doesNotMatch(prompt, /lib\/other\.py|app\/main\.py|judge the whole PR fresh/, prompt);
+  assert.deepEqual(prDiffChanges(['a\tmodified\t1', 'b\tmodified\t2', 'gone\tadded\t3'], ['a\tmodified\t1', 'b\tmodified\t9', 'new\tadded\t4']), ['b', 'gone', 'new']);
+});
+
+test('#516: a PR file that main changed elsewhere is not listed when its hunks only moved', () => {
+  const hunk = at => `app/cart.py\tmodified\t@@ -${at},3 +${at},4 @@ def total():\\n     a = 1\\n+    b = 2`;
+  assert.deepEqual(prDiffChanges([hunk(10)], [hunk(42)]), []);
+  assert.deepEqual(prDiffChanges([hunk(10)], [hunk(42).replace('b = 2', 'b = 3')]), ['app/cart.py']);
 });
 
 test('round 2 F4: a file counts as named only by a whole path in the reproduction', () => {
