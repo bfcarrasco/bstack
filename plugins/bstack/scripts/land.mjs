@@ -30,6 +30,7 @@ import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
+import { leftoverFolders } from './lib/leftover-folders.mjs';
 import { askGate, askGateInTurn, mergeMembers, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
 import { askingSessions, blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
@@ -393,7 +394,7 @@ const READY = 'ready-to-merge';
 // --- the answer -----------------------------------------------------------------------------------------------------
 const waitCall = ({ pr, head, revertUndoes }) => ({ command: `node "${SELF}" wait ${pr} ${head}${revertUndoes ? ' --revert-undoes' : ''}`, background: true });
 
-// Why the judge waits for the checks, or null when ship lets the two run together.
+// Where land decides whether the judge runs beside the checks: why it waits for them, or null when the two run together.
 function judgeAfterChecks(ctx, view, checks) {
   if (ctx.checks.shared) return 'the checks and the judge build into one shared cargo target dir';
   if (!(ctx.fastPassed || checks.own?.fastPassed)) return `no fast checks passed before the push: ${FAST_CHECKS_FILE} is missing and --fast-passed was not given`;
@@ -717,6 +718,7 @@ const fetchTwice = (git, hold) => (args, options) => {
 };
 
 export async function land(argv, deps) {
+  deps.leftovers.sweep();
   try {
     const opts = parseArgs(argv);
     return { answer: await COMMANDS[opts.command ?? 'ship'](opts, { ...deps, git: fetchTwice(deps.git, deps.hold) }), code: 0 };
@@ -772,7 +774,7 @@ export function realDeps() {
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
-    folder, stopPreview,
+    folder, stopPreview, leftovers: leftoverFolders(),
     runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
     hold: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   };
