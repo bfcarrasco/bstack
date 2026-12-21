@@ -281,7 +281,7 @@ function runAsync(args, env = {}) {
   return Object.assign(done, { child });
 }
 
-const requestOf = (page, running) => Promise.race([
+const requestBeforeExit = (page, running) => Promise.race([
   once(server, `${page}-requested`),
   running.then(run => { throw new Error(`the runner ended with exit ${run.status} before it asked for /${page}:\n${run.stderr}`); }),
 ]);
@@ -700,7 +700,7 @@ test('browser check runner keeps the profile of a concurrent run, and that run c
   const tmp = shortTemp();
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const first = runAsync([origin, '/held'], env);
-  await requestOf('held', first);
+  await requestBeforeExit('held', first);
   const [profile] = profilesIn(tmp);
   const second = await runAsync([origin, '/clean'], env);
   const kept = fs.existsSync(path.join(tmp, profile));
@@ -737,7 +737,7 @@ function killUnlessEnded(pid) {
 test('browser check runner ends at once when the page renderer crashes, exits 2 and removes its profile', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  await requestOf('never', running);
+  await requestBeforeExit('never', running);
   const [profile] = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
   await killRenderers(path.join(tmp, profile));
   const run = await running;
@@ -755,7 +755,7 @@ const windowsKillsHard = process.platform === 'win32' && 'on Windows child.kill(
 test('browser check runner stopped by SIGTERM exits 2 and removes its profile', { skip: noBrowser || windowsKillsHard }, async () => {
   const tmp = shortTemp();
   const running = runAsync([origin, '/hanging-image'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  await requestOf('never', running);
+  await requestBeforeExit('never', running);
   running.child.kill('SIGTERM');
   const run = await running;
   const left = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
