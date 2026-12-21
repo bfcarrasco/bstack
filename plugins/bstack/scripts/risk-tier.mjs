@@ -76,7 +76,7 @@ const FETCH_OPTIONS = String.raw`\{(?:${TOP_LEVEL_OPTION}|\{${NESTED_OPTION}{0,1
 const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,`;
 const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
 const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
-const DECORATOR = String.raw`@[\w.]+\s*(?:\(|$)`;
+const DECORATOR = String.raw`@[\w.]+\s*(?:\(|$|#|\/[/*])`;
 const COMMENT_OR_DECORATOR = new RegExp(String.raw`^\s*(?:#|\/\/|\*|${DECORATOR})`);
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
 

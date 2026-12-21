@@ -916,6 +916,9 @@ test('#490: a decorator line is still skipped, with or without arguments', () =>
     ['src/api.ts', ['class Api {', "  @Input() method = 'POST';", '}']],
     ['src/api.ts', ["@Api.route  ", "class Api { m = 'x' }"]],
     ['app/api.py', ["@app.route('/x', methods=['POST'])", 'def x(): pass']],
+    ['app/api.py', ['@retry  # posts to the webhook', 'def f(): pass']],
+    ['src/api.ts', ['@sealed // posts to the webhook', 'class Api {}']],
+    ['src/api.ts', ['@sealed /* posts to the webhook */', 'class Api {}']],
   ]) {
     const r = outcome(p, { add });
     assert.equal(r.tier, 1, `${add.join(' / ')}: ${r.reasons.join('; ')}`);
