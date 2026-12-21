@@ -18,6 +18,7 @@ import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } fro
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
+const PR_COMMITS = ['1', '2', '3', 'a'].map(c => c.repeat(40));
 const PR5 = 'https://github.com/o/r/pull/5';
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
@@ -35,10 +36,15 @@ const judgedWith = (findings, { sha = OLD, at = '2026-11-20T10:00:00Z', result =
 // GitHub's REST read of one issue comment, by the id a status's target_url names.
 const commentById = (comments, args) => comments.filter(c => `repos/o/r/issues/comments/${c.id}` === args[1]).map(commentRead)[0];
 
-function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } = {}) {
+const commentReadFails = error => args => (/^api repos\/o\/r\/issues\/comments\//.test(args.join(' ')) ? error() : null);
+const NO_ANSWER = commentReadFails(() => new Error('Command failed: gh api\ndial tcp: connection refused'));
+const throwIf = error => { if (error) throw error; };
+
+function github({ comments = [], changed = ['app/cart.py'], status = 'ahead', fails = () => null } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
     calls.push(args);
+    throwIf(fails(args));
     const end = String(args.at(-1));
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
@@ -46,6 +52,7 @@ function github({ comments = [], changed = ['app/cart.py'], status = 'ahead' } =
     if (args[0] === 'pr' && args[1] === 'diff') return CODE_DIFF;
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/compare\//.test(args[1])) { if (!changed) throw NOT_FOUND(); return `${[status, ...changed].join('\n')}\n`; }
+    if (args.some(a => /^repos\/o\/r\/pulls\/5\/commits\b/.test(a))) return PR_COMMITS.map((sha, i) => `${sha} ${PR_COMMITS[i - 1] ?? OLD}`).join('\n');
     if (/\/contents\/\.github\//.test(end)) throw NOT_FOUND();
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
     if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}`) return '{}';
@@ -169,15 +176,30 @@ test('#275: a reproduction that quotes a path in backticks or with backslashes n
   const windows = { ...F2, reproduction: 'node --test .\\tests\\cart.test.mjs' };
   assert.deepEqual(outsideFindings([windows], ['tests/cart.test.mjs']), []);
 });
+test('#614: the guard gives a judge no fix-round text when GitHub does not answer for an earlier report, and a fresh one when it refuses it', () => {
+  assert.equal(startJudge({ comments: [judgedWith([F1])], fails: NO_ANSWER }).prompt, '', 'the judge packet reads the findings itself');
+  const refused = startJudge({ comments: [judgedWith([F1])], fails: commentReadFails(NOT_FOUND) }).prompt;
+  assert.match(refused, /could not be read: judge the whole PR fresh/);
+});
+
+test('#614: the stop hook posts the verdict without the repeat note when GitHub does not answer for an earlier report', () => {
+  const again = [{ ...F1, title: 'Still crashes' }];
+  assert.match(hookComment([judgedWith([F1])], again), /still open, not new: F1/);
+  const body = hookComment([judgedWith([F1])], again, NO_ANSWER);
+  assert.match(body, /Still crashes/);
+  assert.doesNotMatch(body, /not new|New: /);
+});
+
 // The comment the stop hook posts for a judge report on the head, with GitHub holding these comments.
-function hookComment(comments, findings) {
+function hookComment(comments, findings, fails = () => null) {
   let body = '';
-  const gh = (_cwd, args) => {
+  const gh = (_cwd, args, input) => {
+    throwIf(fails(args));
     if (args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', comments });
     if (isStatusRead(args)) return resultStatuses(comments.filter(c => !c.noStatus), PR5);
     if (args[0] === 'api' && /\/issues\/comments\//.test(args[1])) return commentById(comments, args) ?? '';
     if (isAccountRead(args)) return ACCOUNT;
-    if (args[1] === 'comment') body = fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+    if (args[1] === 'comment') body = input;
     if (args[1] === 'diff' || /\/contents\//.test(String(args.at(-1)))) throw NOT_FOUND();
     return '';
   };

@@ -1,0 +1,3 @@
+# This repo has no build step: its structure check and hook start-up stand in for build and lint.
+node tools/check-plugin.mjs
+node tools/hooks-smoke.mjs

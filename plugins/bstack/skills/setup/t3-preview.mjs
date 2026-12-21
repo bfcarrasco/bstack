@@ -2,7 +2,7 @@
 // Gives a repo with a web UI its preview: the launcher, and a t3.json whose script starts it in each new T3 Code worktree.
 //   t3-preview.mjs [repo]            writes .claude/preview.mjs and t3.json; needs .claude/launch.json
 //   t3-preview.mjs --saved <file>    <file> holds the scripts saved in a T3 project, as a JSON list. Prints the list to
-//                                    save instead, or "unchanged"
+//                                    save, with the command of this repo's t3.json, or "unchanged"
 // Other scripts and keys stay. Exits 1, with nothing written, when a file that is there is not valid.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -89,16 +89,28 @@ function setUp(root) {
   return lines;
 }
 
-function repoRoot(dir) {
+function gitTop(dir) {
   const top = spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
-  if (top.status !== 0) throw new Error(`${dir} is not in a git repo`);
-  return path.resolve(top.stdout.trim());
+  return top.status === 0 ? path.resolve(top.stdout.trim()) : null;
+}
+
+function repoRoot(dir) {
+  const root = gitTop(dir);
+  if (!root) throw new Error(`${dir} is not in a git repo`);
+  return root;
+}
+
+function repoCommand(dir) {
+  const root = gitTop(dir);
+  const scripts = root ? readT3File(path.join(root, 't3.json')).value.scripts ?? [] : [];
+  return scripts.find(isPreview)?.command ?? SCRIPT.command;
 }
 
 function printSaved(file) {
   const saved = parseJson(fs.readFileSync(file, 'utf8'));
   if (!isScripts(saved)) throw new Error(`${file} must hold the project's "scripts" list`);
-  const { scripts, changed, blockedBy } = mergeScripts(saved, { id: freeId(saved), ...SCRIPT });
+  const entry = { id: freeId(saved), ...SCRIPT, command: repoCommand(process.cwd()) };
+  const { scripts, changed, blockedBy } = mergeScripts(saved, entry);
   if (blockedBy) console.error(blocked(blockedBy));
   console.log(changed ? JSON.stringify(scripts, null, 2) : 'unchanged');
 }

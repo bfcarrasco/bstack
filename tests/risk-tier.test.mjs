@@ -1322,6 +1322,35 @@ test('#202: code that only looks like a skipped test is quiet', () => {
   for (const [p, line] of [['web/api.test.ts', "it.only('x', () => {});"], ['conftest.py', 'collect_ignore = ["test_slow.py"]']]) assert.deepEqual(reasonsOf(p, { del: [line] }), [], `removed: ${line}`);
 });
 
+test('#617: a skip marker inside a string literal is not a skipped test', () => {
+  const quoted = [
+    ['tests/judge-packet.test.mjs', "const HEAD = commit({ 'tests/test_app.py': 'import pytest\\n@pytest.mark.skip\\ndef test_a():\\n    assert 1\\n' });"],
+    ['tests/ui-only.test.mjs', "  no(withTest({ [UI_TEST]: suite.replace('test(', 'test.skip(') }), /^weakened check: test/);"],
+    ['tests/risk-tier.test.mjs', `  ['tests/api.test.mjs', "it.skip('flaky', () => {});"],`],
+    ['tests/api.test.mjs', "const source = `test.skip('x', () => {});`;"],
+    ['tests/api.test.mjs', 'const source = "describe.skip(\\"a\\", run); xit(\\"b\\", run);";'],
+    ['tests/api.test.mjs', "write('a.test.js', '{ it.only(\"x\", run); }');"],
+    ['tests/test_api.py', "write('tests/test_a.py', \"@pytest.mark.skip\\ndef test_a(): pass\")"],
+    ['crates/app/tests/api.rs', 'let source = "#[ignore]\\nfn slow() {}";'],
+  ];
+  for (const [p, ...add] of quoted) assert.deepEqual(reasonsOf(p, { add }), [], `${p}: ${add.join(' ')}`);
+});
+
+test('#617: a real skip still counts beside a string or a regex literal', () => {
+  const real = [
+    ['tests/api.test.mjs', "test.skip('x', () => {});"],
+    ['tests/api.test.mjs', "  it.skip(\"it's flaky\", () => {});"],
+    ['tests/api.test.mjs', "const name = 'x'; it.skip(name, () => {});"],
+    ['tests/api.test.mjs', "if (/['\"]/.test(x)) it.skip('a', () => {});"],
+    ['tests/api.test.mjs', "/* don't */ it.skip('a', () => {});"],
+    ['tests/api.test.mjs', `const s = '${'x'.repeat(1100)}'; it.skip('a', () => {});`],
+    ['tests/test_api.py', '@pytest.mark.skip(reason="it\'s slow")'],
+    ['crates/app/tests/api.rs', '#[ignore]'],
+    ['crates/app/tests/api.rs', '#[ignore = "slow"]'],
+  ];
+  for (const [p, ...add] of real) assert.deepEqual(reasonsOf(p, { add }), [`${SKIPPED}: ${p}`], `${p}: ${add.join(' ')}`);
+});
+
 test('#202: collect_ignore counts only for a path it did not ignore before', () => {
   const p = 'tests/conftest.py';
   const del = ['collect_ignore = ["test_a.py", "test_b.py"]'];

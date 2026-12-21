@@ -31,12 +31,7 @@ jobs:
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
         run: node tools/check-plugin.mjs
       - name: Hooks start and emit valid JSON
-        shell: bash
-        run: |
-          export CLAUDE_PLUGIN_ROOT="$PWD/plugins/bstack"
-          node plugins/bstack/scripts/context.mjs session | node -e "JSON.parse(require('fs').readFileSync(0,'utf8')).hookSpecificOutput.additionalContext.length > 500 || process.exit(1)"
-          echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"},"cwd":"."}' | node plugins/bstack/scripts/guard.mjs && exit 1 || test $? -eq 2
-          echo '{"tool_name":"PowerShell","tool_input":{"command":"git status"},"cwd":"."}' | node plugins/bstack/scripts/guard.mjs
+        run: node tools/hooks-smoke.mjs
 
   windows-part:
     name: windows part (${{ matrix.part }})
