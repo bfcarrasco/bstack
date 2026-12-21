@@ -1,6 +1,6 @@
 # 2. A merge train proves the tree after its last member
 
-Accepted 2026-12-17 (#592, #600).
+Accepted 2026-12-17 (#592, #600). Superseded 2026-12-21 by [#757](https://github.com/bfcarrasco/bstack/issues/757): no work repo used the train, so it was deleted (#760). Every PR merges alone, with the tip of its base, through the merge lock.
 
 **Context.** The merge gate refuses a head without the tip of its base branch, because its checks did not see what is on the base now (#349). With N ready PRs that costs N merge-ins and N check runs, one after the other. A merge train squashes the ready PRs onto the base tip in one candidate and checks that once (#599).
 
