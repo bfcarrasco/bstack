@@ -257,7 +257,10 @@ function gate(pr, repo, cwd, deps) {
     const notHeld = `${ownerOk().note ?? ''}${refused.length ? ` The orchestrator's OK on ${short} does not hold: ${refused.join('; ')}.` : ''}`;
     return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${notHeld} The guard merges ${short} only after the orchestrator's OK, or after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
   };
-  if (capped && !verdict.result && !verdict.judgedHeadUnread) return atCap();
+  const unreadAtCap = () => `${rounds} rounds found blocking findings, and no verdict counts for head ${short}.${verdict.note} ${verdict.unread.cutOff
+    ? 'No OK lets it through while bstack cannot tell which verdict carries: stop and report to the user; a lane stops with state capped and its open findings, and asks no one.'
+    : 'Retry the merge; the gate fails closed.'}`;
+  if (capped && !verdict.result) return verdict.unread ? unreadAtCap() : atCap();
   if (!verdict.result) {
     const lane = fastLane(pr, assessed, cwd, deps);
     if (lane.open && !train.holds) return lane.missing ?? markFastLane(pr, prRepo, cwd, deps);
@@ -502,7 +505,7 @@ export function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
     if (change.binary.length) return { refused: `the PR diff has binary files (${shortList(change.binary)})` };
     if (!change.same) return { refused: `the PR diff changed${change.changed.length ? ` in ${shortList(change.changed)}` : ''}` };
     const readFile = ghFileReader(args => deps.gh(cwd, args), repo, from);
-    const onFailedRead = e => { throw Object.assign(e, { judgedHeadUnread: true }); };
+    const onFailedRead = e => { throw e; };
     const tierBefore = riskTier(diffAt(from), { extraPaths, exposure, readFile, onFailedRead }).tier;
     if (risk.tier > tierBefore) return { refused: `the risk tier rose from ${tierBefore} to ${risk.tier}` };
     if (risk.tier === 2 && change.overlap.length) return { refused: `${base} changed ${shortList(change.overlap)}, which this tier 2 PR also changes` };
@@ -523,7 +526,7 @@ export function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
       if (proof.refused) return { note: ` The ${what} on ${from.slice(0, 7)} does not carry to ${head.slice(0, 7)}: ${proof.refused}.` };
       return { from, ...proof };
     } catch (e) {
-      return { judgedHeadUnread: e.judgedHeadUnread, note: ` ${named}: bstack could not check it (${String(e.message ?? e).split('\n')[0]}).` };
+      return { unread: e, note: ` ${named}: bstack could not check it (${firstLine(e)}); ${e.cutOff ? 'no retry helps' : 'a retry may be enough'}.` };
     }
   };
 
