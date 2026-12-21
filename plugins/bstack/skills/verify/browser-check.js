@@ -40,7 +40,7 @@
   const openHere = async width => {
     await resize(width);
     await freeze(document);
-    return { doc: document, size: resize, close() {} };
+    return { doc: document, size: resize, close() {}, async closeWhenWatched() {}, discard() {} };
   };
 
   const REST_MS = 300;
@@ -81,6 +81,7 @@
     frame.src = path;
     document.body.append(frame);
     await loaded;
+    const loadedAt = Date.now();
     const refused = await refusal(frame, path);
     if (refused) {
       frame.remove();
@@ -88,7 +89,27 @@
     }
     const doc = frame.contentDocument;
     await freeze(doc);
-    return { doc, size: async w => { frame.style.width = `${w}px`; }, close: () => frame.remove() };
+    const close = () => {
+      const left = leftFor(frame, doc, path);
+      frame.remove();
+      if (left) throw new Error(`${path} redirected to ${left} after it was read; pass the page it lands on, or run the headless check, which can sign in`);
+    };
+    const closeWhenWatched = async () => {
+      await pause(REST_LIMIT_MS - (Date.now() - loadedAt));
+      close();
+    };
+    return { doc, size: async w => { frame.style.width = `${w}px`; }, close, closeWhenWatched, discard: () => frame.remove() };
+  };
+
+  const leftFor = (frame, doc, path) => {
+    let landed;
+    try {
+      landed = new URL(frame.contentWindow.location.href);
+    } catch {
+      return 'another origin';
+    }
+    if (frame.contentDocument === doc && samePage(landed, new URL(path, location.href))) return null;
+    return landed.pathname + landed.search;
   };
 
   const open = (path, width) => (resize ? openHere(width) : openInFrame(path, width));
@@ -193,14 +214,22 @@
   const findings = [];
   const report = [];
   for (const path of paths) {
-    for (const [n, width] of widths.entries()) {
-      const view = await open(path, width);
-      const over = overflow(view.doc);
-      if (over) findings.push({ check: 'overflow', path, width, ...over });
-      if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => staticFinding({ path, ...f })));
-      view.close();
+    let watched;
+    try {
+      for (const [n, width] of widths.entries()) {
+        const view = await open(path, width);
+        const over = overflow(view.doc);
+        if (over) findings.push({ check: 'overflow', path, width, ...over });
+        if (n === 0 && statics) findings.push(...staticFindings(view.doc).map(f => staticFinding({ path, ...f })));
+        if (n === 0) watched = view;
+        else view.close();
+      }
+      if (sweep) report.push(...await breakpoints(path));
+    } catch (error) {
+      watched?.discard();
+      throw error;
     }
-    if (sweep) report.push(...await breakpoints(path));
+    await watched?.closeWhenWatched();
   }
   return { findings, breakpoints: report };
 })
