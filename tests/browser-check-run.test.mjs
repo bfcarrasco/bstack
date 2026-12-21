@@ -84,17 +84,17 @@ test('browser check runner with an unknown browser path exits 2 and names the pr
   assert.match(run.stderr, /no-such-browser-exe|ENOENT/);
 });
 
-test('browser check runner waits for the browser to open DevTools up to --timeout, names that as the cause and removes its profile (#346)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, () => {
+test('browser check runner waits for the browser to open DevTools for 30 s even under a shorter --timeout, names that as the cause and removes its profile (#346, #722)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, () => {
   const tmp = shortTemp();
   const browser = path.join(tmp, 'silent-browser');
-  fs.writeFileSync(browser, `#!${process.execPath}\nsetTimeout(() => {}, 30000);\n`, { mode: 0o755 });
+  fs.writeFileSync(browser, `#!${process.execPath}\nsetTimeout(() => {}, 60000);\n`, { mode: 0o755 });
   const profiles = path.join(tmp, 'profiles');
   fs.mkdirSync(profiles);
   const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', browser, '--timeout', '1'], { encoding: 'utf8', env: { ...process.env, TMPDIR: profiles, TEMP: profiles, TMP: profiles } });
   const left = fs.readdirSync(profiles);
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /the browser did not open DevTools within 1 s/);
+  assert.match(run.stderr, /the browser did not open DevTools within 30 s/);
   assert.deepEqual(left, []);
 });
 
@@ -621,9 +621,9 @@ test('browser check runner exits 2 in time and says the start page did not answe
 test('browser check runner leaves the browser\'s wait before it requests a page out of --timeout, and names the browser when it does not request the page in time (#722)', { skip: noBrowser }, async () => {
   const late = await runAsync([origin, '/slow-to-leave?ms=6000', '/clean', '--widths', '375', '--timeout', '10']);
   assert.equal(late.status, 0, late.stderr);
-  const never = await runAsync([origin, '/slow-to-leave?ms=15000', '--widths', '375', '--timeout', '5']);
+  const never = await runAsync([origin, '/slow-to-leave?ms=45000', '--widths', '375', '--timeout', '5']);
   assert.equal(never.status, 2, never.stderr);
-  assert.ok(never.stderr.includes(`the browser did not request ${origin}/slow-to-leave?ms=15000 within 5 s (raise --timeout on a slow or busy machine)`), never.stderr);
+  assert.ok(never.stderr.includes(`the browser did not request ${origin}/slow-to-leave?ms=45000 within 30 s (raise --timeout on a slow or busy machine)`), never.stderr);
   assert.doesNotMatch(never.stderr, /did not answer/);
 });
 

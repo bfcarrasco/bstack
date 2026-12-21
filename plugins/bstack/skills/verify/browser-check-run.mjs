@@ -501,10 +501,13 @@ async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
+const LEAST_BROWSER_WAIT_SECONDS = 30;
+
 function startRun(seconds) {
   const ending = new AbortController();
   const run = { unanswered: undefined, ended: ending.signal };
-  const browserDidNot = act => `the browser did not ${act} within ${seconds} s (raise --timeout on a slow or busy machine)`;
+  const browserSeconds = Math.max(seconds, LEAST_BROWSER_WAIT_SECONDS);
+  const browserDidNot = act => `the browser did not ${act} within ${browserSeconds} s (raise --timeout on a slow or busy machine)`;
   const timedOut = {
     openingDevTools: () => browserDidNot('open DevTools'),
     openingTab: () => browserDidNot('open a tab'),
@@ -525,7 +528,7 @@ function startRun(seconds) {
   });
   run.startPhase = next => {
     phase = next;
-    stopAt(Date.now() + seconds * 1000);
+    stopAt(Date.now() + (next === 'checking' ? seconds : browserSeconds) * 1000);
   };
   run.extend = ms => stopAt(endsAt + ms);
   run.waitForRequest = () => {
