@@ -180,6 +180,7 @@ A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and i
 - Before the merge the guard puts the label `fast-lane` on the PR. The batch finds it by that label, so the PR does not merge when the label cannot be set. A PR that merges through the normal gate loses the label.
 - Before a deploy, `scripts/fast-lane-batch.mjs waiting -R owner/repo` names the merged PRs the batch has not judged yet.
 - Known limit: the lane goes by path and file type. A server helper placed directly in a static folder under an ordinary name counts as a UI file, and a defect in a page can reach the default branch before it is judged.
+- Known limit: a FAIL or UNPROVEN the hook could not post because GitHub did not answer is saved only on the machine that ran the judge, in `~/.claude/bstack/pending-verdicts`. It keeps the PR out of the lane on that machine; a merge from another machine does not see it, and the PR can merge there unjudged.
 
 ### Exposure
 
