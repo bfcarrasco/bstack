@@ -92,7 +92,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const trees = { previews: [] };
   const deps = {
     gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
-    folder: { exists: () => repo.hasTree(), hasFiles: () => true },
+    folder: { exists: () => repo.hasTree(), hasFiles: () => true }, leftovers: leftoverFolders(path.join(dir, 'leftovers')),
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => {
       if (args[0] === 'push') hub.pushes++;
@@ -616,7 +616,7 @@ test('#639: two tickets as two PRs from one lane worktree, on real git: the work
     inTree(['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
     return head;
   };
-  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => assert.fail('the kept worktree keeps its preview') };
+  const deps = { git: repo.git, folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: () => assert.fail('the kept worktree keeps its preview'), leftovers: leftoverFolders(path.join(path.dirname(repo.main), 'leftovers')) };
   const remove = `git -C "${repo.main.replaceAll('\\', '/')}" worktree remove "${tree}"`;
   for (const [branch, file] of [['feat/one', 'one.js'], ['feat/two', 'two.js']]) {
     if (branch === 'feat/two') inTree(['switch', '-q', '-c', branch, 'origin/main']);
