@@ -322,7 +322,7 @@ test('browser check runner removes the profile an earlier sweep left half delete
 });
 
 test('browser check runner starts without waiting for busy profiles of dead runs, and keeps them for a later sweep (#473)', { skip: process.getuid?.() === 0 && 'root deletes from a read-only folder' }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = shortTemp();
   const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
   const busy = ['abc123', 'def456'].map(suffix => path.join(tmp, `browser-check-${deadPid}-${suffix}`, 'held'));
   const releases = [];
@@ -337,11 +337,12 @@ test('browser check runner starts without waiting for busy profiles of dead runs
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(run.status, 2, run.stderr);
   assert.deepEqual(kept, [true, true]);
+  for (const dir of busy) assert.ok(run.stderr.includes(`left the profile of an ended run, ${path.dirname(dir)}, to a later run: it is busy`), run.stderr);
   assert.ok(run.seconds < 10, `took ${run.seconds} s`);
 });
 
 test('browser check runner ends with its browser, also when a helper process of the browser lives on with its stderr open (#488)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = shortTemp();
   const browser = path.join(tmp, 'browser-with-helper');
   const helperPid = path.join(tmp, 'helper.pid');
   fs.writeFileSync(browser, `#!/bin/sh\nsleep 30 &\necho $! > '${helperPid}'\nexit 1\n`, { mode: 0o755 });
@@ -615,7 +616,7 @@ test('browser check runner names the status of a start page that answers with a 
 });
 
 test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  const tmp = shortTemp();
   const browser = path.join(tmp, 'slow-browser');
   fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
   const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);

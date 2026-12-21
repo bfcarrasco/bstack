@@ -556,9 +556,16 @@ function removeStaleProfiles() {
   for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const dir = path.join(tmp, entry.name);
+    let stale = false;
     try {
-      if (isStale(dir, entry.name)) removeUnlessBusy(dir);
+      stale = isStale(dir, entry.name);
     } catch {}
+    if (!stale) continue;
+    try {
+      removeUnlessBusy(dir);
+    } catch (error) {
+      console.error(`left the profile of an ended run, ${dir}, to a later run: it is busy (${error.code})`);
+    }
   }
 }
 
