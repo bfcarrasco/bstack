@@ -228,6 +228,8 @@ Object.assign(routes, {
 });
 const route = (req, res) => (routes[new URL(req.url, 'http://x').pathname] ?? ((_, r) => r.writeHead(404).end('not found')))(req, res);
 const server = http.createServer(route);
+const firstRequestAt = new Map();
+server.on('request', req => firstRequestAt.has(req.url) || firstRequestAt.set(req.url, Date.now()));
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
@@ -272,7 +274,7 @@ function runAsync(args, env = {}) {
   const giveUp = setTimeout(() => child.kill('SIGKILL'), GIVE_UP_MS);
   const done = new Promise(resolve => child.on('close', status => {
     clearTimeout(giveUp);
-    resolve({ status, stdout, stderr, seconds: (Date.now() - started) / 1000 });
+    resolve({ status, stdout, stderr, seconds: (Date.now() - started) / 1000, endedAt: Date.now() });
   }));
   return Object.assign(done, { child });
 }
@@ -319,6 +321,39 @@ test('browser check runner removes the profile an earlier sweep left half delete
   assert.equal(second.status, 2, second.stderr);
   assert.equal(keptWhileBusy, true);
   assert.deepEqual(left, []);
+});
+
+test('browser check runner starts without waiting for busy profiles of dead runs, and keeps them for a later sweep (#473)', { skip: process.getuid?.() === 0 && 'root deletes from a read-only folder' }, async () => {
+  const tmp = shortTemp();
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const busy = ['abc123', 'def456'].map(suffix => path.join(tmp, `browser-check-${deadPid}-${suffix}`, 'held'));
+  const releases = [];
+  for (const dir of busy) {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'held.txt'), '{}');
+    releases.push(await keepBusy(dir));
+  }
+  const run = await runAsync(['http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+  const kept = busy.map(dir => fs.existsSync(dir));
+  for (const release of releases) await release();
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(kept, [true, true]);
+  for (const dir of busy) assert.ok(run.stderr.includes(`left the profile of an ended run, ${path.dirname(dir)}, to a later run: it is busy`), run.stderr);
+  assert.ok(run.seconds < 10, `took ${run.seconds} s`);
+});
+
+test('browser check runner ends with its browser, also when a helper process of the browser lives on with its stderr open (#488)', { skip: process.platform === 'win32' && 'Windows cannot spawn the fake browser, a shebang script, without a shell' }, async () => {
+  const tmp = shortTemp();
+  const browser = path.join(tmp, 'browser-with-helper');
+  const helperPid = path.join(tmp, 'helper.pid');
+  fs.writeFileSync(browser, `#!/bin/sh\nsleep 30 &\necho $! > '${helperPid}'\nexit 1\n`, { mode: 0o755 });
+  const run = await runAsync(['http://127.0.0.1:9', '--browser', browser]);
+  process.kill(Number(fs.readFileSync(helperPid, 'utf8')), 'SIGKILL');
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /browser exited \(1\) before DevTools was ready/);
+  assert.ok(run.seconds < 10, `took ${run.seconds} s`);
 });
 
 test('browser check runner never sweeps a folder without browser files whose pid is alive or whose name is not the runner\'s (#171)', () => {
@@ -543,20 +578,22 @@ test('browser check runner gives up at --timeout on a page that never finishes l
 test('browser check runner exits 2 in time and says the start page did not answer when the server accepts connections and stays silent (#165)', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const [silentPage, droppedPage] = ['/never?run=silent', '/unanswered-after-drop?run=timeout'];
   const [silent, dropped, droppedByDefault] = await Promise.all([
-    runAsync([origin, '/never', '--timeout', '5'], env),
-    runAsync([origin, '/unanswered-after-drop', '--timeout', '5'], env),
-    runAsync([origin, '/unanswered-after-drop'], env),
+    runAsync([origin, silentPage, '--timeout', '5'], env),
+    runAsync([origin, droppedPage, '--timeout', '5'], env),
+    runAsync([origin, '/unanswered-after-drop?run=default'], env),
   ]);
   const left = fs.readdirSync(tmp);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  for (const [run, page] of [[silent, '/never'], [dropped, '/unanswered-after-drop']]) {
+  for (const [run, page] of [[silent, silentPage], [dropped, droppedPage]]) {
     assert.equal(run.status, 2, `${page}: ${run.stderr}`);
     assert.ok(run.stderr.includes(`no result within 5 s; ${origin}${page} did not answer`), run.stderr);
-    assert.ok(run.seconds < 15, `${page} took ${run.seconds} s`);
+    const sinceRequest = (run.endedAt - firstRequestAt.get(page)) / 1000;
+    assert.ok(sinceRequest < 10, `${page} ended ${sinceRequest} s after the browser requested it`);
   }
   assert.equal(droppedByDefault.status, 2, droppedByDefault.stderr);
-  assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
+  assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop\?run=default \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
   assert.ok(droppedByDefault.seconds < 50, `took ${droppedByDefault.seconds} s`);
   assert.deepEqual(left, []);
 });
@@ -580,6 +617,17 @@ test('browser check runner names the status of a start page that answers with a 
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /\/endless-download answered 200 without a page to check/);
   assert.ok(run.seconds < 15, `took ${run.seconds} s`);
+});
+
+test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
+  const tmp = shortTemp();
+  const browser = path.join(tmp, 'slow-browser');
+  fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
+  const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);
+  fs.rmSync(tmp, { recursive: true, force: true });
+  assert.equal(run.status, 2, run.stderr);
+  assert.ok(run.stderr.includes(`no result within 6 s; ${origin}/never did not answer`), run.stderr);
+  assert.ok(run.seconds >= 9, `took ${run.seconds} s`);
 });
 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
@@ -635,8 +683,16 @@ async function killRenderers(profile) {
   ws.send(JSON.stringify({ id: 1, method: 'SystemInfo.getProcessInfo' }));
   const [{ data }] = await reply;
   const { processInfo } = JSON.parse(data).result;
-  for (const { id } of processInfo.filter(p => p.type === 'renderer')) process.kill(id, 'SIGKILL');
+  for (const { id } of processInfo.filter(p => p.type === 'renderer')) killUnlessEnded(id);
   ws.close();
+}
+
+function killUnlessEnded(pid) {
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
 }
 
 test('browser check runner ends at once when the page renderer crashes, exits 2 and removes its profile', { skip: noBrowser }, async () => {
