@@ -58,7 +58,8 @@ const { NODE_TEST_CONTEXT, ...outsideTheRunner } = process.env;
 const suiteCommand = fs.readFileSync(path.join(root, '.github/bstack-checks.txt'), 'utf8').split(/\r?\n/).find(line => line.includes('node --test'));
 
 test('the check job and the local checks run the suite with one command', () => {
-  assert.ok(workflow.includes(`run: ${suiteCommand.replace('"tests/*.test.mjs"', "'${{ env.TEST_FILES }}'")}\n`), suiteCommand);
+  const inWorkflow = `run: ${suiteCommand.replace('"tests/*.test.mjs"', "'${{ env.TEST_FILES }}'")}`;
+  assert.ok(workflow.split(/\r?\n/).some(line => line.trim() === inWorkflow), inWorkflow);
 });
 
 test('a test that never ends fails at the suite time limit, naming itself and its file, and the run ends (#703)', () => {

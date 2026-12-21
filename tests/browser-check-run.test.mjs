@@ -279,6 +279,11 @@ function runAsync(args, env = {}) {
   return Object.assign(done, { child });
 }
 
+const requestOf = (page, running) => Promise.race([
+  once(server, `${page}-requested`),
+  running.then(run => { throw new Error(`the runner ended with exit ${run.status} before it asked for /${page}:\n${run.stderr}`); }),
+]);
+
 const closed = http.createServer();
 await new Promise(resolve => closed.listen(0, '127.0.0.1', resolve));
 const deadPort = closed.address().port;
@@ -659,9 +664,8 @@ test('browser check runner killed by its reader after the first line of the repo
 test('browser check runner keeps the profile of a concurrent run, and that run completes', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
-  const requested = once(server, 'held-requested');
   const first = runAsync([origin, '/held'], env);
-  await requested;
+  await requestOf('held', first);
   const [profile] = profilesIn(tmp);
   const second = await runAsync([origin, '/clean'], env);
   const kept = fs.existsSync(path.join(tmp, profile));
@@ -697,9 +701,8 @@ function killUnlessEnded(pid) {
 
 test('browser check runner ends at once when the page renderer crashes, exits 2 and removes its profile', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
-  const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  await requested;
+  await requestOf('never', running);
   const [profile] = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
   await killRenderers(path.join(tmp, profile));
   const run = await running;
@@ -716,9 +719,8 @@ const windowsKillsHard = process.platform === 'win32' && 'on Windows child.kill(
 
 test('browser check runner stopped by SIGTERM exits 2 and removes its profile', { skip: noBrowser || windowsKillsHard }, async () => {
   const tmp = shortTemp();
-  const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  await requested;
+  await requestOf('never', running);
   running.child.kill('SIGTERM');
   const run = await running;
   const left = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
