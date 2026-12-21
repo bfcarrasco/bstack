@@ -27,12 +27,22 @@ function normalProfile(name) {
 const contents = dir => Object.fromEntries(fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter(e => e.isFile())
   .map(e => path.join(e.parentPath ?? e.path, e.name)).map(file => [path.relative(dir, file), fs.readFileSync(file, 'utf8')]));
 
+// Claude Code 2.1.353 adds the marketplace to settings.json without autoUpdate when the entry is missing, and keeps one already there.
+function addMarketplaceAsTheCliDoes(configDir) {
+  const file = path.join(configDir, 'settings.json');
+  const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+  if (settings.extraKnownMarketplaces?.bstack) return;
+  settings.extraKnownMarketplaces = { ...settings.extraKnownMarketplaces, bstack: { source: { source: 'github', repo: 'bfcarrasco/bstack' } } };
+  fs.writeFileSync(file, JSON.stringify(settings));
+}
+
 function fakeClaude({ init = INIT, loggedIn = false, failOn } = {}) {
   const calls = [];
   const claude = (args, configDir, options) => {
     const line = args.join(' ');
     calls.push({ line, configDir, cwd: options?.cwd });
     if (failOn && line.startsWith(failOn)) return { status: 1, stdout: '', stderr: 'no network' };
+    if (line.startsWith('plugin marketplace add')) addMarketplaceAsTheCliDoes(configDir);
     if (line.startsWith('plugin install')) {
       fs.mkdirSync(path.join(configDir, 'plugins'), { recursive: true });
       fs.writeFileSync(path.join(configDir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'bstack@bstack': [{ scope: 'user' }] } }));
@@ -56,6 +66,16 @@ test('setup makes the lean profile beside the normal one, which stays byte for b
   assert.deepEqual([settings.disableClaudeAiConnectors, settings.syncClaudeAiSkills, settings.disableArtifact], [true, false, true]);
   assert.deepEqual(fs.readdirSync(state.lean).sort(), ['plugins', 'settings.json'], 'no credentials, skills or CLAUDE.md come along');
   assert.match(report(state), /not signed in; the owner runs one of these:\n.*CLAUDE_CONFIG_DIR=".*first-lean" claude auth login/);
+});
+
+test('the first run on an empty home leaves the bstack marketplace updating itself (#612)', () => {
+  const normal = path.join(root, 'empty');
+  fs.mkdirSync(normal);
+  const { claude, calls } = fakeClaude();
+  const { lean } = setUp(normal, claude);
+  assert.ok(calls.some(c => c.line === 'plugin marketplace add bfcarrasco/bstack'));
+  const settings = JSON.parse(fs.readFileSync(path.join(lean, 'settings.json'), 'utf8'));
+  assert.equal(settings.extraKnownMarketplaces.bstack.autoUpdate, true);
 });
 
 test('a second run changes nothing and installs nothing; a drifted setting is put back and other keys are kept', () => {
