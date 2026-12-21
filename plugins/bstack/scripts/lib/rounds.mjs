@@ -6,7 +6,7 @@ import path from 'node:path';
 import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 import { transient } from './pending.mjs';
-import { whenFree } from './when-free.mjs';
+import { whenFree } from './merge-lock.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
