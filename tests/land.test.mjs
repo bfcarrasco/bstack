@@ -61,7 +61,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     if (call.includes('DELETE') && call.endsWith('/labels/merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = null; return '[]'; }
     if (call.includes('labels[]=merge-train')) { hub.prs[call.match(/issues\/(\d+)/)[1] - 1].marked = new Date(clock).toISOString(); return '[]'; }
     if (call.startsWith('api -X POST') && call.includes('/labels')) return '["fast-lane"]';
-    if (call.startsWith('api -X POST')) { const { title, body: text } = JSON.parse(input); open({ title, body: text }); return JSON.stringify({ number: hub.prs.length }); }
+    if (call.startsWith('api -X POST')) { const { title, body: text, base: baseRefName } = JSON.parse(input); open({ title, body: text, baseRefName }); return JSON.stringify({ number: hub.prs.length }); }
     if (call.startsWith('api -X PATCH')) { Object.assign(hub.prs.at(-1), JSON.parse(input)); return '{}'; }
     if (args[1]?.startsWith(`repos/${REPO}/statuses/`)) {
       const field = name => args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
@@ -521,6 +521,20 @@ test('another base than the open PR has is refused, not a second PR', async () =
   assert.equal(w.hub.prs.length, 1);
 });
 
+for (const [state, ended] of [['MERGED', head => ({ merged: head })], ['CLOSED', () => ({})]]) {
+  test(`a PR ${state.toLowerCase()} into main does not count for --base release: a PR into release is opened (#620)`, async () => {
+    const { w } = await opened();
+    Object.assign(w.hub.prs[0], { state, ...ended(w.head()) });
+    w.repo.checkout('main');
+    w.repo.branch('release');
+    w.repo.push('release');
+    w.repo.checkout('feat/it');
+    const { answer, code } = await w.land(...OPEN, '--base', 'release');
+    assert.deepEqual([code, answer.next, answer.pr], [0, 'judge', 2]);
+    assert.deepEqual(w.hub.prs.map(({ state, baseRefName }) => [state, baseRefName]), [[state, 'main'], ['OPEN', 'release']]);
+  });
+}
+
 // --- the second half (#596) ---
 const ready = async options => {
   const { w } = await opened(options);
@@ -631,7 +645,7 @@ test('a tip with nothing but merges of the base as git makes them has no work of
   fs.writeFileSync(path.join(repo.main, 'own.txt'), 'work\n');
   repo.git(['add', '-A']);
   repo.git(['commit', '-q', '--amend', '--no-edit']);
-  assert.equal(holds('HEAD'), false, 'a file added to the merge commit is work');
+  assert.equal(holds(repo.git(['rev-parse', 'HEAD']).trim()), false, 'a file added to the merge commit is work');
   repo.reset(tip);
   assert.equal(holds(repo.commit('more', { 'own.txt': 'work\n' })), false);
 });
