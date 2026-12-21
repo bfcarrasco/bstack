@@ -261,7 +261,7 @@ test('neither warnings nor a long run of errors push the real failure out', () =
     ['gcc', `${times(45, i => `a.c:${i}:5: warning: unused variable 'error'\n  ${i} | int error;\n      | ^`)}\na.c:99:1: error: expected ';'\n${cTail}`, ["a.c:99:1: error: expected ';'"]],
     ['a logged error in passing tests', `${times(100, i => `Error: expected by test ${i}`)}\nnot ok 7 - the real one\n${cTail}`, ['Error: expected by test 0', 'not ok 7 - the real one']],
     ['go build under go test', `./x.go:3:2: undefined: y\nFAIL\tpkg [build failed]\n${cTail}`, ['./x.go:3:2: undefined: y', 'FAIL\tpkg [build failed]']],
-    ['yamllint', `${times(22, i => `a.yml:${i}:1: [warning] too many spaces after comma (commas)`)}\na.yml:3:1: [error] x\n${times(23, i => `a.yml:${i + 30}:1: [warning] too many spaces after comma (commas)`)}`, ['a.yml:3:1: [error] x']],
+    ['yamllint', `${times(22, i => `a.yml:${i}:1: [warning] too many spaces after comma (commas)`)}\na.yml:3:1: [error] x\n${times(23, i => `a.yml:${i + 30}:1: [warning] too many spaces after comma (commas)`)}\n${cTail}`, ['a.yml:3:1: [error] x']],
   ]) {
     const shown = decided(text);
     for (const line of expected) assert.ok(shown.includes(line), `${what}: ${line}\n${shown.join('\n')}`);
