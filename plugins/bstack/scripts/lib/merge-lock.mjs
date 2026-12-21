@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { whenFree } from './when-free.mjs';
 
 export const MERGE_LOCK_NAME = /bstack[\\/]+merge-locks/i;
 export const MERGE_LOCK_DIR = path.join(os.homedir(), '.claude', 'bstack', 'merge-locks');
@@ -14,15 +15,6 @@ const TAKEOVER_TTL_MS = 5 * 1000;
 const slug = s => String(s).toLowerCase().replace(/[^\w.-]+/g, '_');
 
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-// Windows refuses to read, link or replace a file for a moment while another process has it open.
-const IN_USE = new Set(['EPERM', 'EBUSY', 'EACCES']);
-function whenFree(op) {
-  for (let tries = 1; ; tries++) {
-    try { return op(); } catch (e) { if (!IN_USE.has(e.code) || tries === 100) throw e; }
-    pause(10);
-  }
-}
 
 // null for a missing or unreadable record; a file that cannot be read throws, so it never counts as no lock.
 function readJson(file) {

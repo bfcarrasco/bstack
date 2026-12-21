@@ -17,6 +17,7 @@ plugins/bstack/scripts/lib/rounds.mjs
 plugins/bstack/scripts/lib/shell.mjs
 plugins/bstack/scripts/lib/train.mjs
 plugins/bstack/scripts/lib/verdicts.mjs
+plugins/bstack/scripts/lib/when-free.mjs
 plugins/bstack/skills/verify/browser-check-run.mjs
 plugins/bstack/skills/verify/browser-check.js
 plugins/bstack/skills/verify/browser-status.mjs

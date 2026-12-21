@@ -6,6 +6,7 @@ import path from 'node:path';
 import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 import { transient } from './pending.mjs';
+import { whenFree } from './when-free.mjs';
 
 const sameFinding = (a, b) => a.id === b.id || (a.reproduction.trim() !== '' && a.reproduction.trim() === b.reproduction.trim());
 const idNumber = f => Number(f.id.slice(1));
@@ -114,7 +115,7 @@ export function briefStore(dir = BRIEFS_DIR) {
       fs.mkdirSync(dir, { recursive: true });
       const written = path.join(dir, `.${process.pid}.${path.basename(file)}`);
       fs.writeFileSync(written, JSON.stringify({ pr, repo, text }), 'utf8');
-      fs.renameSync(written, file);
+      whenFree(() => fs.renameSync(written, file));
       for (const old of names('').map(n => path.join(dir, n))) {
         const stat = fs.statSync(old, { throwIfNoEntry: false });
         if (stat && Date.now() - stat.mtimeMs > BRIEF_KEPT_MS) fs.rmSync(old, { force: true });
