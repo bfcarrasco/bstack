@@ -2,7 +2,7 @@
 import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -118,6 +118,37 @@ test('a killed supervisor is told apart from a command that ended, and a command
   if (process.platform !== 'win32') assert.match(lost.out, /^7 passed$/m);
 });
 
+const descendantsOf = pid => {
+  const parents = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+  const tree = [pid];
+  for (const id of tree) tree.push(...parents.filter(([, ppid]) => ppid === id).map(([child]) => child));
+  return tree;
+};
+const treeKill = pid => {
+  if (process.platform === 'win32') return execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)]);
+  for (const id of descendantsOf(pid)) try { process.kill(id, 'SIGKILL'); } catch { /* ended already */ }
+};
+
+test('#609: a tree kill of the call before it returns leaves the command running, and its handle is found and waited on', async () => {
+  const gate = path.join(tmp, 'gate-tree-kill');
+  const call = spawn(process.execPath, [BOUNDED_RUN, 'run', ...node(opensWith(gate))], { cwd: tmp, env: isolated, stdio: 'ignore' });
+  const runs = () => fs.readdirSync(tmp).filter(name => name.startsWith('bstack-runs-')).flatMap(dir => fs.readdirSync(path.join(tmp, dir)).map(handle => path.join(tmp, dir, handle)));
+  const ours = () => runs().find(dir => { try { return fs.readFileSync(path.join(dir, 'run.json'), 'utf8').includes('gate-tree-kill'); } catch { return false; } });
+  await untilGoes(() => ours() && fs.existsSync(path.join(ours(), 'child.json')), 'the command starts');
+  const handle = path.basename(ours());
+  const { pid } = JSON.parse(fs.readFileSync(path.join(ours(), 'child.json'), 'utf8'));
+  const callEnded = new Promise(resolve => call.on('exit', resolve));
+  treeKill(call.pid);
+  await callEnded;
+  const running = await bounded(['wait', '--for', '1', handle]);
+  assert.equal(running.code, STILL_RUNNING, running.out);
+  assert.doesNotThrow(() => process.kill(pid, 0), 'the command still runs');
+  fs.writeFileSync(gate, '');
+  const ended = await bounded(['wait', handle]);
+  assert.equal(ended.code, 0, ended.out);
+  assert.match(ended.out, /^7 passed$/m);
+});
+
 test('an unknown handle, a path as handle and a bad call are refused with exit code 2', async () => {
   for (const [args, message] of [
     [['wait', 'deadbeef'], /no run with handle deadbeef/], [['wait', '../../etc'], /no run with handle/], [['wait'], /usage/],
@@ -230,10 +261,11 @@ test('neither warnings nor a long run of errors push the real failure out', () =
     ['gcc', `${times(45, i => `a.c:${i}:5: warning: unused variable 'error'\n  ${i} | int error;\n      | ^`)}\na.c:99:1: error: expected ';'\n${cTail}`, ["a.c:99:1: error: expected ';'"]],
     ['a logged error in passing tests', `${times(100, i => `Error: expected by test ${i}`)}\nnot ok 7 - the real one\n${cTail}`, ['Error: expected by test 0', 'not ok 7 - the real one']],
     ['go build under go test', `./x.go:3:2: undefined: y\nFAIL\tpkg [build failed]\n${cTail}`, ['./x.go:3:2: undefined: y', 'FAIL\tpkg [build failed]']],
+    ['yamllint', `${times(22, i => `a.yml:${i}:1: [warning] too many spaces after comma (commas)`)}\na.yml:3:1: [error] x\n${times(23, i => `a.yml:${i + 30}:1: [warning] too many spaces after comma (commas)`)}\n${cTail}`, ['a.yml:3:1: [error] x']],
   ]) {
     const shown = decided(text);
     for (const line of expected) assert.ok(shown.includes(line), `${what}: ${line}\n${shown.join('\n')}`);
     assert.ok(shown.length <= 80, `${what}: ${shown.length} lines`);
-    assert.ok(!shown.some(line => /never constructed|unused variable/.test(line)), `${what}: no warnings\n${shown.join('\n')}`);
+    assert.ok(!shown.some(line => /never constructed|unused variable|too many spaces/.test(line)), `${what}: no warnings\n${shown.join('\n')}`);
   }
 });

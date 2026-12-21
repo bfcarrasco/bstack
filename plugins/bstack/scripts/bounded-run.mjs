@@ -5,7 +5,7 @@
 //   node bounded-run.mjs run [--for <seconds>] <command> [args...]
 //   node bounded-run.mjs wait [--for <seconds>] <handle>
 // It exits with the command's own exit code, 75 while the command runs, and 2 when it refuses.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,6 +26,7 @@ export const STILL_RUNNING = 75;
 const REFUSED = 2;
 const NOT_STARTED = 127;
 const SUPERVISE = '--supervise';
+const LAUNCH = '--launch';
 const POLL_MS = 100;
 const KEEP_RUNS_MS = 3 * 24 * 60 * 60 * 1000;
 const HANDLE = /^[0-9a-f]{8}$/;
@@ -110,10 +111,17 @@ export function start(command, handle = newHandle()) {
   const files = filesOf(handle);
   fs.mkdirSync(files.dir, { mode: 0o700 });
   fs.writeFileSync(files.log, '');
+  const launched = spawnSync(process.execPath, [SELF, LAUNCH, handle, ...command], { encoding: 'utf8', windowsHide: true });
+  writeJson(files.run, { command, cwd: process.cwd(), supervisor: Number(launched.stdout) || null, startedAt: Date.now() });
+  return handle;
+}
+
+// A launcher that exits at once starts the supervisor, so the supervisor is no descendant of this call: a tree kill of the
+// call (taskkill /T, which follows parent pids) does not reach it or the command (#609).
+function launch(handle, command) {
   const supervisor = spawn(process.execPath, [SELF, SUPERVISE, handle, ...command], { detached: true, stdio: 'ignore', windowsHide: true });
   supervisor.unref();
-  writeJson(files.run, { command, cwd: process.cwd(), supervisor: supervisor.pid, startedAt: Date.now() });
-  return handle;
+  process.stdout.write(String(supervisor.pid ?? ''));
 }
 
 const CMD_META = /([()\][%!^"`<>&|;, *?])/g;
@@ -173,6 +181,7 @@ async function waitOn(handle, seconds) {
 
 async function main(argv) {
   if (argv[0] === SUPERVISE) return supervise(argv[1], argv.slice(2));
+  if (argv[0] === LAUNCH) return launch(argv[1], argv.slice(2));
   try {
     const asked = parseArgs(argv);
     const refusal = asked.action === 'run' && refusalOf(asked.command, process.cwd());

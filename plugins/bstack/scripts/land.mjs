@@ -556,9 +556,9 @@ async function merge(ctx, opts, verdict, deps) {
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   needFreeTree(ctx, deps);
   if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
-  const { reason, busy, held } = await askGateInTurn(ctx, deps);
+  const { reason, busy, held, posted } = await askGateInTurn(ctx, deps);
   if (busy) return { state: 'other-merge-running', next: 'wait', command: again(ctx), background: true, why: reason, ...factsOf(ctx) };
-  const refused = reason ?? (held ? squash(ctx, held, deps) : null);
+  const refused = reason ?? (held ? squash(ctx, held, deps, posted) : null);
   if (refused) {
     fetchBase(ctx.baseName, deps);
     if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
