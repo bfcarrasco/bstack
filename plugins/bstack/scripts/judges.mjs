@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { INTERROGATE_ROUNDS, blocks, computeResult, parseReport, readFindings } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blocks, computeResult, parseReport, readFindings, reportTexts, writtenOf } from './lib/verdicts.mjs';
 import { UNKNOWN_VERSION, agentTypeOf, byCodePoint, dayRange, firstVersion, parentTranscript, pluginVersionOf, transcriptFiles, transcriptLines } from './transcripts.mjs';
 
 const JUDGE = { verdict: 'reviewer', interrogate: 'adversary', judge: 'judge' };
@@ -22,7 +22,7 @@ export function repoLabel(folder, home = os.homedir()) {
 export const dirLabel = (dir, home = os.homedir()) => repoLabel(encode(path.resolve(dir)), home);
 
 const textOf = o => (Array.isArray(o.message?.content) ? o.message.content : [])
-  .filter(b => b?.type === 'text').map(b => b.text).join('\n');
+  .map(writtenOf).filter(Boolean).join('\n');
 
 const isPrompt = o => o.type === 'user' && (typeof o.message?.content === 'string'
   || (Array.isArray(o.message?.content) && o.message.content.some(b => b?.type === 'text')));
@@ -112,6 +112,7 @@ export async function readJudges({ configDirs, since, until, home = os.homedir()
   const { from, to } = dayRange({ since, until });
   const runs = [];
   const builders = [];
+  let withoutResult = 0;
   for (const dir of configDirs) {
     const root = path.join(dir, 'projects');
     for (const file of transcriptFiles([dir], from)) {
@@ -128,12 +129,14 @@ export async function readJudges({ configDirs, since, until, home = os.homedir()
       }
       if (builder) { builders.push(...handoffs(repo, lines)); continue; }
       const startedAt = Date.parse(lines[0]?.timestamp);
-      const text = textOf(lines.filter(o => o.type === 'assistant' && textOf(o)).at(-1) ?? {});
-      const run = startedAt >= from && startedAt < to ? judgeRun({ repo, kind, startedAt, text }) : null;
+      if (!(startedAt >= from && startedAt < to)) continue;
+      const text = reportTexts(lines).find(t => parseReport(kind, t));
+      const run = text && judgeRun({ repo, kind, startedAt, text });
       if (run) runs.push({ ...run, version: version ?? await firstVersion(parentTranscript(file)) ?? UNKNOWN_VERSION });
+      else withoutResult += 1;
     }
   }
-  return { runs: runs.sort((a, b) => a.startedAt - b.startedAt || byCodePoint(a.judge, b.judge)), handoffs: builders };
+  return { runs: runs.sort((a, b) => a.startedAt - b.startedAt || byCodePoint(a.judge, b.judge)), handoffs: builders, withoutResult };
 }
 
 const tally = (xs, keyOf) => xs.reduce((m, x) => ({ ...m, [keyOf(x)]: (m[keyOf(x)] ?? 0) + 1 }), {});
@@ -187,13 +190,14 @@ export function handoffMinutes(runs, builders) {
   return { count: rows.length, medianMinutes: median(rows.map(r => r.minutes)), rows };
 }
 
-export function judges({ runs, handoffs: builders }, merges = null) {
+export function judges({ runs, handoffs: builders, withoutResult = 0 }, merges = null) {
   const withFindings = runs.filter(r => r.findings > 0);
   const followedRuns = withFindings.filter(r => followed(r, runs)).length;
   const repos = [...new Set(runs.map(r => r.repo))].sort();
   const prs = perPr(runs);
   return {
     runs: runs.length,
+    withoutResult,
     byJudge: Object.fromEntries(Object.values(JUDGE).map(j => [j, tally(runs.filter(r => r.judge === j), r => r.outcome)])),
     byRepo: repos.map(repo => ({
       repo,
@@ -226,7 +230,7 @@ const pct = share => `${(100 * share).toFixed(1)} %`;
 const round1 = n => Number(n.toFixed(1));
 
 export function judgesReport(j) {
-  const lines = ['', `Judges: ${j.runs} runs`];
+  const lines = ['', `Judges: ${j.runs} runs${j.withoutResult ? `, ${j.withoutResult} without a result line` : ''}`];
   for (const [judge, tallied] of Object.entries(j.byJudge)) lines.push(`  ${judge.padEnd(9)} ${counts(tallied)}`);
   for (const r of j.byRepo) lines.push(`  ${r.repo}: ${Object.values(JUDGE).map(judge => `${judge} ${counts(r[judge])}`).join('; ')}`);
   lines.push(`  FAIL causes: ${j.fails.proof ?? 0} could not run the proof, ${j.fails.finding ?? 0} finding`);

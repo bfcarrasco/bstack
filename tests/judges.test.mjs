@@ -153,7 +153,7 @@ test('a range with no judges reports zeros', async () => {
 test('the CLI prints the judges after the stop tables and puts them in --json', () => {
   const cli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture], { encoding: 'utf8' });
   const text = cli();
-  assert.match(text, /^Judges: 6 runs$/m);
+  assert.match(text, /^Judges: 6 runs, 1 without a result line$/m);
   assert.match(text, /^ {2}reviewer {2}FAIL 2, PASS 1, PASS\+NOTES 1$/m);
   assert.match(text, /^ {2}FAIL causes: 1 could not run the proof, 1 finding$/m);
   assert.match(text, /^ {2}Findings: 9 in 6 runs, 4 runs with findings, 2 \(50\.0 %\) followed by a judge run on a new head$/m);
@@ -162,6 +162,7 @@ test('the CLI prints the judges after the stop tables and puts them in --json', 
   assert.doesNotMatch(text, /PR opened to merged/);
   const json = JSON.parse(cli('--json'));
   assert.equal(json.judges.runs, 6);
+  assert.equal(json.judges.withoutResult, 1);
   assert.equal(json.judges.merges, null);
   const bad = spawnSync(process.execPath, [script, '--github'], { encoding: 'utf8' });
   assert.match(bad.stderr, /--github needs a repo dir/);

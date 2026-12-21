@@ -37,6 +37,15 @@ export const INTERROGATE_ROUNDS = 3;
 
 const findings = m => ({ confirmed: Number(m[1]), blocking: Number(m.groups.blocking ?? m[1]) });
 
+export const isHandback = block => block?.type === 'tool_use' && block.name === 'SubagentHandback';
+const contentOf = entry => (Array.isArray(entry?.message?.content) ? entry.message.content : []);
+export const writtenOf = block => (block?.type === 'text' ? block.text : isHandback(block) ? block.input?.message : null);
+
+// Everything an agent wrote or handed back in its transcript, newest first. A run that ends with the
+// SubagentHandback call has its report only in that call.
+export const reportTexts = entries => entries.filter(e => e.type === 'assistant').flatMap(contentOf)
+  .map(writtenOf).filter(Boolean).reverse();
+
 // Parse the last result line of an agent's report. Returns { result, pr, sha, body } or null.
 export function parseReport(kind, text) {
   const re = new RegExp(KINDS[kind].report.source, 'gim');

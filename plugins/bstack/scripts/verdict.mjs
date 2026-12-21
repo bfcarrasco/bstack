@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, resultText, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, isHandback, kindOf, unprovenText, parseReport, prRefs, readFindings, reportTexts, resultText, statusArgs } from './lib/verdicts.mjs';
 import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { firstLine, pendingStore, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
@@ -60,7 +60,6 @@ function readTranscript(file) {
 }
 
 const blocks = entry => (Array.isArray(entry?.message?.content) ? entry.message.content : []);
-const isHandback = block => block.type === 'tool_use' && block.name === 'SubagentHandback';
 const lastBlockOf = entries => blocks(entries.findLast(e => e.type === 'assistant')).at(-1);
 const endsWithHandback = entries => Boolean(lastBlockOf(entries) && isHandback(lastBlockOf(entries)));
 const sizeOf = file => { try { return fs.statSync(file).size; } catch { return -1; } };
@@ -87,13 +86,8 @@ export function readSettled(file, { pause = sleep, step = 100, quiet = 500, limi
   return entries;
 }
 
-// Everything the agent wrote or handed back, newest first. A run that ends with the SubagentHandback
-// call arrives with no last_assistant_message, so the report is only in the transcript.
-function reportTexts(input, entries) {
-  const written = entries.filter(e => e.type === 'assistant').flatMap(blocks)
-    .map(b => (b.type === 'text' ? b.text : isHandback(b) ? b.input?.message : null));
-  return [input.last_assistant_message, ...written.reverse()].filter(Boolean);
-}
+// A run that ends with the SubagentHandback call arrives with no last_assistant_message.
+const stopTexts = (input, entries) => [input.last_assistant_message, ...reportTexts(entries)].filter(Boolean);
 
 // A directory as a pattern that matches it with any separators, also JSON-escaped ones and the
 // /c/... form of a drive.
@@ -246,7 +240,7 @@ export function handbackCheck(input, gh, names = loadPatterns()) {
   const message = String(input.tool_input?.message ?? '');
   const file = subagentTranscript(input);
   const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
-  const texts = [message, ...reportTexts({}, entries ?? [])];
+  const texts = [message, ...reportTexts(entries ?? [])];
   const read = readReport(kind, input.agent_type, texts);
   const named = read.sendBack ? null : repoFor(read.report.pr, [...texts, promptText(entries ?? [])]);
   const checked = !read.sendBack && gh ? judgedPr(read.report, named, input.cwd, gh) : {};
@@ -312,7 +306,7 @@ export function handle(input, gh, read = readTranscript, names = NO_NAMES) {
     ? { block: `${problem} ${ask}` }
     : { warn: `bstack: nothing was posted for ${where}. ${problem} Run a fresh ${input.agent_type} agent for it.` });
 
-  const texts = reportTexts(input, entries).map(text => withoutMachinePaths(text));
+  const texts = stopTexts(input, entries).map(text => withoutMachinePaths(text));
   const out = readVerdict({ kind, agentType: input.agent_type, texts, prompt: promptText(entries), cwd: input.cwd, by: hookAuthor(input, entries), names }, gh);
   if (out.sendBack) return fail(promptedPr(entries), ...out.sendBack);
   if (out.lost) return fail(...out.lost);
