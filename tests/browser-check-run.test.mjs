@@ -194,6 +194,7 @@ Object.assign(routes, {
   '/adds-slash': html(rewritesPathTo('/adds-slash/')),
   '/drops-slash/': html(rewritesPathTo('/drops-slash')),
   '/moves-away': html(rewritesPathTo('/elsewhere/')),
+  '/slow-to-leave': (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('beforeunload', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res),
   '/rotating/login': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
   '/rotating/form': rotating(html(LOGIN_FORM.replace('method="post"', 'method="post" action="/rotating/session"'))),
   '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
@@ -596,6 +597,15 @@ test('browser check runner exits 2 in time and says the start page did not answe
   assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop\?run=default \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
   assert.ok(droppedByDefault.seconds < 50, `took ${droppedByDefault.seconds} s`);
   assert.deepEqual(left, []);
+});
+
+test('browser check runner leaves the browser\'s wait before it requests a page out of --timeout, and names the browser when it does not request the page in time (#722)', { skip: noBrowser }, async () => {
+  const late = await runAsync([origin, '/slow-to-leave?ms=6000', '/clean', '--widths', '375', '--timeout', '10']);
+  assert.equal(late.status, 0, late.stderr);
+  const never = await runAsync([origin, '/slow-to-leave?ms=15000', '--widths', '375', '--timeout', '5']);
+  assert.equal(never.status, 2, never.stderr);
+  assert.ok(never.stderr.includes(`the browser did not request ${origin}/slow-to-leave?ms=15000 within 5 s (raise --timeout on a slow or busy machine)`), never.stderr);
+  assert.doesNotMatch(never.stderr, /did not answer/);
 });
 
 test('browser check runner exits at --timeout when a later page never answers its status request', { skip: noBrowser }, async () => {
