@@ -58,6 +58,15 @@ const names = (f, file) => (f.files ?? []).includes(file) || pathsIn(f.reproduct
 
 export const outsideFindings = (open, changed) => changed.filter(file => !open.some(f => names(f, file)));
 
+// Each PR diff is one `filename<TAB>status<TAB>patch` line per file. A file only the base branch changed is
+// in neither diff; one it changed elsewhere keeps its hunks but not their line numbers.
+const HUNK_LINES = /@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/g;
+export function prDiffChanges(before, after) {
+  const entries = lines => new Map(lines.map(line => [line.split('\t')[0], line.replace(HUNK_LINES, '@@')]));
+  const [was, now] = [entries(before), entries(after)];
+  return [...new Set([...was.keys(), ...now.keys()])].filter(file => was.get(file) !== now.get(file));
+}
+
 // The task a later judge gets; `changed` is null when the files changed since the last judged head
 // could not be read. Every open finding is re-run, but only those the last report gave can narrow the
 // range: a report that leaves one out judged the head without it.
@@ -69,7 +78,8 @@ export function roundBrief({ last, open, next, unreadable }, head, changed) {
   const scope = !outside ? `The findings of a judged head or the files changed since ${last} could not be read: judge the whole PR fresh.`
     : unnamed.length ? `The fix changes files no open finding names (${unnamed.slice(0, 5).join(', ')}): judge the whole PR fresh.`
       : outside.length ? `The fix changes files named only by open findings the report on ${last} left out (${outside.slice(0, 5).join(', ')}): judge the whole PR fresh.`
-        : `Judge only the diff ${last}..${head} (git diff ${last} ${head}); the rest of the PR was judged.`;
+        : changed.length ? `Judge only the diff ${last}..${head} in the files the fix changed (git diff ${last} ${head} -- ${changed.join(' ')}); the rest of the PR was judged.`
+          : `The PR diff is the same as on ${last}: the files changed since came in from the base branch. Re-run the open findings on ${head}; the rest of the PR was judged.`;
   return [
     `bstack fix round: the last judged head is ${last}. Open findings posted on earlier heads: ${list}.`,
     `Re-run each reproduction on base and head and report it under its posted id; number new findings from F${next}. A posted finding is never reported as new.`,

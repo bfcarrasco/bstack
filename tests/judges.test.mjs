@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { failCause, findingItems, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
+import { failCause, findingItems, handoffs, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
 import { githubDirs } from '../plugins/bstack/scripts/friction-report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -153,7 +153,7 @@ test('a range with no judges reports zeros', async () => {
 test('the CLI prints the judges after the stop tables and puts them in --json', () => {
   const cli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture], { encoding: 'utf8' });
   const text = cli();
-  assert.match(text, /^Judges: 6 runs$/m);
+  assert.match(text, /^Judges: 6 runs, 1 without a result line$/m);
   assert.match(text, /^ {2}reviewer {2}FAIL 2, PASS 1, PASS\+NOTES 1$/m);
   assert.match(text, /^ {2}FAIL causes: 1 could not run the proof, 1 finding$/m);
   assert.match(text, /^ {2}Findings: 9 in 6 runs, 4 runs with findings, 2 \(50\.0 %\) followed by a judge run on a new head$/m);
@@ -162,6 +162,7 @@ test('the CLI prints the judges after the stop tables and puts them in --json', 
   assert.doesNotMatch(text, /PR opened to merged/);
   const json = JSON.parse(cli('--json'));
   assert.equal(json.judges.runs, 6);
+  assert.equal(json.judges.withoutResult, 1);
   assert.equal(json.judges.merges, null);
   const bad = spawnSync(process.execPath, [script, '--github'], { encoding: 'utf8' });
   assert.match(bad.stderr, /--github needs a repo dir/);
@@ -175,6 +176,46 @@ test('#252: a bstack:judge run is counted under judge with the result the hook p
   assert.deepEqual(['judge', 'FAIL', 1, 1], ['judge', 'outcome', 'findings', 'blocking'].map(k => run(`${block([regression])}${line('PASS')}`)[k]));
   assert.deepEqual([run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).outcome, run(`${block({ findings: [], missing: 'a phone' })}${line('PASS')}`).cause], ['UNPROVEN', 'proof']);
   assert.equal(run(`${block([])}${line('PASS')}`).outcome, 'PASS');
+});
+
+const said = (at, ...content) => ({ type: 'assistant', timestamp: at, message: { role: 'assistant', content } });
+const handedBack = message => ({ type: 'tool_use', id: 'toolu_1', name: 'SubagentHandback', input: { message } });
+const handbackAnswer = at => ({ type: 'user', timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: [{ type: 'text', text: 'Report delivered to your caller.' }] }] } });
+
+test('#580: a judge verdict counts when it is only in the report handed back, and a run without one counts apart', async () => {
+  const dir = tempFolder('bstack-judges-handback-');
+  after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const subagents = path.join(dir, 'projects', '-home-u-work-x', 's1', 'subagents');
+  fs.mkdirSync(subagents, { recursive: true });
+  const report = (result, pr) => ({ type: 'text', text: `**${result}**\n\n${['bstack', 'judge'].join('-')}: ${result} pr=${pr} sha=${'a'.repeat(40)}` });
+  const transcripts = {
+    text: [said('2026-11-22T10:00:00Z', report('PASS', 1))],
+    handedBack: [
+      said('2026-11-22T11:00:00Z', { type: 'text', text: 'Reading the diff.' }),
+      said('2026-11-22T11:30:00Z', { type: 'thinking', thinking: '' }, handedBack(report('FAIL', 2).text)),
+      handbackAnswer('2026-11-22T11:30:05Z'),
+    ],
+    none: [said('2026-11-22T12:00:00Z', { type: 'text', text: 'Still reading the diff.' })],
+  };
+  for (const [name, lines] of Object.entries(transcripts)) {
+    fs.writeFileSync(path.join(subagents, `agent-${name}.jsonl`), lines.map(o => `${JSON.stringify(o)}\n`).join(''));
+    fs.writeFileSync(path.join(subagents, `agent-${name}.meta.json`), JSON.stringify({ agentType: 'bstack:judge' }));
+  }
+  const data = await readJudges({ configDirs: [dir], since: '2026-11-21', until: '2026-11-25', home: '/home/u' });
+  assert.deepEqual(data.runs.map(r => `#${r.pr} ${r.result}`), ['#1 PASS', '#2 FAIL']);
+  assert.equal(data.withoutResult, 1);
+  const j = judges(data);
+  assert.deepEqual([j.byJudge.judge, j.withoutResult], [{ PASS: 1, FAIL: 1 }, 1]);
+  assert.match(judgesReport(j).join('\n'), /^Judges: 2 runs, 1 without a result line$/m);
+});
+
+test('#580: a builder hand-off that names its PR in the report handed back counts', () => {
+  const lines = [
+    { type: 'user', timestamp: '2026-11-22T10:00:00Z', message: { role: 'user', content: 'Build #12.' } },
+    said('2026-11-22T10:40:00Z', handedBack('Done: PR 9 is open.')),
+    handbackAnswer('2026-11-22T10:40:05Z'),
+  ];
+  assert.deepEqual(handoffs('r', lines), [{ repo: 'r', pr: '9', at: Date.parse('2026-11-22T10:40:00Z') }]);
 });
 
 test('#238: only bstack agents count: acme:judge, acme:reviewer and acme:worker transcripts are not read', async () => {
