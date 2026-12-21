@@ -49,7 +49,7 @@ function leaveBranch(tree, baseName, git) {
 }
 
 // git forgets a worktree also when Windows keeps its folder, because a program still runs in it.
-function removeWorktree(tree, main, { git, folder, stopPreview }) {
+function removeWorktree(tree, main, { git, folder, stopPreview, leftovers }) {
   const what = tree.path;
   if (!folder.exists(what)) { git(['-C', main, 'worktree', 'remove', what]); return { what, gone: true }; }
   if (dirty(tree, git)) return { what, left: 'it has uncommitted or untracked changes' };
@@ -59,7 +59,9 @@ function removeWorktree(tree, main, { git, folder, stopPreview }) {
     if (worktreesOf(args => git(['-C', main, ...args])).some(t => t.path === what)) return { what, left: firstLine(e) };
   }
   if (!folder.exists(what)) return { what, removed: true };
-  return folder.hasFiles(what) ? { what, left: 'git has removed the worktree, but a program still holds files in the folder: delete the folder once it has ended' } : { what, removed: true, emptyFolder: true };
+  if (folder.hasFiles(what)) return { what, left: 'git has removed the worktree, but a program still holds files in the folder: delete the folder once it has ended' };
+  leftovers.add(what);
+  return { what, removed: true, emptyFolder: true };
 }
 
 // The shell keeps the worktree it stands in (#639, #662): its next branch starts there, and a removed folder fails every
@@ -70,6 +72,7 @@ function freeWorktree(tree, main, { baseName, here }, deps) {
   if (dirty(tree, deps.git)) return { what, left: 'it has uncommitted or untracked changes' };
   leaveBranch(tree, baseName, deps.git);
   if (tree.main) return {};
+  deps.leftovers.add(what);
   return { what, kept: `the shell stands in it, so it waits on origin/${baseName} for the next branch (git switch -c <branch>). Once the session is done with it, run the command`, command: `git -C "${main}" worktree remove "${what}"` };
 }
 
