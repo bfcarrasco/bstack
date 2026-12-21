@@ -228,6 +228,7 @@ async function openTab(cdp, paths, { stop }) {
   await cdp.send('Inspector.enable', {}, sessionId);
   await cdp.send('Page.enable', {}, sessionId);
   await cdp.send('Runtime.enable', {}, sessionId);
+  await cdp.send('Network.enable', {}, sessionId);
   cdp.on('Page.javascriptDialogOpening', msg => cdp.send('Page.handleJavaScriptDialog', { accept: true }, msg.sessionId).catch(() => {}));
   await cdp.send('Runtime.addBinding', { name: RESIZE_BINDING }, sessionId);
   cdp.on('Runtime.bindingCalled', ({ sessionId: from, params }) => {
@@ -265,11 +266,20 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
 async function visit(cdp, sessionId, url, shownPath, run) {
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
   run.unanswered = withoutCredentials(url).href;
+  const requested = run.waitForRequest();
+  documentRequested(cdp, sessionId).then(requested);
   const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
+  requested();
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
   return landedOn(cdp, sessionId, url);
+}
+
+async function documentRequested(cdp, sessionId) {
+  let request;
+  do request = await cdp.nextEvent('Network.requestWillBeSent', sessionId);
+  while (request.type !== 'Document');
 }
 
 async function landedOn(cdp, sessionId, url) {
@@ -494,10 +504,11 @@ async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
 function startRun(seconds) {
   const ending = new AbortController();
   const run = { unanswered: undefined, ended: ending.signal };
-  const browserDidNot = open => () => `the browser did not open ${open} within ${seconds} s (raise --timeout on a slow or busy machine)`;
+  const browserDidNot = act => `the browser did not ${act} within ${seconds} s (raise --timeout on a slow or busy machine)`;
   const timedOut = {
-    openingDevTools: browserDidNot('DevTools'),
-    openingTab: browserDidNot('a tab'),
+    openingDevTools: () => browserDidNot('open DevTools'),
+    openingTab: () => browserDidNot('open a tab'),
+    requesting: () => browserDidNot(`request ${run.unanswered}`),
     checking: () => `no result within ${seconds} s; ${run.unanswered ? `${run.unanswered} did not answer` : 'a page or one of its resources may never finish loading'} (raise --timeout for a slow app)`,
   };
   let timer;
@@ -517,6 +528,15 @@ function startRun(seconds) {
     stopAt(Date.now() + seconds * 1000);
   };
   run.extend = ms => stopAt(endsAt + ms);
+  run.waitForRequest = () => {
+    const pageLeft = endsAt - Date.now();
+    run.startPhase('requesting');
+    return () => {
+      if (phase !== 'requesting') return;
+      phase = 'checking';
+      stopAt(Date.now() + pageLeft);
+    };
+  };
   run.end = () => {
     clearTimeout(timer);
     ending.abort();
