@@ -127,7 +127,7 @@ test('a head that moves while the packet is read prints no packet; one that move
 test('GitHub not answering, at any call, prints no packet and says so', () => {
   const closes = [issue(1)];
   const comments = [judgedWith([FINDING], FIRST, '2026-01-01T00:00:00Z', 71)];
-  for (const call of ['pr view', 'pr checkout', 'pr diff', 'api --paginate repos', 'issue view', 'api graphql', 'api user']) {
+  for (const call of ['pr view', 'pr checkout', 'pr diff', 'api --paginate repos', 'issue view', 'api graphql', 'api user', 'api repos/o/r/issues/comments/']) {
     const { code, out, err } = judge({ closes, comments, fails: line => line.startsWith(call) && 'dial tcp: connection refused' });
     assert.deepEqual([code, out], [1, ''], call);
     assert.match(err, /GitHub did not answer \(dial tcp: connection refused\): run the same command again/, call);
