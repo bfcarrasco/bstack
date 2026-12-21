@@ -128,6 +128,16 @@ test('--saved adds the script to a T3 project\'s list once, with an id of its ow
   assert.equal(refused.stdout, '');
 });
 
+test('--saved keeps the start arguments of the repo\'s t3.json (#581)', () => {
+  const file = path.join(temp, 'saved-empty.json');
+  fs.writeFileSync(file, '[]');
+  const command = `${SCRIPT.command} --timeout 600`;
+  const slow = repo('saved-slow', { t3: JSON.stringify({ scripts: [{ ...SCRIPT, command }] }) });
+  assert.equal(JSON.parse(run(slow, '--saved', file).stdout)[0].command, command);
+  const plain = repo('saved-plain', { t3: JSON.stringify({ scripts: [{ name: 'Lint', command: 'npm run lint' }] }) });
+  assert.equal(JSON.parse(run(plain, '--saved', file).stdout)[0].command, SCRIPT.command);
+});
+
 test('the script starts in PowerShell and in a POSIX shell', t => {
   const root = repo('shells');
   run(root);
