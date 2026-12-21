@@ -228,6 +228,8 @@ Object.assign(routes, {
 });
 const route = (req, res) => (routes[new URL(req.url, 'http://x').pathname] ?? ((_, r) => r.writeHead(404).end('not found')))(req, res);
 const server = http.createServer(route);
+const firstRequestAt = new Map();
+server.on('request', req => firstRequestAt.has(req.url) || firstRequestAt.set(req.url, Date.now()));
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
 
@@ -272,7 +274,7 @@ function runAsync(args, env = {}) {
   const giveUp = setTimeout(() => child.kill('SIGKILL'), GIVE_UP_MS);
   const done = new Promise(resolve => child.on('close', status => {
     clearTimeout(giveUp);
-    resolve({ status, stdout, stderr, seconds: (Date.now() - started) / 1000 });
+    resolve({ status, stdout, stderr, seconds: (Date.now() - started) / 1000, endedAt: Date.now() });
   }));
   return Object.assign(done, { child });
 }
@@ -576,20 +578,22 @@ test('browser check runner gives up at --timeout on a page that never finishes l
 test('browser check runner exits 2 in time and says the start page did not answer when the server accepts connections and stays silent (#165)', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+  const [silentPage, droppedPage] = ['/never?run=silent', '/unanswered-after-drop?run=timeout'];
   const [silent, dropped, droppedByDefault] = await Promise.all([
-    runAsync([origin, '/never', '--timeout', '5'], env),
-    runAsync([origin, '/unanswered-after-drop', '--timeout', '5'], env),
-    runAsync([origin, '/unanswered-after-drop'], env),
+    runAsync([origin, silentPage, '--timeout', '5'], env),
+    runAsync([origin, droppedPage, '--timeout', '5'], env),
+    runAsync([origin, '/unanswered-after-drop?run=default'], env),
   ]);
   const left = fs.readdirSync(tmp);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  for (const [run, page] of [[silent, '/never'], [dropped, '/unanswered-after-drop']]) {
+  for (const [run, page] of [[silent, silentPage], [dropped, droppedPage]]) {
     assert.equal(run.status, 2, `${page}: ${run.stderr}`);
     assert.ok(run.stderr.includes(`no result within 5 s; ${origin}${page} did not answer`), run.stderr);
-    assert.ok(run.seconds < 15, `${page} took ${run.seconds} s`);
+    const sinceRequest = (run.endedAt - firstRequestAt.get(page)) / 1000;
+    assert.ok(sinceRequest < 10, `${page} ended ${sinceRequest} s after the browser requested it`);
   }
   assert.equal(droppedByDefault.status, 2, droppedByDefault.stderr);
-  assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
+  assert.match(droppedByDefault.stderr, /could not open \S+\/unanswered-after-drop\?run=default \(net::ERR_EMPTY_RESPONSE\); it did not answer a second request within 30 s/);
   assert.ok(droppedByDefault.seconds < 50, `took ${droppedByDefault.seconds} s`);
   assert.deepEqual(left, []);
 });
