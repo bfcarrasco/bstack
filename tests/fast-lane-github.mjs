@@ -1,5 +1,5 @@
-// A fake GitHub with one open PR that is ready for the fast lane unless told otherwise: green checks, a
-// successful browser check, a fresh base and no judge result. It keeps the PR's labels and what is written.
+// A fake GitHub with one open PR that is ready for the fast lane unless told otherwise: green checks,
+// a fresh base and no judge result. It keeps the PR's labels and what is written.
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
@@ -9,15 +9,14 @@ export const EARLIER = 'c'.repeat(40);
 export const URL_5 = 'https://github.com/o/r/pull/5';
 export const CSS_DIFF = 'diff --git a/app/static/app.css b/app/static/app.css\nindex 1234567..89abcde 100644\n--- a/app/static/app.css\n+++ b/app/static/app.css\n@@ -1 +1 @@\n-a\n+b\n';
 export const GREEN = { __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' };
-export const browser = state => ({ __typename: 'StatusContext', context: 'bstack/browser', state });
 export const judge = (result, sha = HEAD) => ({ body: commentBody('judge', { result, tier: 1, ...(result === 'FAIL' ? { blocking: 1 } : {}), ...(result === 'UNPROVEN' ? { missing: 'a phone' } : {}) }, sha, 'report'), createdAt: '2026-12-16T10:00:00Z', author: { login: ACCOUNT } });
 
-const notFound = () => { throw new Error('gh: Not Found (HTTP 404)'); };
+export const notFound = () => { throw new Error('gh: Not Found (HTTP 404)'); };
 export const down = () => { throw new Error('HTTP 502: bad gateway'); };
 const answer = value => (typeof value === 'function' ? value() : value);
 
 export function laneGithub({
-  diff = CSS_DIFF, exposure = 'internal\n', riskPaths = notFound, rollup = [GREEN, browser('SUCCESS')], behind = 0, base = 'main', defaultBranch = 'main',
+  diff = CSS_DIFF, exposure = 'internal\n', riskPaths = notFound, rollup = [GREEN], behind = 0, base = 'main', defaultBranch = 'main',
   comments = [], statuses = comments, labels = [], onLabel, onUnlabel, onStatus, readFile = notFound, commits = [EARLIER, HEAD], pending,
 } = {}) {
   const state = { labels: [...labels], writes: [], policyRefs: [] };

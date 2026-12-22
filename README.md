@@ -1,6 +1,6 @@
 # bstack
 
-A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook with evidence gates, proves behaviour on the running app, gets an independent verdict bound to the exact head SHA, and can only merge when the checks are green and that verdict exists; a change of UI files alone in an internal repo is judged after its merge. Hooks enforce what prose cannot hold.
+A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook with evidence gates, proves behaviour on the running app, gets an independent verdict bound to the exact head SHA, and can only merge when the checks are green and that verdict exists; in an internal repo a change below tier 2 is judged after its merge. Hooks enforce what prose cannot hold.
 
 Before the build, a planning layer turns ideas and bug reports into GitHub issues with acceptance criteria, so work survives between sessions and machines and an agent can take the next ticket without asking.
 
@@ -53,7 +53,7 @@ Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitH
 
 ```
 idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> checks + judge verdict -> merge -> deploy (your OK)
-small UI change in an internal repo -> PR -> checks + browser check -> merge -> batch judge, on weekdays -> deploy (your OK)
+change below tier 2 in an internal repo -> PR -> checks -> merge -> batch judge, on weekdays -> deploy (your OK)
 ```
 
 - **One PR, clear**: no plan, straight to a playbook.
@@ -106,7 +106,7 @@ A repo can make GitHub itself refuse a merge without the checks and the judge, w
 - a carried result: the gate writes `bstack/judge` on the current head beside `bstack/verdict`, with `carried-from=<sha>`;
 - a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`;
 - a head merged on the owner's OK line (judge UNPROVEN, or after three blocking rounds): the gate writes `owner-ok judge=<the judge's result>` with the judge's `by=` author, linked to the judge's comment, once per head. GitHub keeps only the newest status per context, so the gate and the rounds reader read this one back as the judge result it replaced, never as a PASS. The OK does not lift a verdict the merging session posted itself, also on a retry after a merge GitHub refused: that needs a fresh judge;
-- a head in the [fast lane](#fast-lane): the gate writes `fast lane (UI files only), judged after the merge`.
+- a head in the [fast lane](#fast-lane): the gate writes `fast lane, judged after the merge`.
 
 The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts. Carried, docs-only and fast-lane statuses do not count as a judge result when the gate reads them back.
 
@@ -130,13 +130,13 @@ What gates a PR runs on the builder's machine, once per head, instead of in a wo
 - [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
 - `.github/bstack-checks-fast.txt` is the fast tier, in the same format: the build or typecheck plus lint. On a head whose only commits since a full run are merges of the base branch that leave the PR diff unchanged, `checks.mjs` runs this list instead, and its `bstack/checks` says `fast tier, full list on <sha>` and links that commit; `--full` runs the full list anyway. The merge gate accepts a fast run only while that holds. Without the file the full list runs.
 - Fresh base: the merge gate refuses a head that lacks a commit of its base branch, however clean GitHub calls the merge, and lets one merge per repo through at a time on a machine. The lock ends when the line is refused, when the merge call is over (merged or failed; a Claude Code hook), when its PR is no longer open, or after three minutes. A merge in the background, a call the user denies and an agent without such a hook rely on the last two. Merge the base in, push, run `checks.mjs`, merge. The nightly run on the default branch stays the net for what compiles but fails a test.
-- `browser-check-run.mjs --pr <n> [--base <origin>]` (the `bstack:verify` skill) posts the commit status `bstack/browser` under the same conditions: the pages checked and how many findings the base lacks. Only the [fast lane](#fast-lane) requires it, and the merge gate never counts it as a repo's checks.
+- `browser-check-run.mjs --pr <n> [--base <origin>]` (the `bstack:verify` skill) posts the commit status `bstack/browser` under the same conditions: the pages checked and how many findings the base lacks. It is proof the builder may add: the merge gate never requires it, nor counts it as a repo's checks.
 - A repo without the checks file is gated by whatever its workflows post. When the base branch has a comment baseline, the merge gate also needs `bstack/checks` success on the head. bstack itself keeps its pull-request workflow: the repo is public, and its hooks must start on Windows before they reach every session.
 
 ### Risk tiers
 
 - **0**: docs only. Nothing: it merges without a check on its head. Docs are a strict list: a path ending in `.md`, `.rst` or `.adoc`, or a file named exactly `LICENSE`, `NOTICE`, `CHANGELOG` or `README`, with no extension or one of those three or `.txt`. Not docs: anything under `skills/`, `agents/`, `rules/`, `commands/`, `prompts/`, `output-styles/`, `.claude/`, `.cursor/`, `.clinerules/` or `.kiro/steering/`, and agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and their variants such as `CLAUDE.local.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, `*.chatmode.md`, and `CONVENTIONS.md` in capitals). A renamed or copied file is docs only when both its paths are. An entry the diff does not show as plain text is tier 1: a binary file, a file mode other than 100644 (executable, symlink, submodule), an entry without a changed line, or a diff header the parser cannot read. A PR diff that names no file blocks the merge.
-- **1**: code, config, CI, agent instructions, and weakened checks: a skipped or removed test (also one left out by `it.only` or `collect_ignore`), a test that returns early on CI or as flaky, an auth function replaced in a test through `monkeypatch.setattr`, a deleted test file or one renamed to a path or name its runner does not collect, fewer assertions, a new lint or type suppression, a CI step removed, changed, turned off with `if: false` or allowed to fail, a command that a workflow's `run:` scripts no longer run (only in steps known to run in bash, sh or zsh, by `shell:` or a Linux or macOS runner; moved, laid out another way or given more words it still counts as run), a removed line in `.github/bstack-checks.txt`. Green checks and a judge verdict. `risk-tier.mjs` prints each weakened check as a reason that starts with `weakened check:`, and the judge fails it unless the PR body says why. These reasons are never cut from the list; the other reasons stop at twelve.
+- **1**: code, config, CI, agent instructions, and weakened checks: a skipped or removed test (also one left out by `it.only` or `collect_ignore`), a test that returns early on CI or as flaky, an auth function replaced in a test through `monkeypatch.setattr`, a deleted test file or one renamed to a path or name its runner does not collect, fewer assertions, a new lint or type suppression, a CI step removed, changed, turned off with `if: false` or allowed to fail, a command that a workflow's `run:` scripts no longer run (only in steps known to run in bash, sh or zsh, by `shell:` or a Linux or macOS runner; moved, laid out another way or given more words it still counts as run), a removed line in `.github/bstack-checks.txt`. Green checks and a judge verdict, which in the [fast lane](#fast-lane) comes after the merge. `risk-tier.mjs` prints each weakened check as a reason that starts with `weakened check:`, and the judge fails it unless the PR body says why. These reasons and those about auth or secrets are never cut from the list; the other reasons stop at twelve.
 - **2**: the judge also breaks the change. SQL that writes or deletes data or changes schema, code that removes files (in a shell script a recursive `rm`, except when every path it removes is one variable named as a temp dir or set from `mktemp`), calls that delete (`.delete(` on an HTTP client, session or repository, `.delete()` on a Django queryset, `deleteMany(`, the `DELETE` method), outbound calls with side effects, mail and webhooks, concurrency, auth and importer code, `n8n/` code. Adds the user's OK when a revert cannot undo it. A runnable test file is never auth or importer code by its name.
 
 Tier 2 takes one judge run per PR. The guard walks the head's first parents through the PR's commits and takes the tier 2 result on the latest commit that has one (the newest, when that commit has several); a later result on an older commit never overrides it. With blocking findings, a commit that is not a merge-in of the base branch must follow it, and the head's verdict must be newer: the fix goes through the bug-fix playbook and a fresh judge re-runs each reproduction on the new head. Two kinds of PR keep rounds until clean instead, which means a result without blocking findings for the head itself, and the user's OK line after three blocking rounds: a PR that changes a path listed in `.github/risk-paths.txt`, and a PR that changes a policy file (`risk-paths.txt` or `bstack-exposure.txt`), which always needs the user's OK line for the head.
@@ -145,26 +145,25 @@ In prose files (`.md`, `.rst`, `.txt`, `.adoc`, not `CMakeLists.txt`), a skipped
 
 A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file renamed out of a listed path is still listed. The guard and `risk-tier.mjs --pr` read it from the PR's base branch through `gh`, never from the checkout; without `--pr`, `risk-tier.mjs` reads it from `--base` (default `origin/HEAD`). A missing file means no extra paths; any other read failure blocks the merge. A PR that changes the file is tier 2.
 
-`risk-tier.mjs` also prints `uiOnly`, and in `notUiOnly` the first reason when it is false. The merge gate computes it for the [fast lane](#fast-lane). It is decided by path, file type and tier; no file is read to judge what a line does.
-- The base branch marks the repo internal, the tier is below 2, no check is weakened, and every file is shown to be a plain file. A file moved without a change is not.
-- At least one file is a UI file, and every other one is a UI file, a test or a document. A renamed file counts under both names.
-- A UI file is a stylesheet, HTML or an HTML template, an image, a font, or a `.js` or `.mjs` file directly in one of these folders: `static/`, `static/js/`, `public/js/` or `wwwroot/js/`, at the top or in a web folder such as `web/` or `frontend/`, and `app/static/` or `src/static/`, also with `js/` below. Each also counts inside `apps/<name>/`, `crates/<name>/` and the like. Any other script does not count, TypeScript and components included: their path does not show which side runs them.
-- A test is test code or test data in `tests/` or `test/`, at the top or inside `apps/<name>/`, `crates/<name>/` and the like. A test anywhere else does not count: its name alone does not show that only tests run it.
+`risk-tier.mjs` also prints `fastLane`, and in `notFastLane` the first reason when it is false. It is true for a tier 1 change when:
+- the base branch marks the repo internal,
+- no check is weakened and no reason is `auth or secrets code`, and
+- the diff shows every file to be a plain file: no executable, symlink or submodule. A file moved without a change is not shown to be one.
 
 ### Fast lane
 
-A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and is judged afterwards. Its body needs only the request and the proof. The guard computes this from the PR at each merge, through every merge command it accepts; nobody asks for it, and no label or text in the PR turns it on.
+A PR with `fastLane: true` merges without a verdict, and the scheduled batch judges it afterwards. The guard computes this from the PR at each merge, through every merge command it accepts; nobody asks for it, and no label or text in the PR turns it on. In an external repo no PR takes it.
 
-- What stays: green checks, a successful `bstack/browser` on the head itself, a head that contains the tip of its base branch, squash only, one merge at a time. The refusal names what is missing.
-- What closes it: the base branch is not the default branch (the batch lists only that one), a judge result on any commit of the PR that is not a PASS, or anything the guard cannot read. Then the PR needs a verdict as any other. A PASS on the head merges the PR through the normal gate.
+- What stays: green checks, a head that contains the tip of its base branch, squash only, one merge at a time.
+- What closes it: the base branch is not the default branch (the batch lists only that one), a judge result on any commit of the PR that is not a PASS, or anything the guard cannot read. Then the PR needs a verdict as any other, and the refusal names why. A PASS on the head merges the PR through the normal gate.
 - The exposure file and `risk-paths.txt` come from the base branch, and a PR that changes either is tier 2, so it never qualifies.
 - Before the merge the guard puts the label `fast-lane` on the PR. The batch finds it by that label, so the PR does not merge when the label cannot be set. A PR that merges through the normal gate loses the label.
 - Before a deploy, `scripts/fast-lane-batch.mjs waiting -R owner/repo` names the merged PRs the batch has not judged yet.
-- Known limit: the lane goes by path and file type. A server helper placed directly in a static folder under an ordinary name counts as a UI file, and a defect in a page can reach the default branch before it is judged.
+- Known limit: a defect the checks miss reaches the default branch before it is judged. A path that must not goes in `.github/risk-paths.txt`.
 
 ### Exposure
 
-`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`, `DROP TABLE`, `DATABASE`, `SCHEMA` or `COLUMN`, `ALTER TABLE ... DROP`) on an added or changed line outside test files, code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external: a missing file is `external`, any other read failure blocks the merge.
+`.github/bstack-exposure.txt` on the base branch decides what is tier 2: exactly `internal`, else `external`. External: every tier 2 reason above. Internal: only a schema or migration file, a SQL schema statement, SQL that deletes data (`DELETE FROM`, `TRUNCATE`, `DROP TABLE`, `DATABASE`, `SCHEMA` or `COLUMN`, `ALTER TABLE ... DROP`) on an added or changed line outside test files, code that removes files, calls that delete, the policy files, and paths listed in `risk-paths.txt`; the other reasons are tier 1 and keep their reason text. The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external or has no verdict: a missing file is `external`, any other read failure blocks the merge.
 
 ## What the guard holds
 
@@ -172,7 +171,7 @@ The guard catches mistakes, for every agent, judges included; judges run what bu
 
 It reads each command line once, as bash, and refuses in it:
 
-1. `gh pr merge` of a PR the merge gate refuses, also when `-R`, `--repo` or `GH_REPO` names the repo: no green checks, or no verdict status for the merged head (in the [fast lane](#fast-lane) a browser check instead of the verdict).
+1. `gh pr merge` of a PR the merge gate refuses, also when `-R`, `--repo` or `GH_REPO` names the repo: no green checks, or no verdict status for the merged head (the [fast lane](#fast-lane) needs no verdict).
 2. A merge through `gh api`: method `PUT`, however it is written, on a path that ends in `/pulls/<n>/merge`.
 3. `git push` that updates the default branch: `main`, `master`, `HEAD:main`, `+main`, `--all`, `--mirror`, or no branch named while on it.
 4. A push that rewrites shared history: `--force`, `-f` or a `+` before the branch, and `--force-with-lease` to the default branch.

@@ -15,4 +15,4 @@ Not a UI session: a request that changes stored data, an API or who may do what.
 
 **Every turn ends with the branch pushed.** Nothing is shipped because time passed.
 
-**Ship.** On "ship" or words that end the session, take the branch through [ship](ship.md) as one PR. Its Request section lists each tweak with its proof and its measured time.
+**Ship.** On "ship" or words that end the session, take the branch through [ship](ship.md) as one PR. Its Request section lists each tweak with its proof and its measured time. In a repo marked internal it takes the fast lane when `risk-tier.mjs` says `fastLane: true`: it merges on green checks, and the batch judges it afterwards.

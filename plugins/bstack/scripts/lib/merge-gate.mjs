@@ -1,8 +1,8 @@
 // The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, one merge at a time per
 // repo, with green CI and a verdict for the head SHA, or one carried across merge-ins of the base branch that left the PR
 // diff unchanged; tier 2 also needs an interrogate result, which a judge of a tier 2 head records (an adversary did
-// before #254). One kind of PR needs no verdict: one that changes only UI files in an internal repo, which a scheduled
-// batch judges after the merge.
+// before #254). A PR below tier 2 in an internal repo needs no verdict when risk-tier.mjs says it takes the
+// fast lane: a scheduled batch judges it after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT } from './shell.mjs';
@@ -12,12 +12,11 @@ import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } fro
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BASELINE } from '../comments.mjs';
 import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './checks-context.mjs';
-import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, uiOnly } from '../risk-tier.mjs';
+import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, fastLane } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
 import { fullCheckBasis, fullRunOf } from './fast-checks.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
-const BROWSER_CHECK_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills', 'verify', 'browser-check-run.mjs').replace(/\\/g, '/');
 
 export const FAST_LANE = 'fast-lane';
 export const FAST_LANE_JUDGED = 'fast-lane-judged';
@@ -212,8 +211,8 @@ function gate(pr, repo, cwd, deps) {
     : 'Retry the merge; the gate fails closed.'}`;
   if (capped && !verdict.result) return verdict.unread ? unreadAtCap() : atCap();
   if (!verdict.result) {
-    const lane = fastLane(pr, assessed, cwd, deps);
-    if (lane.open) return lane.missing ?? markFastLane(pr, prRepo, cwd, deps);
+    const lane = laneOf(pr, assessed, cwd, deps);
+    if (lane.open) return markFastLane(pr, prRepo, cwd, deps);
     return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   }
   const self = selfJudged(verdict, deps.asking ?? [], pr.url);
@@ -235,21 +234,22 @@ function gate(pr, repo, cwd, deps) {
   return allow([verdict]);
 }
 
-// Whether a PR without a verdict takes the fast lane: { open: true, missing } when its diff is UI only and
-// nothing speaks against it, missing being what its head lacks; else { note }, why a UI-only PR does not.
+// Whether a PR without a verdict takes the fast lane: { open: true } or, in an internal repo, { note },
+// why it does not.
 // Closed on every doubt: a read that fails closes the lane, never the gate.
-function fastLane(pr, { diff, prRepo, readPolicy, readFile, extraPaths }, cwd, deps) {
+function laneOf(pr, { diff, prRepo, readPolicy, readFile, extraPaths }, cwd, deps) {
   try {
     const exposure = exposureOf(readPolicy(EXPOSURE));
     if (exposure !== 'internal') return {};
     const risk = riskTier(diff, { extraPaths, readFile, exposure, onFailedRead: e => { throw e; } });
-    if (!uiOnly(diff, risk, { exposure }).uiOnly) return {};
+    const { notFastLane } = fastLane(diff, risk, { exposure });
+    if (notFastLane) return { note: ` It does not take the fast lane: ${notFastLane}.` };
     const unsettled = judgedNotPass(pr);
-    if (unsettled) return { note: ` It changes only UI files, but ${unsettled}, so it needs a verdict.` };
+    if (unsettled) return { note: ` It does not take the fast lane: ${unsettled}.` };
     const branch = String(deps.gh(cwd, ['api', '--jq', '.default_branch', `repos/${prRepo}`])).trim();
-    if (pr.baseRefName !== branch) return { note: ` It changes only UI files, but the batch that judges those afterwards reads only ${branch || 'the default branch, which GitHub did not name'}.` };
+    if (pr.baseRefName !== branch) return { note: ` It does not take the fast lane: the batch that judges it afterwards reads only ${branch || 'the default branch, which GitHub did not name'}.` };
   } catch (e) { return { note: ` bstack could not check whether it needs none (${firstLine(e)}).` }; }
-  return { open: true, missing: browserMissing(pr) };
+  return { open: true };
 }
 
 const DROPPED = 'bstack dropped the ';
@@ -269,13 +269,6 @@ function judgedNotPass(pr) {
     }
   }
   return null;
-}
-
-function browserMissing(pr) {
-  const short = pr.headRefOid.slice(0, 7);
-  const states = pr.statusCheckRollup.filter(c => c.context === BROWSER_CONTEXT).map(c => String(c.state).toLowerCase());
-  const bad = states.length ? states.find(state => state !== 'success') : 'missing';
-  return bad ? `This PR changes only UI files, so it merges without a verdict, but ${BROWSER_CONTEXT} is ${bad} on ${short}. Run the app at the head and at its base, then node "${BROWSER_CHECK_SCRIPT}" <origin> <changed pages> --pr ${pr.number} --base <base origin>, and fix what it finds.` : null;
 }
 
 // The label goes first: the batch finds its PRs by it alone.

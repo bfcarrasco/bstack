@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // Derives the risk tier of a change from its unified diff, so the tier is computed, not chosen.
 //   0  docs only                                        -> nothing
-//   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict
+//   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict, after the merge in the fast lane
 //   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
-// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps, uiOnly, notUiOnly })
+// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps, fastLane, notFastLane })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -43,11 +43,13 @@ const POLICY_FILES = [RISK_PATHS, EXPOSURE];
 export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
 export const WEAKENED = 'weakened check: ';
+const AUTH = 'auth or secrets code';
+const isAuthReason = why => why.startsWith(`${AUTH}: `);
 const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
   [SCHEMA_FILE, 'schema or migration file'],
   [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, 'auth or secrets code', q => STYLESHEET.test(q) || runnableTest(q) || isProse(q)],
+  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, AUTH, q => STYLESHEET.test(q) || runnableTest(q) || isProse(q)],
   [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
 ];
 
@@ -720,7 +722,7 @@ const STEPS = {
   rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the orchestrator\'s or the owner\'s OK)'],
 };
 
-const FAST_LANE_STEPS = ['checks green', 'bstack/browser success on the head', 'no verdict: the batch judges it after the merge into the default branch'];
+const FAST_LANE_STEPS = ['checks green', 'no verdict: the batch judges it after the merge into the default branch'];
 
 // flow is null below tier 2: the judge verdict is the whole gate.
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
@@ -804,59 +806,26 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
   }
   if (!files.length) reasons.add('empty diff');
   let others = 0;
-  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || others++ < OTHER_REASONS_SHOWN || why === reachedTier2) };
+  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || isAuthReason(why) || others++ < OTHER_REASONS_SHOWN || why === reachedTier2) };
 }
 
-const WEB_FILE = /\.(?:css|scss|sass|less|x?html?(?:\.(?:j2|jinja2?|njk|tera|hbs|mustache|liquid))?|png|jpe?g|gif|webp|avif|bmp|ico|svg|woff2?|ttf|otf|eot)$/i;
-const PROJECT = String.raw`^(?:(?:apps|crates|packages|projects|services|sites)\/[^/]+\/)?`;
-const WEB_FOLDER = String.raw`(?:(?:client|frontend|site|ui|web|www)\/)?`;
-const BROWSER_SCRIPT = new RegExp(String.raw`${PROJECT}(?:(?:${WEB_FOLDER}|(?:app|src)\/)static\/(?:js\/)?|${WEB_FOLDER}(?:public|wwwroot)\/js\/)([^/]+)\.m?js$`, 'i');
-const ORDINARY_NAME = /^[\p{L}\d][^[\]()]*$/u;
-const NOT_FOR_THE_BROWSER = new Set(['server', 'ssr', 'node', 'middleware', 'build', 'config', 'conf', 'gulpfile', 'gruntfile', 'webpack', 'rollup', 'vite', 'esbuild']);
-const wordsOf = name => name.replace(/([a-z\d])([A-Z])/g, '$1-$2').toLowerCase().split(/[^\p{L}\d]+/u);
-const SERVER_FILE_OF_AN_APP_FOLDER = new RegExp(String.raw`${PROJECT}app\/(?:.*\/)?(?:route|page|layout|template|default|loading|not-found|sitemap|robots|manifest|icon|apple-icon|opengraph-image|twitter-image|actions?)\.m?js$`, 'i');
-const TEST_FOLDER = new RegExp(String.raw`${PROJECT}tests?\/`, 'i');
-const TEST_CODE_OR_DATA = /\.(?:pyi?|rs|go|[cm]?[jt]sx?|java|kt|cs|rb|php|json|csv|txt|snap)$/i;
-const SETTINGS_FILE = /(?:^|\/)(?:package(?:-lock)?|npm-shrinkwrap|composer|deno|jsr|lerna|nx|turbo|[jt]sconfig[^/]*|[^/]*(?:config|settings))\.jsonc?$|(?:^|\/)(?:requirements|constraints)[^/]*\.txt$|(?:^|\/)(?:conf|setup|noxfile|tasks|build)\.(?:py|rs)$|[._-](?:config|conf|setup)\.(?:[cm]?[jt]s|py)$/i;
-const DOCS_IMAGE = /^docs\/.*\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
-
-const runsInTheBrowser = p => {
-  const name = BROWSER_SCRIPT.exec(p)?.[1];
-  return name !== undefined && ORDINARY_NAME.test(name) && !SERVER_FILE_OF_AN_APP_FOLDER.test(p) && !wordsOf(name).some(word => NOT_FOR_THE_BROWSER.has(word));
-};
-
-const UI_KINDS = [
-  ['document', p => isDocs(p) || DOCS_IMAGE.test(p)],
-  [null, p => p.includes('\\') || /(?:^|\/)\./.test(p) || CONFIG.test(p) || SETTINGS_FILE.test(p)],
-  ['test', p => TEST_FOLDER.test(p) && (TEST_CODE_OR_DATA.test(p) || WEB_FILE.test(p))],
-  [null, p => TEST_PATH.test(p)],
-  ['ui', p => WEB_FILE.test(p) || runsInTheBrowser(p)],
-];
-const uiKind = p => UI_KINDS.find(([, matches]) => matches(p))?.[0] ?? null;
-
-function notUiFile(f) {
+function notPlain(f) {
   if (f.unparsed) return `cannot be parsed: ${f.path}`;
-  const other = [f.path, f.oldPath].filter(Boolean).find(p => !uiKind(p));
-  if (other !== undefined) return `not a UI file, a test or a document: ${other}`;
   if (!f.modes.length || f.modes.some(m => m !== PLAIN_FILE_MODE)) return `not shown to be a plain file: ${f.path}`;
   return f.binary || showsWhatChanged(f) ? null : `no change shown: ${f.path}`;
 }
 
 const LISTED = /^listed in /;
 
-export function uiOnly(diff, { tier, reasons }, { exposure = 'external' } = {}) {
-  const because = why => ({ uiOnly: false, notUiOnly: why });
+// Whether a PR with this diff merges without a verdict and is judged afterwards, and when not, the first reason.
+export function fastLane(diff, { tier, reasons }, { exposure = 'external' } = {}) {
+  const because = why => ({ fastLane: false, notFastLane: why });
   if (exposure !== 'internal') return because('the base branch does not mark the repo internal');
   if (!/^\s*diff --git /.test(diff)) return because('empty or unparsed diff');
   if (!(tier < 2)) return because(`tier 2: ${reasons.find(why => LISTED.test(why) || INTERNAL_TIER_2.has(why.split(': ')[0])) ?? 'see reasons'}`);
-  const weakened = reasons.find(why => why.startsWith(WEAKENED));
-  if (weakened) return because(weakened);
-  const files = parseDiff(diff);
-  for (const f of files) {
-    const why = notUiFile(f);
-    if (why) return because(why);
-  }
-  return files.some(f => uiKind(f.path) === 'ui') ? { uiOnly: true, notUiOnly: null } : because('only tests or documents');
+  const judgedFirst = reasons.find(why => why.startsWith(WEAKENED)) ?? reasons.find(isAuthReason) ?? parseDiff(diff).map(notPlain).find(Boolean);
+  if (judgedFirst) return because(judgedFirst);
+  return tier === 0 ? because('tier 0: documents alone need no verdict') : { fastLane: true, notFastLane: null };
 }
 
 export const ghFileReader = (gh, repo, sha) => p =>
@@ -890,8 +859,8 @@ function main() {
   const extraPaths = policyLines(policy);
   const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
   const plan = gatePlan(diff, risk.tier, { extraPaths });
-  const ui = uiOnly(diff, risk, { exposure: exposureOf(exposure) });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: ui.uiOnly ? FAST_LANE_STEPS : plan.steps, ...ui }, null, 2));
+  const lane = fastLane(diff, risk, { exposure: exposureOf(exposure) });
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: lane.fastLane ? FAST_LANE_STEPS : plan.steps, ...lane }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();
