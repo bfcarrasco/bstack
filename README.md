@@ -182,6 +182,8 @@ Judges run what builders run: there is no command list for them.
 
 It is not a security boundary. A determined agent with the same token can go around it, by design: the threat model is mistakes, not cheating.
 
+A judge of a guard PR judges against the guard's contract, the four things above; a bypass outside it is not blocking.
+
 ## Comments
 
 The goal is fewer comments: what a comment says becomes a better name, a check, an ADR or nothing.
@@ -216,6 +218,11 @@ claude plugin validate .
 ```
 
 Changes go through pull requests like anything else. Changes to rules and playbooks change every session, so they need the owner's OK.
+
+Which defects get fixed:
+- A bstack defect is fixed only when it happened in real use in a work repo (not bstack's own repo or a trial repo), or when it blocks work.
+- A defect that a judge, audit or review of bstack finds with a contrived input is closed `wontfix`, citing the threat model under [What the guard holds](#what-the-guard-holds).
+- Budget: bstack stays under 10 % of a week's weighted tokens, its repo's share in `node plugins/bstack/scripts/usage-report.mjs --since <date 7 days ago>`. Over that, only real-use defects that block work are fixed until the share falls.
 
 ## License
 
