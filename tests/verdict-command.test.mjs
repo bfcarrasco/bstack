@@ -172,9 +172,8 @@ function fakeGh() {
   const log = path.join(dir, 'gh.log');
   fs.mkdirSync(bin);
   fs.mkdirSync(work);
-  const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
-  if (process.platform === 'win32') fs.copyFileSync(process.execPath, gh);
-  else fs.symlinkSync(process.execPath, gh);
+  const gh = path.join(bin, 'gh');
+  fs.symlinkSync(process.execPath, gh);
   const record = cmd => `require('fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(cmd)} + ' ' + process.argv.slice(2).join(' ') + '\\n');\n`;
   const view = JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, baseRefName: 'main', comments: [] });
   const body = path.join(dir, 'body.md');

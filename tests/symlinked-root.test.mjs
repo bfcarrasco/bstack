@@ -1,4 +1,4 @@
-// #311: a plugin root reached through a symlink (or a Windows junction) still runs the hook scripts.
+// #311: a plugin root reached through a symlink still runs the hook scripts.
 import { tempFolder } from './temp.mjs';
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,28 +15,18 @@ const PR7 = 'https://github.com/o/r/pull/7';
 const dir = tempFolder('bstack-symlinked-root-');
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-function linkedScripts() {
-  const link = path.join(dir, 'linked-scripts');
-  try {
-    fs.symlinkSync(SCRIPTS, link, 'junction');
-  } catch (e) {
-    return { skip: `this machine cannot make a directory link (${e.code ?? e.message})` };
-  }
-  return { link };
-}
-const { link, skip } = linkedScripts();
+const link = path.join(dir, 'linked-scripts');
+fs.symlinkSync(SCRIPTS, link);
 
-// gh is node itself under that name, so the same fake works on Windows, where a gh.cmd is not found
-// without a shell. `gh pr ...` and `gh api ...` then run the files pr and api in the hook's cwd.
+// gh is node itself under that name, so `gh pr ...` and `gh api ...` run the files pr and api in the hook's cwd.
 function fakeGh() {
   const bin = path.join(dir, 'bin');
   const work = path.join(dir, 'work');
   const log = path.join(dir, 'gh.log');
   fs.mkdirSync(bin);
   fs.mkdirSync(work);
-  const gh = path.join(bin, process.platform === 'win32' ? 'gh.exe' : 'gh');
-  if (process.platform === 'win32') fs.copyFileSync(process.execPath, gh);
-  else fs.symlinkSync(process.execPath, gh);
+  const gh = path.join(bin, 'gh');
+  fs.symlinkSync(process.execPath, gh);
   const record = cmd => `require('fs').appendFileSync(${JSON.stringify(log)}, ${JSON.stringify(cmd)} + ' ' + process.argv.slice(2).join(' ') + '\\n');\n`;
   const view = JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, baseRefName: 'main', comments: [] });
   fs.writeFileSync(path.join(work, 'pr'), `${record('pr')}if (process.argv[2] === 'view') process.stdout.write(${JSON.stringify(view)});\n`);
@@ -59,14 +49,14 @@ function judgeSession() {
   return agent;
 }
 
-test('#311: guard.mjs started through a linked scripts folder refuses a plain force-push to main', { skip }, () => {
+test('#311: guard.mjs started through a linked scripts folder refuses a plain force-push to main', () => {
   const input = JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git push --force origin main' }, cwd: dir });
   const run = spawnSync(process.execPath, [path.join(link, 'guard.mjs')], { input, encoding: 'utf8' });
   assert.equal(run.status, 2, run.stdout + run.stderr);
   assert.match(run.stderr, /force-push/);
 });
 
-test('#311: verdict.mjs started through a linked scripts folder posts the judge verdict with gh', { skip }, () => {
+test('#311: verdict.mjs started through a linked scripts folder posts the judge verdict with gh', () => {
   const { bin, work, log } = fakeGh();
   const input = JSON.stringify({ hook_event_name: 'SubagentStop', agent_type: 'bstack:judge', cwd: work, stop_hook_active: false, agent_transcript_path: judgeSession() });
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: dir, USERPROFILE: dir };

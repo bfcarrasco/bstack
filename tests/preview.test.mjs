@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url';
 import { firstPort, onPort, readConfig } from '../plugins/bstack/skills/setup/preview.mjs';
 
 const LAUNCHER = fileURLToPath(new URL('../plugins/bstack/skills/setup/preview.mjs', import.meta.url));
-const WINDOWS = process.platform === 'win32';
 const temp = fs.realpathSync(tempFolder('bstack preview-'));
 const roots = [];
 after(() => {
@@ -65,8 +64,7 @@ function repo(name, extra) {
 }
 
 function scriptRepo(name, runtimeArgs) {
-  const root = repo(name, { runtimeExecutable: WINDOWS ? 'tool' : './tool.sh', runtimeArgs, env: { PATH: `${path.join(temp, name)}${path.delimiter}${process.env.PATH}` } });
-  fs.writeFileSync(path.join(root, 'tool.cmd'), `@"${process.execPath}" app.mjs %*\r\n`);
+  const root = repo(name, { runtimeExecutable: './tool.sh', runtimeArgs });
   fs.writeFileSync(path.join(root, 'tool.sh'), `#!/bin/sh\n"${process.execPath}" app.mjs "$@"\n`, { mode: 0o755 });
   return root;
 }
@@ -102,7 +100,7 @@ function start(root, ...args) {
 const isAlive = pid => {
   try {
     process.kill(pid, 0);
-    return WINDOWS || !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).startsWith('Z');
+    return !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).startsWith('Z');
   } catch { return false; }
 };
 const appPids = root => readJson(path.join(root, '.preview', 'pids.json'));
@@ -242,7 +240,6 @@ test('the seed runs once per data folder, before server.json, and again after it
   assert.equal(lines(seeds).length, 3);
 });
 
-// On Windows the app Node starts directly dies with the launcher; one behind a .cmd file lives on.
 test('a launcher killed the hard way is cleaned up by stop, and by the next start', async () => {
   const root = scriptRepo('killed', ['--port=8765']);
   for (const next of ['stop', 'start']) {
@@ -265,10 +262,6 @@ test('a launcher killed the hard way is cleaned up by stop, and by the next star
 });
 
 function killTree(pid) {
-  if (WINDOWS) {
-    spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)]);
-    return;
-  }
   const table = execFileSync('ps', ['-A', '-o', 'pid=', '-o', 'ppid='], { encoding: 'utf8' }).trim().split('\n').map(row => row.trim().split(/\s+/).map(Number));
   const tree = [pid];
   for (const member of tree) for (const [child, parent] of table) if (parent === member) tree.push(child);
@@ -292,7 +285,7 @@ test('without a terminal, the app outlives the shell that started it, also one k
   assertNothingLeft(root);
 });
 
-const noScript = { skip: (WINDOWS || spawnSync('script', ['--version']).status !== 0) && 'no util-linux script to give a terminal' };
+const noScript = { skip: spawnSync('script', ['--version']).status !== 0 && 'no util-linux script to give a terminal' };
 
 test('in a terminal, start stays attached, and ending it ends the app', noScript, async () => {
   const root = repo('terminal');
@@ -307,7 +300,7 @@ test('in a terminal, start stays attached, and ending it ends the app', noScript
 
 test('stop leaves a process alone that got the pid of one that ended', () => {
   const root = repo('reused');
-  const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: !WINDOWS });
+  const stranger = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
   fs.mkdirSync(path.join(root, '.preview'));
   const hourAgo = Date.now() - 3600000;
   fs.writeFileSync(path.join(root, '.preview', 'run.json'), JSON.stringify({ launcher: stranger.pid, roots: [stranger.pid], began: hourAgo, seen: hourAgo }));
@@ -345,7 +338,7 @@ test('two starts at once give one app', async () => {
   run(root, 'stop');
 });
 
-test('a .cmd or script launcher such as npm starts, with its arguments whole', async () => {
+test('a script launcher such as npm starts, with its arguments whole', async () => {
   const root = scriptRepo('batch', ['--port=8765', 'a b & c']);
 
   const started = start(root);

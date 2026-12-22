@@ -131,7 +131,7 @@ What gates a PR runs on the builder's machine, once per head, instead of in a wo
 - `.github/bstack-checks-fast.txt` is the fast tier, in the same format: the build or typecheck plus lint. On a head whose only commits since a full run are merges of the base branch that leave the PR diff unchanged, `checks.mjs` runs this list instead, and its `bstack/checks` says `fast tier, full list on <sha>` and links that commit; `--full` runs the full list anyway. The merge gate accepts a fast run only while that holds. Without the file the full list runs.
 - Fresh base: the merge gate refuses a head that lacks a commit of its base branch, however clean GitHub calls the merge, and lets one merge per repo through at a time on a machine. The lock ends when the line is refused, when the merge call is over (merged or failed; a Claude Code hook), when its PR is no longer open, or after three minutes. A merge in the background, a call the user denies and an agent without such a hook rely on the last two. Merge the base in, push, run `checks.mjs`, merge. The nightly run on the default branch stays the net for what compiles but fails a test.
 - `browser-check-run.mjs --pr <n> [--base <origin>]` (the `bstack:verify` skill) posts the commit status `bstack/browser` under the same conditions: the pages checked and how many findings the base lacks. Only the [fast lane](#fast-lane) requires it, and the merge gate never counts it as a repo's checks.
-- A repo without the checks file is gated by whatever its workflows post. When the base branch has a comment baseline, the merge gate also needs `bstack/checks` success on the head. bstack itself keeps its pull-request workflow: the repo is public, and the guard must be proven on Windows before it reaches every session.
+- A repo without the checks file is gated by whatever its workflows post. When the base branch has a comment baseline, the merge gate also needs `bstack/checks` success on the head. bstack itself keeps its pull-request workflow: the repo is public, and its hooks must start on Windows before they reach every session.
 
 ### Risk tiers
 
@@ -213,6 +213,8 @@ node --test "tests/*.test.mjs"
 node tools/check-plugin.mjs
 claude plugin validate .
 ```
+
+bstack's own lanes and its full test suite run on Linux only; its CI on Windows runs `node tools/hooks-smoke.mjs` alone. Code that runs in a work repo on Windows stays supported.
 
 Changes go through pull requests like anything else. Changes to rules and playbooks change every session, so they need the owner's OK.
 

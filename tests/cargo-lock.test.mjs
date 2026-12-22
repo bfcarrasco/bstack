@@ -27,8 +27,7 @@ process.exitCode = ran === mine ? 0 : 1;
 `;
 
 const tempRoot = tempFolder('bstack-cargo-lock-');
-// The Windows runner's agent holds the fake cargo.exe open for seconds after it ran (#297).
-after(() => fs.rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
 const tempDir = name => fs.mkdtempSync(path.join(tempRoot, `${name}-`));
 
 function envWith(targetDir) {
@@ -291,9 +290,8 @@ test('#176 real cargo: a worktree whose code is behind links tests its own code,
       return dir;
     });
     const target = path.join(failing, 'target');
-    const targetDir = process.platform === 'win32' ? target.toUpperCase() : target;
     const runs = [];
-    for (const cwd of [passing, failing, failing, passing]) runs.push(await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd, targetDir, env: { BSTACK_CARGO_SLOTS: '1' } }));
+    for (const cwd of [passing, failing, failing, passing]) runs.push(await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd, targetDir: target, env: { BSTACK_CARGO_SLOTS: '1' } }));
     assert.deepEqual(runs.map(r => r.code === 0), [true, false, false, true], `${layout}\n${runs.map(r => r.stdout + r.stderr).join('\n')}`);
   }
 });
@@ -328,7 +326,7 @@ test('real cargo: with a wrapper of the user\'s own, a cargo run counts as the l
   const target = tempDir('cargo-target');
   const mine = crateWorktree('ok');
   await wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd: mine, targetDir: target });
-  const ownWrapper = path.join(target, '.bstack-cargo-slots', process.platform === 'win32' ? 'rustc-wrapper.exe' : 'rustc-wrapper');
+  const ownWrapper = path.join(target, '.bstack-cargo-slots', 'rustc-wrapper');
   const cargo = (...args) => wrapped(['cargo', ...args], { cwd: mine, targetDir: target, env: { RUSTC_WORKSPACE_WRAPPER: ownWrapper } });
   await cargo('test', '--offline', '--quiet');
   fs.writeFileSync(path.join(target, '.bstack-cargo.last'), 'another worktree');
@@ -356,16 +354,8 @@ test('real cargo: clippy reports each worktree\'s own code, also right after ano
   assert.deepEqual([libTime(clean), libTime(flagged)], inSlots);
 });
 // A program named cargo that is node.
-// Windows runs no script without a shell, so there it is a symbolic link to node, else a stub that execs node.
-// Whoever opens the link opens node, so no handle keeps the link itself from being deleted (#346); a hard link or
-// copy stays busy while the runner's agent holds it. Where links are not allowed, a copy.
 function fakeCargo() {
   const dir = tempDir('cargo-bin');
-  if (process.platform === 'win32') {
-    const bin = path.join(dir, 'cargo.exe');
-    try { fs.symlinkSync(process.execPath, bin, 'file'); } catch { fs.copyFileSync(process.execPath, bin); }
-    return bin;
-  }
   const bin = path.join(dir, 'cargo');
   fs.writeFileSync(bin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o755 });
   return bin;
@@ -411,9 +401,7 @@ test('real cargo: a wrapped cargo run of an app that keeps running does not hold
   assert.match(serverOut, /server stopped/);
 });
 
-const noSigterm = process.platform === 'win32' && 'Windows has no SIGTERM';
-
-test('real cargo: stopping the wrapper of a cargo run stops the app', { skip: noSigterm || (!hasCargo && 'cargo is not on PATH') }, async () => {
+test('real cargo: stopping the wrapper of a cargo run stops the app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
   const worktree = appWorktree('println!("{}", std::process::id()); std::thread::sleep(std::time::Duration::from_secs(60));');
   const server = spawn(process.execPath, [WRAPPER, 'cargo', 'run', '--offline', '--quiet'], { cwd: worktree, env: envWith(target) });
@@ -444,7 +432,7 @@ test('real cargo: the app gets its own arguments, name and exit code, and cargo 
   for (const args of [[...config, 'run', '--offline', '--quiet', 'a b', '--config', 'c'], ['run', '--offline', '--quiet', ...config, '--', 'a b', '--config', 'c']]) {
     const run = await wrapped(['cargo', ...args], { cwd: mine, targetDir: target });
     assert.equal(run.code, 7, run.stderr);
-    assert.match(run.stdout.trim(), /^set \["[^"]*debug[\\/]+branchy(\.exe)?", "a b", "--config", "c"\]$/);
+    assert.match(run.stdout.trim(), /^set \["[^"]*debug\/+branchy", "a b", "--config", "c"\]$/);
   }
 });
 

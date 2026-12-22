@@ -242,8 +242,7 @@ test('#288: a moved head whose commits cannot be read sends the judge back, then
   assert.match(message, new RegExp(`\\n\\nbstack: nothing was posted for ${PR7}\\. .*could not read its commits.* Run a fresh bstack:judge agent for it\\.$`, 's'));
 });
 
-// execFileSync('gh') does not run a gh.cmd on Windows, so the fake gh below is POSIX only.
-test('#288: the hand-back hook asks GitHub for the PR head', { skip: process.platform === 'win32' && 'fake gh is a shell script' }, () => {
+test('#288: the hand-back hook asks GitHub for the PR head', () => {
   const s = session([prompt]);
   const bin = tempFolder('bstack-fake-gh-');
   fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1" in api) printf '%s\\n' '${SHA} ${'e'.repeat(40)}' '${PUSHED} ${SHA}';; *) printf '%s' '${prAt(PUSHED)}';; esac\n`, { mode: 0o755 });

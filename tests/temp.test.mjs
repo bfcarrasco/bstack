@@ -94,7 +94,7 @@ test('removing a folder removes read-only files and follows no link out of it', 
   assert.deepEqual(fs.readdirSync(outside), ['keep.txt']);
 });
 
-test('a cleanup that fails names the folder and fails the process', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('a cleanup that fails names the folder and fails the process', { skip: process.getuid?.() === 0 }, () => {
   const temp = tempFolder('locked-');
   const run = node(temp, `import { tempFolder } from ${JSON.stringify(helper)}; import fs from 'node:fs';
 const dir = tempFolder('locked-'); fs.writeFileSync(dir + '/file', 'x'); fs.chmodSync(dir, 0o500);`);
@@ -104,7 +104,7 @@ const dir = tempFolder('locked-'); fs.writeFileSync(dir + '/file', 'x'); fs.chmo
   assert.ok(run.stderr.includes(`could not remove ${path.join(temp, left)}:`), run.stderr);
 });
 
-test('a killed run folder that cannot be taken over is named and fails the process', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('a killed run folder that cannot be taken over is named and fails the process', { skip: process.getuid?.() === 0 }, () => {
   const temp = tempFolder('stuck-');
   const stale = path.join(temp, `${RUN_PREFIX}${spawnSync(process.execPath, ['-e', '0']).pid}`);
   fs.mkdirSync(stale);

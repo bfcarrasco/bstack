@@ -273,11 +273,10 @@ function runnerWith(env, ...args) {
   }));
 }
 
-const fakeGh = process.platform === 'win32' && 'Windows cannot run the fake gh, a shebang script, without a shell';
 const hasNoBrowser = async () => /^no browser found/.test((await runner('/clean')).stderr);
-const skip = fakeGh || (await hasNoBrowser() && 'no browser on this machine; set BROWSER_CHECK_BROWSER to run the browser tests');
+const skip = await hasNoBrowser() && 'no browser on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
 
-test('#578: the runner on a machine without a browser posts failure with no browser found, and exits 2', { skip: fakeGh || (process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths') }, async () => {
+test('#578: the runner on a machine without a browser posts failure with no browser found, and exits 2', { skip: process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths' }, async () => {
   const tools = path.join(bin, 'tools');
   fs.mkdirSync(tools, { recursive: true });
   const git = process.env.PATH.split(path.delimiter).map(dir => path.join(dir, 'git')).find(file => fs.existsSync(file));

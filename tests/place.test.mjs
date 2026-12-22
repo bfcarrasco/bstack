@@ -186,6 +186,26 @@ test('#537: a machine that is off, expired, silent or without the repo is skippe
   assert.throws(() => machines(round([env('mach1')], []), ['o/none']), /no machine can take a lane for o\/none: machine mach1 has no clone of o\/none/);
 });
 
+test('#765: a lane of the bstack repo goes only to a Linux machine; other repos also go to Windows', () => {
+  const on = (id, os, running) => ({ ...env(id, { projects: [project('own', 'github.com/bfcarrasco/bstack'), project('work', 'github.com/o/r')], running }), ...(os && { platform: { os } }) });
+  const linux = on('mach1', 'linux', [...threads('acctA', 2), ...threads('acctB', 2)]);
+  for (const [other, why] of [[on('mach2', 'windows'), 'on windows'], [on('mach2'), 'on an unknown platform']]) {
+    const input = round([linux, other]);
+    for (const repo of ['bfcarrasco/bstack', 'BFCarrasco/BStack']) {
+      const placed = pick({ ...input, repo, tickets: [1, 2, 3] });
+      assert.deepEqual(placed.map(p => p.environmentId), ['mach1', 'mach1', 'mach1']);
+      assert.ok(placed[0].line.includes(`skipped: machine mach2 is ${why}, and lanes of the repo run on Linux only`), placed[0].line);
+      const { machines: usable, skipped } = machines(input, [repo]);
+      assert.deepEqual([usable, skipped], [['mach1'], [`machine mach2 (box-mach2) is ${why}, and lanes of ${repo} run on Linux only`]]);
+    }
+    assert.throws(() => pick({ environments: [other], quota: OPEN, now: NOW, repo: 'bfcarrasco/bstack', tickets: [1] }), /run on Linux only/);
+    assert.equal(pick({ ...input, repo: 'o/r', tickets: [1] })[0].environmentId, 'mach2');
+    assert.deepEqual(machines(input, ['bfcarrasco/bstack', 'o/r']).machines, ['mach1', 'mach2']);
+  }
+  const pinned = pickRound({ ...round([linux, on('mach2', 'windows')]), start: [{ ref: 'bfcarrasco/bstack#1' }], pin: { 'bfcarrasco/bstack#1': 'mach2' } });
+  assert.equal(pinned.placed.length, 0);
+});
+
 test('#537: a repo T3 still shows under its old owner on one machine is found on both', () => {
   const moved = env('mach2', { projects: [project('other', 'github.com/o/else'), project('moved', 'github.com/old/r')] });
   const asked = [];

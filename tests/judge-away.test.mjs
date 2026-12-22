@@ -136,7 +136,7 @@ test('clean removes the judge\'s worktree with its server, and no other agent\'s
   const judge = path.join(agents, 'agent-judge');
   const script = path.join(judge, 'server.js');
   fs.writeFileSync(script, 'setInterval(() => {}, 1000)');
-  const server = spawn(process.execPath, [script], { cwd: process.platform === 'win32' ? root : judge, stdio: 'ignore' });
+  const server = spawn(process.execPath, [script], { cwd: judge, stdio: 'ignore' });
   const ended = new Promise(resolve => server.on('exit', resolve));
   await new Promise(resolve => server.on('spawn', resolve));
   git(own, 'branch', '-m', 'renamed-by-t3');

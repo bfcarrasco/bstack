@@ -10,12 +10,6 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const workflow = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
 const ruleset = JSON.parse(fs.readFileSync(path.join(root, '.github/ruleset-main.json'), 'utf8'));
 
-function windowsTestGlobs() {
-  const section = /^  windows-part:\r?\n([\s\S]*?)(?=^  \S|$(?![\s\S]))/m.exec(workflow);
-  assert.ok(section, 'windows-part job missing in .github/workflows/ci.yml');
-  return [...section[1].matchAll(/^\s+tests:\s*['"]?([^'"\r\n]+)['"]?\s*$/gm)].map(m => `tests/${m[1]}.test.mjs`);
-}
-
 function jobNames() {
   const jobs = /^jobs:\r?\n([\s\S]*)$/m.exec(workflow)[1];
   const names = [];
@@ -26,21 +20,10 @@ function jobNames() {
   return names;
 }
 
-test('Windows CI parts cover every test file once with no overlap and no missing file', () => {
-  const globs = windowsTestGlobs();
-  assert.ok(globs.length >= 2, 'expected Windows tests to be split across parts');
-  const all = fs.globSync('tests/*.test.mjs', { cwd: root }).map(p => p.replace(/\\/g, '/')).sort();
-  const seen = new Map();
-  for (const pattern of globs) {
-    const matched = fs.globSync(pattern, { cwd: root }).map(p => p.replace(/\\/g, '/')).sort();
-    assert.ok(matched.length > 0, `Windows CI pattern matches no test file: ${pattern}`);
-    for (const file of matched) {
-      assert.ok(!seen.has(file), `Windows CI runs ${file} in both ${seen.get(file)} and ${pattern}`);
-      seen.set(file, pattern);
-    }
-  }
-  const covered = [...seen.keys()].sort();
-  assert.deepEqual(covered, all);
+test('#765: one CI job runs on Windows, and it runs only the hooks smoke test', () => {
+  const onWindows = workflow.split(/^(?=  [\w-]+:$)/m).filter(job => /windows/i.test(job));
+  assert.equal(onWindows.length, 1);
+  assert.deepEqual([...onWindows[0].matchAll(/^\s+(?:- )?run: (.*)$/gm)].map(m => m[1]), ['node tools/hooks-smoke.mjs']);
 });
 
 test('CI workflow defines every GitHub Actions required status check in ruleset-main.json', () => {
@@ -58,7 +41,7 @@ const { NODE_TEST_CONTEXT, ...outsideTheRunner } = process.env;
 const suiteCommand = fs.readFileSync(path.join(root, '.github/bstack-checks.txt'), 'utf8').split(/\r?\n/).find(line => line.includes('node --test'));
 
 test('the check job and the local checks run the suite with one command', () => {
-  const inWorkflow = `run: ${suiteCommand.replace('"tests/*.test.mjs"', "'${{ env.TEST_FILES }}'")}`;
+  const inWorkflow = `run: ${suiteCommand}`;
   assert.ok(workflow.split(/\r?\n/).some(line => line.trim() === inWorkflow), inWorkflow);
 });
 

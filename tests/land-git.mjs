@@ -1,5 +1,5 @@
 // The repo land.test.mjs works in, in two forms with the same handles: real git with a bare origin, and one held in memory that
-// answers the git calls land makes. Git takes 50 ms a call on Windows, so only the tests that are about git use the real one.
+// answers the git calls land makes. Only the tests that are about git use the real one, since each call to it starts a process.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
