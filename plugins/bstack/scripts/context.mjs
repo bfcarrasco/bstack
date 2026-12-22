@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // The always-on rules (and, for the main session, the answer style) every session and subagent starts
 // with, so they hold without anyone remembering to load a skill. One source: rules/*.md.
-//   context.text  { scripts, start: 'session' | 'subagent', sharedCargoTarget? } -> { text }
 // Run directly, this is Claude Code's SessionStart and SubagentStart hook: node context.mjs <session|subagent>
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,10 +21,6 @@ export function contextText({ scripts, start = 'session', sharedCargoTarget = fa
   if (start === 'session') text += `\n\n${readRule('style.md')}`;
   return { text };
 }
-
-export const CONTEXT_ENTRY_POINTS = {
-  'context.text': { run: contextText, deps: () => ({}) },
-};
 
 function claudeCodeHook() {
   const root = process.env.CLAUDE_PLUGIN_ROOT || path.dirname(RULES);
