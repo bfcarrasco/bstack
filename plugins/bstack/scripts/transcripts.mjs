@@ -34,23 +34,9 @@ export const pluginVersionOf = line => PLUGIN_VERSION.exec(line)?.[1] ?? null;
 // Reports from several machines must sort alike; localeCompare in da-DK puts "aa" after "z".
 export const byCodePoint = (a, b) => (a > b) - (a < b);
 
-export const parentTranscript = file => {
-  const dir = path.dirname(file);
-  return path.basename(dir) === 'subagents' ? `${path.dirname(dir)}.jsonl` : null;
-};
-
-export async function firstVersion(file) {
-  if (!file || !fs.existsSync(file)) return null;
-  for await (const { line } of transcriptLines(file)) {
-    const v = pluginVersionOf(line);
-    if (v) return v;
-  }
-  return null;
-}
-
 export const isHandback = block => block?.type === 'tool_use' && block.name === 'SubagentHandback';
 const contentOf = entry => (Array.isArray(entry?.message?.content) ? entry.message.content : []);
-export const writtenOf = block => (block?.type === 'text' ? block.text : isHandback(block) ? block.input?.message : null);
+const writtenOf = block => (block?.type === 'text' ? block.text : isHandback(block) ? block.input?.message : null);
 
 // Everything an agent wrote or handed back in its transcript, newest first. A run that ends with the
 // SubagentHandback call has its report only in that call.

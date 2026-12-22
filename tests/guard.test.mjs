@@ -1989,3 +1989,9 @@ test('#718: a kill of the pids it names passes', () => {
     assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
   }
 });
+
+test('#397: guardCheck denies a request it cannot read, so a wrong adapter does not switch the guard off', () => {
+  for (const request of [{ kind: 'Shell', command: 'git status' }, { kind: 'shell', command: 'git status', dialect: 'powershell' }, {}, null, []]) {
+    assert.match(guardCheck(request, deps()).reason ?? '', /cannot read this request: kind must be shell, write or mcp/, JSON.stringify(request));
+  }
+});
