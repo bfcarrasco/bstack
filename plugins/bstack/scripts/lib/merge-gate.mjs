@@ -5,7 +5,7 @@
 // batch judges after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, words } from './shell.mjs';
+import { ASSIGNMENT } from './shell.mjs';
 import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkShas } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
@@ -55,9 +55,7 @@ function mergeArgs(args) {
 
 const isGhRepo = (name, host) => (host.platform === 'win32' ? name.toUpperCase() : name) === 'GH_REPO';
 
-function prefixGhRepos(c, host) {
-  const all = words(c.text, c.dialect, c.reading).map(w => w.text);
-  const prefix = all.slice(0, all.length - c.args.length - 1);
+function prefixGhRepos({ prefix }, host) {
   const sets = prefix.map(w => ASSIGNMENT.exec(w));
   if (!sets.every((set, i) => set || prefix[i] === 'env')) return [];
   return sets.filter(set => set && isGhRepo(set[1], host)).map(set => set[2]);

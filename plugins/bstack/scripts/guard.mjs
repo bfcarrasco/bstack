@@ -5,7 +5,7 @@
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
-// without the target lock, foreground waits on cargo builds past the cache lifetime, a second judge on a judged head, and a judge after three blocking rounds.
+// without the target lock, foreground waits on cargo builds past the cache lifetime, kills of processes the command does not name, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
 // MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, UNRESOLVED, detaches, guardedCommands, parseGit, redirectTargets, words } from './lib/shell.mjs';
+import { ASSIGNMENT, UNRESOLVED, parseGit, programName, quoted, readCommands } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
@@ -30,7 +30,6 @@ import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less', 'head', 'tail', 'wc']);
-const lists = c => c.cmd === 'ls' && c.dialect === 'posix';
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash.';
@@ -141,19 +140,13 @@ function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
+  const { commands: read, detaches } = readCommands(line);
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
-  const hostDeps = { ...deps, host, session, call: detaches(line) ? undefined : call };
-  // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
-  const checked = new Set();
-  for (const read of guardedCommands(line, keepsTextAsData)) {
-    const commands = located(read, cwd, host);
-    for (const [i, c] of commands.entries()) {
-      const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
-      if (checked.has(key)) continue;
-      checked.add(key);
-      const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
-      if (reason) return reason;
-    }
+  const hostDeps = { ...deps, host, session, call: detaches ? undefined : call };
+  const commands = located(read, cwd, host);
+  for (const [i, c] of commands.entries()) {
+    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? killRule(c, commands) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    if (reason) return reason;
   }
   return null;
 }
@@ -293,21 +286,19 @@ const DIR_MOVES = { cd: 'go', chdir: 'go', pushd: 'push', popd: 'pop' };
 const HOME = /^~(?=$|[\\/])/;
 const TILDE = /^~/;
 const STACK_INDEX = /^[+-]\d+$/;
-const OPAQUE = /[$`]|%[^%\s]+%/;
 const POSIX_TEMP = /^\/tmp(?=$|\/)/;
 
 const UNKNOWN_DIR = null;
 
 // Git Bash on Windows maps /tmp to the user's temp directory.
-function inTempDir(word, dialect, host) {
-  if (host.platform !== 'win32' || dialect !== 'posix' || !POSIX_TEMP.test(word ?? '')) return { word, dialect };
-  return { word: host.tmpdir() + word.slice('/tmp'.length), dialect };
+function inTempDir(word, host) {
+  return host.platform === 'win32' && POSIX_TEMP.test(word ?? '') ? host.tmpdir() + word.slice('/tmp'.length) : word;
 }
 
 function located(commands, start, host) {
   const scopes = new Map();
   return commands.map(c => {
-    const shell = shellState(scopes, c.scope ?? '', start);
+    const shell = shellState(scopes, c.scope, start);
     const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known };
     changeDir(shell, c, host);
     return at;
@@ -326,9 +317,9 @@ function changeDir(shell, c, host) {
   const move = DIR_MOVES[c.cmd];
   if (!move) return;
   if (c.args.some(a => STACK_INDEX.test(a))) return lostTrack(shell);
-  if (move !== 'go' && c.dialect === 'posix' && c.args.includes('-n')) return stackOnly(shell, move);
-  const at = c.args.findIndex(a => a === '-' || (!a.startsWith('-') && !/^\/d$/i.test(a)));
-  const { word: target, dialect } = inTempDir(c.args[at], c.dialect, host);
+  if (move !== 'go' && c.args.includes('-n')) return stackOnly(shell, move);
+  const at = c.args.findIndex(a => a === '-' || !a.startsWith('-'));
+  const target = inTempDir(c.args[at], host);
   if (move === 'pop') {
     if (!shell.stack.length) return lostTrack(shell);
     [shell.previous, shell.here] = [shell.here, shell.stack.pop()];
@@ -338,9 +329,9 @@ function changeDir(shell, c, host) {
   } else {
     if (move === 'push') shell.stack.push(shell.here);
     shell.previous = shell.here;
-    const dir = resolvedDir(target, shell.here.dir, dialect, host.paths);
-    const opaque = target === undefined || c.expressions?.has(at) || OPAQUE.test(target) || TILDE.test(target);
-    shell.here = { dir, known: dir !== UNKNOWN_DIR && !opaque && (shell.here.known || host.paths.isAbsolute(target, dialect)) };
+    const dir = resolvedDir(target, shell.here.dir, host.paths);
+    const opaque = target === undefined || TILDE.test(target);
+    shell.here = { dir, known: dir !== UNKNOWN_DIR && !opaque && (shell.here.known || host.paths.isAbsolute(target)) };
   }
 }
 
@@ -356,67 +347,52 @@ function lostTrack(shell) {
   shell.stack = shell.stack.map(() => unknown);
 }
 
-function resolvedDir(target, here, dialect, paths) {
+function resolvedDir(target, here, paths) {
   if (target === undefined) return here;
   if (UNRESOLVED.test(target)) return UNKNOWN_DIR;
   const literal = target.replace(HOME, os.homedir());
-  if (here === UNKNOWN_DIR && !paths.isAbsolute(literal, dialect)) return UNKNOWN_DIR;
-  return paths.resolvePath(here ?? '', literal, dialect);
+  if (here === UNKNOWN_DIR && !paths.isAbsolute(literal)) return UNKNOWN_DIR;
+  return paths.resolvePath(here ?? '', literal);
 }
-
-// Programs that never run what they read. git is none of them: its hooks, aliases and config (core.fsmonitor, grep -O) run what the line wrote.
-const KEEPS_INPUT_AS_DATA = new Set(['', 'cat', 'tee', 'grep', 'head', 'tail', 'wc', 'ls', 'cd', 'mkdir', 'cp', 'mv', 'rm', 'touch', 'chmod',
-  'echo', 'printf', 'test', '[', 'true', 'false', 'sleep', 'for', 'done', 'fi']);
-const GH_KEEPS_INPUT_AS_DATA = new Set(['pr create', 'pr view', 'pr comment', 'pr edit', 'pr list', 'pr checks', 'pr diff', 'pr review', 'pr ready',
-  'issue create', 'issue view', 'issue comment', 'issue edit', 'issue list', 'issue close', 'issue reopen', 'api', 'run view', 'run list']);
-const NAMED_BY_PATH_OR_VARIABLE = /[\\/$%`]/;
-const ELEVATES = /(?:^|[\s;&|(`])(?:sudo|doas|pkexec|run0)(?=\s|$)/m;
-const OPENS_BROWSER = /^(-w|--web)$/;
-// gh runs git in the working tree, and git runs what the repo's config and hooks name, so next to gh no word may name one or hide its name.
-const GIT_SETUP_NAME = /(?:^|[\\/=])(?:\.git\w*|config(?:\.\w+)?|HEAD|hooks|\.husky)(?:[\\/]|$)|^GIT_/;
-const GLOB = /[*?[]|\{[^}]*(?:,|\.\.)/;
-const INLINE_CODE = { node: new Set(['-e', '--eval', '-p', '--print']), python3: new Set(['-c']), python: new Set(['-c']) };
-const ONLY_A_HEREDOC = /^<<-? ?[^<>&|\s]+$/;
-// Words with which inline code can reach a file, its input, a module or code built at run time.
-const REACHES_OUT = /require|import|process|global|constructor|prototype|module|eval|function|reflect|read|load|open|stdin|input|breakpoint|help|exec|compile|getattr|spawn|system|popen|subprocess|\b(?:this|fs|os|sys|vars|dir|io|pty|shutil|pathlib)\b|__|[[\\`]/i;
-
-// An interpreter runs text it reads as its program, so only two forms count: python reading its program from the line's own heredoc
-// (python3 - <<'E'), and inline code that cannot reach what the line wrote.
-function interpreterKeepsData(c) {
-  if (c.cmd !== 'node' && c.args[0] === '-') return !c.pipedFrom && ONLY_A_HEREDOC.test(c.args.slice(1).join(' '));
-  return !c.pipedFrom && c.args.length === 2 && INLINE_CODE[c.cmd].has(c.args[0]) && !REACHES_OUT.test(c.args[1]);
-}
-const WRITES_ITS_WORDS = new Set(['cp', 'mv', 'tee']);
-
-function keepsInputAsData(c) {
-  if (NAMED_BY_PATH_OR_VARIABLE.test(c.program ?? '') || Object.keys(c.env ?? {}).length) return false;
-  if (Object.hasOwn(INLINE_CODE, c.cmd)) return interpreterKeepsData(c);
-  if (c.cmd !== 'gh') return KEEPS_INPUT_AS_DATA.has(c.cmd);
-  const [group, action] = ghSubcommand(c.args);
-  return GH_KEEPS_INPUT_AS_DATA.has(group === 'api' ? group : `${group} ${action}`) && !c.args.some(a => OPENS_BROWSER.test(a));
-}
-
-const hidesGitSetup = c => words(c.text, c.dialect, c.reading).some(w => w.expands || w.expression || GLOB.test(w.unquoted) || GIT_SETUP_NAME.test(w.text));
-
-const lastPart = text => text.split(/[\\/]/).pop();
-const writtenWords = c => [...redirectTargets(c.text, c.dialect, c.reading), ...(WRITES_ITS_WORDS.has(c.cmd) ? words(c.text, c.dialect, c.reading).slice(1) : [])];
-
-// A file the line writes may be a program the line then runs by name, from a folder on PATH; gh runs git, and git runs git-* programs.
-function plantsProgram(commands) {
-  const runs = new Set(commands.map(c => c.cmd).filter(Boolean));
-  const gh = runs.has('gh');
-  return commands.flatMap(writtenWords).some(w => {
-    const name = lastPart(w.text).toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-    return /[$`]/.test(name) || GLOB.test(lastPart(w.unquoted)) || runs.has(name) || (gh && /^git(-|$)/.test(name));
-  });
-}
-
-const keepsTextAsData = (commands, line) => !ELEVATES.test(line) && commands.every(keepsInputAsData) && !plantsProgram(commands)
-  && !(commands.some(c => c.cmd === 'gh') && commands.some(hidesGitSetup));
 
 function hiddenRule(c) {
   if (!c.hidden) return null;
-  return `The guard cannot tell which command ${c.text.split(c.hidden)[0]}${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
+  return `The guard cannot tell which command ${[...c.prefix, c.program].join(' ')} ${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
+}
+
+const KILLERS = new Set(['kill', 'pkill', 'killall', 'taskkill']);
+const KILL_BY_NAME = 'Stop only processes you name: -1 reaches every process of the user, and a pid list built while the line runs ($(...), backticks, xargs, a loop) can hold processes you did not start. List them in a call of its own, check that they are yours, then kill the pids you read: kill <pid> <pid>.';
+const PROBES = '-0';
+const SIGNAL = /^-(?!-)./;
+const SIGNAL_OPTION = /^(-[sn]|--signal)$/;
+const XARGS_VALUED = /^(-[0oprtx]*[adEILnPs]|--(arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var))$/;
+const LOOPS_ON = new Set(['while', 'until']);
+const VARIABLE = /\$\{?(\w+)/g;
+
+// The commands xargs runs, with its own options left out.
+function runByXargs({ args }) {
+  let i = 0;
+  while (args[i]?.startsWith('-')) i += XARGS_VALUED.test(args[i]) ? 2 : 1;
+  return readCommands(args.slice(i).map(quoted).join(' ')).commands;
+}
+
+// The variables that hold what a loop or a substitution in the line gives them.
+function filledByLine(commands) {
+  return new Set(commands.flatMap(c => [
+    ...(c.cmd === 'for' ? c.args.slice(0, 1) : []),
+    ...(c.cmd === 'read' && c.prefix.some(word => LOOPS_ON.has(word)) ? c.args : []),
+    ...[...c.prefix, ...c.args].map(word => ASSIGNMENT.exec(word)).filter(set => set?.[2].includes('$(')).map(set => set[1]),
+  ]));
+}
+
+function killRule(c, commands) {
+  if (c.cmd === 'xargs') return runByXargs(c).some(run => KILLERS.has(run.cmd)) ? KILL_BY_NAME : null;
+  if (!KILLERS.has(c.cmd) || c.args[0] === PROBES) return null;
+  const signals = SIGNAL_OPTION.test(c.args[0] ?? '') ? 2 : SIGNAL.test(c.args[0] ?? '') && c.args.length > 1 ? 1 : 0;
+  const targets = c.args.slice(signals);
+  const filled = filledByLine(commands);
+  const builtByLine = target => target.includes('$(') || [...target.matchAll(VARIABLE)].some(([, name]) => filled.has(name));
+  return targets.some(target => target === '-1' || builtByLine(target)) ? KILL_BY_NAME : null;
 }
 
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
@@ -427,16 +403,17 @@ const EXPORT_FLAG = /^-\w*x/;
 
 const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
 const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
-const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
+const withoutSubshells = scope => scope.replace(/\/\(\d+/g, '');
+const reaches = (from, to) => `${withoutSubshells(to.scope)}/`.startsWith(`${withoutSubshells(from.scope)}/`);
 
 // Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
-// A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
+// An assignment in a subshell counts too.
 function lineGivesTargetDir(c, lineBefore) {
-  if (c.env?.[TARGET_DIR]) return true;
+  if (c.env[TARGET_DIR]) return true;
   let given = false;
   let bare = false;
   for (const before of lineBefore.filter(b => reaches(b, c))) {
-    if (before.cmd === '' && before.env?.[TARGET_DIR]) bare = true;
+    if (before.cmd === '' && before.env[TARGET_DIR]) bare = true;
     else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
   }
   return given;
@@ -450,7 +427,7 @@ function configGivesTargetDir(c, deps) {
   const { paths } = deps.host;
   const dir = optionValues(c.args, '-C')[0];
   if (UNRESOLVED.test(dir ?? '')) return false;
-  const resolve = (base, p) => paths.resolvePath(base, p, c.dialect);
+  const resolve = paths.resolvePath;
   const cargoHome = resolve(c.cwd, sessionValue('CARGO_HOME', deps.host) || path.join(os.homedir(), '.cargo'));
   return Boolean(configFileTargetDir(dir === undefined ? c.cwd : resolve(c.cwd, dir), { resolve, readFile: deps.readFile, cargoHome }));
 }
@@ -465,7 +442,7 @@ function cargoLockRule(c, deps, lineSoFar) {
   const lock = `node "${CARGO_LOCK}"`;
   const aloneBefore = lineSoFar.slice(0, -1).some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
   const asOne = aloneBefore ? `The lock script and cargo are two commands here, and a ; or a line break between them does not hold the lock for cargo: they must be one command, with cargo as an argument of the lock script. ` : '';
-  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.args.join(' ')}`;
+  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.source}`;
 }
 
 const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
@@ -492,15 +469,16 @@ const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about it
 const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
+const WRITES_FILE_OF = />/;
 const NULL_DEVICE = /^(\/dev\/null|nul)$/i;
-const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && !lists(d) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
+const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && d.cmd !== 'ls' && (d.piped || [d.program, ...d.args].some(a => UNRESOLVED.test(a)));
 
-// A bash ls may name a guarded folder only when no other command of the line can take the names it prints as paths.
+// An ls may name a guarded folder only when no other command of the line can take the names it prints as paths.
 function pendingRule(c, commands) {
-  const redirects = redirectTargets(c.text, c.dialect, c.reading).map(w => w.text);
-  const listsOnly = lists(c) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
+  const redirects = c.redirects.filter(({ op }) => WRITES_FILE_OF.test(op)).map(({ target }) => target.text);
+  const listsOnly = c.cmd === 'ls' && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
   const readOnly = READ_ONLY.has(c.cmd) || listsOnly;
-  const paths = [c.program ?? '', ...(readOnly ? [] : pathArgs(c)), ...redirects];
+  const paths = [c.program, ...(readOnly ? [] : pathArgs(c)), ...redirects];
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
@@ -512,8 +490,7 @@ function userOkRule(c, deps, line) {
   const posts = POSTS_TEXT.test(`${group} ${action}`) || (group === 'api' && hasWriteFields(c.args));
   if (!posts) return null;
   const bodies = bodyFiles(c.args).filter(f => f !== '-').map(file => {
-    const { word, dialect } = inTempDir(file, c.dialect, deps.host);
-    const target = resolvedDir(word, c.cwdKnown ? c.cwd : UNKNOWN_DIR, dialect, deps.host.paths);
+    const target = resolvedDir(inTempDir(file, deps.host), c.cwdKnown ? c.cwd : UNKNOWN_DIR, deps.host.paths);
     return target === UNKNOWN_DIR ? null : deps.readFile(target);
   });
   const texts = [line, c.args.join(' '), ...bodies];
@@ -580,12 +557,13 @@ function bodyFiles(args) {
 
 // --- git ------------------------------------------------------------------------------------------
 function gitRule(c, cwd, deps) {
-  const { dir, dirKnown, sub, rest } = parseGit(c.args, c.expressions);
-  const repo = !dirKnown ? UNKNOWN_DIR : dir ? deps.host.paths.resolvePath(cwd, dir, c.dialect) : cwd;
+  const { dir, dirKnown, sub, rest } = parseGit(c.args, c.expands);
+  const repoFrom = start => (!dirKnown ? UNKNOWN_DIR : dir ? deps.host.paths.resolvePath(start, dir) : start);
+  const repo = repoFrom(cwd);
   if (rest.includes('--no-verify') || (sub === 'commit' && rest.some(a => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a) && !a.startsWith('--')))) {
     return 'Do not skip git hooks (--no-verify / -n). Fix what the hook reports; it is part of the safety net.';
   }
-  if (sub === 'push') return pushRule(rest, repo, deps);
+  if (sub === 'push') return pushRule(rest, repo, deps) ?? (c.cwdKnown ? pushRule(rest, repoFrom(c.cwd), deps) : null);
   if (sub === 'rebase' && !rest.some(a => /^--(abort|continue|skip|quit|edit-todo|show-current-patch)$/.test(a))) return rebaseRule(repo, deps);
   if (sub === 'pull' && rest.some(a => a === '--rebase' || a === '-r' || a.startsWith('--rebase='))) return rebaseRule(repo, deps);
   return null;
@@ -603,7 +581,7 @@ function pushRule(rest, repo, deps) {
     if (PUSH_VALUE_OPTS.has(a)) { i++; continue; }
     if (a.startsWith('-')) { flags.push(a); continue; }
     const dst = a.split(':').pop();
-    if (UNRESOLVED.test(dst) || /[()]/.test(dst)) unresolved.add(positional.length);
+    if (UNRESOLVED.test(dst)) unresolved.add(positional.length);
     positional.push(a);
   }
   if (flags.some(f => f === '--all' || f === '--mirror' || f === '--branches')) {
@@ -670,7 +648,7 @@ function ghRule(c, cwd, deps, line) {
   const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
   if (/^(pr|issue)$/.test(group) && action === 'comment' && c.args.some(a => CHANGES_LAST_COMMENT.test(a))) return POSTED_COMMENT_STAYS;
-  if (group === 'api') return apiRule(without(1), without(1, (_, i) => Boolean(c.expands?.has(i) || c.expressions?.has(i))));
+  if (group === 'api') return apiRule(without(1), without(1, (_, i) => c.expands.has(i)));
   return null;
 }
 
@@ -743,7 +721,7 @@ function apiRule(args, filled = []) {
   if (!writes) return null;
   const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));
   if (gate && !onlyGet(methods)) return gate[1];
-  if (/\/pulls\/\d+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
+  if (/\/pulls\/[^/]+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
     return 'Writing files through the contents API commits straight to the default branch. Commit on a branch and open a PR.';
