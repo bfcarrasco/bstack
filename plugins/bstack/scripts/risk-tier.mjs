@@ -77,6 +77,10 @@ const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\
 const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
 const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
+const MARKUP = /\.(html|vue|svelte)$/i;
+const EVENT_ATTRIBUTE = String.raw`@[\w.:[\]-]+(?:\s+[\w.:@[\]-]+)*\s*=`;
+const COMMENT_OR_DECORATOR_IN_MARKUP = new RegExp(String.raw`^\s*(?:#|\/\/|\*|(?!${EVENT_ATTRIBUTE})@)`);
+const markedLineIn = p => (MARKUP.test(p) ? COMMENT_OR_DECORATOR_IN_MARKUP : COMMENT_OR_DECORATOR);
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
 
 const ESCAPED = String.raw`\\.`;
@@ -123,14 +127,14 @@ function withoutComments(source, p) {
 const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}' };
 const CALL_TOKEN = new RegExp(String.raw`${APP_FETCH_START}|${ESCAPED}|'''|"""|${oneLineStrings()}|${REGEX_LITERAL}|[()[\]{}\n]`, 'g');
 
-function linesInAppFetch(code) {
+function linesInAppFetch(code, marked) {
   const opens = new Array(code.length + 1).fill(0);
   const stack = [];
   let line = 0;
   for (const [token, isAppFetch] of code.join('\n').matchAll(CALL_TOKEN)) {
     if (token === '\n') line++;
     else if (isAppFetch) {
-      stack.push({ closing: ')', fetchLine: COMMENT_OR_DECORATOR.test(code[line]) ? null : line });
+      stack.push({ closing: ')', fetchLine: marked.test(code[line]) ? null : line });
       line += token.split('\n').length - 1;
     } else if (BRACKET_PAIRS[token]) stack.push({ closing: BRACKET_PAIRS[token], fetchLine: null });
     else if (token.length === 1) {
@@ -178,13 +182,13 @@ const hasRemoteFormaction = code => {
 
 function codeOfSide(hunk, sign, p) {
   const code = withoutComments(hunk.map(([s, text]) => (s === sign || s === ' ' ? text : '')).join('\n'), p).split('\n');
-  const inAppFetch = linesInAppFetch(code);
+  const inAppFetch = linesInAppFetch(code, markedLineIn(p));
   return hunk.map(([s], i) => (s === sign ? { code: code[i], inAppFetch: inAppFetch[i] } : { code: '', inAppFetch: false }));
 }
 
 const blankAppWrites = (lines, shape) => lines.join('\n').replace(shape, blankKeepingLines).split('\n');
-function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile) {
-  const unmarked = block.map(l => (COMMENT_OR_DECORATOR.test(l) ? '' : l));
+function readingsWithoutAppWrites(block, marked, codeOnMarkedLines, remoteFormactionInFile) {
+  const unmarked = block.map(l => (marked.test(l) ? '' : l));
   if (ANY_FORMACTION_BUT_APP_PATH.test(unmarked.join('\n'))) return [block];
   const lines = remoteFormactionInFile ? unmarked : blankAppWrites(unmarked, APP_FORM);
   const withMarkedCode = lines.map((l, i) => codeOnMarkedLines[i] || l);
@@ -780,18 +784,19 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
+      const marked = markedLineIn(p);
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
       f.blocks.forEach((block, b) => {
         const { hunk, line, sign } = f.blockStarts[b];
         const read = sides[hunk][sign].slice(line, line + block.length);
-        const codeOnMarkedLines = block.map((l, i) => (COMMENT_OR_DECORATOR.test(l) ? read[i].code : ''));
+        const codeOnMarkedLines = block.map((l, i) => (marked.test(l) ? read[i].code : ''));
         let readings;
         block.forEach((l, i) => {
-          const graded = !COMMENT_OR_DECORATOR.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
+          const graded = !marked.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
           if (!graded) return;
           for (const [re, why, exceptAppWrites, onlyIn] of RULES_BY_SIGN[sign]) {
             if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
-            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
+            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, marked, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
           }
         });
       });
