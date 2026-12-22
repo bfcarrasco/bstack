@@ -522,7 +522,7 @@ test('#644: browser check runner follows a redirect within the origin, checks th
   });
 });
 
-test('browser check runner exits 2 with the advice to sign in when the start page or another page lands on a password field', { skip: noBrowser }, async () => {
+test('browser check runner exits 2 and names where it landed when the start page or another page redirects to login', { skip: noBrowser }, async () => {
   for (const [args, landed] of [[['/to-login'], '/auth/login'], [['/clean', '/to-login'], '/auth/login'], [['/by-query'], '/by-query?page=login'], [['/to-refused-login'], '/refused-login']]) {
     const run = await runAsync([origin, ...args]);
     assert.equal(run.status, 2, `${args.join(' ')}: ${run.stdout}`);
