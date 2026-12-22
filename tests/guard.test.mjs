@@ -391,9 +391,15 @@ test('a GH_REPO the guard cannot resolve refuses the merge', () => {
   }
 });
 
-test('a gh word that is not a known command is refused as a possible merge alias', () => {
-  for (const command of ['gh m 5', 'gh m 5 --squash', 'gh -R o/r m 5', 'gh co 5', 'gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash']) {
-    assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /gh pr merge/, command);
+test('a gh word the guard does not know passes, also an alias', () => {
+  for (const command of ['gh event listen --help', 'gh event listen --resource https://github.com/o/r/pull/5 --event merged', 'gh foo bar', 'gh foo --bar baz', 'gh models list', 'gh m 5', 'gh m 5 --squash', 'gh -R o/r m 5', 'gh co 5']) {
+    assert.equal(decide(shell(command), deps()), null, command);
+  }
+});
+
+test('a flag the guard does not know before the subcommand is refused: it can hide a merge or a comment', () => {
+  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh issue --delete-last comment 5', 'gh release --draft create v1']) {
+    assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /subcommand first/, command);
   }
   allowed(shell('gh -R o/r pr view 5'));
   allowed(shell('gh -R o/r issue list'));
@@ -922,12 +928,12 @@ test('-F is a field outside pr and issue, and a field value read from @file is s
   blocked(shell('gh api repos/o/r/issues/5/comments -F body=@v.md'), userOk);
   blocked(shell('gh pr comment 5 -F v.md'), userOk);
 });
-test('-F after gh global flags or in an alias is a body file; only api and workflow run take it as a field', () => {
+test('-F after gh global flags is a body file; only api and workflow run take it as a field', () => {
   const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
   blocked(shell('gh -R o/r pr comment 5 -F v.md'), userOk);
   blocked(shell('gh --repo o/r pr comment 5 -F v.md'), userOk);
   blocked(shell('gh --repo=o/r pr comment 5 -F v.md'), userOk);
-  blocked(shell('gh pc 5 -F v.md'), userOk);
+  allowed(shell('gh pc 5 -F v.md'), userOk);
   allowed(shell('gh -R o/r workflow run x -F env=prod'));
   allowed(shell('gh --repo=o/r workflow run x -F env=prod'));
   allowed(shell('gh -R o/r api repos/o/r/issues -F title=x'));
