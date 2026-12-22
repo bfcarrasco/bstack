@@ -40,7 +40,7 @@ A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-p
 ## Models and effort
 
 Spend weekly quota where risk is.
-- Main session: the user's choice (default Opus, medium). High for tier 2 work; never xhigh or max by default.
+- Main session: the user's choice (default Opus). Start at medium, also for tier 2; go to high when the work came back shallow or a lane failed. Low fits work the owner checks at once, such as UI tweaks. Never xhigh or max by default.
 - Worker and judge: name the `model` that `node "<bstack scripts>/model.mjs" judge <pr>|worker <issue> -R owner/repo` prints (`session`: name none). The guard refuses a judge on another, and a worker without one the table asks for; a worker may name its own.
 - Mechanical work you delegate (bulk renames): a Haiku subagent is enough.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
