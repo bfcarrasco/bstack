@@ -750,7 +750,7 @@ test('browser check runner waits for a start page that answers after 1000 ms', {
   assert.equal(JSON.parse(run.stdout).findings.length, 5);
 });
 
-test('browser check runner gives up at --timeout on a page that never finishes loading, with and without a #fragment (#579), and removes its profile', { skip: noBrowser }, async () => {
+test('browser check runner gives up at --timeout on a page that never finishes loading and removes its profile', { skip: noBrowser }, async () => {
   for (const page of ['/hanging-image', '/hanging-image#part']) {
     const tmp = shortTemp();
     const run = await runAsync([origin, page, '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
