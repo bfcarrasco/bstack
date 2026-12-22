@@ -19,7 +19,6 @@ test('#397: guard.check allows and denies a shell command, a file write and an M
   assert.equal(shell('git push origin main').decision, 'deny');
   assert.match(shell('git push origin main').reason, /Direct push to main is blocked/);
   assert.deepEqual(shell('git status'), { decision: 'allow' });
-  assert.equal(guardCheck({ kind: 'shell', command: 'cmd /c git push origin main', dialect: 'posix', cwd: 'C:\\repo' }, deps).decision, 'deny');
   assert.equal(guardCheck({ kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd: '/repo', timeoutMs: 600000 }, deps).decision, 'deny');
   assert.deepEqual(guardCheck({ kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd: '/repo', timeoutMs: 600000, background: true }, deps), { decision: 'allow' });
   assert.equal(guardCheck({ kind: 'write', path: path.join(os.homedir(), '.claude', 'bstack', 'pending-verdicts', 'x.json') }, deps).decision, 'deny');

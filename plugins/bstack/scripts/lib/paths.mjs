@@ -14,13 +14,10 @@ const POSIX_HOST = {
 };
 
 const WINDOWS_HOST = {
-  isAbsolute(p, dialect = 'posix') {
-    return WINDOWS_ABSOLUTE.test(p) || (dialect === 'posix' && POSIX_ABSOLUTE.test(p));
-  },
-  resolvePath(base, p = '.', dialect = 'posix') {
+  isAbsolute: p => WINDOWS_ABSOLUTE.test(p) || POSIX_ABSOLUTE.test(p),
+  resolvePath(base, p = '.') {
     if (WINDOWS_ABSOLUTE.test(p)) return path.win32.resolve(p);
     if (base && styleOf(base) === path.posix && POSIX_ABSOLUTE.test(base)) return path.posix.resolve(posixSlashes(base), posixSlashes(p));
-    if (dialect !== 'posix') return path.win32.resolve(base ?? '', p);
     if (GIT_BASH_DRIVE.test(p)) return path.win32.resolve(driveLetterForm(p));
     if (POSIX_ABSOLUTE.test(p)) return path.posix.resolve(posixSlashes(p));
     return path.win32.resolve(base ?? '', p);
