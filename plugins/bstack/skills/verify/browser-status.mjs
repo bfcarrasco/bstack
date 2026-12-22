@@ -38,6 +38,11 @@ async function inspected(inspectHead, inspectBase) {
   return { ...report, newFindings: newFindings(report.findings, base?.findings ?? []) };
 }
 
+function withLandings(pages, redirects = []) {
+  const landings = new Map(redirects.map(({ path, landed }) => [path, landed]));
+  return pages.map(page => (landings.has(page) ? `${page} (lands on ${landings.get(page)})` : page));
+}
+
 const withoutKeys = findings => findings.map(({ keys, ...shown }) => shown);
 
 export async function recordBrowserCheck({ pr, pages, inspectHead, inspectBase }, { git, gh, print, warn }) {
@@ -57,10 +62,10 @@ export async function recordBrowserCheck({ pr, pages, inspectHead, inspectBase }
     const added = report.newFindings.length;
     print({ ...report, findings: withoutKeys(report.findings), newFindings: withoutKeys(report.newFindings) });
     exitCode = added ? 1 : 0;
-    outcome = { state: added ? 'failure' : 'success', summary: `${counted(pages.length, 'page')} checked, ${counted(added, 'new finding')}` };
+    outcome = { state: added ? 'failure' : 'success', summary: `${counted(pages.length, 'page')} checked, ${counted(added, 'new finding')}`, pages: withLandings(pages, report.redirects) };
   } catch (error) {
     warn(error.message);
-    outcome = { state: 'failure', summary: error.summary ?? NO_RESULT };
+    outcome = { state: 'failure', summary: error.summary ?? NO_RESULT, pages };
   }
 
   const after = look();
@@ -68,7 +73,7 @@ export async function recordBrowserCheck({ pr, pages, inspectHead, inspectBase }
   const reason = moved || postBlocker(after);
   if (reason) return notPosted(reason);
   try {
-    post({ ...outcome, pages, pr: after.pr, head: after.head }, gh);
+    post({ ...outcome, pr: after.pr, head: after.head }, gh);
   } catch (error) {
     return notPosted(ghFirstLine(error));
   }
