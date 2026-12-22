@@ -558,6 +558,19 @@ function startRun(seconds) {
 }
 
 const PROFILE_PREFIX = 'browser-check-';
+const SINGLETON_SOCKET = {
+  linux: { sunPathBytes: 108, longestInProfile: '/org.chromium.Chromium.XXXXXX/SingletonSocket' },
+  darwin: { sunPathBytes: 104, longestInProfile: '/com.microsoft.edgemac.Canary.XXXXXX/SingletonSocket' },
+};
+const SHORT_PROFILE_ROOT = '/tmp';
+
+function profileRoot() {
+  const tmp = os.tmpdir();
+  if (process.platform === 'win32') return tmp;
+  const { sunPathBytes, longestInProfile } = SINGLETON_SOCKET[process.platform] ?? SINGLETON_SOCKET.darwin;
+  const socket = path.join(tmp, `${PROFILE_PREFIX}${process.pid}-XXXXXX`) + longestInProfile;
+  return Buffer.byteLength(socket) < sunPathBytes ? tmp : SHORT_PROFILE_ROOT;
+}
 const PHASES = 3;
 const LONGEST_RUN_MS = PHASES * LONGEST_TIMEOUT_SECONDS * 1000 + 60000;
 
@@ -586,19 +599,20 @@ const removeOwnProfile = dir => fs.rmSync(dir, { recursive: true, force: true, m
 const removeUnlessBusy = dir => fs.rmSync(dir, { recursive: true, force: true });
 
 function removeStaleProfiles() {
-  const tmp = os.tmpdir();
-  for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const dir = path.join(tmp, entry.name);
-    let stale = false;
-    try {
-      stale = isStale(dir, entry.name);
-    } catch {}
-    if (!stale) continue;
-    try {
-      removeUnlessBusy(dir);
-    } catch (error) {
-      console.error(`left the profile of an ended run, ${dir}, to a later run: it is busy (${error.code})`);
+  for (const root of new Set([os.tmpdir(), profileRoot()])) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(root, entry.name);
+      let stale = false;
+      try {
+        stale = isStale(dir, entry.name);
+      } catch {}
+      if (!stale) continue;
+      try {
+        removeUnlessBusy(dir);
+      } catch (error) {
+        console.error(`left the profile of an ended run, ${dir}, to a later run: it is busy (${error.code})`);
+      }
     }
   }
 }
@@ -630,7 +644,7 @@ const capture = command => args => execFileSync(command, args, { encoding: 'utf8
 async function inspect(args) {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = args.browser || findBrowser();
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
+  const profile = fs.mkdtempSync(path.join(profileRoot(), `${PROFILE_PREFIX}${process.pid}-`));
   const { child, endpoint } = launch(browser, profile);
   const run = startRun(args.timeoutSeconds);
   let cdp;
