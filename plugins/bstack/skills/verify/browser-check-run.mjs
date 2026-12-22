@@ -329,7 +329,18 @@ const samePage = (a, b) => withoutTrailingSlash(a) === withoutTrailingSlash(b);
 const sameAddress = (a, b) => samePage(a, b) && a.search === b.search;
 const shownFrom = (origin, url) => (url.origin === origin ? pathOf(url) : url.href);
 
-const SHOWS_PASSWORD_FIELD = `[...document.querySelectorAll('input[type="password"]')].some(input => input.checkVisibility({ visibilityProperty: true }))`;
+async function showsPasswordField(cdp, sessionId) {
+  await cdp.send('DOM.enable', {}, sessionId);
+  const { nodes } = await cdp.send('DOM.getFlattenedDocument', { depth: -1, pierce: true }, sessionId);
+  await cdp.send('DOM.disable', {}, sessionId);
+  const isPassword = ({ localName, attributes = [] }) => localName === 'input' && attributes.some((name, i) => i % 2 === 0 && name === 'type' && attributes[i + 1].toLowerCase() === 'password');
+  for (const { backendNodeId } of nodes.filter(isPassword)) {
+    const { object: { objectId } } = await cdp.send('DOM.resolveNode', { backendNodeId }, sessionId);
+    const { result } = await cdp.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.checkVisibility({ visibilityProperty: true }); }', returnByValue: true }, sessionId);
+    if (result.value) return true;
+  }
+  return false;
+}
 
 const LOGIN_FORM = `(() => {
   const secret = document.querySelector('input[type="password"]');
@@ -510,7 +521,7 @@ async function runCheck(cdp, args, check, run) {
     const landed = await landedOn(cdp, sessionId, pages[i]);
     if (!samePage(landed, redirect?.to ?? pages[i])) throw refuse(landed);
     if (!redirect) return;
-    if (!sameAddress(redirect.to, pages[i]) && await evaluate(cdp, sessionId, SHOWS_PASSWORD_FIELD)) throw refuse(redirect.to);
+    if (!sameAddress(redirect.to, pages[i]) && await showsPasswordField(cdp, sessionId)) throw refuse(redirect.to);
     if (redirect.status >= 400) throw new Error(`pages did not load: ${paths[i]} redirected to ${sameOriginPath(redirect.to)} (${redirect.status})`);
     landings.set(paths[i], sameOriginPath(redirect.to));
   };
