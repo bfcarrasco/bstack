@@ -530,6 +530,17 @@ async function runCheck(cdp, args, check, run) {
   }
   const rest = await watchRest(cdp, sessionId);
   const landings = new Map();
+  const landedOnLogin = async firstTime => {
+    const framesDrawFor = firstTime && await evaluate(cdp, sessionId, 'window.length') ? REST_LIMIT_MS : 0;
+    const limit = Date.now() + framesDrawFor;
+    run.extend(framesDrawFor);
+    let shown = await showsPasswordField(cdp, sessionId);
+    while (!shown && !run.ended.aborted && Date.now() < limit) {
+      await new Promise(resolve => setTimeout(resolve, IDLE_WAIT_MS));
+      shown = await showsPasswordField(cdp, sessionId);
+    }
+    return shown;
+  };
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
     rest.newPage();
@@ -539,7 +550,7 @@ async function runCheck(cdp, args, check, run) {
     const landed = await landedOn(cdp, sessionId, pages[i]);
     if (!samePage(landed, redirect?.to ?? pages[i])) throw refuse(landed);
     if (!redirect) return;
-    if (!sameAddress(redirect.to, pages[i]) && await showsPasswordField(cdp, sessionId)) throw refuse(redirect.to);
+    if (!sameAddress(redirect.to, pages[i]) && await landedOnLogin(!landings.has(paths[i]))) throw refuse(redirect.to);
     if (redirect.status >= 400) throw new Error(`pages did not load: ${paths[i]} redirected to ${sameOriginPath(redirect.to)} (${redirect.status})`);
     landings.set(paths[i], sameOriginPath(redirect.to));
   };
