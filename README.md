@@ -23,6 +23,12 @@ To see whether a machine is current, run `node <plugin dir>/scripts/install-stat
 
 Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitHub CLI (`gh`) logged in for the repos you work on.
 
+On Windows bstack also needs Claude Code's Bash tool: the guard refuses PowerShell, so a session without Bash has no shell. Install [Git for Windows](https://git-scm.com/downloads/win), which brings Git Bash. If a session still has no Bash tool, Claude Code did not find it: set the path in `settings.json` of each config dir and start a new session.
+
+```json
+{ "env": { "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe" } }
+```
+
 ## What you get
 
 | Part | What it does |
@@ -76,7 +82,7 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 
 ## What the hooks enforce
 
-The guard runs before every `Bash` command, every file write and every MCP tool call. It fails closed. It reads only bash, so it refuses every `PowerShell` tool call and names the Bash tool; on Windows that is Git Bash.
+The guard runs before every `Bash` command, every file write and every MCP tool call. It fails closed. It reads only bash, so it refuses every `PowerShell` tool call and names the Bash tool; on Windows that is Git Bash (see [Install](#install)).
 
 - No direct push to `main` or `master`, no `--all` or `--mirror` pushes.
 - No `--no-verify`. No plain force-push (only `--force-with-lease`). No rebase of a branch that is already pushed.

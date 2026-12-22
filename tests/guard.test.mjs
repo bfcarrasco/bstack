@@ -88,6 +88,11 @@ test('a PowerShell tool call is refused whatever it runs, and the message names 
   }
 });
 
+test('the refusal of a PowerShell call says what to do in a session without the Bash tool', () => {
+  const refusal = decide({ tool_name: 'PowerShell', tool_input: { command: 'git status' }, cwd: 'C:/repo' }, deps()) ?? '';
+  for (const part of [/no Bash tool/, /does not find Git Bash/, /tell the owner/i, /CLAUDE_CODE_GIT_BASH_PATH/, /Git's bin\\bash\.exe/, /new session/]) assert.match(refusal, part);
+});
+
 test('push to the default branch is blocked, branches pass', () => {
   blocked(shell('git push origin main'));
   blocked(shell('git push origin HEAD:main'));
