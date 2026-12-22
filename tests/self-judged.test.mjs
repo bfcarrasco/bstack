@@ -1,21 +1,11 @@
 // #403: merge.check refuses a verdict whose recorded session is the session asking to merge, and lets it
 // through when the sessions differ or either is unknown. Mistake-proof, not forgery-proof (#391).
-import { tempFolder } from './temp.mjs';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
-import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { commentBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
-
-const temp = tempFolder('bstack-self-judged-');
-after(() => fs.rmSync(temp, { recursive: true, force: true }));
-build(path.join(temp, 'plugin'), fileURLToPath(new URL('../plugins/bstack', import.meta.url)));
-const { preTool } = await import(pathToFileURL(path.join(temp, 'plugin', 'hooks', 'pre-tool.mjs')).href);
 
 const HEAD = '2'.repeat(40);
 const PR = 'https://github.com/o/r/pull/5';
@@ -71,7 +61,7 @@ const ask = (deps, session) => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo', se
 const SELF = /posted from session .+, the session asking to merge: whoever built a change never judges it/;
 
 test('#403: merge.check denies, saying why, when the verdict was recorded by the session asking to merge', () => {
-  const denied = ask(github(`antigravity/gemini-4-carbon/${BUILDER}`), BUILDER);
+  const denied = ask(github(`claude-code/claude-opus-5-5/${BUILDER}`), BUILDER);
   assert.equal(denied.decision, 'deny');
   assert.match(denied.reason, SELF);
   assert.match(denied.reason, /Start bstack:judge as a fresh session given only the PR, on https:\/\/github\.com\/o\/r\/pull\/5/);
@@ -86,32 +76,23 @@ test('#403: a long T3 Code thread id in the environment matches the hashed sessi
 
 test('#403: merge.check allows when the sessions differ, and when either is unknown', () => {
   const allow = { decision: 'allow' };
-  assert.deepEqual(ask(github(`antigravity/gemini-4-carbon/${JUDGE}`, { T3CODE_THREAD_ID: T3_THREAD }), BUILDER), allow, 'different sessions');
+  assert.deepEqual(ask(github(`claude-code/claude-opus-5-5/${JUDGE}`, { T3CODE_THREAD_ID: T3_THREAD }), BUILDER), allow, 'different sessions');
   assert.deepEqual(ask(github(null), BUILDER), allow, 'a verdict with no recorded author');
-  assert.deepEqual(ask(github('antigravity/gemini-4-carbon/?'), BUILDER), allow, 'a verdict with an unknown session');
-  assert.deepEqual(ask(github(`antigravity/gemini-4-carbon/${BUILDER}`)), allow, 'an asker that names no session');
-  assert.deepEqual(ask(github(`antigravity/gemini-4-carbon/${BUILDER}`), ''), allow, 'an empty asking session');
+  assert.deepEqual(ask(github('claude-code/claude-opus-5-5/?'), BUILDER), allow, 'a verdict with an unknown session');
+  assert.deepEqual(ask(github(`claude-code/claude-opus-5-5/${BUILDER}`)), allow, 'an asker that names no session');
+  assert.deepEqual(ask(github(`claude-code/claude-opus-5-5/${BUILDER}`), ''), allow, 'an empty asking session');
 });
 
-test('#403: the Claude Code and Antigravity hooks pass their session to the merge gate', () => {
+test('#403: the Claude Code hook passes its session to the merge gate', () => {
   const deps = github(`claude-code/claude-opus-5-5/${BUILDER}`);
   const command = 'gh pr merge 5 -R o/r --squash --delete-branch';
   assert.match(decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', session_id: BUILDER }, deps), SELF);
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', session_id: JUDGE }, deps), null);
-  return Promise.all([
-    preTool({ toolCall: { name: 'run_command', args: { CommandLine: command } }, cwd: '/repo', conversationId: BUILDER }, deps, 'linux')
-      .then(out => { assert.equal(out.decision, 'deny'); assert.match(out.reason, SELF); }),
-    preTool({ toolCall: { name: 'run_command', args: { CommandLine: command } }, cwd: '/repo', conversationId: JUDGE }, deps, 'linux')
-      .then(out => assert.deepEqual(out, { decision: 'allow' })),
-  ]);
 });
 
-test('#417: merge.check names the judge skill for a missing verdict only when the request says antigravity', () => {
-  const unjudged = () => ({ ...github(null), gh: (cwd, args) => (args[1] === 'graphql' ? '' : github(null).gh(cwd, args)) });
-  const reason = provider => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo', provider }, unjudged()).reason;
-  assert.match(reason('antigravity'), /Use the judge skill in a fresh session given only PR 5 in o\/r; it posts the verdict with verdict\.mjs post <report-file>\.$/);
-  assert.doesNotMatch(reason('antigravity'), /bstack:judge agent|its hook/);
-  for (const provider of [undefined, 'claude']) assert.match(reason(provider), /Run the bstack:judge agent on https:\/\/github\.com\/o\/r\/pull\/5; its hook posts the verdict\.$/);
+test('#417: merge.check names the bstack:judge agent for a missing verdict', () => {
+  const unjudged = { ...github(null), gh: (cwd, args) => (args[1] === 'graphql' ? '' : github(null).gh(cwd, args)) };
+  assert.match(ask(unjudged).reason, /Run the bstack:judge agent on https:\/\/github\.com\/o\/r\/pull\/5; its hook posts the verdict\.$/);
 });
 
 const OWNER_OK = `bstack-user-ok sha=${HEAD}`;
@@ -121,7 +102,7 @@ const OK_CASES = [
 ];
 for (const [what, judged] of OK_CASES) {
   test(`#416: the owner's OK merges ${what} of another session, but not one the merging session posted itself`, () => {
-    const gate = (session, comments) => ask(github(`antigravity/gemini-4-carbon/${session}`, {}, { ...judged, comments }), BUILDER);
+    const gate = (session, comments) => ask(github(`claude-code/claude-opus-5-5/${session}`, {}, { ...judged, comments }), BUILDER);
     assert.deepEqual(gate(JUDGE, [OWNER_OK]), { decision: 'allow' });
     assert.match(gate(JUDGE, []).reason, /bstack-user-ok sha=/, 'without the OK the gate asks for it');
     const denied = gate(BUILDER, [OWNER_OK]);
@@ -134,7 +115,7 @@ for (const [what, judged] of OK_CASES) {
 
 for (const [what, judged] of OK_CASES) {
   test(`#482: after the owner's OK let another session merge ${what}, the owner-ok status still refuses the session that judged`, () => {
-    const deps = github(`antigravity/gemini-4-carbon/${JUDGE}`, {}, { ...judged, comments: [OWNER_OK] });
+    const deps = github(`claude-code/claude-opus-5-5/${JUDGE}`, {}, { ...judged, comments: [OWNER_OK] });
     assert.deepEqual(ask(deps, BUILDER), { decision: 'allow' });
     const denied = ask(deps, JUDGE);
     assert.equal(denied.decision, 'deny', 'the merge at GitHub failed and the judging session asks to merge the same head');
@@ -153,11 +134,11 @@ test('#416: a verdict saved during an outage refuses its own session, at the mer
     return ask(deps, session);
   };
   for (const session of [BUILDER, T3_THREAD]) {
-    const by = { provider: 'antigravity', model: 'gemini-4-carbon', session };
+    const by = { provider: 'claude-code', model: 'claude-opus-5-5', session };
     assert.match(askWithSaved(by, session).reason, SELF);
     assert.deepEqual(askWithSaved(by, JUDGE), { decision: 'allow' });
   }
   assert.deepEqual(askWithSaved(null, BUILDER), { decision: 'allow' });
   const description = statuses[0].find(a => a.startsWith('description=')).slice('description='.length);
-  assert.equal(description, `at=${at} PASS tier=1 pr=5 by=antigravity/gemini-4-carbon/${BUILDER}`);
+  assert.equal(description, `at=${at} PASS tier=1 pr=5 by=claude-code/claude-opus-5-5/${BUILDER}`);
 });

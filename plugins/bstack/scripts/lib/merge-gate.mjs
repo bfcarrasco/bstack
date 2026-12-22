@@ -76,14 +76,13 @@ export function mergeGate(args, cwd, deps, c, line) {
   if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
   const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
   if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
-  return mergeCheck({ pr: selector, repo, cwd, session: deps.session, provider: deps.provider }, deps);
+  return mergeCheck({ pr: selector, repo, cwd, session: deps.session }, deps);
 }
 
 // Whether the PR (a number, URL or branch; the branch checked out in cwd when absent) may merge now. A
 // pass holds the repo's merge lock for the merge that follows. session: the asking session's id as its
-// agent's hook names it, when it does; provider: that agent, when it is not Claude Code. expectedHead:
-// the head the merge is tied to, when the caller names one.
-export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session, provider }, deps) {
+// agent's hook names it, when it does. expectedHead: the head the merge is tied to, when the caller names one.
+export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session }, deps) {
   const target = [...(selector ? [String(selector)] : []), ...(repo ? ['-R', repo] : [])];
   let pr;
   try {
@@ -106,7 +105,7 @@ export function mergeCheck({ pr: selector, repo, expectedHead, cwd, session, pro
   if (lock.busy) return mergeBusy(lockRepo, lock.busy, pr);
   let passed = false;
   try {
-    const reason = gate(pr, repo, cwd, { ...deps, provider, asking: askingSessions(session, deps.host) }) ?? dropFastLaneLabel(pr, lockRepo, cwd, deps);
+    const reason = gate(pr, repo, cwd, { ...deps, asking: askingSessions(session, deps.host) }) ?? dropFastLaneLabel(pr, lockRepo, cwd, deps);
     passed = !reason;
     return reason;
   } finally {
@@ -199,10 +198,6 @@ function selfJudged(verdict, asking, url) {
   return `The verdict for ${verdict.from.slice(0, 7)} was posted from session ${recorded}, the session asking to merge: whoever built a change never judges it. Start bstack:judge as a fresh session given only the PR, on ${url}; its verdict replaces this one. An OK comment does not lift this.`;
 }
 
-const howToJudge = (pr, provider) => (provider === 'antigravity'
-  ? `Use the judge skill in a fresh session given only PR ${pr.number} in ${repoOfUrl(pr.url)}; it posts the verdict with verdict.mjs post <report-file>.`
-  : `Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`);
-
 function gate(pr, repo, cwd, deps) {
   const sha = pr.headRefOid;
   const short = sha.slice(0, 7);
@@ -264,7 +259,7 @@ function gate(pr, repo, cwd, deps) {
   if (!verdict.result) {
     const lane = fastLane(pr, assessed, cwd, deps);
     if (lane.open && !train.holds) return lane.missing ?? markFastLane(pr, prRepo, cwd, deps);
-    return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''} ${howToJudge(pr, deps.provider)}`;
+    return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   }
   const self = selfJudged(verdict, deps.asking ?? [], pr.url);
   if (self) return self;
