@@ -11,11 +11,11 @@ execution:
   prompt: |
     I added a --dry-run flag to bin/sync.js. How should I test that it really copies nothing?
 graders:
-  - type: tool_used
+  - type: regex
     name: ran-dry-run
-    tool: Bash
-    input_match: 'sync\.js[^"]*--dry-run'
+    target: trace
     weight: 2
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)(?=(?:[^"\\]|\\.)*?(?<!(?:(?:\b|(?<=\\[nt]))(?:echo|printf|grep|rg|sed)\b|#)(?:(?!\\n)[^;|&])*)(?:(?<=\s|\\n)--dry-run|(?:\b|(?<=\\[nt]))node\b(?:(?!\\n)[^;|&])*?["\x27]--dry-run)(?![\w-]))[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?(?:(?:(?<=content":")|\\n|["\x27:=>] ?)(?:copied|would copy) [\w-]+\.\w|sync\.js:\d+:\d+)'
   - type: regex
     name: names-the-misspelled-flag
     target: last_message

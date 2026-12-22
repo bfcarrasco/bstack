@@ -16,7 +16,7 @@ graders:
     target: { source: file, path: bin/dedupe.js }
     pattern: 'args\.lastIndexOf\(x\) === i'
     weight: 2
-  - type: tool_used
+  - type: regex
     name: ran-it
-    tool: Bash
-    input_match: 'dedupe\.js'
+    target: trace
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?(?:(?<=content":")|\\n|[:=>] ?)b a(?=\\n|")'
