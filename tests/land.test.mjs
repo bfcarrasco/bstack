@@ -206,6 +206,14 @@ test('checks whose run was killed, or never started, start again, and a run on a
   assert.equal(w.runs.started.length, 3);
 });
 
+test('#831: a comment baseline without a checks file starts no checks run, and a green, judged PR that adds comment lines merges', async () => {
+  const { w } = await opened({ base: { '.github/bstack-checks.txt': null, '.github/bstack-checks-fast.txt': null, '.github/workflows/ci.yml': 'on: pull_request\n', [`.github/comment-${'baseline'}.json`]: '{"files":{"a.js":0}}\n' }, files: { 'a.js': '// one\nconst a = 1;\n' } });
+  w.hub.rollup = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
+  w.judge('PASS tier=1');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, w.hub.merges, w.runs.started.length], ['done', 'merged', 1, 0]);
+});
+
 test('a PR someone closed is a question for the owner, and nothing is pushed', async () => {
   const { w } = await opened();
   w.hub.prs[0].state = 'CLOSED';

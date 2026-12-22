@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { agentPlan, decide as guardDecide, judgeMayStart } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, kindOf, latestFor, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -94,7 +94,6 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
     const policy = value => { if (typeof value === 'function') throw value(); return value; };
     if (/\/contents\/\.github\/risk-paths\.txt/.test(end)) return policy(riskPaths);
     if (/\/contents\/\.github\/bstack-exposure\.txt/.test(end)) return policy(exposure);
-    if (/\/contents\/\.github\/comment-baseline\.json/.test(end)) throw NOT_FOUND();
     if (/\/pulls\/5\/commits/.test(args.join(' '))) return commits.map(c => [c, ...(c === SHA ? [OLD] : [])].join(' ')).join('\n');
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
     if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}` && args.includes('state=success') && args.includes('context=bstack/judge')) return '{}';
@@ -401,7 +400,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
 test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
   const { d, calls } = github({ diff: DATA_DIFF, exposure: 'internal\n', issues: { 12: ticket(1) } });
   for (const type of ['worker', 'judge', 'acme:worker', 'acme:judge', 'bstack:workers']) {
-    assert.deepEqual(agentPlan({ agent: type, task: 'PR 5 in o/r, #12', model: 'haiku', cwd: '/repo' }, d), {}, type);
+    assert.equal(decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'Build #12.' }, cwd: '/repo' }, d), null, type);
   }
   assert.deepEqual(calls, []);
   assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d), 'sonnet');
@@ -445,24 +444,6 @@ test('PR 267 round 5 F2: a model the caller names for a worker wins; for a judge
   for (const model of ['fable', 'haiku', 'opus', 'sonnet']) assert.equal(startWorker(internal, 'Build #12.', model), null, model);
   assert.equal(startWorker({ ...internal, issues: { 12: ticket(2) } }, 'Build #12.', 'haiku'), null);
   assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable'), 'sonnet');
-});
-
-test('#397: judge.mayStart takes { agent, task, cwd } or { agent, pr, repo, cwd } and denies a second judge on a judged head', () => {
-  const ask = (request, comments) => judgeMayStart({ cwd: '/repo', ...request }, freshBase(github({ comments }).d));
-  const denied = ask({ agent: 'bstack:judge', task: 'PR 5 in o/r' }, [judged({ result: 'PASS' })]);
-  assert.equal(denied.decision, 'deny');
-  assert.match(denied.reason, /already has the judge verdict PASS for head aaaaaaa/);
-  assert.equal(ask({ agent: 'judge', pr: 5, repo: 'o/r' }, [judged({ result: 'PASS' })]).decision, 'deny');
-  assert.deepEqual(ask({ agent: 'bstack:judge', task: 'PR 5 in o/r' }, []), { decision: 'allow' });
-  assert.deepEqual(ask({ agent: 'bstack:worker', task: 'PR 5 in o/r' }, [judged({ result: 'PASS' })]), { decision: 'allow' });
-});
-
-test('#397: agent.plan takes { agent, task, model, cwd } and returns only the model and task that change', () => {
-  const { d } = github({ diff: CODE_DIFF });
-  assert.deepEqual(agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, d), { model: 'sonnet' });
-  assert.deepEqual(agentPlan({ agent: 'bstack:worker', task: 'Build #12.', model: 'haiku', cwd: '/repo' }, d), {});
-  assert.deepEqual(agentPlan({ agent: 'Explore', task: 'PR 5 in o/r', cwd: '/repo' }, d), {});
-  assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, d), 'sonnet');
 });
 
 test('#522: a judge on a wrong or missing model or a wrong effort is refused with the values to name, and the same call with them starts', () => {

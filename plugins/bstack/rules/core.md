@@ -4,7 +4,6 @@ These hold in every session and subagent. Before changing code, load the `bstack
 
 Evidence
 - Prove it on the real artifact: the running app, the stored row, the command's output. "It compiles", a green typecheck or "inconclusive" is not a pass.
-- Never hand the user a check you could run.
 - Keep observation and inference apart.
 - Tier 0 and 1 work has a cap on repeated checks: run the tests of what changed once, do not run passing tests again, and benchmark or compare old with new only when the ticket or the user asks. A risky change, or a bug that is hard to reproduce, is checked as much as it needs. The playbooks' gates stay: failing test first, the refactor lock, land's full run.
 - Independent reads and commands go in one request; read files whole, not in slices.
@@ -12,7 +11,7 @@ Evidence
 Change
 - Name the data shape before writing logic: a model, a table or a registry beats a chain of branches.
 - Make the smallest change the evidence supports. Delete before adding. Revert what only "might help".
-- A comment that explains your own code means rename or extract instead (`bstack:comments`; the checks ratchet comment lines down; docstrings in files `.github/bstack-published-docs.txt` lists are exempt).
+- A comment that explains your own code means rename or extract instead.
 - One pull request is one change. Two exceptions: a UI session's tweaks (`ui-session` playbook) and, in an internal repo, up to four tickets of one spec (`ticket` playbook).
 - Each push to a PR is a new head to check and review: commit freely, push when it is ready to be judged.
 - Never weaken a check to get green: no deleted or skipped tests, no new suppressions, no loosened CI, unless that is the task and the PR says why.

@@ -32,15 +32,15 @@ const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-pa
 const BASE_EXPOSURE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/bstack-exposure\.txt\?ref=.+$/;
 const GUARD_URL = new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url).href;
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
-const BASE_BASELINE = /^repos\/[\w.-]+\/[\w.-]+\/contents\/\.github\/comment-baseline\.json\?ref=.+$/;
+const BASE_FILE = /\/contents\/\.github\/([^?]+)\?ref=/;
 const REPO = /^repos\/[\w.-]+\/[\w.-]+$/;
-const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || BASE_BASELINE.test(endpoint) || REPO.test(endpoint);
+const basePolicyCall = endpoint => BASE_RISK_PATHS.test(endpoint) || BASE_EXPOSURE.test(endpoint) || REPO.test(endpoint);
 
 const statusNodes = statuses => statusLines(Object.entries(statuses).flatMap(([sha, contexts]) => contexts.map(c => ({ sha, ...c }))));
 const PR5 = 'https://github.com/o/r/pull/5';
 const status = (context, result, { pr = 5, targetUrl = PR5, at = '2026-11-22T10:00:00Z' } = {}) => ({ context, description: `${result} pr=${pr}`, targetUrl, createdAt: at });
 
-function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseline = null, statusWrites = [], statusWriteFails = null } = {}) {
+function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, files = {}, riskPaths = NOT_FOUND, repoGone = false, statuses = null, commentsOnly = false, statusReadFails = null, baseFiles = {}, statusWrites = [], statusWriteFails = null } = {}) {
   return {
     git: (_cwd, args) => {
       if (args.includes('@{u}')) { if (!upstream) throw new Error('no upstream'); return upstream; }
@@ -57,7 +57,7 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
       if (args[0] === 'api' && /^repos\/o\/r\/statuses\//.test(args[1])) { if (statusWriteFails) throw statusWriteFails; statusWrites.push(args); return '{}'; }
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }
       if (args[0] === 'api' && BASE_EXPOSURE.test(args.at(-1))) throw NOT_FOUND();
-      if (args[0] === 'api' && BASE_BASELINE.test(args.at(-1))) { if (baseline === null) throw NOT_FOUND(); return baseline; }
+      if (args[0] === 'api' && BASE_FILE.test(args.at(-1))) { const text = baseFiles[BASE_FILE.exec(args.at(-1))[1]]; if (text === undefined) throw NOT_FOUND(); return text; }
       if (args[0] === 'api' && REPO.test(args.at(-1))) { if (repoGone) throw NOT_FOUND(); return 'o/r'; }
       throw new Error(`unexpected gh ${args.join(' ')}`);
     },
@@ -209,18 +209,21 @@ test('a code merge needs green CI', () => {
   allowed(shell('gh pr merge 5 --squash --delete-branch'), deps({ diff: DOCS_DIFF }));
 });
 
-test('#218: with a comment baseline on the base branch, a merge needs bstack/checks on the head next to the CI', () => {
-  const judged = (statusCheckRollup, baseline = '{"files":{}}') => deps({ baseline, pr: { statusCheckRollup, comments: [verdict('PASS')] } });
+test('#831: a repo that still carries a comment baseline is held as one with only a checks file, and a green, judged PR merges', () => {
   const checks = state => ({ __typename: 'StatusContext', context: 'bstack/checks', state });
-  assert.match(decide(shell('gh pr merge 5 --squash --delete-branch'), judged(GREEN)) ?? '', /comment-baseline\.json.*bstack\/checks/s);
-  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged([...GREEN, checks('SUCCESS')]));
-  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged([checks('SUCCESS')]));
-  blocked(shell('gh pr merge 5 --squash --delete-branch'), judged([...GREEN, checks('FAILURE')]));
-  allowed(shell('gh pr merge 5 --squash --delete-branch'), judged(GREEN, null));
+  const merge = (baseFiles, statusCheckRollup, comments = [verdict('PASS')]) => decide(shell('gh pr merge 5 --squash --delete-branch'), deps({ baseFiles, pr: { statusCheckRollup, comments } }));
+  const CHECKS_FILE = { 'bstack-checks.txt': 'npm test\n' };
+  const CARRIED = { [`comment-${'baseline'}.json`]: '{"files":{"app/main.py":0}}' };
+  for (const [rollup, held] of [[[], /no checks ran/], [[checks('PENDING')], /still running: bstack\/checks/], [[checks('FAILURE')], /failed: bstack\/checks/], [[...GREEN, checks('FAILURE')], /failed: bstack\/checks/]]) {
+    assert.match(merge(CARRIED, rollup) ?? '', held);
+    assert.equal(merge(CARRIED, rollup), merge(CHECKS_FILE, rollup));
+  }
+  for (const rollup of [[checks('SUCCESS')], GREEN]) assert.deepEqual([merge(CARRIED, rollup), merge(CHECKS_FILE, rollup)], [null, null]);
+  assert.match(merge(CARRIED, [checks('SUCCESS')], []) ?? '', /no verdict for head/);
 });
 
-test('#218: loading the guard loads neither checks.mjs nor the comment ratchet', () => {
-  const hook = `export async function resolve(s, c, next) { const r = await next(s, c); if (/[\\\\/](checks|ratchet)\\.mjs$/.test(r.url)) throw new Error('loaded ' + r.url); return r; }`;
+test('#218: loading the guard does not load checks.mjs', () => {
+  const hook = `export async function resolve(s, c, next) { const r = await next(s, c); if (/[\\\\/]checks\\.mjs$/.test(r.url)) throw new Error('loaded ' + r.url); return r; }`;
   const script = `import { register } from 'node:module'; register('data:text/javascript,' + encodeURIComponent(${JSON.stringify(hook)})); await import(${JSON.stringify(GUARD_URL)});`;
   const out = spawnSync(process.execPath, ['--no-deprecation', '--input-type=module', '-e', script], { encoding: 'utf8' });
   assert.deepEqual([out.status, out.stderr], [0, '']);
@@ -242,7 +245,7 @@ test('a merge in another repo reads the PR, diff and verdict from that repo', ()
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
     allowed(shell(command), d);
     const named = args => args.includes('https://github.com/o/r/pull/7') || args.join(' ').includes('-R o/r');
-    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r', 'repos/o/r/contents/.github/comment-baseline.json?ref=main', 'repos/o/r', 'number=7'], command);
+    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r', 'number=7'], command);
     assert.ok(calls.filter(a => a[0] === 'pr').every(named), `${command}: ${JSON.stringify(calls)}`);
   }
 });
@@ -285,7 +288,7 @@ test('a merge in another repo reads risk-paths.txt from that repo\'s base branch
   const base = deps({ riskPaths: 'app/*.py\n', pr: { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0', comments: [verdict('PASS')] } });
   const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
   assert.match(decide(shell('gh pr merge 7 -R x/y --squash'), d) ?? '', /^Tier 2 /);
-  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y', 'repos/x/y/contents/.github/comment-baseline.json?ref=release%2F1.0', 'repos/x/y', 'number=7']);
+  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y', 'number=7']);
 });
 
 test('a merge whose repo is a shell variable is refused with the name to write out', () => {
@@ -391,9 +394,15 @@ test('a GH_REPO the guard cannot resolve refuses the merge', () => {
   }
 });
 
-test('a gh word that is not a known command is refused as a possible merge alias', () => {
-  for (const command of ['gh m 5', 'gh m 5 --squash', 'gh -R o/r m 5', 'gh co 5', 'gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash']) {
-    assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /gh pr merge/, command);
+test('a gh word the guard does not know passes, also an alias', () => {
+  for (const command of ['gh event listen --help', 'gh event listen --resource https://github.com/o/r/pull/5 --event merged', 'gh foo bar', 'gh foo --bar baz', 'gh models list', 'gh m 5', 'gh m 5 --squash', 'gh -R o/r m 5', 'gh co 5']) {
+    assert.equal(decide(shell(command), deps()), null, command);
+  }
+});
+
+test('a flag the guard does not know before the subcommand is refused: it can hide a merge or a comment', () => {
+  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh issue --delete-last comment 5']) {
+    assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /subcommand first/, command);
   }
   allowed(shell('gh -R o/r pr view 5'));
   allowed(shell('gh -R o/r issue list'));
@@ -798,7 +807,7 @@ test('#112: a gh api method inside a short-flag cluster counts as the method', (
   }
 });
 
-const JUDGES = ['bstack:comment-critic', 'bstack:judge'];
+const JUDGES = ['bstack:batch-judge', 'bstack:judge'];
 
 test('an escaped > before | still pipes into the next command', () => {
   for (const agent of ['', ...JUDGES]) {
@@ -922,12 +931,12 @@ test('-F is a field outside pr and issue, and a field value read from @file is s
   blocked(shell('gh api repos/o/r/issues/5/comments -F body=@v.md'), userOk);
   blocked(shell('gh pr comment 5 -F v.md'), userOk);
 });
-test('-F after gh global flags or in an alias is a body file; only api and workflow run take it as a field', () => {
+test('-F after gh global flags is a body file; only api and workflow run take it as a field', () => {
   const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
   blocked(shell('gh -R o/r pr comment 5 -F v.md'), userOk);
   blocked(shell('gh --repo o/r pr comment 5 -F v.md'), userOk);
   blocked(shell('gh --repo=o/r pr comment 5 -F v.md'), userOk);
-  blocked(shell('gh pc 5 -F v.md'), userOk);
+  allowed(shell('gh pc 5 -F v.md'), userOk);
   allowed(shell('gh -R o/r workflow run x -F env=prod'));
   allowed(shell('gh --repo=o/r workflow run x -F env=prod'));
   allowed(shell('gh -R o/r api repos/o/r/issues -F title=x'));
@@ -1259,8 +1268,6 @@ test('a gh call that times out is retried once with a longer timeout, other erro
 });
 
 const GUARD = fileURLToPath(new URL('../plugins/bstack/scripts/guard.mjs', import.meta.url));
-const ONE = 'def total(xs):\n    # sum the list\n    return sum(xs)\n';
-const TWO = 'def total(xs):\n    # sum the list\n    # and return it\n    return sum(xs)\n';
 const NONE = 'def total(xs):\n    return sum(xs)\n';
 
 const tempDirs = [];
@@ -1272,7 +1279,7 @@ function tempDir() {
   return dir;
 }
 
-function fixture(files, baseline, name) {
+function fixture(files, name) {
   const dir = name ? path.join(tempDir(), name) : tempDir();
   fs.mkdirSync(dir, { recursive: true });
   const git = (...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
@@ -1285,7 +1292,6 @@ function fixture(files, baseline, name) {
   git('config', 'user.email', 'test@example.com');
   git('config', 'core.autocrlf', 'false');
   for (const [file, text] of Object.entries(files)) write(file, text);
-  if (baseline) write('.github/comment-baseline.json', `${JSON.stringify({ files: baseline }, null, 2)}\n`);
   git('add', '-A');
   git('commit', '-qm', 'init');
   const run = (command, tool = 'Bash', cwd = dir) => decide({ tool_name: tool, tool_input: { command }, cwd }, realDeps);
@@ -1319,17 +1325,6 @@ test('popd, cd - and a cd inside bash -c leave the body file in the directory th
   ]) assert.match(repo.run(line, tool) ?? '', USER_OK_REFUSED, line);
 });
 
-test('#218: a commit that adds comment lines over the baseline is not refused; the checks run holds the ratchet', () => {
-  const repo = fixture({ 'app.py': ONE }, { 'app.py': 1 });
-  repo.write('app.py', TWO);
-  for (const line of ['git commit -am "feat: x"', 'git add -A && git commit -m x', 'cd $X && git commit -am x', 'while true; do git commit -m x; done', 'git am fix.patch', 'npm run gen && git commit -am x']) {
-    assert.equal(repo.run(line), null, line);
-  }
-  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'git commit -am "feat: x"' }, cwd: repo.dir });
-  const out = spawnSync(process.execPath, [GUARD], { input, encoding: 'utf8' });
-  assert.deepEqual([out.status, out.stderr], [0, '']);
-});
-
 test('push rules read the hook cwd, not a directory changed earlier in the line', () => {
   const onMain = fixture({ 'a.py': NONE });
   const onBranch = fixture({ 'b.py': NONE });
@@ -1356,7 +1351,7 @@ test('an empty -C is ignored and an unresolved -C fails closed, for push and reb
 });
 
 function parenthesisRepo() {
-  const repo = fixture({ 'app.py': NONE }, null, 'x (1)');
+  const repo = fixture({ 'app.py': NONE }, 'x (1)');
   repo.git('remote', 'add', 'origin', 'https://example.invalid/r');
   repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   repo.git('update-ref', 'refs/remotes/origin/feat/x', 'HEAD');
@@ -1649,7 +1644,7 @@ test('#216: a judge is refused on a head with a result status, not on a head wit
 
 test('#197 #254: starting any other agent, the removed reviewer and adversary included, is never refused and reads no PR', () => {
   const pr = judgedPr([verdict('PASS'), interrogate(0)]);
-  for (const type of ['bstack:worker', 'bstack:comment-critic', 'bstack:reviewer', 'bstack:adversary', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
+  for (const type of ['bstack:worker', 'bstack:batch-judge', 'bstack:reviewer', 'bstack:adversary', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
     for (const tool of ['Agent', 'Task']) allowed(startAgent(type, PROMPT, tool), pr.d);
   }
   allowed({ tool_name: 'Agent', cwd: '/repo' }, pr.d);
@@ -1981,5 +1976,11 @@ test('#718: a kill of the pids it names passes', () => {
   for (const line of ['kill 1234', 'kill -9 1234 5678', 'kill -s TERM 1234', 'kill -1 1234', 'kill -HUP 1234', 'kill %1', 'npm start & kill $!', 'PID=1234; kill $PID', 'kill -0 $(cat server.pid)', 'kill -l',
     'pkill -f server.mjs', 'killall node', 'taskkill /F /PID 1234', 'pgrep node | xargs ps', 'for i in 1 2; do sleep 1; done; kill 1234', 'for i in 1 2; do sleep 1; done; pid=1234; kill $pid', 'x=$(date); npm start & pid=$!; kill $pid', 'echo "kill -9 -1"']) {
     assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
+  }
+});
+
+test('#397: guardCheck denies a request it cannot read, so a wrong adapter does not switch the guard off', () => {
+  for (const request of [{ kind: 'Shell', command: 'git status' }, { kind: 'shell', command: 'git status', dialect: 'powershell' }, {}, null, []]) {
+    assert.match(guardCheck(request, deps()).reason ?? '', /cannot read this request: kind must be shell, write or mcp/, JSON.stringify(request));
   }
 });

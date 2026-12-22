@@ -149,6 +149,7 @@ const routes = {
   '/': html(fixture('defects.html')),
   '/clean': html(fixture('clean.html')),
   '/delay': (req, res) => setTimeout(() => html(fixture('defects.html'))(req, res), Number(new URL(req.url, 'http://x').searchParams.get('ms'))),
+  '/anchored': html('<!doctype html><html lang="en"><title>Anchored</title><style>body { margin: 0; } div { inline-size: 480px; text-align: end; }</style><body><div><a id="part" href="/clean">Part</a></div></body></html>'),
   '/hanging-image': html('<!doctype html><html lang="en"><title>Hanging image</title><img src="/never" alt=""></html>'),
   '/never': () => server.emit('never-requested'),
   '/unanswered-after-drop': req => req.headers['user-agent'] && req.socket.destroy(),
@@ -160,6 +161,30 @@ const routes = {
   },
   '/below-the-fold': html('<!doctype html><html lang="en"><title>Tall</title><body style="margin: 0"><div style="block-size: 5000px"></div><img loading="lazy" src="/lazy.png" alt="" width="10" height="10"></body></html>'),
   '/settings': (_, res) => res.writeHead(302, { location: '/login' }).end(),
+  '/admin': (_, res) => res.writeHead(302, { location: '/admin/' }).end(),
+  '/admin/': (_, res) => res.writeHead(302, { location: '/land?from=admin' }).end(),
+  '/land': html(fixture('defects.html')),
+  '/to-login': (_, res) => res.writeHead(302, { location: '/auth/login' }).end(),
+  '/login-slash': (_, res) => res.writeHead(302, { location: '/login-slash/' }).end(),
+  '/login-slash/': (req, res) => html(LOGIN_FORM)(req, res),
+  '/by-query': (req, res) => (req.url.endsWith('?page=login') ? html(LOGIN_FORM)(req, res) : res.writeHead(302, { location: '/by-query?page=login' }).end()),
+  '/to-refused-login': (_, res) => res.writeHead(302, { location: '/refused-login' }).end(),
+  '/refused-login': (_, res) => res.writeHead(403, { 'content-type': 'text/html' }).end(LOGIN_FORM),
+  '/to-hidden-login': (_, res) => res.writeHead(302, { location: '/hidden-login' }).end(),
+  '/hidden-login': (req, res) => html(LOGIN_FORM.replace('<form', '<form hidden'))(req, res),
+  '/to-login-in': (req, res) => res.writeHead(302, { location: `/login-in?${new URL(req.url, 'http://x').searchParams}` }).end(),
+  '/login-in': (req, res) => html(LOGIN_IN[new URL(req.url, 'http://x').searchParams.get('place')].replace('{other site}', `http://localhost:${server.address().port}`))(req, res),
+  '/late-login': html('<!doctype html><html lang="en"><title>Sign in</title><script>setTimeout(() => document.body.append(Object.assign(document.createElement("input"), { type: "password" })), 800)</script></html>'),
+  '/to-missing': (_, res) => res.writeHead(302, { location: '/gone' }).end(),
+  '/to-error': (_, res) => res.writeHead(302, { location: '/error' }).end(),
+  '/error': (_, res) => res.writeHead(500, { 'content-type': 'text/html' }).end(fixture('clean.html')),
+  '/loop': (_, res) => res.writeHead(302, { location: '/loop/on' }).end(),
+  '/loop/on': (_, res) => res.writeHead(302, { location: '/loop' }).end(),
+  '/to-elsewhere': (_, res) => res.writeHead(302, { location: `${secureOrigin}/clean` }).end(),
+  '/to-elsewhere-and-back': (_, res) => res.writeHead(302, { location: `${secureOrigin}/back` }).end(),
+  '/back': (_, res) => res.writeHead(302, { location: `${origin}/clean` }).end(),
+  '/to-silent-elsewhere': (_, res) => res.writeHead(302, { location: `${secureOrigin}/never` }).end(),
+  '/to-dead-elsewhere': (_, res) => res.writeHead(302, { location: `http://127.0.0.1:${deadPort}/` }).end(),
   '/no-content': (_, res) => res.writeHead(204).end(),
   '/login': html(fixture('clean.html')),
   '/spa': html(String(fixture('clean.html')).replace('</body>', '<script>history.replaceState(null, "", "/spa?tab=home")</script></body>')),
@@ -196,6 +221,20 @@ const SPA_LOGIN_FORM = `<!doctype html><html lang="en"><title>Sign in</title><fo
   if (answer.ok) history.pushState({}, '', '/app');
 });</script></html>`;
 const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form method="post"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form></html>';
+const loginInShadow = mode => `<!doctype html><html lang="en"><title>Sign in</title><app-login></app-login><script>document.querySelector('app-login').attachShadow({ mode: '${mode}' }).innerHTML = '<form><label>Password <input type="password"></label></form>';</script></html>`;
+const loginInFrame = attributes => `<!doctype html><html lang="en"><title>Sign in</title><iframe ${attributes} title="Sign in"></iframe></html>`;
+const LOGIN_IN = {
+  open: loginInShadow('open'),
+  closed: loginInShadow('closed'),
+  frame: loginInFrame('src="/auth/login"'),
+  sandbox: loginInFrame('src="/auth/login" sandbox="allow-forms"'),
+  otherSite: loginInFrame('src="{other site}/auth/login"'),
+  nested: loginInFrame('src="{other site}/login-in?place=sandbox"'),
+  lateFrame: loginInFrame('src="/late-login"'),
+  lateOtherSite: loginInFrame('src="{other site}/late-login"'),
+  hidden: loginInShadow('open').replace('<app-login>', '<app-login hidden>'),
+  hiddenOtherSite: loginInFrame('src="{other site}/auth/login" hidden'),
+};
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
 }
@@ -453,6 +492,28 @@ test('browser check runner accepts a start page that rewrites its own query with
   assert.deepEqual(JSON.parse(run.stdout), { findings: [], breakpoints: [] });
 });
 
+test('#579: browser check runner checks a path with a #fragment like the same path without it, with one width and with the default widths', { skip: noBrowser }, async () => {
+  for (const [page, status] of [['/clean', 0], ['/land', 1], ['/anchored', 1]]) {
+    for (const widths of [['--widths', '375'], []]) {
+      const [plain, ...withFragment] = await Promise.all([page, `${page}#part`, `${page}#`].map(p => runAsync([origin, p, ...widths, '--timeout', '20'])));
+      assert.equal(plain.status, status, plain.stderr);
+      for (const run of withFragment) {
+        assert.equal(run.status, status, `${page} ${widths}: ${run.stderr}`);
+        assert.deepEqual(JSON.parse(run.stdout.replaceAll(/#(part)?(?=",\n)/g, '')), JSON.parse(plain.stdout));
+      }
+    }
+  }
+});
+
+test('#579: browser check runner checks two paths that differ only in the fragment', { skip: noBrowser }, async () => {
+  const pages = ['/land#part', '/land#other'];
+  const run = await runAsync([origin, ...pages, '--timeout', '20']);
+  assert.equal(run.status, 1, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.findings.map(f => f.path), pages.flatMap(page => Array(5).fill(page)));
+  assert.deepEqual(report.breakpoints.map(b => b.path), pages);
+});
+
 test('browser check runner checks a page whose CSP blocks the page from fetching its own origin', { skip: noBrowser }, async () => {
   const run = await runAsync([origin, '/csp-connect-none']);
   assert.equal(run.status, 0, run.stderr);
@@ -483,11 +544,64 @@ test('browser check runner exits 2 when a page does not load', { skip: noBrowser
   assert.match(run.stderr, /pages did not load: \/missing \(404\)/);
 });
 
+test('#644: browser check runner follows a redirect within the origin, checks the page it lands on and names both paths', { skip: noBrowser }, async () => {
+  for (const pages of [['/admin'], ['/clean', '/admin']]) {
+    const run = await runAsync([origin, ...pages]);
+    assert.equal(run.status, 1, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.findings.length, 5);
+    assert.ok(report.findings.every(f => f.path === '/admin'), run.stdout);
+    assert.deepEqual(report.redirects, [{ path: '/admin', landed: '/land?from=admin' }]);
+  }
+  const clean = await runAsync([origin, '/settings', '/clean', '/to-hidden-login', '/login-slash']);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.deepEqual(JSON.parse(clean.stdout), {
+    findings: [],
+    breakpoints: [],
+    redirects: [{ path: '/settings', landed: '/login' }, { path: '/to-hidden-login', landed: '/hidden-login' }, { path: '/login-slash', landed: '/login-slash/' }],
+  });
+});
+
 test('browser check runner exits 2 and names where it landed when the start page or another page redirects to login', { skip: noBrowser }, async () => {
-  for (const args of [['/settings'], ['/clean', '/settings']]) {
+  for (const [args, landed] of [[['/to-login'], '/auth/login'], [['/clean', '/to-login'], '/auth/login'], [['/by-query'], '/by-query?page=login'], [['/to-refused-login'], '/refused-login']]) {
     const run = await runAsync([origin, ...args]);
     assert.equal(run.status, 2, `${args.join(' ')}: ${run.stdout}`);
-    assert.match(run.stderr, /\/settings redirected to \/login; .*--login .*--cookie/, args.join(' '));
+    assert.ok(run.stderr.includes(`${args.at(-1)} redirected to ${landed}; `), run.stderr);
+    assert.match(run.stderr, /--login .*--cookie/, args.join(' '));
+  }
+});
+
+test('#644: browser check runner refuses a landing page that shows its password field in a web component or a frame, and checks one that hides it', { skip: noBrowser }, async () => {
+  const places = Object.keys(LOGIN_IN);
+  const runs = await Promise.all(places.map(place => runAsync([origin, `/to-login-in?place=${place}`, '--widths', '375'])));
+  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['sandbox', 2], ['otherSite', 2], ['nested', 2], ['lateFrame', 2], ['lateOtherSite', 2], ['hidden', 0], ['hiddenOtherSite', 0]]);
+  for (const run of runs.filter(({ status }) => status === 2)) assert.match(run.stderr, /redirected to \/login-in\?place=\w+; .*--login/);
+});
+
+test('#644: browser check runner exits 2 and names the path and where it went on a redirect loop and on a redirect to another origin', { skip: noBrowser }, async () => {
+  for (const [page, landed] of [
+    ['/loop', /\/loop(\/on)?, .*ERR_TOO_MANY_REDIRECTS/],
+    ['/to-elsewhere', `${secureOrigin}/clean`],
+    ['/to-elsewhere-and-back', `${secureOrigin}/back`],
+    ['/to-silent-elsewhere', `${secureOrigin}/never`],
+    ['/to-dead-elsewhere', `http://127.0.0.1:${deadPort}/`],
+  ]) {
+    for (const pages of [[page], ['/clean', page]]) {
+      const run = await runAsync([origin, ...pages, '--timeout', '20']);
+      assert.equal(run.status, 2, `${pages.join(' ')}: ${run.stdout}`);
+      const [before, after] = run.stderr.split(' redirected to ');
+      assert.equal(before, page, run.stderr);
+      if (typeof landed === 'string') assert.ok(after.startsWith(landed), run.stderr);
+      else assert.match(after, landed);
+    }
+  }
+});
+
+test('#644: browser check runner exits 2 when the page a redirect lands on answers 404 or 500', { skip: noBrowser }, async () => {
+  for (const [page, answer] of [['/to-missing', '/gone (404)'], ['/to-error', '/error (500)']]) {
+    const run = await runAsync([origin, '/clean', page]);
+    assert.equal(run.status, 2, run.stdout);
+    assert.ok(run.stderr.includes(`${page} redirected to ${answer}`), run.stderr);
   }
 });
 
@@ -637,14 +751,16 @@ test('browser check runner waits for a start page that answers after 1000 ms', {
 });
 
 test('browser check runner gives up at --timeout on a page that never finishes loading and removes its profile', { skip: noBrowser }, async () => {
-  const tmp = shortTemp();
-  const run = await runAsync([origin, '/hanging-image', '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  const left = fs.readdirSync(tmp);
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /no result within 5 s/);
-  assert.ok(run.seconds < 15, `took ${run.seconds} s`);
-  assert.deepEqual(left, []);
+  for (const page of ['/hanging-image', '/hanging-image#part']) {
+    const tmp = shortTemp();
+    const run = await runAsync([origin, page, '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    const left = fs.readdirSync(tmp);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /no result within 5 s/);
+    assert.ok(run.seconds < 15, `took ${run.seconds} s`);
+    assert.deepEqual(left, []);
+  }
 });
 
 function requestOf(page) {

@@ -1,9 +1,9 @@
-// #403: merge.check refuses a verdict whose recorded session is the session asking to merge, and lets it
+// #403: the merge gate refuses a verdict whose recorded session is the session asking to merge, and lets it
 // through when the sessions differ or either is unknown. Mistake-proof, not forgery-proof (#391).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
-import { decide, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
+import { decide, guardCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
@@ -57,10 +57,10 @@ function github(by, env = {}, { result = { result: 'PASS', blocking: 0, tier: 1 
   };
 }
 
-const ask = (deps, session) => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo', session }, deps);
+const ask = (deps, session) => guardCheck({ kind: 'shell', command: 'gh pr merge 5 -R o/r --squash --delete-branch', cwd: '/repo', session }, deps);
 const SELF = /posted from session .+, the session asking to merge: whoever built a change never judges it/;
 
-test('#403: merge.check denies, saying why, when the verdict was recorded by the session asking to merge', () => {
+test('#403: the merge gate denies, saying why, when the verdict was recorded by the session asking to merge', () => {
   const denied = ask(github(`claude-code/claude-opus-5-5/${BUILDER}`), BUILDER);
   assert.equal(denied.decision, 'deny');
   assert.match(denied.reason, SELF);
@@ -74,7 +74,7 @@ test('#403: a long T3 Code thread id in the environment matches the hashed sessi
   assert.match(ask(github(`claude-code/?/${BUILDER}`, { CLAUDE_CODE_SESSION_ID: BUILDER })).reason, SELF);
 });
 
-test('#403: merge.check allows when the sessions differ, and when either is unknown', () => {
+test('#403: the merge gate allows when the sessions differ, and when either is unknown', () => {
   const allow = { decision: 'allow' };
   assert.deepEqual(ask(github(`claude-code/claude-opus-5-5/${JUDGE}`, { T3CODE_THREAD_ID: T3_THREAD }), BUILDER), allow, 'different sessions');
   assert.deepEqual(ask(github(null), BUILDER), allow, 'a verdict with no recorded author');
@@ -90,7 +90,7 @@ test('#403: the Claude Code hook passes its session to the merge gate', () => {
   assert.equal(decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo', session_id: JUDGE }, deps), null);
 });
 
-test('#417: merge.check names the bstack:judge agent for a missing verdict', () => {
+test('#417: the merge gate names the bstack:judge agent for a missing verdict', () => {
   const unjudged = { ...github(null), gh: (cwd, args) => (args[1] === 'graphql' ? '' : github(null).gh(cwd, args)) };
   assert.match(ask(unjudged).reason, /Run the bstack:judge agent on https:\/\/github\.com\/o\/r\/pull\/5; its hook posts the verdict\.$/);
 });

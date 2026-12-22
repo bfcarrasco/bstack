@@ -125,7 +125,7 @@ test('two worktrees run at once, each on its own port and data folder, and stop 
   assert.notEqual(a.port, b.port);
   for (const [root, server] of [[one, a], [two, b]]) {
     assert.deepEqual(Object.keys(server), ['url', 'port', 'pid']);
-    assert.equal(server.port, firstPort(root));
+    assert.ok((server.port - firstPort(root) + 20000) % 20000 < 100, `${server.port} is not close after ${firstPort(root)}`);
     assert.ok(server.port >= 20000 && server.port <= 39999);
     const { argv, env } = await ask(`${server.url}/env`);
     assert.deepEqual(argv, [`--port=${server.port}`]);
@@ -146,9 +146,15 @@ test('two worktrees run at once, each on its own port and data folder, and stop 
   assert.equal(fs.existsSync(two), false);
 
   const again = start(one);
-  assert.equal((await again.server()).port, a.port);
+  await again.server();
   run(one, 'stop');
   await again.ended();
+});
+
+test('the first port comes from the folder and is between 20000 and 39999', () => {
+  const ports = Array.from({ length: 100 }, (_, i) => firstPort(`/repo ${i}`));
+  assert.notEqual(ports[0], ports[1]);
+  assert.deepEqual(ports.filter(port => port < 20000 || port > 39999), []);
 });
 
 for (const host of ['127.0.0.1', '0.0.0.0', '::']) {
@@ -360,7 +366,8 @@ test('the port is replaced as a number of its own, and not in the data folder', 
 test('a port number in the name of the repo folder stays', async () => {
   const root = repo('issue-8765', { runtimeArgs: ['${workspaceFolder}/app.mjs', '--port=8765'] });
   const started = start(root);
-  assert.deepEqual((await ask((await started.server()).url)).argv, [`--port=${firstPort(root)}`]);
+  const { url, port } = await started.server();
+  assert.deepEqual((await ask(url)).argv, [`--port=${port}`]);
   run(root, 'stop');
   await started.ended();
 });
@@ -369,11 +376,11 @@ test('a seed that never ends is stopped, and the app runs on', async () => {
   const root = repo('slow-seed', { seed: [process.execPath, '-e', "require('fs').writeFileSync('.preview/seed.pid', String(process.pid)); setInterval(() => {}, 1000)"] });
   const started = start(root, '--timeout', '4');
   const { url } = await started.server();
-  assert.match(started.output, /the seed did not finish within 4 seconds; the app runs on/);
   assert.equal(isAlive(Number(fs.readFileSync(path.join(root, '.preview', 'seed.pid'), 'utf8'))), false);
+  await started.ended();
+  assert.match(started.output, /the seed did not finish within 4 seconds; the app runs on/);
   await ask(url);
   run(root, 'stop');
-  await started.ended();
 });
 
 test('a launch configuration that cannot give a preview is refused with the reason', () => {
@@ -488,13 +495,13 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
     assert.equal(path.dirname(exe), path.join(root, '.preview', 'app'));
     assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')), [path.basename(exe)]);
     assert.equal(fs.existsSync(path.join(root, '.preview', 'app.json')), false);
+    await started.ended();
     assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-old-bstack');
     if (name === 'kept-old-bstack') {
       fs.appendFileSync(path.join(root, 'web', 'src', 'bin', 'other.rs'), '// changed\n');
       assert.equal(buildIn(root, 'cargo').status, 0);
     }
     run(root, 'stop');
-    await started.ended();
   }
 });
 

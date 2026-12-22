@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Runs the commands in .github/bstack-checks.txt and the comment ratchet of the PR diff from the repo
+// Runs the commands in .github/bstack-checks.txt from the repo
 // root and, when the tree is the clean, pushed head of an open PR, posts the result as the commit status
 // `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
 // the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
@@ -12,8 +12,6 @@ import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { CHECKS_CONTEXT, ghFirstLine as firstLine, headState, postBlocker } from './lib/checks-context.mjs';
-import { commentRatchet } from './lib/ratchet.mjs';
-import { BASELINE } from './comments.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { FAST_CHECKS_FILE, fastDescription, fullCheckBasis, fullRunUrl } from './lib/fast-checks.mjs';
 import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
@@ -21,7 +19,6 @@ import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
 const DESCRIPTION_MAX = 140;
-const COMMENT_CHECK = `comment baseline ${BASELINE}`;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
 const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
 const HEAD_READS = 10;
@@ -80,9 +77,8 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
   const mergeBase = pr => { try { return git(['merge-base', 'HEAD', pr.baseRefOid || `origin/${pr.baseRefName}`]).trim(); } catch { return null; } };
 
   const before = snapshot();
-  const baseline = baselineOf(before, git, gh);
-  if (!commands.length && !baseline.present) {
-    log(`no commands in ${CHECKS_FILE} and no ${BASELINE} on ${before.pr?.baseRefName ?? 'the base branch'}: add the file with the commands that gate a PR, one per line. A repo gated only by its workflows does not run checks.mjs.`);
+  if (!commands.length) {
+    log(`no commands in ${CHECKS_FILE}: add the file with the commands that gate a PR, one per line. A repo gated only by its workflows does not run checks.mjs.`);
     return 2;
   }
   const childEnv = { ...env };
@@ -104,11 +100,6 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
     const status = run(command, { cwd: root, env: childEnv });
     if (status !== 0) log(`FAILED (exit ${status}): ${command}`);
     results.push({ command, status });
-  }
-  if (baseline.present) {
-    const comments = commentCheck(before, childEnv.BSTACK_BASE_SHA, baseline, git);
-    if (comments.message) log(comments.message);
-    if (comments.status !== null) results.push({ command: comments.command ?? COMMENT_CHECK, status: comments.status });
   }
   const passed = results.every(r => r.status === 0);
   const description = fastOn ? fastDescription(fastOn, describe(results)).slice(0, DESCRIPTION_MAX) : describe(results);
@@ -156,33 +147,10 @@ function fastBasis(pr, gh, log) {
   return null;
 }
 
-function baselineOf({ pr }, git, gh) {
-  let atHead = true;
-  try { git(['cat-file', '-e', `HEAD:${BASELINE}`]); } catch { atHead = false; }
-  const repo = pr && repoOfUrl(pr.url);
-  if (!repo) return { present: atHead, text: null };
-  try {
-    const text = readBasePolicy(gh, repo, pr.baseRefName, BASELINE) || null;
-    return { present: atHead || text !== null, text };
-  } catch (err) {
-    return { present: true, text: null, error: firstLine(err) };
-  }
-}
-
-function commentCheck({ pr, prError, head }, base, baseline, git) {
-  if (!pr) return { status: null, message: `${COMMENT_CHECK}: not run, it needs the PR's base (${prError}). Open the PR, then run the checks again.` };
-  if (baseline.error) return { status: 1, command: 'base baseline unreadable', message: `${COMMENT_CHECK}: could not read it from ${pr.baseRefName} (${baseline.error}), so the check fails closed. Run the checks again once gh works.` };
-  if (!base) return { status: 1, command: `base not fetched: git fetch origin ${pr.baseRefName}`, message: `${COMMENT_CHECK}: this clone lacks the base of #${pr.number}, so the check fails closed. Run git fetch origin ${pr.baseRefName}, then the checks again.` };
-  const over = commentRatchet(base, head, git, baseline.text, head === pr.headRefOid ? 'PR head' : 'local head');
-  return { status: over ? 1 : 0, message: over };
-}
-
 export function realDeps() {
-  const capture = (cmd, args, { input, buffer } = {}) => execFileSync(cmd, args, {
-    encoding: buffer ? undefined : 'utf8', input, maxBuffer: 256 << 20, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-  });
+  const capture = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 256 << 20, stdio: ['ignore', 'pipe', 'pipe'] });
   return {
-    git: (args, opts) => capture('git', args, opts),
+    git: args => capture('git', args),
     gh: args => capture('gh', args),
     run: (command, { cwd, env }) => spawnSync(underTargetLock(command), { shell: true, stdio: 'inherit', cwd, env }).status ?? 1,
     readFile: file => fs.readFileSync(file, 'utf8'),

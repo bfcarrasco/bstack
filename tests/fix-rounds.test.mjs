@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
-import { agentPlan, decide as guardDecide, judgeBrief, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide, judgeBrief, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -356,11 +356,6 @@ test('#568: a fix-round text whose rename Windows refuses twice as in use is sav
   briefs.save('s1', { pr: '5', repo: 'o/r' }, 'five');
   assert.equal(tries, 3);
   assert.deepEqual(briefs.list('s1'), [{ pr: '5', repo: 'o/r', text: 'five' }]);
-});
-
-test('#522: agent.plan still adds the fix-round text to the task, for agents without a start hook', () => {
-  const { task } = agentPlan({ agent: 'bstack:judge', task: 'PR 5 in o/r', cwd: '/repo' }, github({ comments: [judgedWith([F1])] }));
-  assert.match(task, /^PR 5 in o\/r\n\nbstack fix round: /);
 });
 
 test('#522: the hook hands the saved text to the judge when it starts, and never prints a changed input', () => {
