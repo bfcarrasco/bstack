@@ -2,7 +2,6 @@ import { repoOfUrl } from './pending.mjs';
 
 export const CHECKS_CONTEXT = 'bstack/checks';
 export const BROWSER_CONTEXT = 'bstack/browser';
-export const TRAIN_CONTEXT = 'bstack/train';
 
 const PR_FIELDS = 'number,url,title,headRefOid,baseRefName,baseRefOid,state';
 const short = sha => String(sha).slice(0, 7);
