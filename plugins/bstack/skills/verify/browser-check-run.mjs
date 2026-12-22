@@ -119,9 +119,9 @@ function connect(url) {
     pending.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
-  const nextEvent = (method, sessionId) => new Promise(resolve => {
+  const nextEvent = (method, sessionId, wanted = () => true) => new Promise(resolve => {
     const waiter = msg => {
-      if (msg.method !== method || msg.sessionId !== sessionId) return;
+      if (msg.method !== method || msg.sessionId !== sessionId || !wanted(msg.params)) return;
       eventWaiters.delete(waiter);
       resolve(msg.params);
     };
@@ -228,6 +228,7 @@ async function openTab(cdp, paths, { stop }) {
   await cdp.send('Inspector.enable', {}, sessionId);
   await cdp.send('Page.enable', {}, sessionId);
   await cdp.send('Runtime.enable', {}, sessionId);
+  await cdp.send('Network.enable', {}, sessionId);
   cdp.on('Page.javascriptDialogOpening', msg => cdp.send('Page.handleJavaScriptDialog', { accept: true }, msg.sessionId).catch(() => {}));
   await cdp.send('Runtime.addBinding', { name: RESIZE_BINDING }, sessionId);
   cdp.on('Runtime.bindingCalled', ({ sessionId: from, params }) => {
@@ -263,13 +264,41 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
 }
 
 async function visit(cdp, sessionId, url, shownPath, run) {
+  const { targetInfo: { targetId: mainFrame } } = await cdp.send('Target.getTargetInfo', {}, sessionId);
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
+  const sent = documentSent(cdp, sessionId);
+  const answered = cdp.nextEvent('Network.responseReceived', sessionId, ({ type, frameId }) => type === 'Document' && frameId === mainFrame);
+  const previousPageLeft = cdp.nextEvent('Page.frameNavigated', sessionId, ({ frame }) => frame.id === mainFrame);
   run.unanswered = withoutCredentials(url).href;
-  const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
+  run.startBrowserTurn();
+  const navigated = cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
+  await Promise.race([sent, answered, navigated]);
+  run.startPageTurn();
+  await Promise.race([answered, navigated]);
+  run.startBrowserTurn();
+  const { errorText, loaderId } = await navigated;
+  if (loaderId && !errorText) await previousPageLeft;
+  run.startPageTurn();
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
   return landedOn(cdp, sessionId, url);
+}
+
+async function documentSent(cdp, sessionId) {
+  const [documents, headersSent] = [new Set(), new Set()];
+  let sent = false;
+  const collect = async (method, ids, wanted) => {
+    while (!sent) {
+      const params = await cdp.nextEvent(method, sessionId);
+      if (wanted(params)) ids.add(params.requestId);
+      sent = [...documents].some(id => headersSent.has(id));
+    }
+  };
+  await Promise.race([
+    collect('Network.requestWillBeSent', documents, params => params.type === 'Document'),
+    collect('Network.requestWillBeSentExtraInfo', headersSent, () => true),
+  ]);
 }
 
 async function landedOn(cdp, sessionId, url) {
@@ -491,18 +520,23 @@ async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
 
+const LEAST_BROWSER_WAIT_SECONDS = 30;
+
 function startRun(seconds) {
   const ending = new AbortController();
   const run = { unanswered: undefined, ended: ending.signal };
-  const browserDidNot = open => () => `the browser did not open ${open} within ${seconds} s (raise --timeout on a slow or busy machine)`;
+  const browserSeconds = Math.max(seconds, LEAST_BROWSER_WAIT_SECONDS);
+  const browserDidNot = act => `the browser did not ${act} within ${browserSeconds} s (raise --timeout on a slow or busy machine)`;
   const timedOut = {
-    openingDevTools: browserDidNot('DevTools'),
-    openingTab: browserDidNot('a tab'),
+    openingDevTools: () => browserDidNot('open DevTools'),
+    openingTab: () => browserDidNot('open a tab'),
+    requesting: () => browserDidNot(`request ${run.unanswered}`),
     checking: () => `no result within ${seconds} s; ${run.unanswered ? `${run.unanswered} did not answer` : 'a page or one of its resources may never finish loading'} (raise --timeout for a slow app)`,
   };
   let timer;
   let phase;
   let endsAt;
+  let pageLeft;
   const stopAt = at => {
     endsAt = at;
     clearTimeout(timer);
@@ -514,9 +548,17 @@ function startRun(seconds) {
   });
   run.startPhase = next => {
     phase = next;
-    stopAt(Date.now() + seconds * 1000);
+    stopAt(Date.now() + (next === 'checking' ? seconds : browserSeconds) * 1000);
   };
   run.extend = ms => stopAt(endsAt + ms);
+  run.startBrowserTurn = () => {
+    pageLeft = endsAt - Date.now();
+    run.startPhase('requesting');
+  };
+  run.startPageTurn = () => {
+    phase = 'checking';
+    stopAt(Date.now() + pageLeft);
+  };
   run.end = () => {
     clearTimeout(timer);
     ending.abort();
@@ -525,6 +567,19 @@ function startRun(seconds) {
 }
 
 const PROFILE_PREFIX = 'browser-check-';
+const SINGLETON_SOCKET = {
+  linux: { sunPathBytes: 108, longestInProfile: '/org.chromium.Chromium.XXXXXX/SingletonSocket' },
+  darwin: { sunPathBytes: 104, longestInProfile: '/com.microsoft.edgemac.Canary.XXXXXX/SingletonSocket' },
+};
+const SHORT_PROFILE_ROOT = '/tmp';
+
+function profileRoot() {
+  const tmp = os.tmpdir();
+  if (process.platform === 'win32') return tmp;
+  const { sunPathBytes, longestInProfile } = SINGLETON_SOCKET[process.platform] ?? SINGLETON_SOCKET.darwin;
+  const socket = path.join(tmp, `${PROFILE_PREFIX}${process.pid}-XXXXXX`) + longestInProfile;
+  return Buffer.byteLength(socket) < sunPathBytes ? tmp : SHORT_PROFILE_ROOT;
+}
 const PHASES = 3;
 const LONGEST_RUN_MS = PHASES * LONGEST_TIMEOUT_SECONDS * 1000 + 60000;
 
@@ -553,19 +608,20 @@ const removeOwnProfile = dir => fs.rmSync(dir, { recursive: true, force: true, m
 const removeUnlessBusy = dir => fs.rmSync(dir, { recursive: true, force: true });
 
 function removeStaleProfiles() {
-  const tmp = os.tmpdir();
-  for (const entry of fs.readdirSync(tmp, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const dir = path.join(tmp, entry.name);
-    let stale = false;
-    try {
-      stale = isStale(dir, entry.name);
-    } catch {}
-    if (!stale) continue;
-    try {
-      removeUnlessBusy(dir);
-    } catch (error) {
-      console.error(`left the profile of an ended run, ${dir}, to a later run: it is busy (${error.code})`);
+  for (const root of new Set([os.tmpdir(), profileRoot()])) {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const dir = path.join(root, entry.name);
+      let stale = false;
+      try {
+        stale = isStale(dir, entry.name);
+      } catch {}
+      if (!stale) continue;
+      try {
+        removeUnlessBusy(dir);
+      } catch (error) {
+        console.error(`left the profile of an ended run, ${dir}, to a later run: it is busy (${error.code})`);
+      }
     }
   }
 }
@@ -597,7 +653,7 @@ const capture = command => args => execFileSync(command, args, { encoding: 'utf8
 async function inspect(args) {
   const check = fs.readFileSync(new URL('./browser-check.js', import.meta.url), 'utf8').trim();
   const browser = args.browser || findBrowser();
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), `${PROFILE_PREFIX}${process.pid}-`));
+  const profile = fs.mkdtempSync(path.join(profileRoot(), `${PROFILE_PREFIX}${process.pid}-`));
   const { child, endpoint } = launch(browser, profile);
   const run = startRun(args.timeoutSeconds);
   let cdp;

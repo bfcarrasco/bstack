@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Takes a committed branch to a pushed PR with its checks running (#595), and a judged, green head to merged, cleaned up and
-// its tickets closed (#596), in a merge train when other PRs are handed to one (#600). It says what comes next; run again, it
-// goes on from what GitHub and the worktree show.
+// its tickets closed (#596). It says what comes next; run again, it goes on from what GitHub and the worktree show.
 //   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes]
 //   land.mjs wait <pr> <head> [--revert-undoes]
 //   land.mjs clean <pr>
@@ -12,6 +11,7 @@
 // stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, owner, done. Exit 0: an answer. Exit 1: GitHub
 // did not answer or refused. Exit 2: land refused the input.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,24 +20,22 @@ import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from './bounded-run.mjs';
 import { CHECKS_FILE, commandsOf, underTargetLock } from './checks.mjs';
 import { BASELINE } from './comments.mjs';
-import { machineId } from './friction-share.mjs';
 import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { sameChange } from './lib/carry.mjs';
 import { configFileTargetDir } from './lib/cargo.mjs';
-import { BROWSER_CONTEXT, CHECKS_CONTEXT, TRAIN_CONTEXT } from './lib/checks-context.mjs';
+import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
-import { askGate, askGateInTurn, mergeMembers, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
-import { askingSessions, blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
+import { leftoverFolders } from './lib/leftover-folders.mjs';
+import { askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
+import { blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
-import { handOver, handedOver, judgedByOneOf, runningTrain } from './lib/train.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
-import { realDeps as trainDeps, runTrain, shellRunner } from './train.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, uiOnly } from './risk-tier.mjs';
 
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
@@ -203,7 +201,7 @@ function checksAt(onHead, onBase, { git, env, readFile }) {
   const fast = commandsOf(onHead.read(FAST_CHECKS_FILE));
   const cargoHome = env.CARGO_HOME || path.join(os.homedir(), '.cargo');
   const shared = full.some(c => /\bcargo\b/.test(c)) && Boolean(env.CARGO_TARGET_DIR || configFileTargetDir(topOf(git), { resolve: path.resolve, readFile, cargoHome }));
-  return { own, shared, fast, listed: full.length + fast.length > 0, workflows: onHead.files.some(file => file.startsWith('.github/workflows/')) };
+  return { own, shared, fast, workflows: onHead.files.some(file => file.startsWith('.github/workflows/')) };
 }
 
 function conflicts({ base, head }, { git }) {
@@ -393,7 +391,7 @@ const READY = 'ready-to-merge';
 // --- the answer -----------------------------------------------------------------------------------------------------
 const waitCall = ({ pr, head, revertUndoes }) => ({ command: `node "${SELF}" wait ${pr} ${head}${revertUndoes ? ' --revert-undoes' : ''}`, background: true });
 
-// Why the judge waits for the checks, or null when ship lets the two run together.
+// Where land decides whether the judge runs beside the checks: why it waits for them, or null when the two run together.
 function judgeAfterChecks(ctx, view, checks) {
   if (ctx.checks.shared) return 'the checks and the judge build into one shared cargo target dir';
   if (!(ctx.fastPassed || checks.own?.fastPassed)) return `no fast checks passed before the push: ${FAST_CHECKS_FILE} is missing and --fast-passed was not given`;
@@ -467,8 +465,7 @@ async function look(ctx, view, deps) {
     await deps.pause(SETTLE_MS);
     checks = checksOf(ctx, view, deps);
   }
-  const verdict = verdictOf(ctx, deps);
-  return { checks, verdict, answer: { ...answerFor(ctx, view, checks, verdict, deps), ...factsOf(ctx) } };
+  return { checks, answer: { ...answerFor(ctx, view, checks, verdictOf(ctx, deps), deps), ...factsOf(ctx) } };
 }
 
 // --- the merge and the clean-up ---------------------------------------------------------------------------------------
@@ -498,61 +495,9 @@ async function freshBase(ctx, opts, deps) {
   return answer.next === 'wait' ? { ...answer, then: again(ctx) } : answer;
 }
 
-// Whether a red train sent this head, or an earlier one that only merges of the base follow, to the fresh-base path.
-const dissolved = (ctx, deps) => Boolean(carriedFrom(ctx, sha => JSON.parse(deps.gh(['api', `repos/${ctx.repo}/commits/${sha}/statuses?per_page=100`])).find(s => s.context === TRAIN_CONTEXT)?.state === 'failure', deps));
-
-// A train needs a list to check its candidate with, and a member a passing verdict of another session than this one.
-function mayRide(ctx, verdict, deps) {
-  const sessions = askingSessions(null, deps);
-  return ctx.checks.listed && sessions.length > 0 && (ctx.risk.tier === 0 || /^PASS/.test(verdict.result ?? ''))
-    && !judgedByOneOf(sessions, { number: ctx.pr, url: ctx.url, headRefOid: ctx.head }, ctx.repo, deps.gh);
-}
-
-// Lands this PR in a train with the others that were handed over, or waits while another lane's train does. Null: the
-// fresh-base path, for a PR that is alone, whose train was red, or that the train left out. A handed-over PR is not alone
-// while a train runs, also when the members before it have merged and it is the last one marked.
-async function byTrain(ctx, verdict, deps) {
-  if (!mayRide(ctx, verdict, deps)) return null;
-  const from = deps.now();
-  for (let first = true; ; first = false) {
-    // Read before the marks: the PR of a train that ended in between is no longer among them.
-    const running = runningTrain(deps.git, ctx.baseName, deps.now());
-    const marked = handedOver(deps.gh, ctx.repo, ctx.baseName);
-    const own = marked.some(m => m.pr === ctx.pr);
-    const alone = marked.length === Number(own);
-    const aboard = own && running;
-    if ((alone && !aboard && hasBaseTip(ctx, deps)) || dissolved(ctx, deps)) return null;
-    const renew = own && first && ctx.risk.tier === 2;
-    if (!own || renew) {
-      try { handOver(deps.gh, ctx.repo, ctx.pr, { again: renew }); } catch (e) {
-        if (viewPr(ctx, deps).state !== 'MERGED') throw e;
-        return clean(ctx, deps);
-      }
-    }
-    if (alone && !aboard) return null;
-    const train = aboard ? { state: 'busy', holder: running } : await deps.train(ctx.baseName);
-    if (train.merged?.some(m => m.pr === ctx.pr)) return afterTrain(await clean(ctx, deps), train);
-    if (train.baseChecks?.issue) return afterTrain(factsOf(ctx), train);
-    const unreached = train.members?.some(m => m.pr === ctx.pr) && (train.stopped ?? train.differs) && train.stopped?.pr !== ctx.pr;
-    if (train.state !== 'busy' && !unreached) { fetchBase(ctx.baseName, deps); return null; }
-    if (deps.now() - from > WAIT_MS) return { state: 'other-train-running', next: 'wait', command: again(ctx), background: true, why: `the merge train of machine ${train.holder?.machine ?? 'unknown'} has had ${ctx.baseName} for ${train.holder?.age ?? 'an hour'}`, ...factsOf(ctx) };
-    await deps.pause(GITHUB_POLL_MS);
-    if ((await settledView(ctx, deps)).state === 'MERGED') return clean(ctx, deps);
-    fetchBase(ctx.baseName, deps);
-  }
-}
-
-function afterTrain(answer, { merged, tier, record, stopped, differs, baseChecks }) {
-  const train = { merged: merged.map(m => m.pr), checked: tier, record, ...(stopped ? { stopped } : {}), ...(differs ? { differs } : {}) };
-  if (!baseChecks?.issue) return { ...answer, train };
-  return { ...answer, state: 'base-broken', next: 'fix', failed: baseChecks.failures, issue: baseChecks.issue, train, why: `after #${differs.pr} merged, the base was not the tree the train had checked, and its checks fail there` };
-}
-
-async function merge(ctx, opts, verdict, deps) {
+async function merge(ctx, opts, deps) {
   const question = revertQuestion(ctx, deps);
   if (question) return { ...question, ...factsOf(ctx) };
-  const landed = await byTrain(ctx, verdict, deps);
-  if (landed) return landed;
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   needFreeTree(ctx, deps);
   if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
@@ -656,14 +601,14 @@ async function ship(opts, deps) {
     needFreeTree(ctx, deps);
     startChecks(ctx, ctx.fastPassed, deps);
   }
-  let { answer, verdict } = await look(ctx, view, deps);
+  let { answer } = await look(ctx, view, deps);
   if (NOT_YET.has(answer.state)) {
     const { reason, held } = askGate(ctx, deps);
     if (reason) return { ...answer, gate: reason };
     if (held) deps.gate.mergeLock.release(ctx.repo, held);
-    ({ answer, verdict } = await look(ctx, view, deps));
+    ({ answer } = await look(ctx, view, deps));
   }
-  return answer.state === READY ? merge(ctx, opts, verdict, deps) : answer;
+  return answer.state === READY ? merge(ctx, opts, deps) : answer;
 }
 
 // The states of a head whose checks have ended and that cannot merge: the gate says why too. It also posts a verdict that was
@@ -717,6 +662,7 @@ const fetchTwice = (git, hold) => (args, options) => {
 };
 
 export async function land(argv, deps) {
+  deps.leftovers.sweep();
   try {
     const opts = parseArgs(argv);
     return { answer: await COMMANDS[opts.command ?? 'ship'](opts, { ...deps, git: fetchTwice(deps.git, deps.hold) }), code: 0 };
@@ -740,29 +686,13 @@ const folder = {
   hasFiles: dir => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).some(entry => !entry.isDirectory()),
 };
 
-const STOPS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-
-// A stopped run ends its check, merges no further member and frees the claim.
-async function trainHere(base, deps) {
-  const shell = shellRunner();
-  const own = trainDeps();
-  for (const signal of STOPS) process.on(signal, shell.stop);
-  try {
-    const train = await runTrain({ ...own, git: fetchTwice(own.git, deps.hold), run: shell.run, merge: (at, record, claim) => mergeMembers(at, record, claim, { ...deps, git: fetchTwice(deps.git, deps.hold), stopping: shell.stopped }) }, { base });
-    if (shell.stopped()) throw new Error('this run was stopped; what it merged stands, and the claim is free');
-    return train;
-  } finally {
-    for (const signal of STOPS) process.off(signal, shell.stop);
-  }
-}
-
 export function realDeps() {
   const capture = (program, timeout, env) => (args, { input } = {}) => {
     try { return execFileSync(program, args, { encoding: 'utf8', input: input ?? '', maxBuffer: 256 << 20, timeout, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, ...env } }); } catch (e) {
       throw Object.assign(e, { asked: `${program} ${args.slice(0, 2).join(' ')}` });
     }
   };
-  const deps = {
+  return {
     git: capture('git', 10 * 60 * 1000, { GIT_TERMINAL_PROMPT: '0' }),
     gh: capture('gh', 60 * 1000, {}),
     run: command => {
@@ -772,11 +702,11 @@ export function realDeps() {
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
-    folder, stopPreview,
-    runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
+    folder, stopPreview, leftovers: leftoverFolders(),
+    machine: createHash('sha256').update(os.hostname()).digest('hex').slice(0, 8),
+    runs: { start, stateOf, running: runningNow }, env: process.env, now: () => Date.now(), pause: sleep,
     hold: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   };
-  return { ...deps, train: base => trainHere(base, deps) };
 }
 
 if (isMain(import.meta.url)) {
