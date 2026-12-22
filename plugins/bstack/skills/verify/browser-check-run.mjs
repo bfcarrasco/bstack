@@ -329,17 +329,35 @@ const samePage = (a, b) => withoutTrailingSlash(a) === withoutTrailingSlash(b);
 const sameAddress = (a, b) => samePage(a, b) && a.search === b.search;
 const shownFrom = (origin, url) => (url.origin === origin ? pathOf(url) : url.href);
 
+async function isVisible(cdp, sessionId, backendNodeId) {
+  const { object: { objectId } } = await cdp.send('DOM.resolveNode', { backendNodeId }, sessionId);
+  const { result } = await cdp.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.checkVisibility({ visibilityProperty: true }); }', returnByValue: true }, sessionId);
+  return result.value;
+}
+
+async function separateFrames(cdp, sessionId) {
+  const frames = [];
+  const stopCollecting = cdp.on('Target.attachedToTarget', ({ sessionId: from, params }) => {
+    if (from === sessionId && params.targetInfo.type === 'iframe') frames.push({ frameId: params.targetInfo.targetId, frameSession: params.sessionId });
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  stopCollecting();
+  return frames;
+}
+
 async function showsPasswordField(cdp, sessionId) {
   await cdp.send('DOM.enable', {}, sessionId);
   const { nodes } = await cdp.send('DOM.getFlattenedDocument', { depth: -1, pierce: true }, sessionId);
-  await cdp.send('DOM.disable', {}, sessionId);
   const isPassword = ({ localName, attributes = [] }) => localName === 'input' && attributes.some((name, i) => i % 2 === 0 && name === 'type' && attributes[i + 1].toLowerCase() === 'password');
-  for (const { backendNodeId } of nodes.filter(isPassword)) {
-    const { object: { objectId } } = await cdp.send('DOM.resolveNode', { backendNodeId }, sessionId);
-    const { result } = await cdp.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.checkVisibility({ visibilityProperty: true }); }', returnByValue: true }, sessionId);
-    if (result.value) return true;
+  let shown = false;
+  for (const { backendNodeId } of nodes.filter(isPassword)) shown ||= await isVisible(cdp, sessionId, backendNodeId);
+  for (const { frameId, frameSession } of shown ? [] : await separateFrames(cdp, sessionId)) {
+    const { backendNodeId } = await cdp.send('DOM.getFrameOwner', { frameId }, sessionId);
+    shown ||= await isVisible(cdp, sessionId, backendNodeId) && await showsPasswordField(cdp, frameSession);
   }
-  return false;
+  await cdp.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send('DOM.disable', {}, sessionId);
+  return shown;
 }
 
 const LOGIN_FORM = `(() => {
