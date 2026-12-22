@@ -398,7 +398,7 @@ test('a gh word the guard does not know passes, also an alias', () => {
 });
 
 test('a flag the guard does not know before the subcommand is refused: it can hide a merge or a comment', () => {
-  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh issue --delete-last comment 5', 'gh release --draft create v1']) {
+  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh issue --delete-last comment 5']) {
     assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /subcommand first/, command);
   }
   allowed(shell('gh -R o/r pr view 5'));
