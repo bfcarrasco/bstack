@@ -12,7 +12,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import { INTRODUCED_BY } from './escaped-defects.mjs';
 import { byCodePoint } from './transcripts.mjs';
 import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 import { ensureLabels } from './tracker.mjs';
@@ -27,7 +26,8 @@ const FINDING_LABELS = ['bug', 'ready-for-agent'];
 const MERGED_QUERY = `query($owner:String!,$name:String!,$base:String!,$label:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:MERGED,baseRefName:$base,labels:[$label],first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{number title url mergedAt mergeCommit{oid} labels(first:100){nodes{name}}}}}}`;
 
 const jsonLines = text => String(text).split('\n').filter(l => l.trim()).map(l => JSON.parse(l));
-const introducedBy = body => [...String(body ?? '').matchAll(INTRODUCED_BY)].map(m => Number(m[1]));
+const INTRODUCED_BY = /^Introduced-by:\s*#(\d+)\s*$/gim;
+export const introducedBy = body => [...String(body ?? '').matchAll(INTRODUCED_BY)].map(m => Number(m[1]));
 
 function repoInfo(gh, repo) {
   const { nameWithOwner, defaultBranchRef } = JSON.parse(gh(['repo', 'view', ...(repo ? [repo] : []), '--json', 'nameWithOwner,defaultBranchRef']));

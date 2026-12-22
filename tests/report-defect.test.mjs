@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
-import { KINDS, bstackVersion, localRepoNames, reportDefect } from '../plugins/bstack/scripts/report-defect.mjs';
+import { KINDS, bstackVersion, ghApi, localRepoNames, reportDefect, scrubReason, shareConfig } from '../plugins/bstack/scripts/report-defect.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/report-defect.mjs', import.meta.url));
 const temp = tempFolder('bstack-report-defect-');
@@ -254,4 +254,39 @@ test('#434: the guard lets the main session run the script from another repo', (
       assert.equal(decide({ tool_name, cwd: temp, tool_input: { command: `node "${SCRIPT.replace(/\\/g, '/')}" "${reportFile.replace(/\\/g, '/')}"${flag}` } }, { git: never, gh: never, readFile: () => null }), null);
     }
   }
+});
+
+test('reasons lose paths, variable names and private names', () => {
+  assert.equal(scrubReason('cp on C:\\a\\b, outside ~/x/y with $HOME_DIR and ${TOKEN} and %APPDATA% and GH_TOKEN.', []),
+    'cp on <x>, outside <x> with <x> and <x> and <x> and <x>.');
+  assert.equal(scrubReason('push to Acme-Internal blocked', [/acme-\w+/gi]), 'push to <x> blocked');
+});
+
+test('aliases and private names come from the machine-local config, and a bad private-name line stops the report', () => {
+  const home = homeWith(null);
+  assert.deepEqual(shareConfig(home), { aliases: {}, privateNames: [] });
+  fs.mkdirSync(path.join(home, '.config', 'bstack'), { recursive: true });
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '{"work-shop":"shop"}');
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'private-names.txt'), '# names\n\nacme\n');
+  const loaded = shareConfig(home);
+  assert.deepEqual(loaded.aliases, { 'work-shop': 'shop' });
+  assert.equal(scrubReason('ACME said no', loaded.privateNames), '<x> said no');
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'private-names.txt'), 'ok\n(unclosed\n');
+  assert.throws(() => shareConfig(home), /private-names\.txt line 2 is not a valid regex/);
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'private-names.txt'), '');
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '{"work-shop":');
+  assert.throws(() => shareConfig(home), /repo-aliases\.json is not a JSON object of label to alias/);
+  fs.writeFileSync(path.join(home, '.config', 'bstack', 'repo-aliases.json'), '["shop"]');
+  assert.throws(() => shareConfig(home), /repo-aliases\.json is not a JSON object of label to alias/);
+});
+
+test('the default client calls gh api, paginated for reads and with the body on stdin for writes', () => {
+  const runs = [];
+  const api = ghApi((args, input) => { runs.push({ args, input }); return args.includes('GET') ? '[[{"id":1}],[{"id":2}]]' : '{"id":3}'; });
+  assert.deepEqual(api('GET', 'repos/o/r/issues/7/comments'), [{ id: 1 }, { id: 2 }]);
+  assert.deepEqual(api('PATCH', 'repos/o/r/issues/comments/1', { body: 'b' }), { id: 3 });
+  assert.deepEqual(runs, [
+    { args: ['api', '-X', 'GET', 'repos/o/r/issues/7/comments', '--paginate', '--slurp'], input: undefined },
+    { args: ['api', '-X', 'PATCH', 'repos/o/r/issues/comments/1', '--input', '-'], input: '{"body":"b"}' },
+  ]);
 });

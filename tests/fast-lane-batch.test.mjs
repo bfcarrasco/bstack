@@ -2,8 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
-import { fileReport, parseArgs, readReport, scheduleFor, waiting } from '../plugins/bstack/scripts/fast-lane-batch.mjs';
-import { findingIssues } from '../plugins/bstack/scripts/lib/lane-share.mjs';
+import { fileReport, introducedBy, parseArgs, readReport, scheduleFor, waiting } from '../plugins/bstack/scripts/fast-lane-batch.mjs';
 import { frontier } from '../plugins/bstack/scripts/tracker.mjs';
 
 const TIP = 'a'.repeat(40);
@@ -68,7 +67,7 @@ test('a blocking finding becomes one issue that tracker next offers and the repo
   assert.equal(state.issues.length, 1);
   const [issue] = state.issues;
   for (const part of ['cannot reach the last menu item', 'node check.mjs', '- [ ] The reproduction above passes.', 'before #2']) assert.ok(issue.body.includes(part), part);
-  assert.deepEqual([...findingIssues([issue]).keys()], [2], 'one line of its own names the PR');
+  assert.deepEqual(introducedBy(issue.body), [2], 'one line of its own names the PR');
   assert.deepEqual(out.judged, [1, 2]);
   assert.deepEqual(state.writes, ['label 1', 'issue 100', 'label 2'], 'a PR is labelled after its issues');
   const offered = { ...issue, state: 'OPEN', createdAt: '2026-12-12T00:00:00Z', assignees: [], labels: issue.labels.map(name => ({ name })) };

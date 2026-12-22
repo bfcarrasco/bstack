@@ -11,6 +11,7 @@
 // stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, owner, done. Exit 0: an answer. Exit 1: GitHub
 // did not answer or refused. Exit 2: land refused the input.
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,7 +20,6 @@ import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from './bounded-run.mjs';
 import { CHECKS_FILE, commandsOf, underTargetLock } from './checks.mjs';
 import { BASELINE } from './comments.mjs';
-import { machineId } from './friction-share.mjs';
 import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { sameChange } from './lib/carry.mjs';
@@ -703,7 +703,8 @@ export function realDeps() {
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
     gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
     folder, stopPreview, leftovers: leftoverFolders(),
-    runs: { start, stateOf, running: runningNow }, machine: machineId(), env: process.env, now: () => Date.now(), pause: sleep,
+    machine: createHash('sha256').update(os.hostname()).digest('hex').slice(0, 8),
+    runs: { start, stateOf, running: runningNow }, env: process.env, now: () => Date.now(), pause: sleep,
     hold: ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   };
 }

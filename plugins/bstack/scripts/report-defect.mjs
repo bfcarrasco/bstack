@@ -9,13 +9,14 @@
 import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_REPO, ghApi, scrubReason, shareConfig } from './friction-share.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { SCHEMA } from './lane.mjs';
 import { UNKNOWN_VERSION, pluginVersionOf } from './transcripts.mjs';
 
+const DEFAULT_REPO = 'bfcarrasco/bstack';
 export const KINDS = SCHEMA.properties.harness_problems.items.properties.kind.enum;
 const FIELDS = {
   kind: 'Kind',
@@ -48,6 +49,34 @@ export function parseReport(input) {
   if (!KINDS.includes(report.kind)) throw new Error(`kind must be one of ${KINDS.join(', ')}`);
   return report;
 }
+
+function parseAliases(text, file) {
+  if (text === null) return {};
+  let aliases;
+  try { aliases = JSON.parse(text); } catch { aliases = null; }
+  if (!aliases || typeof aliases !== 'object' || Array.isArray(aliases) || !Object.values(aliases).every(v => typeof v === 'string')) {
+    throw new Error(`${file} is not a JSON object of label to alias`);
+  }
+  return aliases;
+}
+
+export function shareConfig(home = os.homedir()) {
+  const dir = path.join(home, '.config', 'bstack');
+  const read = name => { try { return fs.readFileSync(path.join(dir, name), 'utf8'); } catch { return null; } };
+  const aliases = parseAliases(read('repo-aliases.json'), path.join(dir, 'repo-aliases.json'));
+  const privateNames = (read('private-names.txt') ?? '').split(/\r?\n/).map((line, i) => [line.trim(), i + 1])
+    .filter(([line]) => line && !line.startsWith('#'))
+    .map(([line, n]) => {
+      try { return new RegExp(line, 'gi'); } catch { throw new Error(`private-names.txt line ${n} is not a valid regex`); }
+    });
+  return { aliases, privateNames };
+}
+
+const PATH = /(?:\b[A-Za-z]:)?(?:[\w.$~-]*[\\/])+[\w.$-]*/g;
+const VARIABLE = /\$\{?[A-Za-z_]\w*\}?|%[A-Za-z_]\w*%|\$env:\w+|\b[A-Z][A-Z0-9]*_[A-Z0-9_]+\b/g;
+
+export const scrubReason = (reason, privateNames) => privateNames
+  .reduce((s, re) => s.replace(re, GONE), reason.replace(PATH, GONE).replace(VARIABLE, GONE));
 
 const QUOTED_PATH = /(["'`])(?:file:\/\/|[A-Za-z]:|~|\.{1,2}|\$\{?[\w:]+\}?|%\w+%|<x>)?[\\/](?:(?!\1)[^\n])*\1/g;
 const WORD = /(?:<x>|[^\s"'`<>|])+/g;
@@ -144,6 +173,13 @@ export function localRepoNames(cwd) {
     .flatMap(line => line.trim().replace(/\/?(?:\.git)?\/?$/, '').split(/[\s\\/:]+/).slice(-2));
   return [path.basename(top || cwd), ...remotes].filter(Boolean);
 }
+
+export const ghApi = run => (method, apiPath, body) => {
+  const args = ['api', '-X', method, apiPath, ...(method === 'GET' ? ['--paginate', '--slurp'] : []), ...(body ? ['--input', '-'] : [])];
+  const out = run(args, body ? JSON.stringify(body) : undefined);
+  const data = out.trim() ? JSON.parse(out) : null;
+  return method === 'GET' ? (data ?? []).flat() : data;
+};
 
 const privateRepoNames = api => api('GET', 'user/repos?per_page=100').filter(r => r.private).flatMap(r => r.full_name.split('/'));
 
