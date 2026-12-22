@@ -6,6 +6,7 @@ Evidence
 - Prove it on the real artifact: the running app, the stored row, the command's output. "It compiles", a green typecheck or "inconclusive" is not a pass.
 - If running something can answer a question, run it instead of asking or guessing. Never hand the user a check you could run.
 - Keep observation and inference apart.
+- Tier 0 and 1 work has a cap on repeated checks: run the tests of what changed once, do not run passing tests again, and benchmark or compare old with new only when the ticket or the user asks. A risky change, or a bug that is hard to reproduce, is checked as much as it needs. The playbooks' gates stay: failing test first, the refactor lock, land's full run.
 - Independent reads and commands go in one request; read files whole, not in slices.
 
 Change

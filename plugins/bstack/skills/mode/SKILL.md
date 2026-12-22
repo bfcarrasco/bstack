@@ -15,6 +15,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | New behaviour | [feature](playbooks/feature.md) |
 | A request to change how a page looks, reads or is laid out, or several such tweaks | [ui-session](playbooks/ui-session.md) |
 | Same behaviour, better shape | [refactor](playbooks/refactor.md) |
+| It works but is too slow | [Speed work](#speed-work) below |
 | Schema, stored data, or a file or payload format others read | [migration](playbooks/migration.md) |
 | An issue to build, or "the next ticket" | [ticket](playbooks/ticket.md) |
 | A prototype or POC the user asked for | the `bstack:vibecoding` skill |
@@ -26,6 +27,10 @@ description: The engineering method for every code task (bug fix, feature, refac
 | Incoming issues to sort | the `bstack:triage` skill |
 
 When several fit, the riskiest wins. Every route that changes code ends in ship, except a vibe branch the user discards (always for a `plan:prototype` ticket). A change to CI workflows also follows [ci](ci.md).
+
+## Speed work
+
+Measure first: time the slow path on realistic data, over several runs, and find where the time goes. Fix the biggest cause and measure again the same way. Keep a change only when it is clearly faster than the spread between runs and all tests pass; otherwise revert it. Stop at the target, or when no big cause is left. The PR gives the command and the times before and after.
 
 ## Risk tier
 
