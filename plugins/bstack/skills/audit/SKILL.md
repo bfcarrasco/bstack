@@ -24,7 +24,7 @@ Look in order of damage:
 3. **Failure handling**: swallowed exceptions, retries without limits, silent fallbacks, missing timeouts on outbound calls.
 4. **External contracts**: payloads and files others read; renames that would break them; missing contract tests.
 5. **Missing checks**: what the gate does not run, and risky paths without tests.
-6. **Slop**: dead code, duplicated logic, defensive branches for impossible states, options nobody uses, files nothing imports. Comments and suppressions: `bstack:comments`.
+6. **Slop**: dead code, duplicated logic, defensive branches for impossible states, options nobody uses, files nothing imports, needless comments and suppressions.
 
 A large repo: parallel read-only Explore subagents, one per area, each returning findings with `file:line`.
 
