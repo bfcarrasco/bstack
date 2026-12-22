@@ -1,11 +1,13 @@
-// #534: a PR that changes only UI files, in a repo its base branch marks internal, merges without a verdict
-// on green checks, a clean browser check and a fresh base. Everything else, and every doubt, is the normal gate.
+// #534, #766: a PR below tier 2 in a repo its base branch marks internal merges without a verdict on green
+// checks and a fresh base, unless it weakens a check, touches auth or holds more than plain files.
+// Everything else, and every doubt, is the normal gate.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, judgeMayStart, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
+import { fastLane } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { BASE_TIP } from './github-statuses.mjs';
-import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, browser, down, judge, laneGithub, mergeByShell } from './fast-lane-github.mjs';
+import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeByShell, notFound } from './fast-lane-github.mjs';
 
 const MERGES = {
   'gh pr merge': mergeByShell,
@@ -22,7 +24,7 @@ const needsVerdict = (options, why = /no verdict for head aaaaaaa/) => {
 };
 
 for (const [name, merge] of Object.entries(MERGES)) {
-  test(`#534: a UI-only PR merges without a verdict through ${name}, labelled first`, () => {
+  test(`#534: a stylesheet PR merges without a verdict through ${name}, labelled first`, () => {
     const github = laneGithub();
     assert.equal(merge(github), null);
     assert.equal(github.state.writes[0], 'label fast-lane');
@@ -44,11 +46,65 @@ test('#534: anything that cannot be read is the normal gate', () => {
   needsVerdict({ diff: CSS_DIFF + prose, readFile: down });
 });
 
-test('#534: one server, build, dependency or policy file beside the stylesheet is the normal gate', () => {
-  for (const p of ['app/main.py', 'Dockerfile', 'package.json', 'package-lock.json', 'requirements.txt', '.github/workflows/ci.yml', '.github/bstack-checks.txt']) needsVerdict({ diff: CSS_DIFF + added(p, 'x') });
-  for (const p of ['.github/bstack-exposure.txt', '.github/risk-paths.txt']) needsVerdict({ diff: CSS_DIFF + added(p, 'internal'), exposure: () => { throw new Error('gh: Not Found (HTTP 404)'); } });
-  for (const p of ['.github/bstack-exposure.txt', '.github/risk-paths.txt']) needsVerdict({ diff: CSS_DIFF + added(p, 'internal') });
-  needsVerdict({ riskPaths: 'app/static/**\n' });
+const [EXPOSURE_FILE, RISK_FILE] = ['.github/bstack-exposure.txt', '.github/risk-paths.txt'];
+const SUITE = "test('a', () => {\n  assert.equal(a(), 1);\n});\n";
+const testDiff = (...lines) => `diff --git a/tests/a.test.mjs b/tests/a.test.mjs\nindex 1234567..89abcde 100644\n--- a/tests/a.test.mjs\n+++ b/tests/a.test.mjs\n@@ -1,3 +1,3 @@\n${lines.join('\n')}\n`;
+const ofMode = (mode, p) => added(p, 'x').replace('100644', mode);
+const CODE_DIFF = added('app/orders.py', "requests.post('/x')") + testDiff(" test('a', () => {", '-  assert.equal(a(), 1);', '+  assert.equal(a(), 2);', ' });');
+
+const TAKES = {
+  'a server module and its tests': CODE_DIFF,
+  'a stylesheet': CSS_DIFF,
+  'tests alone': testDiff(...SUITE.trim().split('\n').map(l => `+${l}`)),
+  'config, CI and a new check command': ['Dockerfile', 'package.json', '.github/workflows/ci.yml', '.github/bstack-checks.txt'].map(p => added(p, 'x')).join(''),
+  'a replaced image': 'diff --git a/a.png b/a.png\nindex 1234567..89abcde 100644\nBinary files a/a.png and b/a.png differ\n',
+};
+for (const [name, diff] of Object.entries(TAKES)) {
+  test(`#766: an internal repo merges ${name} without a verdict, an external one does not`, () => {
+    const github = laneGithub({ diff, readFile: () => 'x\n' });
+    assert.equal(mergeByShell(github), null);
+    assert.deepEqual(github.state.labels, ['fast-lane']);
+    needsVerdict({ diff, exposure: 'external\n' });
+    needsVerdict({ diff, exposure: notFound });
+  });
+}
+
+const manyCalls = Array.from({ length: 14 }, (_, i) => added(`app/a${i}.py`, "requests.post('x')")).join('');
+const NEEDS = [
+  ['an auth module', added('app/auth.py', 'x'), 'auth or secrets code: app/auth.py'],
+  ['an auth module after many lesser reasons', manyCalls + added('app/auth.py', 'x'), 'auth or secrets code: app/auth.py'],
+  ['a migration', added('migrations/1.sql', 'x'), 'tier 2: schema or migration file: migrations/1.sql'],
+  ['a migration after many lesser reasons', manyCalls + added('migrations/1.sql', 'x'), 'tier 2: schema or migration file: migrations/1.sql'],
+  ['a call that deletes', added('app/a.py', "requests.delete('/x')"), 'tier 2: call that deletes: app/a.py'],
+  ['the exposure file', added(EXPOSURE_FILE, 'internal'), `tier 2: risk policy file: ${EXPOSURE_FILE}`],
+  ['the risk paths file', added(RISK_FILE, 'x'), `tier 2: risk policy file: ${RISK_FILE}`],
+  ['a skipped test', testDiff("-test('a', () => {", "+test.skip('a', () => {", '   assert.equal(a(), 1);', ' });'), 'weakened check: test'],
+  ['fewer assertions', testDiff(" test('a', () => {", '-  assert.equal(a(), 1);', ' });'), 'weakened check: fewer assertions: tests/a.test.mjs'],
+  ['an executable', ofMode('100755', 'app/run.py'), 'not shown to be a plain file: app/run.py'],
+  ['a symlink', ofMode('120000', 'app/link'), 'not shown to be a plain file: app/link'],
+  ['a submodule', ofMode('160000', 'vendor'), 'not shown to be a plain file: vendor'],
+  ['a moved file whose mode the diff does not show', 'diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n', 'not shown to be a plain file: b.py'],
+  ['an entry without a change', 'diff --git a/a.py b/a.py\nindex 1234567..89abcde 100644\n', 'no change shown: a.py'],
+  ['an entry the parser cannot read', 'diff --cc server.py\nindex 1,2..3\n', 'cannot be parsed: diff --cc server.py'],
+];
+for (const [name, diff, why] of NEEDS) {
+  test(`#766: an internal repo needs a verdict for ${name}, and the refusal names it`, () => {
+    const refused = mergeByShell(laneGithub({ diff: CODE_DIFF + diff })) ?? 'merged';
+    assert.match(refused, /no verdict for head aaaaaaa/);
+    assert.ok(refused.includes(`It does not take the fast lane: ${why}`), refused);
+    needsVerdict({ diff: CODE_DIFF + diff });
+  });
+}
+
+test('#766: a listed risk path needs a verdict', () => {
+  needsVerdict({ riskPaths: 'app/static/**\n' }, /no verdict for head aaaaaaa.*tier 2: listed in \.github\/risk-paths\.txt/);
+});
+
+test('#766: a diff that is empty, unreadable or without a known exposure is not in the lane', () => {
+  const risk = { tier: 1, reasons: [] };
+  for (const diff of ['', '\n', null, undefined, 'garbage']) assert.equal(fastLane(diff, risk, { exposure: 'internal' }).notFastLane, 'empty or unparsed diff');
+  assert.deepEqual(fastLane(CSS_DIFF, risk), { fastLane: false, notFastLane: 'the base branch does not mark the repo internal' });
+  assert.match(fastLane(added('docs/a.md', 'x'), { tier: 0, reasons: [] }, { exposure: 'internal' }).notFastLane, /^tier 0/);
 });
 
 test('#534: the policy files are read from the base branch', () => {
@@ -61,15 +117,11 @@ test('#534: a PR into another branch than the default one is the normal gate, be
   needsVerdict({ base: 'release' }, /no verdict for head aaaaaaa.*the batch.*main/);
 });
 
-test('#534: the lane stops a PR without green checks, a clean browser check on the head or a fresh base, and names it', () => {
-  const stopped = (options, why) => needsVerdict(options, why);
-  stopped({ rollup: [browser('SUCCESS')] }, /CI is not green on aaaaaaa: no checks ran/);
-  stopped({ rollup: [{ ...GREEN, conclusion: 'FAILURE' }, browser('SUCCESS')] }, /CI is not green on aaaaaaa: failed: check/);
-  stopped({ rollup: [GREEN] }, /bstack\/browser is missing on aaaaaaa.*browser-check-run\.mjs/);
-  for (const state of ['FAILURE', 'ERROR', 'PENDING', 'EXPECTED', undefined]) stopped({ rollup: [GREEN, browser(state)] }, new RegExp(`bstack/browser is ${String(state).toLowerCase()} on aaaaaaa`));
-  stopped({ rollup: [GREEN, browser('SUCCESS'), browser('FAILURE')] }, /bstack\/browser is failure on aaaaaaa/);
-  stopped({ rollup: [GREEN, { ...GREEN, name: 'bstack/browser' }] }, /bstack\/browser is missing on aaaaaaa/);
-  stopped({ behind: 2 }, new RegExp(`lacks 2 commits of main \\(tip ${BASE_TIP.slice(0, 7)}\\)`));
+test('#534: the lane stops a PR without green checks or a fresh base, and names it', () => {
+  needsVerdict({ rollup: [] }, /CI is not green on aaaaaaa: no checks ran/);
+  needsVerdict({ rollup: [{ __typename: 'StatusContext', context: 'bstack/browser', state: 'SUCCESS' }] }, /CI is not green on aaaaaaa: no checks ran/);
+  needsVerdict({ rollup: [{ ...GREEN, conclusion: 'FAILURE' }] }, /CI is not green on aaaaaaa: failed: check/);
+  needsVerdict({ behind: 2 }, new RegExp(`lacks 2 commits of main \\(tip ${BASE_TIP.slice(0, 7)}\\)`));
 });
 
 test('#534: a judge that was started has its say', () => {
@@ -163,7 +215,7 @@ test('#534: nothing reads the status the lane posts as a judge result', () => {
   const line = JSON.stringify({ sha: HEAD, context: 'bstack/judge', description, targetUrl: URL_5, createdAt: '2026-12-16T10:00:00Z' });
   assert.deepEqual(judgedResults({ number: 5, url: URL_5, headRefOid: HEAD }, 'o/r', () => line), []);
   assert.equal(judgeMayStart({ agent: 'bstack:judge', pr: 5, repo: 'o/r' }, github.deps).reason ?? null, null);
-  const server = laneGithub({ diff: CSS_DIFF + added('app/main.py', 'x') });
+  const server = laneGithub({ diff: CSS_DIFF + added('app/auth.py', 'x') });
   const { gh } = server.deps;
   server.deps.gh = (cwd, args) => (args[1] === 'graphql' ? line : gh(cwd, args));
   assert.match(mergeByShell(server), /no verdict for head aaaaaaa/);

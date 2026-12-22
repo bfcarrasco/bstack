@@ -74,7 +74,7 @@ const merge = (g, command = 'gh pr merge 5 --squash') => decide({ tool_name: 'Ba
 const internal = { 'o/r': { exposure: 'internal\n' } };
 const mergeIn = (opts, command) => {
   const [external, inInternal] = [{}, internal].map(policy => merge(github({ policy, ...opts }), command));
-  assert.equal(inInternal, external);
+  assert.equal(inInternal?.replace(/ It does not take the fast lane: tier 2: .*?(?= Run the bstack:judge)/, '') ?? null, external);
   return external;
 };
 const HEAD_INTERROGATE = /run bstack:judge on head aaaaaaa/;
@@ -278,7 +278,7 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', '-b', 'feat');
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'httpx.post(url, json=payload)\n');
     const external = cli();
-    assert.deepEqual([external.exposure, external.tier, external.flow, external.steps.length], ['external', 2, 'once', 3]);
+    assert.deepEqual([external.exposure, external.tier, external.flow, external.steps.length, external.fastLane], ['external', 2, 'once', 3, false]);
     git('checkout', '-q', 'main');
     fs.mkdirSync(path.join(repo, '.github'));
     fs.writeFileSync(path.join(repo, '.github', 'bstack-exposure.txt'), 'internal\n');
@@ -287,7 +287,12 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'judge verdict for the head'], uiOnly: false, notUiOnly: 'not a UI file, a test or a document: app/notify.py' });
+    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', flow: null, steps: ['checks green', 'no verdict: the batch judges it after the merge into the default branch'], fastLane: true, notFastLane: null });
+    fs.writeFileSync(path.join(repo, 'app', 'auth.py'), 'x = 1\n');
+    git('add', '.');
+    const auth = cli();
+    assert.deepEqual([auth.steps, auth.fastLane, auth.notFastLane], [['checks green', 'judge verdict for the head'], false, 'auth or secrets code: app/auth.py']);
+    git('rm', '-q', '-f', 'app/auth.py');
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
     assert.deepEqual([cli().tier, cli().flow], [2, 'once']);
   } finally {

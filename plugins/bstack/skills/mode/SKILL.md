@@ -37,7 +37,7 @@ Measure first: time the slow path on realistic data, over several runs, and find
 Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff; it prints the gate steps. Land and the guard recompute it from the PR diff. Treat a change as riskier, never as safer.
 
 - **0** docs only: nothing.
-- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict.
+- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict. In an internal repo with `fastLane: true` the verdict comes after the merge, from the batch.
 - **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, plus the user's OK when a revert cannot undo it. A repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal` reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
@@ -54,7 +54,7 @@ Spend weekly quota where risk is.
 
 Delegate when it pays: independent pieces that can run in parallel (a `bstack:worker` each), or reading the main thread need not hold (a wide search through Explore, when only its conclusion matters). Otherwise work directly: a handoff costs a brief and a summary, and detail drops both ways.
 
-- The judge is never optional: whoever built a change never judges it.
+- The judge is never optional, before the merge or, in the fast lane, after it: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
 - A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
 - Parallel work in one repo uses one worktree per agent.

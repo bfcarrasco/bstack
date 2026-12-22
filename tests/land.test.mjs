@@ -339,12 +339,10 @@ test('a docs-only head and a fast-lane head get no judge call', async () => {
   docs.end('success', '1 command passed');
   assert.deepEqual([(await docs.land()).answer.next, docs.hub.merges, docs.fast.ran.length], ['done', 1, 0]);
 
-  const ui = world({ base: { '.github/bstack-exposure.txt': 'internal\n' }, files: { 'app/static/a.css': 'a { color: red; }\n' } });
-  assert.equal((await ui.land(...OPEN)).answer.next, 'wait');
-  ui.end('success', '1 command passed');
-  assert.equal((await ui.land()).answer.state, 'browser-check-missing');
-  ui.hub.rollup.push({ __typename: 'StatusContext', context: 'bstack/browser', state: 'SUCCESS' });
-  assert.deepEqual([(await ui.land()).answer.next, ui.hub.merges], ['done', 1]);
+  const lane = world({ base: { '.github/bstack-exposure.txt': 'internal\n' }, files: { 'app/orders.py': 'x = 1\n' } });
+  assert.equal((await lane.land(...OPEN)).answer.next, 'wait');
+  lane.end('success', '1 command passed');
+  assert.deepEqual([(await lane.land()).answer.next, lane.hub.merges], ['done', 1]);
 });
 
 test('a verdict on the head, also one carried over a merge of the base, is not asked for again', async () => {

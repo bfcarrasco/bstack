@@ -24,7 +24,7 @@ import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { sameChange } from './lib/carry.mjs';
 import { configFileTargetDir } from './lib/cargo.mjs';
-import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './lib/checks-context.mjs';
+import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
@@ -36,7 +36,7 @@ import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
-import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, uiOnly } from './risk-tier.mjs';
+import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
 
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
 const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
@@ -192,7 +192,7 @@ function riskOf({ base, head, intoDefault }, onBase, { git }) {
   const diff = diffOf(git, base, head);
   const risk = riskTier(diff, { extraPaths, exposure, readFile: p => git(['show', `${head}:${p}`]) });
   const { policyChange } = gatePlan(diff, risk.tier, { extraPaths });
-  return { ...risk, policyChange, extraPaths, fastLane: intoDefault && uiOnly(diff, risk, { exposure }).uiOnly };
+  return { ...risk, policyChange, extraPaths, fastLane: intoDefault && fastLane(diff, risk, { exposure }).fastLane };
 }
 
 function checksAt(onHead, onBase, { git, env, readFile }) {
@@ -273,7 +273,7 @@ function verdictOf(ctx, deps) {
   const latest = from && latestFor('verdict', results, from);
   const passed = /^PASS/.test(latest?.result ?? '');
   const everBlocked = results.some(r => { const sha = shaOf('verdict', r.body); return sha && !/^PASS/.test(latestFor('verdict', results, sha).result); });
-  if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false, fastLane: true };
+  if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false };
   const rounds = blockingRounds(results);
   const capped = rounds >= INTERROGATE_ROUNDS;
   if (capped || latest?.result === 'UNPROVEN' || (passed && ctx.risk.policyChange)) {
@@ -416,11 +416,7 @@ function unposted(ctx, run, { git }) {
   return { state: 'checks-not-posted', next: 'fix', ...failed, command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: decisiveLines(run.log, { failed: true }), why: 'the checks ended without a status on the head: run this command once the reason is gone' };
 }
 
-function greenAnswer(ctx, view, verdict) {
-  if (verdict.fastLane) {
-    const browser = (view.statusCheckRollup ?? []).find(c => c.context === BROWSER_CONTEXT)?.state ?? 'missing';
-    if (browser !== 'SUCCESS') return { state: 'browser-check-missing', next: 'fix', why: `a PR of UI files alone needs ${BROWSER_CONTEXT} success on the head, and it is ${browser.toLowerCase()}: run the browser check of bstack:verify with --pr ${ctx.pr}` };
-  }
+function greenAnswer(ctx) {
   return { state: READY, next: 'fix', command: again(ctx), why: 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up' };
 }
 
@@ -440,7 +436,7 @@ function answerFor(ctx, view, checks, verdict, deps) {
   if (verdict.owner) return verdict.owner;
   if (verdict.result === 'FAIL') return { state: 'judged-fail', next: 'fix', findings: verdict.findings };
   if (verdict.needed) return { state: 'checks-green', next: 'judge', judge: judge(), why: once };
-  return greenAnswer(ctx, view, verdict);
+  return greenAnswer(ctx);
 }
 
 const closedPr = ctx => new Stop(askOwner('pr-closed', `PR #${ctx.pr} was closed without a merge. Reopen it, or drop the branch?`, factsOf(ctx)));

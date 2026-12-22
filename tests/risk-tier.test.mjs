@@ -1363,7 +1363,7 @@ test('#202: code that only looks like a skipped test is quiet', () => {
 test('#617: a skip marker inside a string literal is not a skipped test', () => {
   const quoted = [
     ['tests/judge-packet.test.mjs', "const HEAD = commit({ 'tests/test_app.py': 'import pytest\\n@pytest.mark.skip\\ndef test_a():\\n    assert 1\\n' });"],
-    ['tests/ui-only.test.mjs', "  no(withTest({ [UI_TEST]: suite.replace('test(', 'test.skip(') }), /^weakened check: test/);"],
+    ['tests/page.test.mjs', "  no(withTest({ [PAGE_TEST]: suite.replace('test(', 'test.skip(') }), /^weakened check: test/);"],
     ['tests/risk-tier.test.mjs', `  ['tests/api.test.mjs', "it.skip('flaky', () => {});"],`],
     ['tests/api.test.mjs', "const source = `test.skip('x', () => {});`;"],
     ['tests/api.test.mjs', 'const source = "describe.skip(\\"a\\", run); xit(\\"b\\", run);";'],
