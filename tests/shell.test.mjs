@@ -119,6 +119,18 @@ test('#764: only a space, a tab and a line break end a word, as in bash', () => 
   }
 });
 
+const PATTERNS = ['^(#|$)', '^[[:space:]]*(#|$)', '(a b)', '((a)|(#))#', 'a|b', '(")")', '\\(', '(\\))', '$(echo a)(#)', '^[a-z]+$', "('#')", '(<|>|&|;)', '@(#|a)', '?(a|#)'];
+
+test('#764: a pattern in [[ ]] is one word, whatever it holds, as in bash', () => {
+  for (const pattern of PATTERNS) {
+    for (const line of [`[[ x =~ ${pattern} ]]; touch M`, ...(/^[@?]\(/.test(pattern) ? [`[[ x == ${pattern} ]]; touch M`] : [])]) {
+      const { commands, unreadable } = readCommands(line);
+      assert.ok(!unreadable && commands.at(-1).cmd === 'touch', line);
+      if (!bashIsMissing) assert.ok(bashRunsTouch(line), `bash: ${line}`);
+    }
+  }
+});
+
 test('#764: the reader ends on any text, also text bash refuses', () => {
   const parts = [...'()[]{}<>;&|$`\'"\\#=!a \t\n\r', ...NO_SPACE_IN_BASH, 'a=(', '((', '[[ ', ']]', 'case ', ' in ', 'esac', '<<', '<(', '${', 'function ', 'bash -c '];
   let seed = 764;

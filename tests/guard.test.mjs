@@ -1131,7 +1131,6 @@ test('#445: a message in a heredoc is data, whatever program it is handed to', (
     `bash tools/post.sh -c "$(cat <<'EOF'\n${text}\nEOF\n)"`,
     `pwsh -NoProfile ./tools/post.ps1 <<'EOF'\n${text}\nEOF`,
     `gh pr comment 5 --body "$(cat <<'EOF'\n${text}\nEOF)"`,
-    `gh pr comment 5 --body "$(cat <<'EOF'\n  ${text}\n  EOF\n)"`,
   ];
   for (const line of handed) allowed(shell(line));
   allowed(shell("git commit -m \"$(cat <<'EOF'\nRead \" $'--no-verify' \" as one text.\nEOF\n)\""));
@@ -1962,9 +1961,20 @@ test('#764: a heredoc that names guarded commands is data, for a PR body and for
   }
 });
 
+test('#764: a # or a quote in a pattern hides no command after it, and a line the reader cannot follow is refused', () => {
+  const push = 'git push origin main';
+  for (const line of [`[[ $l =~ ^(#|$) ]] || ${push}`, `[[ $l =~ ^[[:space:]]*(#|$) ]] && ${push}`, `[[ $l =~ ^(a b|"c)")$ ]]; ${push}`, `[[ $l == @(#|x)* ]] || ${push}`, `case $l in @(#|x)*) ${push};; esac`]) {
+    assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', /Direct push to main is blocked/, line);
+  }
+  for (const line of ['[[ $l =~ ^[[:space:]]*(#|$) ]] && git status', '[[ $l =~ a|b ]] || echo no', 'ls @(a|b)']) assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
+  for (const line of [`sh -c "echo \"\${x:-it's}\"; ${push}"`, `echo $(a; ${push.slice(4)}`, "gh pr comment 5 --body \"$(cat <<'EOF'\n  text\n  EOF\n)\"", "echo 'a", 'echo "a', '[[ a', 'x=(a', 'echo ${a']) {
+    assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', /cannot read this line to its end/, line);
+  }
+});
+
 test('#718: a kill of the pids it names passes', () => {
   for (const line of ['kill 1234', 'kill -9 1234 5678', 'kill -s TERM 1234', 'kill -1 1234', 'kill -HUP 1234', 'kill %1', 'npm start & kill $!', 'PID=1234; kill $PID', 'kill -0 $(cat server.pid)', 'kill -l',
-    'pkill -f server.mjs', 'killall node', 'taskkill /F /PID 1234', 'pgrep node | xargs ps', 'for i in 1 2; do sleep 1; done; kill 1234', 'echo "kill -9 -1"']) {
+    'pkill -f server.mjs', 'killall node', 'taskkill /F /PID 1234', 'pgrep node | xargs ps', 'for i in 1 2; do sleep 1; done; kill 1234', 'for i in 1 2; do sleep 1; done; pid=1234; kill $pid', 'x=$(date); npm start & pid=$!; kill $pid', 'echo "kill -9 -1"']) {
     assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
   }
 });

@@ -116,16 +116,18 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     return substitution(() => { commands = readSource(inner, shared, scope, depth); });
   }
 
-  // Text in which only quotes and expansions count, up to the character that closes it.
-  function data(word, closer) {
-    while (i < src.length && src[i] !== closer) {
-      if (src[i] === '\\') i += 2;
+  // Text in which only quotes and expansions count, up to the character that closes it, past each pair the opener starts in it.
+  function data(word, closer, opener) {
+    for (let open = 1; i < src.length;) {
+      if (src[i] === closer) { i++; if (!--open) return; }
+      else if (src[i] === opener) { i++; open++; }
+      else if (src[i] === '\\') i += 2;
       else if (src[i] === "'") singleQuoted({ text: '' });
       else if (src[i] === '"') doubleQuoted(word);
       else if (src[i] === '$' || src[i] === '`') expansion(word);
       else i++;
     }
-    if (i >= src.length) unreadable(); else i++;
+    unreadable();
   }
 
   function verbatim(word, read) {
@@ -174,12 +176,13 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     const end = close < 0 ? src.length : close;
     word.text += src.slice(i + 1, end);
     i = end + 1;
+    if (close < 0) unreadable();
   }
 
   // $'...' keeps its escapes undecoded; one before a quote only does not end it.
   function ansiCQuoted(word) {
     for (i++; i < src.length && src[i] !== "'"; i++) word.text += src[i] === '\\' ? src[i] + (src[++i] ?? '') : src[i];
-    i++;
+    if (i >= src.length) unreadable(); else i++;
   }
 
   function doubleQuoted(word) {
@@ -188,7 +191,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       else if (src[i] === '$' || src[i] === '`') expansion(word, true);
       else word.text += src[i++];
     }
-    i++;
+    if (i >= src.length) unreadable(); else i++;
   }
 
   // The words of x=( ), also over several lines.
@@ -201,7 +204,8 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     word.text += `(${words.join(' ')})`;
   }
 
-  function readWord() {
+  // inTest: the word is in [[ ]], where a ( ) in it is a pattern. isRegex: it comes after =~, where a | is part of it too.
+  function readWord({ inTest = false, isRegex = false } = {}) {
     const word = { text: '', expands: false };
     const from = i;
     while (i < src.length) {
@@ -212,9 +216,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       else if (ch === '$' || ch === '`') expansion(word);
       else if (ch === '(') {
         if (ASSIGNMENT.exec(word.text)?.[2] === '') nested(() => array(word));
+        else if (inTest || (/[?*+@]$/.test(word.text) && !/^\(\s*\)/.test(src.slice(i, i + 20)))) verbatim(word, () => { i++; data(word, ')', '('); });
         else if (match(EMPTY_PARENTHESES)) { word.text += '()'; word.startsFunction = true; break; }
         else parenthesised(word);
       } else if (/[<>]/.test(ch) && src[i + 1] === '(') { word.text += ch; i++; parenthesised(word); }
+      else if (isRegex && ch === '|') { word.text += ch; i++; }
       else if (WORD_END.test(ch)) break;
       else word.text += match(PLAIN_TEXT);
     }
@@ -258,8 +264,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
   function testExpression(command) {
     for (skipLines(); i < src.length; skipLines()) {
       if (/^\]\](?![^ \t\r\n;&|<>()])/.test(src.slice(i, i + 3))) { i += 2; return; }
-      if (/[()<>;&|]/.test(src[i])) i += src[i + 1] === '#' ? 2 : 1; else command.words.push(readWord());
+      if (/[()<>;&|]/.test(src[i])) { i++; continue; }
+      command.words.push(readWord({ inTest: true }));
+      if (command.words.at(-1).source === '=~') { match(SKIPPED); command.words.push(readWord({ inTest: true, isRegex: true })); }
     }
+    unreadable();
   }
 
   function caseBranches() {

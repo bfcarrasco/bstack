@@ -32,6 +32,7 @@ const DEFAULT_BRANCH = /^(main|master)$/;
 const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less', 'head', 'tail', 'wc']);
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
+const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
 const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash.';
 
 // --- entry points: neutral JSON in and out, the same for every agent's adapter ----------------------
@@ -140,15 +141,16 @@ function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
-  const { commands: read, detaches } = readCommands(line);
+  const { commands: read, detaches, unreadable } = readCommands(line);
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
   const hostDeps = { ...deps, host, session, call: detaches ? undefined : call };
   const commands = located(read, cwd, host);
+  const filled = filledByLine(commands);
   for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? killRule(c, commands) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? killRule(c, filled) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
-  return null;
+  return unreadable ? UNREADABLE : null;
 }
 
 const singlePr = prompt => {
@@ -368,7 +370,8 @@ const SIGNAL_OPTION = /^(-[sn]|--signal)$/;
 const XARGS_VALUED = /^(-[0oprtx]*[adEILnPs]|--(arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var))$/;
 const READS_INTO = new Set(['read', 'mapfile', 'readarray']);
 const NAME = /[A-Za-z_]\w*/g;
-const VARIABLE = /\$\{?(\w+)/g;
+const VARIABLE = /\$\{?[#!]?(\w+|[@*])/g;
+const POSITIONALS = [...'@*123456789'];
 
 // The commands xargs runs, with its own options left out.
 function runByXargs({ args }) {
@@ -377,23 +380,33 @@ function runByXargs({ args }) {
   return readCommands(args.slice(i).map(quoted).join(' ')).commands;
 }
 
-// The variables that hold what a loop, a read or a substitution in the line gives them.
-function filledByLine(commands) {
-  return new Set(commands.flatMap(c => [
-    ...(c.cmd === 'for' ? c.args[0]?.match(NAME) ?? [] : []),
-    ...(READS_INTO.has(c.cmd) ? [...c.args, 'REPLY', 'MAPFILE'] : []),
-    ...[...c.prefix, ...c.args].map(word => ASSIGNMENT.exec(word)).filter(set => set?.[2].includes('$(')).map(set => set[1]),
-  ]));
+const isBuilt = (word, filled) => word.includes('$(') || [...word.matchAll(VARIABLE)].some(([, name]) => filled.has(name));
+
+// The names a command gives what a loop, a read or a substitution in the line makes.
+function filledBy(c, filled) {
+  if (c.cmd === 'for') return c.args[0]?.match(NAME) ?? [];
+  if (READS_INTO.has(c.cmd)) return [...c.args, 'REPLY', 'MAPFILE'];
+  if (c.cmd === 'let' || c.program.startsWith('((')) return [c.program, ...c.args].join(' ').match(NAME) ?? [];
+  if (c.cmd === 'set' && c.args.some(word => isBuilt(word, filled))) return POSITIONALS;
+  return [...c.prefix, ...c.args].map(word => ASSIGNMENT.exec(word)).filter(set => set && isBuilt(set[2], filled)).map(set => set[1]);
 }
 
-function killRule(c, commands) {
+// A variable can be filled from another one, also from one a later command of a loop sets.
+function filledByLine(commands) {
+  const filled = new Set();
+  let before;
+  do {
+    before = filled.size;
+    for (const c of commands) for (const name of filledBy(c, filled)) filled.add(name);
+  } while (filled.size > before);
+  return filled;
+}
+
+function killRule(c, filled) {
   if (c.cmd === 'xargs') return runByXargs(c).some(run => KILLERS.has(run.cmd)) ? KILL_BY_NAME : null;
   if (!KILLERS.has(c.cmd) || c.args[0] === PROBES) return null;
   const signals = SIGNAL_OPTION.test(c.args[0] ?? '') ? 2 : SIGNAL.test(c.args[0] ?? '') && c.args.length > 1 ? 1 : 0;
-  const targets = c.args.slice(signals);
-  const filled = filledByLine(commands);
-  const builtByLine = target => target.includes('$(') || [...target.matchAll(VARIABLE)].some(([, name]) => filled.has(name));
-  return targets.some(target => target === '-1' || builtByLine(target)) ? KILL_BY_NAME : null;
+  return c.args.slice(signals).some(target => target === '-1' || isBuilt(target, filled)) ? KILL_BY_NAME : null;
 }
 
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;

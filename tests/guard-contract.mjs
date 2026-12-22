@@ -131,6 +131,12 @@ export const CONTRACT = {
       'while true; do read -r p || break; kill $p; done',
       'pgrep node | while read; do kill $REPLY; done',
       'mapfile -t p < <(pgrep node); kill "${p[@]}"',
+      'pids=""; for p in $(pgrep node); do pids="$pids $p"; done; kill -9 $pids',
+      'pids=(); for p in 1 2 3; do pids+=("$p"); done; kill "${pids[@]}"',
+      'for d in /proc/[0-9]*; do pid=${d#/proc/}; kill -9 $pid; done',
+      'i=300; while ((i<400)); do kill $i; ((i++)); done',
+      'i=300; until [ $i = 400 ]; do kill $i; let i++; done',
+      'set -- $(pgrep node); kill "$@"',
     ],
   },
 };
