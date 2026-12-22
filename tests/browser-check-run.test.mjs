@@ -173,6 +173,7 @@ const routes = {
   '/hidden-login': (req, res) => html(LOGIN_FORM.replace('<form', '<form hidden'))(req, res),
   '/to-login-in': (req, res) => res.writeHead(302, { location: `/login-in?${new URL(req.url, 'http://x').searchParams}` }).end(),
   '/login-in': (req, res) => html(LOGIN_IN[new URL(req.url, 'http://x').searchParams.get('place')].replace('{other site}', `http://localhost:${server.address().port}`))(req, res),
+  '/late-login': html('<!doctype html><html lang="en"><title>Sign in</title><script>setTimeout(() => document.body.append(Object.assign(document.createElement("input"), { type: "password" })), 800)</script></html>'),
   '/to-missing': (_, res) => res.writeHead(302, { location: '/gone' }).end(),
   '/to-error': (_, res) => res.writeHead(302, { location: '/error' }).end(),
   '/error': (_, res) => res.writeHead(500, { 'content-type': 'text/html' }).end(fixture('clean.html')),
@@ -228,6 +229,8 @@ const LOGIN_IN = {
   sandbox: loginInFrame('src="/auth/login" sandbox="allow-forms"'),
   otherSite: loginInFrame('src="{other site}/auth/login"'),
   nested: loginInFrame('src="{other site}/login-in?place=sandbox"'),
+  lateFrame: loginInFrame('src="/late-login"'),
+  lateOtherSite: loginInFrame('src="{other site}/late-login"'),
   hidden: loginInShadow('open').replace('<app-login>', '<app-login hidden>'),
   hiddenOtherSite: loginInFrame('src="{other site}/auth/login" hidden'),
 };
@@ -548,7 +551,7 @@ test('browser check runner exits 2 and names where it landed when the start page
 test('#644: browser check runner refuses a landing page that shows its password field in a web component or a frame, and checks one that hides it', { skip: noBrowser }, async () => {
   const places = Object.keys(LOGIN_IN);
   const runs = await Promise.all(places.map(place => runAsync([origin, `/to-login-in?place=${place}`, '--widths', '375'])));
-  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['sandbox', 2], ['otherSite', 2], ['nested', 2], ['hidden', 0], ['hiddenOtherSite', 0]]);
+  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['sandbox', 2], ['otherSite', 2], ['nested', 2], ['lateFrame', 2], ['lateOtherSite', 2], ['hidden', 0], ['hiddenOtherSite', 0]]);
   for (const run of runs.filter(({ status }) => status === 2)) assert.match(run.stderr, /redirected to \/login-in\?place=\w+; .*--login/);
 });
 
