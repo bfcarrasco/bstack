@@ -129,7 +129,11 @@ function connect(url) {
     };
     eventWaiters.add(waiter);
   });
-  const on = (method, handler) => eventWaiters.add(msg => msg.method === method && handler(msg));
+  const on = (method, handler) => {
+    const waiter = msg => msg.method === method && handler(msg);
+    eventWaiters.add(waiter);
+    return () => eventWaiters.delete(waiter);
+  };
   return new Promise((resolve, reject) => {
     ws.addEventListener('open', () => resolve({ send, nextEvent, on, close: () => ws.close() }));
     ws.addEventListener('error', () => reject(new Error(`cannot connect to ${url}`)));
@@ -265,12 +269,19 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
   await cdp.send('Fetch.enable', { handleAuthRequests: true, patterns: [...logins.keys()].map(origin => ({ urlPattern: `${origin}/*` })) }, sessionId);
 }
 
-async function visit(cdp, sessionId, url, shownPath, run) {
+async function visit(cdp, sessionId, url, shownPath, run, onRedirect = () => {}) {
   const { targetInfo: { targetId: mainFrame } } = await cdp.send('Target.getTargetInfo', {}, sessionId);
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
   const sent = documentSent(cdp, sessionId);
   const answered = cdp.nextEvent('Network.responseReceived', sessionId, ({ type, frameId }) => type === 'Document' && frameId === mainFrame);
   const previousPageLeft = cdp.nextEvent('Page.frameNavigated', sessionId, ({ frame }) => frame.id === mainFrame);
+  const hops = [];
+  const stopFollowing = cdp.on('Network.requestWillBeSent', ({ sessionId: from, params }) => {
+    if (from !== sessionId || !params.redirectResponse || params.type !== 'Document' || params.frameId !== mainFrame) return;
+    const to = new URL(params.request.url);
+    hops.push({ requestId: params.requestId, to });
+    onRedirect(to);
+  });
   run.unanswered = withoutCredentials(url).href;
   run.startBrowserTurn();
   const navigated = cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
@@ -279,12 +290,16 @@ async function visit(cdp, sessionId, url, shownPath, run) {
   await Promise.race([answered, navigated]);
   run.startBrowserTurn();
   const { errorText, loaderId } = await navigated;
+  stopFollowing();
+  const redirectedTo = hops.findLast(hop => hop.requestId === loaderId)?.to;
   if (loaderId && !errorText) await previousPageLeft;
   run.startPageTurn();
+  if (errorText && redirectedTo) throw new Error(`${shownPath} redirected to ${shownFrom(url.origin, redirectedTo)}, which gave no page to check (${errorText})`);
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
-  return landedOn(cdp, sessionId, url);
+  await landedOn(cdp, sessionId, url);
+  return redirectedTo && { to: redirectedTo, status: (await answered).response.status };
 }
 
 async function documentSent(cdp, sessionId) {
@@ -311,6 +326,39 @@ async function landedOn(cdp, sessionId, url) {
 
 const withoutTrailingSlash = url => url.origin + url.pathname.replace(/\/$/, '');
 const samePage = (a, b) => withoutTrailingSlash(a) === withoutTrailingSlash(b);
+const sameAddress = (a, b) => samePage(a, b) && a.search === b.search;
+const shownFrom = (origin, url) => (url.origin === origin ? pathOf(url) : url.href);
+
+async function isVisible(cdp, sessionId, backendNodeId) {
+  const { object: { objectId } } = await cdp.send('DOM.resolveNode', { backendNodeId }, sessionId);
+  const { result } = await cdp.send('Runtime.callFunctionOn', { objectId, functionDeclaration: 'function () { return this.checkVisibility({ visibilityProperty: true }); }', returnByValue: true }, sessionId);
+  return result.value;
+}
+
+async function separateFrames(cdp, sessionId) {
+  const frames = [];
+  const stopCollecting = cdp.on('Target.attachedToTarget', ({ sessionId: from, params }) => {
+    if (from === sessionId && params.targetInfo.type === 'iframe') frames.push({ frameId: params.targetInfo.targetId, frameSession: params.sessionId });
+  });
+  await cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  stopCollecting();
+  return frames;
+}
+
+async function showsPasswordField(cdp, sessionId) {
+  await cdp.send('DOM.enable', {}, sessionId);
+  const { nodes } = await cdp.send('DOM.getFlattenedDocument', { depth: -1, pierce: true }, sessionId);
+  const isPassword = ({ localName, attributes = [] }) => localName === 'input' && attributes.some((name, i) => i % 2 === 0 && name === 'type' && attributes[i + 1].toLowerCase() === 'password');
+  let shown = false;
+  for (const { backendNodeId } of nodes.filter(isPassword)) shown ||= await isVisible(cdp, sessionId, backendNodeId);
+  for (const { frameId, frameSession } of shown ? [] : await separateFrames(cdp, sessionId)) {
+    const { backendNodeId } = await cdp.send('DOM.getFrameOwner', { frameId }, sessionId);
+    shown ||= await isVisible(cdp, sessionId, backendNodeId) && await showsPasswordField(cdp, frameSession);
+  }
+  await cdp.send('Target.setAutoAttach', { autoAttach: false, waitForDebuggerOnStart: false, flatten: true }, sessionId);
+  await cdp.send('DOM.disable', {}, sessionId);
+  return shown;
+}
 
 const LOGIN_FORM = `(() => {
   const secret = document.querySelector('input[type="password"]');
@@ -443,18 +491,16 @@ async function navigationError(start, startPath, errorText, ended) {
   return new Error(`could not open ${start.href} (${errorText}); is the app running?`);
 }
 
-function redirectError(redirects, { origin, login }) {
-  const shown = href => (new URL(href).origin === origin ? pathOf(new URL(href)) : href);
-  const list = redirects.map(([requested, landed]) => `${shown(requested)} redirected to ${shown(landed)}`).join(', ');
+function redirectError(path, landed, { origin, login }) {
   const signIn = login ? 'check --user and --password' : 'sign in first with --login <path> --user <name> --password <secret> or --cookie <name>=<value>';
-  return new Error(`${list}; pass the path it lands on, or ${signIn}`);
+  return new Error(`${path} redirected to ${shownFrom(origin, landed)}; pass the path it lands on, or ${signIn}`);
 }
 
 function responseOf(url, cookie, signal) {
   return new Promise((resolve, reject) => {
     const request = (url.protocol === 'https:' ? https : http).get(url, { headers: { cookie }, rejectUnauthorized: false, signal }, res => {
       res.destroy();
-      resolve({ status: res.statusCode, location: res.headers.location });
+      resolve({ status: res.statusCode });
     });
     request.on('error', reject);
   });
@@ -463,8 +509,8 @@ function responseOf(url, cookie, signal) {
 async function pageStatuses(cdp, sessionId, pages, paths, ended) {
   return Promise.all(pages.map(async (url, i) => {
     const { cookies } = await cdp.send('Network.getCookies', { urls: [url.href] }, sessionId);
-    const { status, location } = await responseOf(url, cookies.map(c => `${c.name}=${c.value}`).join('; '), ended);
-    return { path: paths[i], requested: url.href, status, landed: location && new URL(location, url).href };
+    const { status } = await responseOf(url, cookies.map(c => `${c.name}=${c.value}`).join('; '), ended);
+    return { path: paths[i], status };
   }));
 }
 
@@ -472,7 +518,7 @@ async function runCheck(cdp, args, check, run) {
   let pages = args.paths.map(p => new URL(p, args.origin));
   const [start] = pages;
   const site = { origin: start.origin, login: args.login };
-  const sameOriginPath = url => (url.origin === start.origin ? pathOf(url) : url.href);
+  const sameOriginPath = url => shownFrom(start.origin, url);
   let paths = pages.map(sameOriginPath);
   const sessionId = await openTab(cdp, paths, run);
   run.startPhase('checking');
@@ -483,26 +529,44 @@ async function runCheck(cdp, args, check, run) {
     paths = pages.map(sameOriginPath);
   }
   const rest = await watchRest(cdp, sessionId);
+  const landings = new Map();
+  const landedOnLogin = async firstTime => {
+    const framesDrawFor = firstTime && await evaluate(cdp, sessionId, 'window.length') ? REST_LIMIT_MS : 0;
+    const limit = Date.now() + framesDrawFor;
+    run.extend(framesDrawFor);
+    let shown = await showsPasswordField(cdp, sessionId);
+    while (!shown && !run.ended.aborted && Date.now() < limit) {
+      await new Promise(resolve => setTimeout(resolve, IDLE_WAIT_MS));
+      shown = await showsPasswordField(cdp, sessionId);
+    }
+    return shown;
+  };
   const load = async (i, width) => {
     await setWidth(cdp, sessionId, width);
     rest.newPage();
-    await visit(cdp, sessionId, pages[i], paths[i], run);
+    const refuse = landed => redirectError(paths[i], landed, site);
+    const redirect = await visit(cdp, sessionId, pages[i], paths[i], run, to => to.origin === pages[i].origin || run.stop(refuse(to)));
     await rest.atRest(run);
     const landed = await landedOn(cdp, sessionId, pages[i]);
-    if (!samePage(landed, pages[i])) throw redirectError([[pages[i].href, landed.href]], site);
+    if (!samePage(landed, redirect?.to ?? pages[i])) throw refuse(landed);
+    if (!redirect) return;
+    if (!sameAddress(redirect.to, pages[i]) && await landedOnLogin(!landings.has(paths[i]))) throw refuse(redirect.to);
+    if (redirect.status >= 400) throw new Error(`pages did not load: ${paths[i]} redirected to ${sameOriginPath(redirect.to)} (${redirect.status})`);
+    landings.set(paths[i], sameOriginPath(redirect.to));
   };
   const checkLoaded = options => evaluate(cdp, sessionId, `(${check})({ ...${JSON.stringify(args.keys ? { ...options, keys: true } : options)}, resize: ${RESIZE_IN_PAGE} })`);
   const report = { findings: [], breakpoints: [] };
   for (const [i, path] of paths.entries()) {
     for (const [n, width] of (args.widths ?? DEFAULT_WIDTHS).entries()) {
       await load(i, width);
-      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, site, run.ended);
+      if (i === 0 && n === 0) await checkStatuses(cdp, sessionId, pages, paths, run.ended);
       report.findings.push(...(await checkLoaded({ paths: [path], widths: [width], statics: n === 0, sweep: false })).findings);
     }
     await load(i, SWEEP_FROM);
     report.breakpoints.push(...(await checkLoaded({ paths: [path], widths: [], range: [SWEEP_FROM, SWEEP_TO] })).breakpoints);
   }
   if (args.screenshots) report.screenshots = await takeScreenshots(cdp, sessionId, { pages, paths, load, settle: () => rest.atRest(run) });
+  if (landings.size) report.redirects = [...landings].map(([path, landed]) => ({ path, landed }));
   return report;
 }
 
@@ -556,10 +620,8 @@ async function withoutMissing(cdp, sessionId, pages, paths, ended) {
   return pages.filter((_, i) => !GONE.includes(statuses[i].status));
 }
 
-async function checkStatuses(cdp, sessionId, pages, paths, site, ended) {
+async function checkStatuses(cdp, sessionId, pages, paths, ended) {
   const statuses = await pageStatuses(cdp, sessionId, pages, paths, ended);
-  const redirects = statuses.filter(s => s.status >= 300 && s.status < 400 && s.landed);
-  if (redirects.length) throw redirectError(redirects.map(s => [s.requested, s.landed]), site);
   const missing = statuses.filter(s => s.status >= 400);
   if (missing.length) throw new Error(`pages did not load: ${missing.map(s => `${s.path} (${s.status})`).join(', ')}`);
 }
