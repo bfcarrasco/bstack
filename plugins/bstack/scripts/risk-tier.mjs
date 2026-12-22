@@ -45,11 +45,13 @@ const OTHER_REASONS_SHOWN = 12;
 export const WEAKENED = 'weakened check: ';
 const AUTH = 'auth or secrets code';
 const isAuthReason = why => why.startsWith(`${AUTH}: `);
+const AUTH_WORDS = 'auth|login|session|permission|password|secret|crypt|oauth|token';
+const neverAuthCode = p => STYLESHEET.test(p) || runnableTest(p) || isProse(p);
 const PATH_RULES = [
   [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
   [SCHEMA_FILE, 'schema or migration file'],
   [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [/(auth|login|session|permission|password|secret|crypt|oauth|token)[^/]*$/i, AUTH, q => STYLESHEET.test(q) || runnableTest(q) || isProse(q)],
+  [new RegExp(`(${AUTH_WORDS})[^/]*$`, 'i'), AUTH, neverAuthCode],
   [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
 ];
 
@@ -815,6 +817,11 @@ function notPlain(f) {
   return f.binary || showsWhatChanged(f) ? null : `no change shown: ${f.path}`;
 }
 
+const ENV_FILE = /(^|\/)\.env(\.[^/]*)?$/i;
+const NAMES_AUTH = new RegExp(`${AUTH_WORDS}|credential`, 'i');
+const isAuthPath = p => ENV_FILE.test(p) || (NAMES_AUTH.test(p) && !neverAuthCode(p));
+const authPathOf = f => [f.path, f.oldPath].filter(Boolean).map(p => p.replace(/\\/g, '/')).find(isAuthPath);
+
 const LISTED = /^listed in /;
 
 // Whether a PR with this diff merges without a verdict and is judged afterwards, and when not, the first reason.
@@ -823,7 +830,9 @@ export function fastLane(diff, { tier, reasons }, { exposure = 'external' } = {}
   if (exposure !== 'internal') return because('the base branch does not mark the repo internal');
   if (!/^\s*diff --git /.test(diff)) return because('empty or unparsed diff');
   if (!(tier < 2)) return because(`tier 2: ${reasons.find(why => LISTED.test(why) || INTERNAL_TIER_2.has(why.split(': ')[0])) ?? 'see reasons'}`);
-  const judgedFirst = reasons.find(why => why.startsWith(WEAKENED)) ?? reasons.find(isAuthReason) ?? parseDiff(diff).map(notPlain).find(Boolean);
+  const files = parseDiff(diff);
+  const authPath = files.map(authPathOf).find(Boolean);
+  const judgedFirst = reasons.find(why => why.startsWith(WEAKENED)) ?? (authPath ? `${AUTH}: ${authPath}` : files.map(notPlain).find(Boolean));
   if (judgedFirst) return because(judgedFirst);
   return tier === 0 ? because('tier 0: documents alone need no verdict') : { fastLane: true, notFastLane: null };
 }
