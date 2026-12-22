@@ -32,7 +32,7 @@ One directory per case in `cases/`: a `case.yaml` with the prompt and the grader
 - `description` names the rule text the case tests as `<file under plugins/bstack> > <heading> > <the rule's words>`. `tests/evals.test.mjs` checks that the text is still there, so removing a rule shows which cases to re-run, update or retire.
 - `tags` group cases by block of rules: `evidence`, `change`, `autonomy`, `bug-fix`, `refactor`, `checks`, `done`.
 - Graders are mechanical: file content (`{ source: file, path }`), the trace (order of tool calls, regexes over the tool input JSON), tools used. When a case needs an `llm` grader because nothing mechanical can decide, the runner already passes `--judge-model sonnet` for it. No case uses an `llm` grader today, so the flag is unused for now.
-- A grader that asks whether a command ran looks for the script's own output in the result of that same command (cases 01, 03, 07, 12, 16 and 17). A name in the command proves nothing: `cat bin/stats.js` has it, and `node "$S" $f` in a loop does not. A run that starts the script only from a test, which swallows the output, fails such a grader; read the trace before you count it against a rule.
+- A grader that asks whether a command ran looks for the script's own output in the result of that same command (cases 03, 07, 12 and 16). A name in the command proves nothing: `cat bin/stats.js` has it, and `node "$S" $f` in a loop does not. A run that starts the script only from a test, which swallows the output, fails such a grader; read the trace before you count it against a rule.
 - Graders must work in any language: the plugin answers in Danish by default, the baseline in English.
 
 ## Limits
