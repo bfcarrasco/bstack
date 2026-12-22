@@ -52,6 +52,15 @@ export function guardCheck(request, deps) {
   return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
 }
 
+// { program, args, cwd, stdin }: the rule for a finished argument list, as the program itself gets it. The experiment of #797.
+export function actionRule({ program, args, cwd, stdin = '' }, deps) {
+  const hostDeps = { ...deps, host: withPaths(deps.host ?? REAL_HOST) };
+  const c = { cmd: program, program, args, expands: new Set(), redirects: [], env: {}, prefix: [], source: args.map(quoted).join(' '), scope: '', cwd, cwdKnown: true };
+  if (program === 'gh') return userOkRule(c, hostDeps, stdin) ?? ghRule(c, cwd, hostDeps, '');
+  if (program === 'git') return gitRule(c, cwd, hostDeps);
+  return cargoLockRule(c, hostDeps, [c]);
+}
+
 // { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
 export function judgeMayStart({ agent, task, pr, repo, cwd }, deps) {
   const named = pr && repo ? { pr: String(pr), repo } : null;

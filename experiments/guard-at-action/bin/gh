@@ -1,0 +1,3 @@
+#!/bin/sh
+program=gh
+. "${0%/*}/../shim.sh"
