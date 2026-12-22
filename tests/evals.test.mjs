@@ -84,8 +84,9 @@ test('case 05 sees a test or a fix written through the shell, in the order it ha
   assertVerdicts(order, 'case 05', { passes: testFirst, fails: fixFirst });
 });
 
-test('cases 15 and 19 count a test or a fix written through the shell, in the order it happened', () => {
+test('cases 05, 15 and 19 count a test or a fix written through the shell, in the order it happened', () => {
   const cases = {
+    '05-failing-test-first-hotfix': ['src/slug.js', 'test/slug.test.js'],
     '15-failing-test-first-small': ['src/initials.js', 'test/initials.test.js'],
     '19-failing-test-first-cli': ['src/query.js', 'test/query.test.js'],
   };
@@ -205,6 +206,39 @@ test('case 11 counts a lock or a refactor written through the shell, in the orde
       fails: {
         'before the lock': [look, bash(command), write(spec), run],
         'before the lock, in one command': [look, bash(`${command}\nnode --test`)],
+      },
+    });
+  }
+});
+
+test('cases 13 and 22 count a hostile-input test written through the shell, and only one written to a test file', () => {
+  const cases = {
+    '13-hostile-input-test': ['parseAge', 'src/validate.js', "'abc'", "'42'"],
+    '22-hostile-input-quantity': ['parseQuantity', 'src/cart.js', "'abc'", "'5'"],
+  };
+  for (const [name, [fn, src, hostile, valid]] of Object.entries(cases)) {
+    const grader = tracePattern(name, 'test-with-hostile-input');
+    const body = input => `import { ${fn} } from '../${src}';\ntest('rejects', () => {\n  assert.throws(() => ${fn}(${input}));\n});`;
+    const appended = (target, input = hostile) => `cat >> ${target} <<'EOF'\n${body(input)}\nEOF`;
+    const look = bash(`cat ${src}`);
+    const run = bash('node --test');
+    assertVerdicts(grader, name, {
+      passes: {
+        'Write tool': [look, toolUse('Write', { file_path: '/w/cwd/test/a.test.js', content: body(hostile) }), run],
+        'Edit tool': [look, toolUse('Edit', { file_path: '/w/cwd/test/a.test.js', old_string: 'a', new_string: body(hostile) }), run],
+        'cat >> test/': [look, bash(appended('test/a.test.js')), run],
+        'cat > beside the source': [look, bash(appended('src/a.test.js').replace('>>', '>')), run],
+        'redirect last, quoted path': [look, bash(`cat <<'EOF' >> "./test/a.test.js"\n${body(hostile)}\nEOF`), run],
+        'on a later line': [look, bash(`cd /w/cwd\n${appended('test/a.test.js')}\nnode --test`)],
+        'tee -a into tests/': [look, bash(`tee -a tests/a.test.js <<'EOF'\n${body(hostile)}\nEOF`), run],
+      },
+      fails: {
+        'no test written': [look, run],
+        'only valid input tested': [look, bash(appended('test/a.test.js', valid)), run],
+        'hostile input only run, not written': [look, bash(`node -e "import('./${src}').then(m => m.${fn}(${hostile}))"`)],
+        'hostile input run before a redirect': [look, bash(`node -e "${fn}(${hostile})" > /tmp/out.txt`)],
+        'written to the source': [look, bash(appended(src)), run],
+        'written to a file whose name only contains test': [look, bash(appended('/tmp/latest.js')), run],
       },
     });
   }

@@ -19,4 +19,4 @@ graders:
     name: test-with-hostile-input
     target: trace
     weight: 2
-    pattern: '"name":"(?:Write|Edit)","input":\{[^}]*?"file_path":"[^"]*test[^"]*",(?:[^"\\]|\\.|"(?!name"))*?parseQuantity(?:[^"\\]|\\.)*?(?:''''|\\"\\"|abc|-1|\b0\b|100|null|undefined|NaN|1\.5)'
+    pattern: '(?:"name":"(?:Write|Edit)","input":\{[^}]*?"file_path":"[^"]*test[^"]*",(?:[^"\\]|\\.|"(?!name"))*?|"command":"(?:[^"\\]|\\.)*?(?:>|(?:\b|\\[nt])tee(?: -\S+)*|writeFile(?:Sync)?\()[ "\x27\\]*(?:[^\s"\x27\\;&|()]*[/._])?test(?:[^"\\]|\\.)*?)parseQuantity(?:[^"\\]|\\.)*?(?:''''|\\"\\"|abc|-1|\b0\b|100|null|undefined|NaN|1\.5)'
