@@ -22,7 +22,7 @@ import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
-import { LABELS, blockingOnHead, ciState, judgedResults, mergeCheck as mergeRule, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
+import { LABELS, blockingOnHead, ciState, judgedResults, mergeCheck, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
@@ -35,7 +35,7 @@ const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
 const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: tell the owner, and with their OK set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json. A new session then has the tool.';
 
-// --- entry points: neutral JSON in and out, the same for every agent's adapter ----------------------
+// --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
 // { kind: 'shell', command, dialect: 'posix', cwd, timeoutMs, background, backgroundOption, session, call }
@@ -52,38 +52,14 @@ export function guardCheck(request, deps) {
   return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
 }
 
-// { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
-export function judgeMayStart({ agent, task, pr, repo, cwd }, deps) {
-  const named = pr && repo ? { pr: String(pr), repo } : null;
-  return verdictOf(judgedHeadRule({ agent, task, named }, cwd || process.cwd(), deps));
-}
-
-// { pr, repo, cwd, session? }: may this PR merge now; a pass holds the repo's merge lock for the merge.
-export function mergeCheck({ pr, repo, cwd, session } = {}, deps) {
-  return verdictOf(mergeRule({ pr, repo, cwd: cwd || process.cwd(), session }, { ...deps, host: withPaths(deps.host ?? REAL_HOST) }));
-}
-
-// { agent, task, model, cwd } -> { model?, task? }: the model a judge or worker starts on and the task
-// it starts with: the model whenever the table names one, the task only when a fix round adds to it. A
-// model the caller names for a worker wins: it is a cost choice, not a gate.
-export function agentPlan({ agent, task, model, cwd }, deps) {
-  const role = roleOf(agent);
-  if (!role || (role === 'worker' && model)) return {};
-  const prompt = String(task ?? '');
-  const at = cwd || process.cwd();
-  const row = agentRow(role, prompt, at, deps);
-  const brief = role === 'judge' ? fixRound(prompt, at, deps) : '';
-  return { ...(row?.model ? { model: row.model } : {}), ...(brief ? { task: `${prompt}\n\n${brief}` } : {}) };
-}
-
-// --- Claude Code adapter: its PreToolUse payload to an entry point's request, and the result back ----
+// --- Claude Code adapter: its PreToolUse payload to the guard's rules, and the reason back -----------
 export function decide(input, deps) {
   const tool = String(input.tool_name ?? '');
   const given = input.tool_input ?? {};
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
   if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
-  if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps)) ?? modelRule(given, cwd || process.cwd(), deps);
+  if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(given, cwd || process.cwd(), deps) ?? modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (tool === 'PowerShell') return USE_BASH;
   if (tool !== 'Bash') return null;
@@ -159,9 +135,9 @@ const singlePr = prompt => {
 };
 
 // Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
-function judgedHeadRule({ agent: type, task: prompt, named: given }, cwd, deps) {
+function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
   const kind = typeof type === 'string' ? kindOf(type) : null;
-  const named = kind && (given ?? (typeof prompt === 'string' ? singlePr(prompt) : null));
+  const named = kind && typeof prompt === 'string' ? singlePr(prompt) : null;
   if (!named) return null;
   const { pr, repo } = named;
   try {
@@ -760,7 +736,7 @@ function t3MergeRule({ input, cwd, session, call }, deps) {
   const refused = T3_MERGE_INPUT.find(([holds]) => !holds(input))?.[1];
   if (refused) return `${refused} ${T3_MERGE_FORM}`;
   const { number: pr, repository: repo, expectedHeadSha: expectedHead } = input;
-  return mergeRule({ pr, repo, expectedHead, cwd: cwd || process.cwd(), session }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
+  return mergeCheck({ pr, repo, expectedHead, cwd: cwd || process.cwd(), session }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
 }
 
 function mcpRule(request, deps) {
@@ -814,14 +790,6 @@ export const realDeps = {
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
-const agentStartDeps = () => agentDeps(runGh);
-export const ENTRY_POINTS = {
-  'guard.check': { run: guardCheck, deps: () => realDeps },
-  'merge.check': { run: mergeCheck, deps: () => realDeps },
-  'judge.mayStart': { run: judgeMayStart, deps: agentStartDeps },
-  'agent.plan': { run: agentPlan, deps: agentStartDeps },
-};
-
 async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
@@ -831,7 +799,7 @@ async function main() {
     if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } }));
     return;
   }
-  const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentStartDeps() : realDeps;
+  const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentDeps(runGh) : realDeps;
   const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
