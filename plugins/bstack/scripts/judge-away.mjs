@@ -3,7 +3,7 @@
 //   judge-away.mjs start < { pr, repo, links, environments, quota? }
 //   judge-away.mjs wait <pr> -R owner/repo [--minutes <n>]
 //   judge-away.mjs clean
-// `start` reads T3's own answers (links, and per linked machine its capabilities and projects) and prints
+// `start` reads T3's own answers (links, and per linked machine its platform, capabilities and projects) and prints
 // { judge: 'away', delegate } with the delegate_task call, { judge: 'here', why } when no other machine can take it,
 // or { judge: 'none', why } when the guard would refuse a judge on this head. `wait` ends when the head has a verdict,
 // or exits 1 after its minutes, so a builder is woken also when the other machine went off. `clean` runs in the judge's

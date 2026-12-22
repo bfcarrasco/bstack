@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 const LANE_ENV_TESTS = fileURLToPath(new URL('./lane-env.test.mjs', import.meta.url));
 const MACHINE_VALUES = 'export CARGO_TARGET_DIR=/machine-target TMPDIR=/machine-tmp\n';
 
-test('#518: the lane-env tests pass whatever SHLVL, HOME, TMPDIR, CARGO_TARGET_DIR and BASH_ENV the parent shell has', { skip: process.platform === 'win32' }, async () => {
+test('#518: the lane-env tests pass whatever SHLVL, HOME, TMPDIR, CARGO_TARGET_DIR and BASH_ENV the parent shell has', async () => {
   const machine = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bstack-parent-shell-')));
   try {
     const home = path.join(machine, 'home');

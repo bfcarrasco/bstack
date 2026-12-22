@@ -4,7 +4,7 @@
 //   place.mjs machines <owner/repo>... [--round <file>]   which machines a round uses (#537)
 //   place.mjs pick [--round <file>] [--queue <file>] [--builders <n>]
 // The round is read from stdin without --round: { links, environments, quota, pin?, normal? }, T3's own answers (links,
-// and per machine capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }:
+// and per machine platform, capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }:
 // `args` goes to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
 // own { repo, tickets }, and prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
 // on it and extra constraints for its brief; per waiting ticket why no machine may take it now. `pin` maps a ticket to
@@ -84,6 +84,7 @@ const accountsIn = (q = {}) => id => q[id]?.account ?? normalOf(id);
 const utc = epoch => `${new Date(epoch * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 const repoOf = ref => ref.slice(0, ref.lastIndexOf('#'));
 const onGithub = p => /^github\.com\/(.+)$/.exec(p.repositoryIdentity?.canonicalKey?.toLowerCase() ?? '')?.[1];
+const LINUX_ONLY_REPOS = new Set(['bfcarrasco/bstack']);
 const sameName = (a, b) => a.split('/')[1] === b.split('/')[1];
 
 // A repo that moved keeps its old owner in T3, on each machine by itself, so a name that does not match is looked up.
@@ -93,6 +94,12 @@ function projectOf(env, repo, currentName) {
   return projects.find(p => onGithub(p) === wanted)
     ?? projects.sort((a, b) => sameName(onGithub(b), wanted) - sameName(onGithub(a), wanted))
       .find(p => currentName(onGithub(p))?.toLowerCase() === wanted);
+}
+
+function unfitFor(env, repo, currentName, repoName = repo) {
+  if (!projectOf(env, repo, currentName)) return `has no clone of ${repoName}`;
+  if (!LINUX_ONLY_REPOS.has(repo.toLowerCase()) || env.platform?.os === 'linux') return null;
+  return `is ${env.platform?.os ? `on ${env.platform.os}` : 'on an unknown platform'}, and lanes of ${repoName} run on Linux only`;
 }
 
 function offReason(link, env) {
@@ -120,12 +127,12 @@ function lanesOn(env) {
 export function machines(round, repos, currentName = name => name) {
   if (!round.links?.environmentId || !Array.isArray(round.environments)) throw new Error('machines needs links and environments');
   if (!repos.length) throw new Error('machines needs at least one owner/repo');
-  const all = machinesOf(round).map(m => ({ ...m, lacks: m.off ? repos : repos.filter(repo => !projectOf(m.env, repo, currentName)) }));
+  const all = machinesOf(round).map(m => ({ ...m, unfit: m.off ? [] : repos.map(repo => unfitFor(m.env, repo, currentName)).filter(Boolean) }));
   const on = all.filter(m => !m.off);
-  const usable = on.filter(m => m.lacks.length < repos.length).map(m => m.id);
+  const usable = on.filter(m => m.unfit.length < repos.length).map(m => m.id);
   const off = all.filter(m => m.off).map(m => m.id);
   const title = m => (m.label ? `${machineName(m.id)} (${m.label})` : machineName(m.id));
-  const skipped = all.flatMap(m => (m.off ? [`${title(m)} is off: ${m.off}`] : m.lacks.map(repo => `${title(m)} has no clone of ${repo}`)));
+  const skipped = all.flatMap(m => (m.off ? [`${title(m)} is off: ${m.off}`] : m.unfit.map(why => `${title(m)} ${why}`)));
   if (!usable.length) throw new Error(`no machine can take a lane for ${repos.join(', ')}: ${skipped.join('; ')}`);
   const seen = new Set();
   const running = on.flatMap(m => lanesOn(m.env).flatMap(ref => {
@@ -147,8 +154,9 @@ function slotsOf({ repo, keepsNormal, environments, quota: q = {}, now, currentN
   const slots = [];
   const skipped = [];
   for (const env of environments) {
+    const unfit = unfitFor(env, repo, currentName, 'the repo');
+    if (unfit) { skipped.push(`${machineName(env.environmentId)} ${unfit}`); continue; }
     const project = projectOf(env, repo, currentName);
-    if (!project) { skipped.push(`${machineName(env.environmentId)} has no clone of the repo`); continue; }
     const ids = claudeIds(env);
     for (const id of new Set(ids.map(accountOf))) {
       const profiles = ids.filter(other => accountOf(other) === id);

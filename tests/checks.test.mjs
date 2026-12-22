@@ -256,7 +256,6 @@ test('the CLI runs every command in a real repo and reports why nothing was post
     fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\necho "no pull requests found" >&2\nexit 1\n', { mode: 0o755 });
-    fs.writeFileSync(path.join(bin, 'gh.cmd'), '@echo no pull requests found 1>&2\r\n@exit /b 1\r\n');
     fs.writeFileSync(path.join(repo, '.github', 'bstack-checks.txt'), [
       '# the gate',
       'node -e "console.log(\'first ran\'); process.exit(1)"',

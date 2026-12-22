@@ -98,7 +98,6 @@ test('a command that is killed ends with a failing exit code', async () => {
   assert.match(killed.out, /^listening$/m);
 });
 
-// Windows ends the command with its supervisor: libuv puts a child in a job that closes with its parent.
 test('a killed supervisor is told apart from a command that ended, and a command that outlives it is still waited on', async () => {
   const gate = path.join(tmp, 'gate-supervisor');
   const going = await run(opensWith(gate), '--for', '1');
@@ -106,16 +105,14 @@ test('a killed supervisor is told apart from a command that ended, and a command
   const { supervisor } = JSON.parse(fs.readFileSync(runFile(going, 'run.json'), 'utf8'));
   process.kill(supervisor, 'SIGKILL');
   const { pid } = JSON.parse(fs.readFileSync(runFile(going, 'child.json'), 'utf8'));
-  if (process.platform !== 'win32') {
-    const orphan = await bounded(['wait', '--for', '1', going.handle]);
-    assert.equal(orphan.code, STILL_RUNNING, orphan.out);
-  }
+  const orphan = await bounded(['wait', '--for', '1', going.handle]);
+  assert.equal(orphan.code, STILL_RUNNING, orphan.out);
   fs.writeFileSync(gate, '');
   await untilGoes(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the command ends');
   const lost = await bounded(['wait', going.handle]);
   assert.equal(lost.code, 1, lost.out);
   assert.match(lost.out, /^ended, exit code unknown: its supervisor was stopped/);
-  if (process.platform !== 'win32') assert.match(lost.out, /^7 passed$/m);
+  assert.match(lost.out, /^7 passed$/m);
 });
 
 const descendantsOf = pid => {
@@ -125,7 +122,6 @@ const descendantsOf = pid => {
   return tree;
 };
 const treeKill = pid => {
-  if (process.platform === 'win32') return execFileSync('taskkill', ['/T', '/F', '/PID', String(pid)]);
   for (const id of descendantsOf(pid)) try { process.kill(id, 'SIGKILL'); } catch { /* ended already */ }
 };
 
@@ -174,19 +170,13 @@ test('a program that does not exist is told as such', async () => {
   assert.match(missing.out, /^could not start: .*ENOENT/);
 });
 
-test('arguments reach the command as given, also through a .cmd on Windows', async () => {
+test('arguments reach the command as given', async () => {
   const args = ['two words', 'a&b|c', '100%PATH%', 'say "hi"', 'back\\slash\\', '^caret', '', '$HOME'];
   const print = path.join(tmp, 'print args.mjs');
   fs.writeFileSync(print, 'console.log(JSON.stringify(process.argv.slice(2)));');
-  const shim = path.join(tmp, 'shim dir', 'tool.cmd');
-  fs.mkdirSync(path.dirname(shim));
-  fs.writeFileSync(shim, `@"${process.execPath}" "${print}" %*\r\n`);
-  for (const command of [[process.execPath, print], ...(process.platform === 'win32' ? [[shim], ['tool']] : [])]) {
-    const pathName = Object.keys(isolated).find(name => name.toUpperCase() === 'PATH');
-    const printed = await bounded(['run', ...command, ...args], { env: { [pathName]: `${path.dirname(shim)}${path.delimiter}${isolated[pathName]}` } });
-    assert.equal(printed.code, 0, printed.out);
-    assert.deepEqual(JSON.parse(fs.readFileSync(printed.log, 'utf8')), args, command.join(' '));
-  }
+  const printed = await bounded(['run', process.execPath, print, ...args]);
+  assert.equal(printed.code, 0, printed.out);
+  assert.deepEqual(JSON.parse(fs.readFileSync(printed.log, 'utf8')), args);
 });
 
 test('the guard holds for the command inside: cargo without the lock, a push to main and gh are refused and not started', async () => {

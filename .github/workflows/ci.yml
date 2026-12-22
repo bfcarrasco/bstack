@@ -16,16 +16,14 @@ jobs:
   check:
     name: check (ubuntu-latest)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      TEST_FILES: 'tests/*.test.mjs'
-    steps: &check-steps
+    timeout-minutes: 10
+    steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Tests (guard, risk tier, verdict hook, shell parsing), failing on anything left in the temp folder
-        run: node tools/temp-leaks.mjs node --test --test-timeout=900000 '${{ env.TEST_FILES }}'
+        run: node tools/temp-leaks.mjs node --test --test-timeout=480000 "tests/*.test.mjs"
       - name: Plugin structure, markdown total and public-content check
         env:
           BSTACK_PRIVATE_NAMES: ${{ secrets.BSTACK_PRIVATE_NAMES }}
@@ -33,33 +31,17 @@ jobs:
       - name: Hooks start and emit valid JSON
         run: node tools/hooks-smoke.mjs
 
-  windows-part:
-    name: windows part (${{ matrix.part }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - part: browser
-            tests: browser-check-run
-          - part: real cargo
-            tests: '@(cargo-lock|cargo-lock-cleanup|preview)'
-          - part: the rest
-            tests: '!(browser-check-run|cargo-lock|cargo-lock-cleanup|preview)'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    env:
-      TEST_FILES: 'tests/${{ matrix.tests }}.test.mjs'
-    steps: *check-steps
-
   windows:
     name: check (windows-latest)
-    needs: windows-part
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 2
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
-      - name: Every Windows part passed
-        run: test "${{ needs.windows-part.result }}" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Hooks start and emit valid JSON
+        run: node tools/hooks-smoke.mjs
 
   validate:
     runs-on: ubuntu-latest

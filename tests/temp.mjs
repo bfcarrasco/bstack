@@ -3,7 +3,7 @@
 // is removed when the process exits, passed or failed; a process that was killed leaves it, and the next process that
 // imports this module takes it over once its pid is gone, if the folder holds the marker file this module writes; a folder
 // that only has the name is never touched. Import it before any module that reads the temp folder on load.
-// The names are short because Windows paths stop at 260 characters and Chrome's socket path in the profile at 108.
+// The names are short because Chrome's socket path in the profile stops at 108 characters.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

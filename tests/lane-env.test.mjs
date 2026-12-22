@@ -53,7 +53,7 @@ const bashPrefix = tmp => `__bstack_tmp=${q(tmp)}; `
 
 const SHOW_LANE = 'printf "%s|%s|%s\\n" "${CARGO_TARGET_DIR-unset}" "$TMPDIR" "$(ulimit -Sc)"';
 
-test("#260: in every mode, a Bash call inside a worktree keeps the shared target dir and writes temp files in the lane, with its command text unchanged", { skip: process.platform === 'win32' }, () => {
+test("#260: in every mode, a Bash call inside a worktree keeps the shared target dir and writes temp files in the lane, with its command text unchanged", () => {
   const root = fakeLane('lane-a');
   const cache = fresh('cache');
   fs.mkdirSync(path.join(root, 'crates', 'app'), { recursive: true });
@@ -84,7 +84,7 @@ test('#260: no shell call is rewritten: the guard is the only shell hook, and th
   assert.equal(fs.existsSync(path.join(cache, 'bstack')), false);
 });
 
-test('#265: the env file runs the lane code, and only inside a worktree', { skip: process.platform === 'win32' }, () => {
+test('#265: the env file runs the lane code, and only inside a worktree', () => {
   const root = fakeLane('same-code');
   const cache = fresh('cache');
   const out = spawnSync(process.execPath, [HOOK, '--bash-lane'], { cwd: root, encoding: 'utf8', env: cacheEnv(cache) });
@@ -93,7 +93,7 @@ test('#265: the env file runs the lane code, and only inside a worktree', { skip
   assert.deepEqual([outside.status, outside.stdout], [0, '']);
 });
 
-test('#238: from a worktree subfolder that links outside the worktree, the env-file line and the lane script see the lane', { skip: process.platform === 'win32' }, () => {
+test('#238: from a worktree subfolder that links outside the worktree, the env-file line and the lane script see the lane', () => {
   const root = fakeLane('linked');
   const cache = fresh('cache');
   const elsewhere = fresh('elsewhere');
@@ -103,7 +103,7 @@ test('#238: from a worktree subfolder that links outside the worktree, the env-f
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, `/shared|${path.join(laneDir(cache, root), 'tmp')}|0\n`, '']);
 });
 
-test('#265: a Bash call outside agent worktrees, in the same session, keeps its environment', { skip: process.platform === 'win32' }, () => {
+test('#265: a Bash call outside agent worktrees, in the same session, keeps its environment', () => {
   const cache = fresh('cache');
   const repo = fresh('plain');
   fs.mkdirSync(path.join(repo, '.claude', 'worktrees', 'w1'), { recursive: true });
@@ -142,7 +142,7 @@ function fakeCargo() {
 }
 const BUILD_AND_RUN = 'cargo build && ./target/debug/app';
 
-test('B2: when the lane tmp cannot be written from inside the command, the inherited TMPDIR stays', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('B2: when the lane tmp cannot be written from inside the command, the inherited TMPDIR stays', { skip: process.getuid?.() === 0 }, () => {
   const root = fakeLane('ro-tmp');
   const cache = fresh('cache');
   const laneTmp = path.join(laneDir(cache, root), 'tmp');
@@ -193,7 +193,7 @@ test('finding 3: a worktree nested in another worktree is its own lane', () => {
   assert.equal(laneRoot(path.join(outer, 'src')), outer);
 });
 
-test("N1: the lane values are always set first, so a command's own assignment still wins for that command", { skip: process.platform === 'win32' }, () => {
+test("N1: the lane values are always set first, so a command's own assignment still wins for that command", () => {
   const root = fakeLane('assign');
   const cache = fresh('cache');
   const lane = laneDir(cache, root);
@@ -202,7 +202,7 @@ test("N1: the lane values are always set first, so a command's own assignment st
   assert.ok(fs.statSync(path.join(lane, 'tmp')).isDirectory());
 });
 
-test("a worktree path with a quote stays one word", { skip: process.platform === 'win32' }, () => {
+test("a worktree path with a quote stays one word", () => {
   const root = fakeLane("it's");
   const cache = fresh("ca'che");
   const tmp = path.join(laneDir(cache, root), 'tmp');
@@ -210,7 +210,7 @@ test("a worktree path with a quote stays one word", { skip: process.platform ===
   assert.equal(out.stdout.trim(), tmp);
 });
 
-test('a backslash in a worktree name on POSIX is part of the name', { skip: process.platform === 'win32' }, () => {
+test('a backslash in a worktree name on POSIX is part of the name', () => {
   const parent = path.dirname(fakeLane('fix'));
   const [a, b] = ['fix\\a', 'fix\\b'].map(name => path.join(parent, name));
   for (const dir of [a, b]) fs.mkdirSync(dir);
@@ -226,7 +226,7 @@ test('a prune that cannot be started does not make the session start fail', () =
   assert.deepEqual([out.status, out.stderr], [0, '']);
 });
 
-test('findings 4 and 6: the lane creates nothing in the worktree, and nothing for a removed one', { skip: process.platform === 'win32' }, () => {
+test('findings 4 and 6: the lane creates nothing in the worktree, and nothing for a removed one', () => {
   const root = fakeLane('untouched');
   fs.mkdirSync(path.join(root, 'target'));
   fs.writeFileSync(path.join(root, 'target', 'keep.txt'), 'tracked');
@@ -252,13 +252,12 @@ test('finding 7: the lane script never fails, so it can never block a shell call
   assert.deepEqual([unprepared.status, unprepared.stderr], [0, '']);
   const notJson = spawnSync(process.execPath, [HOOK], { input: 'not json', encoding: 'utf8', env: cacheEnv(fresh('cache')) });
   assert.deepEqual([notJson.status, notJson.stdout, notJson.stderr], [0, '', '']);
-  if (process.platform === 'win32') return;
   const inherited = fresh('inherited-tmp');
   const out = runInSession('echo "$TMPDIR [${CARGO_TARGET_DIR-unset}]"', root, cacheFile, { TMPDIR: inherited, CARGO_TARGET_DIR: '/shared' });
   assert.deepEqual([out.status, out.stdout, out.stderr], [0, `${inherited} [/shared]\n`, ''], 'a lane that cannot be prepared keeps the inherited environment');
 });
 
-test('finding 1: a temp dir made inside a lane is outside every repo', { skip: process.platform === 'win32' }, () => {
+test('finding 1: a temp dir made inside a lane is outside every repo', () => {
   const root = fakeLane('mktemp');
   const cache = fresh('cache');
   const out = runInSession('cd "$(mktemp -d)" && git rev-parse --show-toplevel', root, cache);
@@ -314,7 +313,7 @@ test('#260: prune removes the session records the guard no longer reads, and kee
   assert.deepEqual(fs.readdirSync(path.join(cache, 'bstack')), ['lanes']);
 });
 
-test('#238: prune keeps a lane whose worktree it cannot see for lack of permission; a missing worktree, or one under a file, is gone', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('#238: prune keeps a lane whose worktree it cannot see for lack of permission; a missing worktree, or one under a file, is gone', { skip: process.getuid?.() === 0 }, () => {
   const cache = fresh('cache');
   const lanes = path.join(cache, 'bstack', 'lanes');
   const parent = fresh('locked');
@@ -334,7 +333,7 @@ test('#238: prune keeps a lane whose worktree it cannot see for lack of permissi
   assert.deepEqual(fs.readdirSync(lanes), ['live-0123abcd']);
 });
 
-test('prune follows no symlink: a linked bstack, lanes folder or lane entry is left alone', { skip: process.platform === 'win32' }, () => {
+test('prune follows no symlink: a linked bstack, lanes folder or lane entry is left alone', () => {
   const outside = fresh('outside');
   const victim = staleLane(path.join(outside, 'lanes'), 'victim-00000000');
   const linkedLanes = fresh('cache');
@@ -354,7 +353,7 @@ test('prune follows no symlink: a linked bstack, lanes folder or lane entry is l
   assert.ok(fs.lstatSync(path.join(linkedEntry, 'bstack', 'lanes', 'link-00000000')).isSymbolicLink());
 });
 
-test('an undeletable lane is reported and the others are still pruned', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, () => {
+test('an undeletable lane is reported and the others are still pruned', { skip: process.getuid?.() === 0 }, () => {
   const cache = fresh('cache');
   const lanes = path.join(cache, 'bstack', 'lanes');
   const stuck = staleLane(lanes, 'stuck-00000000');

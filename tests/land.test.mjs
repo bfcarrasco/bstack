@@ -644,7 +644,6 @@ test('#585: the worktree a lane removes while its own shell stands in it leaves 
   await once(shell, 'spawn');
   spawnSync(command, { shell: true });
   assert.equal(repo.git(['worktree', 'list', '--porcelain']).includes(tree), false, 'git forgets the worktree');
-  if (process.platform === 'win32') assert.equal(fs.existsSync(tree), true, 'Windows keeps the folder a process stands in');
 
   const held = path.join(path.dirname(repo.main), 'held');
   fs.mkdirSync(path.join(held, 'sub', 'empty'), { recursive: true });

@@ -1,4 +1,4 @@
 # The commands of CI's check job (.github/workflows/ci.yml), in its order.
-node tools/temp-leaks.mjs node --test --test-timeout=900000 "tests/*.test.mjs"
+node tools/temp-leaks.mjs node --test --test-timeout=480000 "tests/*.test.mjs"
 node tools/check-plugin.mjs
 node tools/hooks-smoke.mjs
