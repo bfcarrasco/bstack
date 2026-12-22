@@ -5,6 +5,8 @@ description: Set up bstack on a machine: auto-update on, AI attribution off, git
 
 # Setup
 
+On Windows, start with [the Bash tool](#the-bash-tool-on-windows): without it no command below runs.
+
 In every Claude config dir (`~/.claude`, and each `~/.claude*` used through `CLAUDE_CONFIG_DIR`), bring `settings.json` to this state, changing only these keys:
 
 ```json
@@ -25,6 +27,22 @@ Then check, one line each:
 5. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-status.mjs" <each config dir>` compares each install with main. Behind: run the update it prints, with the owner's OK.
 
 Changes take effect in the next session.
+
+## The Bash tool on Windows
+
+The guard refuses PowerShell, so a session where Claude Code does not find Git Bash has no shell. Check a fresh session of each config dir, lean ones too:
+
+1. This session answers for its own config dir: is `Bash` among its tools?
+2. For each other dir the owner runs this in a new PowerShell window. Do not run it yourself: a command started from a session inherits its `PATH` and settings, and can answer wrong.
+   ```powershell
+   $env:CLAUDE_CONFIG_DIR = '<config dir>'; (claude -p hi --output-format stream-json --verbose | Select-String '"subtype":"init"' | Select-Object -First 1).Line -match '"Bash"'
+   ```
+   `True`: the tool is there.
+3. Missing: find `bin\bash.exe` in Git's folder (usually `C:\Program Files\Git`; else the owner runs `where.exe git`). No Git for Windows: the owner installs it. Show the owner this key for that dir's `settings.json`, with the path found, and write it only with their OK, keeping the other `env` keys:
+   ```json
+   { "env": { "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe" } }
+   ```
+4. Check that dir again in a new session.
 
 ## The lean profile
 
