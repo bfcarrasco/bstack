@@ -288,6 +288,51 @@ test('a cargo command runs under the target lock, any other command as written',
   assert.equal(underTargetLock('npm test'), 'npm test');
 });
 
+test('#708: after a failed command the worktree stays on its branch and commit, also when the run is killed, and the failure is only named', () => {
+  for (const killedInRun of [0, 1, 2]) {
+    const dir = tempFolder('bstack-checks-head-');
+    try {
+      const repo = path.join(dir, 'repo');
+      const seen = path.join(dir, 'seen');
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8', stdio: 'pipe' });
+      fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
+      fs.writeFileSync(path.join(repo, '.github', 'bstack-checks.txt'), 'node check.mjs\n');
+      fs.writeFileSync(path.join(repo, 'check.mjs'), `import fs from 'node:fs';
+fs.appendFileSync(${JSON.stringify(seen)}, fs.readFileSync('.git/HEAD'));
+if (fs.readFileSync(${JSON.stringify(seen)}, 'utf8').trim().split('\\n').length === ${killedInRun}) process.kill(Number(process.env.RUNNER), 'SIGKILL');
+process.exit(1);
+`);
+      git('init', '-q', '-b', 'main');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'base');
+      git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+      git('checkout', '-q', '-b', 'feature');
+      git('commit', '-q', '--allow-empty', '-m', 'change');
+      const head = git('rev-parse', 'HEAD').trim();
+      const runner = path.join(dir, 'runner.mjs');
+      fs.writeFileSync(runner, `import { checks, realDeps } from ${JSON.stringify(new URL('../plugins/bstack/scripts/checks.mjs', import.meta.url).href)};
+const gh = args => {
+  if (args[0] === 'pr') return ${JSON.stringify(JSON.stringify({ ...PR, headRefOid: head }))};
+  if (/contents/.test(args.at(-1))) throw new Error('gh: Not Found (HTTP 404)');
+  if (/statuses/.test(args[1])) console.log(args.join(' '));
+  return 'acme/widgets';
+};
+process.exitCode = checks([], { ...realDeps(), gh, env: { ...process.env, RUNNER: String(process.pid) } });
+`);
+      const { stdout, stderr, status } = spawnSync(process.execPath, [runner], { cwd: repo, encoding: 'utf8' });
+      assert.equal(fs.readFileSync(seen, 'utf8'), 'ref: refs/heads/feature\n', `run ${killedInRun}: the command ran once, on the branch\n${stdout}${stderr}`);
+      assert.deepEqual([git('symbolic-ref', '--short', 'HEAD').trim(), git('rev-parse', 'HEAD').trim(), git('status', '--porcelain')], ['feature', head, '']);
+      if (killedInRun === 1) { assert.notEqual(status, 1); continue; }
+      assert.equal(status, 1, stdout + stderr);
+      assert.match(stdout, /^FAILED \(exit 1\): node check\.mjs$/m);
+      assert.match(stdout, /state=failure .*description=1 of 1 failed: node check\.mjs$/m);
+      assert.doesNotMatch(stdout, /BASE BROKEN|broke it/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
 // #421: a fixture repo whose origin has a main and a PR branch, and a check that fails when bad.txt exists or
 // the ignored deps/ (installed dependencies, as node_modules) is missing.
 function baseFixture({ badOnBase, newCheck = false }) {
