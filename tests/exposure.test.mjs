@@ -74,7 +74,7 @@ const merge = (g, command = 'gh pr merge 5 --squash') => decide({ tool_name: 'Ba
 const internal = { 'o/r': { exposure: 'internal\n' } };
 const mergeIn = (opts, command) => {
   const [external, inInternal] = [{}, internal].map(policy => merge(github({ policy, ...opts }), command));
-  assert.equal(inInternal, external);
+  assert.equal(inInternal?.replace(/ It does not take the fast lane: tier 2: .*?(?= Run the bstack:judge)/, '') ?? null, external);
   return external;
 };
 const HEAD_INTERROGATE = /run bstack:judge on head aaaaaaa/;

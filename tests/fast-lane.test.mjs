@@ -1,5 +1,6 @@
 // #534, #766: a PR below tier 2 in a repo its base branch marks internal merges without a verdict on green
-// checks and a fresh base, unless it weakens a check, touches auth or holds more than plain files. Everything else, and every doubt, is the normal gate.
+// checks and a fresh base, unless it weakens a check, touches auth or holds more than plain files.
+// Everything else, and every doubt, is the normal gate.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, judgeMayStart, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
@@ -60,7 +61,7 @@ const TAKES = {
 };
 for (const [name, diff] of Object.entries(TAKES)) {
   test(`#766: an internal repo merges ${name} without a verdict, an external one does not`, () => {
-    const github = laneGithub({ diff });
+    const github = laneGithub({ diff, readFile: () => 'x\n' });
     assert.equal(mergeByShell(github), null);
     assert.deepEqual(github.state.labels, ['fast-lane']);
     needsVerdict({ diff, exposure: 'external\n' });
