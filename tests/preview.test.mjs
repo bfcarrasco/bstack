@@ -369,9 +369,9 @@ test('a seed that never ends is stopped, and the app runs on', async () => {
   const root = repo('slow-seed', { seed: [process.execPath, '-e', "require('fs').writeFileSync('.preview/seed.pid', String(process.pid)); setInterval(() => {}, 1000)"] });
   const started = start(root, '--timeout', '4');
   const { url } = await started.server();
+  assert.equal(isAlive(Number(fs.readFileSync(path.join(root, '.preview', 'seed.pid'), 'utf8'))), false);
   await started.ended();
   assert.match(started.output, /the seed did not finish within 4 seconds; the app runs on/);
-  assert.equal(isAlive(Number(fs.readFileSync(path.join(root, '.preview', 'seed.pid'), 'utf8'))), false);
   await ask(url);
   run(root, 'stop');
 });
