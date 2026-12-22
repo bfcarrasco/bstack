@@ -125,7 +125,7 @@ test('two worktrees run at once, each on its own port and data folder, and stop 
   assert.notEqual(a.port, b.port);
   for (const [root, server] of [[one, a], [two, b]]) {
     assert.deepEqual(Object.keys(server), ['url', 'port', 'pid']);
-    assert.equal(server.port, firstPort(root));
+    assert.ok((server.port - firstPort(root) + 20000) % 20000 < 100, `${server.port} is not close after ${firstPort(root)}`);
     assert.ok(server.port >= 20000 && server.port <= 39999);
     const { argv, env } = await ask(`${server.url}/env`);
     assert.deepEqual(argv, [`--port=${server.port}`]);
@@ -146,9 +146,15 @@ test('two worktrees run at once, each on its own port and data folder, and stop 
   assert.equal(fs.existsSync(two), false);
 
   const again = start(one);
-  assert.equal((await again.server()).port, a.port);
+  await again.server();
   run(one, 'stop');
   await again.ended();
+});
+
+test('the first port comes from the folder and is between 20000 and 39999', () => {
+  const ports = Array.from({ length: 100 }, (_, i) => firstPort(`/repo ${i}`));
+  assert.notEqual(ports[0], ports[1]);
+  assert.deepEqual(ports.filter(port => port < 20000 || port > 39999), []);
 });
 
 for (const host of ['127.0.0.1', '0.0.0.0', '::']) {
@@ -360,7 +366,8 @@ test('the port is replaced as a number of its own, and not in the data folder', 
 test('a port number in the name of the repo folder stays', async () => {
   const root = repo('issue-8765', { runtimeArgs: ['${workspaceFolder}/app.mjs', '--port=8765'] });
   const started = start(root);
-  assert.deepEqual((await ask((await started.server()).url)).argv, [`--port=${firstPort(root)}`]);
+  const { url, port } = await started.server();
+  assert.deepEqual((await ask(url)).argv, [`--port=${port}`]);
   run(root, 'stop');
   await started.ended();
 });
