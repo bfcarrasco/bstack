@@ -15,8 +15,6 @@ const gateFiles = [
   `${LIB}/shell.mjs`,
   `${LIB}/verdicts.mjs`,
   'plugins/bstack/scripts/risk-tier.mjs',
-  'plugins/bstack/scripts/train.mjs',
-  `${LIB}/train.mjs`,
   'plugins/bstack/hooks/hooks.json',
   'plugins/bstack/skills/verify/browser-check-run.mjs',
   'plugins/bstack/skills/verify/browser-check.js',

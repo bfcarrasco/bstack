@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PreToolUse guard for Bash, PowerShell, file writes, subagents and MCP tools. It blocks what a rule
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
-// branches, merges of a head without the tip of its base that no merge train checked on it, a second merge in a repo while one runs,
+// branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir

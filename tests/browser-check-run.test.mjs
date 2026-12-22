@@ -98,6 +98,49 @@ test('browser check runner waits for the browser to open DevTools for 30 s even 
   assert.deepEqual(left, []);
 });
 
+const longTemp = () => {
+  const base = shortTemp();
+  const dir = path.join(base, 'l'.repeat(Math.max(1, 150 - base.length - 1)));
+  fs.mkdirSync(dir);
+  return dir;
+};
+const SOCKET_IN_PROFILE = '/org.chromium.Chromium.XXXXXX/SingletonSocket';
+const posixOnly = process.platform === 'win32' && 'Chromium makes its singleton socket only on Linux and macOS';
+
+test('#641: under a 150-character TMPDIR the runner gives the browser a profile whose socket path stays under 100 bytes, and removes it', { skip: posixOnly }, () => {
+  const tmp = longTemp();
+  const seen = path.join(path.dirname(tmp), 'seen');
+  const browser = path.join(path.dirname(tmp), 'fake-browser');
+  fs.writeFileSync(browser, `#!/bin/sh\nprintf '%s' "$TMPDIR" > '${seen}'\nexit 3\n`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', browser], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+  const profile = fs.readFileSync(seen, 'utf8');
+  const left = fs.readdirSync(tmp);
+  const profileLeft = fs.existsSync(profile);
+  fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  assert.equal(tmp.length, 150);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /browser exited \(3\) before DevTools was ready/);
+  assert.ok(Buffer.byteLength(profile + SOCKET_IN_PROFILE) < 100, profile);
+  assert.equal(profileLeft, false);
+  assert.deepEqual(left, []);
+});
+
+test('#641: under a 150-character TMPDIR the runner sweeps a dead run\'s profile from the short folder it uses there', { skip: posixOnly }, () => {
+  const tmp = longTemp();
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const stale = path.join('/tmp', `browser-check-${deadPid}-abc641`);
+  fs.mkdirSync(stale, { recursive: true });
+  fs.writeFileSync(path.join(stale, 'Local State'), '{}');
+  try {
+    const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(fs.existsSync(stale), false);
+  } finally {
+    fs.rmSync(stale, { recursive: true, force: true });
+    fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  }
+});
+
 const fixture = name => fs.readFileSync(new URL(`fixtures/browser-check/${name}`, import.meta.url));
 let releaseHeld;
 const held = new Promise(resolve => { releaseHeld = resolve; });
@@ -666,6 +709,10 @@ test('browser check runner gives the page the whole --timeout, however long the 
 });
 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
+const profileRoots = tmp => (process.platform === 'win32' ? [tmp] : [tmp, '/tmp']);
+const profilesOf = (tmp, ...runs) => profileRoots(tmp).flatMap(root => fs.readdirSync(root)
+  .filter(name => runs.some(run => name.startsWith(`browser-check-${run.child.pid}-`)))
+  .map(name => path.join(root, name)));
 
 test('browser check runner whose reader closes before the report still removes its profile and keeps its exit code', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
@@ -697,12 +744,13 @@ test('browser check runner keeps the profile of a concurrent run, and that run c
   const requested = once(server, 'held-requested');
   const first = runAsync([origin, '/held'], env);
   await requested;
-  const [profile] = profilesIn(tmp);
-  const second = await runAsync([origin, '/clean'], env);
-  const kept = fs.existsSync(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, first);
+  const concurrent = runAsync([origin, '/clean'], env);
+  const second = await concurrent;
+  const kept = fs.existsSync(profile);
   releaseHeld();
   const run = await first;
-  const left = profilesIn(tmp);
+  const left = profilesOf(tmp, first, concurrent);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(second.status, 0, second.stderr);
   assert.ok(kept, `${profile} was removed while its run was going`);
@@ -735,10 +783,10 @@ test('browser check runner ends at once when the page renderer crashes, exits 2 
   const requested = once(server, 'never-requested');
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   await requested;
-  const [profile] = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
-  await killRenderers(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, running);
+  await killRenderers(profile);
   const run = await running;
-  const left = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
+  const left = profilesOf(tmp, running);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /the page crashed while checking \/hanging-image/);
@@ -761,4 +809,17 @@ test('browser check runner stopped by SIGTERM exits 2 and removes its profile', 
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /stopped by SIGTERM/);
   assert.deepEqual(left, []);
+});
+
+test('#641: the runner checks a page under a 150-character TMPDIR and leaves no profile behind', { skip: noBrowser || posixOnly }, async () => {
+  const tmp = longTemp();
+  const running = runAsync([origin, '/clean'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+  const run = await running;
+  const left = fs.readdirSync(tmp);
+  const profilesLeft = profilesOf(tmp, running);
+  fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { findings: [], breakpoints: [] });
+  assert.deepEqual(left, []);
+  assert.deepEqual(profilesLeft, []);
 });

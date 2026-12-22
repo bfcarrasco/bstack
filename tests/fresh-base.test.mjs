@@ -92,6 +92,15 @@ test('#349: a head behind its base is refused, with the fetch, merge-in and fast
   assert.ok(g.calls.includes(`api repos/o/r/compare/main...${JUDGED} --jq [.behind_by, .base_commit.sha] | @tsv`));
 });
 
+test('#760: a head behind its base is refused also with a green bstack/train status on it, and no train record is read', () => {
+  const train = { context: 'bstack/train', state: 'success', creator: { login: ACCOUNT }, target_url: `https://github.com/o/r/commit/${sha('d')}` };
+  const g = github({ prs: { 5: { head: JUDGED, commits: MERGED_IN.slice(0, 2), behind: 1, comments: [verdict()], rollup: [...GREEN, { __typename: 'StatusContext', context: 'bstack/train', state: 'SUCCESS' }] } }, diffs: { [JUDGED]: JUDGED_DIFF } });
+  const gh = g.deps.gh;
+  g.deps.gh = (cwd, args) => (/\/commits\/[0-9a-f]{40}\/statuses/.test(String(args[1])) ? JSON.stringify([train]) : gh(cwd, args));
+  assert.match(merge(g), /^Head 2222222 lacks 1 commit of main \(tip 4444444\)/);
+  assert.deepEqual(g.calls.filter(c => /\/statuses\?|train/.test(c)), []);
+});
+
 test('#349: a base read GitHub does not answer keeps the gate closed', () => {
   const g = github({ prs: { 5: { head: JUDGED, commits: MERGED_IN.slice(0, 2), comments: [verdict()] } }, diffs: { [JUDGED]: JUDGED_DIFF } });
   const gh = g.deps.gh;
