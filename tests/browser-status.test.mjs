@@ -219,11 +219,13 @@ for (const n of [1, 2]) sites.head[`/polls-${n}`] = page('<h1>Polls</h1><script>
 sites.head['/stuck'] = page('<h1>Stuck</h1><script>addEventListener("load", () => setTimeout(() => { for (;;); }, 100))</script>');
 sites.head['/leaves'] = page('<h1>Leaves</h1><script>setTimeout(() => { location.href = "/clean"; }, 300)</script>');
 sites.head['/slow'] = page('slow');
+const REDIRECTS = { '/admin': '/clean' };
 const servers = {};
 for (const [name, routes] of Object.entries(sites)) {
   const server = http.createServer(async (req, res) => {
     const url = req.url.replace(/^\/locked/, '') || '/';
     if (url !== req.url && req.headers.authorization !== `Basic ${btoa('user:p@ss')}`) return res.writeHead(401, { 'www-authenticate': 'Basic realm="test"' }).end();
+    if (REDIRECTS[url]) return res.writeHead(302, { location: REDIRECTS[url] }).end();
     const body = routes[url];
     if (body === null) return;
     if (url === '/slow') await new Promise(resolve => setTimeout(resolve, 400));
@@ -369,6 +371,13 @@ test('#559: in a browser, a page that leaves for another one shortly after loadi
   const run = await runner('/leaves', '--pr', '12');
   assert.equal(run.code, 2, run.stdout);
   assert.match(run.stderr, /\/leaves redirected to \/clean/);
+});
+
+test('#644: in a browser, a page that redirects within its origin posts success and names both paths', { skip }, async () => {
+  const run = await runner('/admin', '/clean', '--pr', '12');
+  assert.equal(run.code, 0, run.stderr);
+  assert.match(run.post, /state=success .*description=2 pages checked, 0 new findings: \/admin \(lands on \/clean\) \/clean/);
+  assert.deepEqual(JSON.parse(run.stdout).redirects, [{ path: '/admin', landed: '/clean' }]);
 });
 
 test('#559: in a browser, a basic-auth login in the address opens the head and the base, and is not posted', { skip }, async () => {
