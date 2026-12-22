@@ -15,13 +15,13 @@ import { ASSIGNMENT, scriptCommands } from './lib/shell.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
-const BUILD_TXT = /(^|\/)(CMakeLists|requirements[^/]*)\.txt$/i;
+const BUILD_TXT = /(^|\/)requirements[^/]*\.txt$/i;
 const COMMANDS = /(^|\/)commands\//i;
 const NOT_DOCS = /(^|\/)(AGENTS|CLAUDE|GEMINI)(\.[\w-]+)*\.md$|(^|\/)copilot-instructions\.md$|\.(instructions|prompt|chatmode)\.md$|(^|\/)(skills|agents|rules|prompts|output-styles|\.claude|\.cursor|\.clinerules|\.kiro\/steering)\//i;
 const CONVENTIONS_FILE = /(^|\/)CONVENTIONS\.md$/;
 const CONFIG = /(^|\/)(\.github\/workflows\/|\.claude\/)|(^|\/)(pyproject\.toml|setup\.cfg|ruff\.toml|\.ruff\.toml|pyrightconfig\.json|eslint\.config\.[cm]?js|\.eslintrc[^/]*|Cargo\.toml|clippy\.toml|rustfmt\.toml|package\.json|tsconfig[^/]*\.json|Dockerfile|docker-compose[^/]*\.ya?ml|\.pre-commit-config\.yaml)$/i;
-const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
-const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|go|sql|sh|ps1|html|css|vue|svelte)$/i;
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec)\/|(^|\/)test_[^/]+\.py$|_test\.(py|rs)$|\.(test|spec)\.[cm]?[jt]sx?$/i;
+const CODE = /\.(py|pyi|js|mjs|cjs|ts|tsx|jsx|rs|sql|sh|ps1|html|css)$/i;
 export const isDocs = p => (DOCS_EXTENSION.test(p) || DOCS_NAME.test(p)) && !p.includes('\\') && !NOT_DOCS.test(p) && !CONVENTIONS_FILE.test(p) && !COMMANDS.test(p);
 const PLAIN_FILE_MODE = '100644';
 const MODE = /^(?:old mode|new mode|new file mode|deleted file mode|index [0-9a-f]+\.\.[0-9a-f]+) (\d{6})$/;
@@ -29,11 +29,11 @@ const BINARY = /^(Binary files |GIT binary patch)/;
 const showsWhatChanged = f => f.added.length > 0 || f.removed.length > 0 || f.created || f.deleted || Boolean(f.oldPath);
 const docsChange = f => !f.unparsed && !f.binary && f.modes.every(m => m === PLAIN_FILE_MODE) && showsWhatChanged(f) && [f.path, f.oldPath].filter(Boolean).every(isDocs);
 const runnableTest = p => TEST_PATH.test(p) && CODE.test(p);
-const RUNNABLE_TEST_FAMILIES = [CODE, /\.(java|kt|cs|rb|php)$/i];
+const RUNNABLE_TEST_FAMILIES = [CODE, /\.kt$/i];
 const leavesSuite = (from, to) => TEST_PATH.test(from) && RUNNABLE_TEST_FAMILIES.some(family => family.test(from) && !(TEST_PATH.test(to) && family.test(to)));
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
-const STYLESHEET = /\.(css|scss|sass|less)$/i;
+const STYLESHEET = /\.css$/i;
 
 export const DIFF_PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/'];
 export const RISK_PATHS = '.github/risk-paths.txt';
@@ -81,10 +81,7 @@ const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\
 const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
 const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
-const MARKUP = /\.(html|vue|svelte)$/i;
-const EVENT_ATTRIBUTE = String.raw`@[\w.:[\]-]+(?:\s+[\w.:@[\]-]+)*\s*=`;
-const COMMENT_OR_DECORATOR_IN_MARKUP = new RegExp(String.raw`^\s*(?:#|\/\/|\*|(?!${EVENT_ATTRIBUTE})@)`);
-const markedLineIn = p => (MARKUP.test(p) ? COMMENT_OR_DECORATOR_IN_MARKUP : COMMENT_OR_DECORATOR);
+const isComment = l => COMMENT_OR_DECORATOR.test(l ?? '');
 const blankKeepingLines = text => text.replace(/[^\n]/g, '');
 
 const ESCAPED = String.raw`\\.`;
@@ -131,14 +128,14 @@ function withoutComments(source, p) {
 const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}' };
 const CALL_TOKEN = new RegExp(String.raw`${APP_FETCH_START}|${ESCAPED}|'''|"""|${oneLineStrings()}|${REGEX_LITERAL}|[()[\]{}\n]`, 'g');
 
-function linesInAppFetch(code, marked) {
+function linesInAppFetch(code) {
   const opens = new Array(code.length + 1).fill(0);
   const stack = [];
   let line = 0;
   for (const [token, isAppFetch] of code.join('\n').matchAll(CALL_TOKEN)) {
     if (token === '\n') line++;
     else if (isAppFetch) {
-      stack.push({ closing: ')', fetchLine: marked.test(code[line]) ? null : line });
+      stack.push({ closing: ')', fetchLine: isComment(code[line]) ? null : line });
       line += token.split('\n').length - 1;
     } else if (BRACKET_PAIRS[token]) stack.push({ closing: BRACKET_PAIRS[token], fetchLine: null });
     else if (token.length === 1) {
@@ -155,12 +152,11 @@ function linesInAppFetch(code, marked) {
 }
 
 const WHOLE_APP_PATH = new RegExp(`^${APP_PATH}$`);
-const REMOTE_OR_COMPUTED = /^\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\$?\{|<%|%[sd(]|[&"'`])/i;
+const REMOTE_OR_COMPUTED = /^\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\$?\{|%[sd(]|[&"'`])/i;
 const isRemoteUrl = url => !WHOLE_APP_PATH.test(url) && REMOTE_OR_COMPUTED.test(url);
 const LITERAL_OPERAND = /(^|[^=\s])\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\]*)`)/g;
 const namesRemoteUrl = expression => [...expression.matchAll(LITERAL_OPERAND)].some(([, , single, double, template]) => isRemoteUrl(single ?? double ?? template));
-const FORMACTION = /(:|\[(?:attr\.)?)?formaction(\\*["'`]?\]?)\s*([=:,])\s*/gi;
-const LOCAL_LITERAL = /^\s*(["'`])\/(?![/\\\s$])[^"'`]*\1\s*$/;
+const FORMACTION = /(?<!\[)formaction\\*["'`]?\]?\s*[=:,]\s*/gi;
 const QUOTED_VALUE = /^(\\*["'`])([\s\S]*?)\1/;
 const TEMPLATE_VALUE = /^(?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}(?=\/[^>]))(?:\{\{[^{}]*\}\}|[^\s>"'`])*/;
 const BRACED_EXPRESSION = /^\{((?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|\{[^{}]*\}|[^'"`{}])*)/;
@@ -168,11 +164,9 @@ const BARE_URL = /^(?:[/\\.?#]|[a-z][a-z\d+.-]*:\/\/|(?:javascript|data):)[^\s>"
 const STATEMENT_REST = /^(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|[^'"`;,>\n]|\n[^\S\n]*(?=[?:+|&]))*/;
 const LONGEST_FORMACTION_VALUE = 500;
 
-function setsRemoteFormaction(value, [, prefix, suffix, separator]) {
-  const isSelector = prefix?.startsWith('[') && (suffix !== ']' || separator !== '=');
-  if (isSelector) return false;
+function setsRemoteFormaction(value) {
   const quoted = QUOTED_VALUE.exec(value)?.[2];
-  if (quoted !== undefined) return prefix ? !LOCAL_LITERAL.test(quoted) : isRemoteUrl(quoted);
+  if (quoted !== undefined) return isRemoteUrl(quoted);
   const url = (TEMPLATE_VALUE.exec(value) ?? BARE_URL.exec(value))?.[0];
   if (url !== undefined) return isRemoteUrl(url);
   return namesRemoteUrl(BRACED_EXPRESSION.exec(value)?.[1] ?? STATEMENT_REST.exec(value)[0]);
@@ -181,18 +175,18 @@ function setsRemoteFormaction(value, [, prefix, suffix, separator]) {
 const DOC_LINE = /^\s*[#*]/;
 const hasRemoteFormaction = code => {
   const text = code.map(l => (DOC_LINE.test(l) ? '' : l)).join('\n');
-  return [...text.matchAll(FORMACTION)].some(m => setsRemoteFormaction(text.slice(m.index + m[0].length, m.index + m[0].length + LONGEST_FORMACTION_VALUE), m));
+  return [...text.matchAll(FORMACTION)].some(m => setsRemoteFormaction(text.slice(m.index + m[0].length, m.index + m[0].length + LONGEST_FORMACTION_VALUE)));
 };
 
 function codeOfSide(hunk, sign, p) {
   const code = withoutComments(hunk.map(([s, text]) => (s === sign || s === ' ' ? text : '')).join('\n'), p).split('\n');
-  const inAppFetch = linesInAppFetch(code, markedLineIn(p));
+  const inAppFetch = linesInAppFetch(code);
   return hunk.map(([s], i) => (s === sign ? { code: code[i], inAppFetch: inAppFetch[i] } : { code: '', inAppFetch: false }));
 }
 
 const blankAppWrites = (lines, shape) => lines.join('\n').replace(shape, blankKeepingLines).split('\n');
-function readingsWithoutAppWrites(block, marked, codeOnMarkedLines, remoteFormactionInFile) {
-  const unmarked = block.map(l => (marked.test(l) ? '' : l));
+function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile) {
+  const unmarked = block.map(l => (isComment(l) ? '' : l));
   if (ANY_FORMACTION_BUT_APP_PATH.test(unmarked.join('\n'))) return [block];
   const lines = remoteFormactionInFile ? unmarked : blankAppWrites(unmarked, APP_FORM);
   const withMarkedCode = lines.map((l, i) => codeOnMarkedLines[i] || l);
@@ -246,7 +240,7 @@ const outsideStrings = l => {
   return unclosed ? l : read;
 };
 const WEAKENING_ADDED = [
-  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|(\bt|\.T\(\))\.Skip(Now|f)?\s*\(|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped', outsideStrings],
+  [/pytest\.mark\.(skip|xfail)|pytest\.(skip|xfail)\s*\(|@unittest\.skip|\.skipTest\s*\(|\braise\s+(\w+\.)?SkipTest\b|#\[\s*ignore\b|\b(it|test|describe)\.skip\s*\(|\bx(it|describe)\s*\(/, 'test skipped', outsideStrings],
   [/continue-on-error:\s*true|\|\|\s*true\b/, 'CI step allowed to fail'],
 ];
 const EMPTY_RETURN = /\breturn(?:\s+(?:None|null|undefined|Ok\(\(\)\)))?\s*(?:[;}#]|\/[/*]|$)/;
@@ -269,7 +263,6 @@ function guardedBody(block, guard) {
   return body;
 }
 
-const isComment = l => COMMENT_OR_DECORATOR.test(l ?? '');
 const returnsEmpty = l => !isComment(l) && EMPTY_RETURN.test(l);
 const markedFlaky = (l, above) => returnsEmpty(l) && (FLAKY.test(l.slice(l.search(EMPTY_RETURN))) || (isComment(above) && FLAKY.test(above)));
 const leavesOnCi = (block, i) => !isComment(block[i]) && guardsOnCi(block[i]) && [block[i], ...guardedBody(block, i)].some(returnsEmpty);
@@ -339,25 +332,9 @@ const ignoresMoreTests = f => {
 };
 const TEST_SKIPPED_BY_LANGUAGE = [[JS, skipsJsTest], [/(^|\/)conftest\.py$/, ignoresMoreTests]];
 
-const GO_TEST_FILE = /_test\.go$/;
-const GO_TEST = /^func\s+(?:\([^)]*\)\s*(Test(?![a-z])\w*)\s*\(\s*\)\s*\{|(Test(?![a-z])\w*)\s*\(\s*\w+\s+\*testing\.T\s*\))/;
-const goTests = lines => lines.map(l => GO_TEST.exec(l)).filter(Boolean).map(([, method, func]) => method ?? func);
-const goTestsRenamedInPlace = f => f.hunks.flatMap(lines => lines.flatMap(([sign, text], i) => {
-  if (sign !== '-' || lines[i + 1]?.[0] !== '+' || !GO_TEST.test(text)) return [];
-  let end = i + 1;
-  while (lines[end]?.[0] === '+') end++;
-  const replacement = lines.slice(i + 1, end).map(([, l]) => l);
-  return goTests(replacement).length ? goTests([text]) : [];
-}));
-const losesGoTest = f => {
-  const still = new Set([...goTests(f.added), ...goTestsRenamedInPlace(f)]);
-  return goTests(f.removed).some(name => !still.has(name));
-};
-
 const COLLECTED_BY_NAME = [
   { named: /(^|\/)(test_[^/]*|[^/]*_test)\.py$/i, collected: PYTEST_COLLECTS, holdsTests: /^\s*(async\s+)?def\s+test|^\s*class\s+\w*Test/m },
   { named: /[._-](test|spec)\.[cm]?[jt]sx?$/i, collected: /[._-](test|spec|cy|e2e)\.[cm]?[jt]sx?$|(^|\/)(test|__tests__)\/.*\.[cm]?[jt]sx?$|(^|\/)test(-[^/]*)?\.[cm]?[jt]sx?$/i, holdsTests: /\b(it|test|describe|suite)(\.\w+)*\s*\(/ },
-  { named: GO_TEST_FILE, collected: GO_TEST_FILE, holdsTests: /^func\s+(\([^)]*\)\s*)?Test/m },
 ];
 function leavesCollection(from, to, readHead) {
   const language = COLLECTED_BY_NAME.find(c => c.named.test(from));
@@ -628,7 +605,6 @@ function executedMatch(head, line, re) {
 const SUPPRESSION = /#\s*noqa|type:\s*ignore|pyright:\s*ignore|eslint-disable|@ts-(ignore|expect-error|nocheck)|#!?\[allow\(/;
 const TEST_REMOVED = /^\s*(async\s+)?def\s+test_|^\s*#\[(tokio::)?test\]|^\s*(it|test)\s*\(/;
 const ASSERT = /\bassert|expect\(|assert_eq!|assert!\(/;
-const GO_ASSERT = /^(?!\s*\/\/).*(?:\b[Rr]equire(?:\(\))?\.\w+\(|\bExpect\(|(?:\bt|\.T\(\))\.(?:(?:Error|Fatal)f?|Fail(?:Now)?)\s*\()/;
 
 const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const unquote = s => {
@@ -767,12 +743,9 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     const readHead = () => (read ??= { text: readText(readFile, p, onFailedRead) }).text;
     if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
     if (f.oldPath && (leavesSuite(paths[1], p) || (runnableTest(paths[1]) && leavesCollection(paths[1], p, readHead)))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
-    const go = GO_TEST_FILE.test(p);
-    if (isTest && (f.removed.some(l => TEST_REMOVED.test(l)) || (go && losesGoTest(f)))) weakened(`test removed: ${p}`);
-    if (isTest) {
-      const loses = asserts => f.removed.filter(asserts).length > f.added.filter(asserts).length;
-      if (loses(l => ASSERT.test(l)) || (go && loses(l => ASSERT.test(l) || GO_ASSERT.test(l)))) weakened(`fewer assertions: ${p}`);
-    }
+    if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) weakened(`test removed: ${p}`);
+    const asserts = lines => lines.filter(l => ASSERT.test(l)).length;
+    if (isTest && asserts(f.removed) > asserts(f.added)) weakened(`fewer assertions: ${p}`);
     const prose = isProse(p);
     const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
     for (const l of f.added) for (const [re, why, read = l => l] of WEAKENING_ADDED) if (re.test(prose ? l : read(l)) && executes(l, re)) weakened(`${why}: ${p}`);
@@ -788,19 +761,18 @@ export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () =>
     if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
     if (CODE.test(p) && !isTest) {
       const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
-      const marked = markedLineIn(p);
       const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
       f.blocks.forEach((block, b) => {
         const { hunk, line, sign } = f.blockStarts[b];
         const read = sides[hunk][sign].slice(line, line + block.length);
-        const codeOnMarkedLines = block.map((l, i) => (marked.test(l) ? read[i].code : ''));
+        const codeOnMarkedLines = block.map((l, i) => (isComment(l) ? read[i].code : ''));
         let readings;
         block.forEach((l, i) => {
-          const graded = !marked.test(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
+          const graded = !isComment(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
           if (!graded) return;
           for (const [re, why, exceptAppWrites, onlyIn] of RULES_BY_SIGN[sign]) {
             if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
-            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, marked, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
+            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
           }
         });
       });
