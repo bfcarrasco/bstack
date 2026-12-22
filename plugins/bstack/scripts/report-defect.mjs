@@ -159,13 +159,8 @@ const tryGit = (cwd, args) => {
   try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 }).trim(); } catch { return ''; }
 };
 
-const ANTIGRAVITY_STAMP = 'bstack-version';
-const tryStamp = plugin => {
-  try { return fs.readFileSync(path.join(plugin, ANTIGRAVITY_STAMP), 'utf8').trim(); } catch { return ''; }
-};
-
 export const bstackVersion = (scripts = SCRIPTS_DIR) => pluginVersionOf(`${scripts}${path.sep}`)
-  || tryStamp(path.dirname(scripts)) || tryGit(scripts, ['rev-parse', '--short=12', 'HEAD']) || UNKNOWN_VERSION;
+  || tryGit(scripts, ['rev-parse', '--short=12', 'HEAD']) || UNKNOWN_VERSION;
 
 export function localRepoNames(cwd) {
   const top = tryGit(cwd, ['rev-parse', '--show-toplevel']);
