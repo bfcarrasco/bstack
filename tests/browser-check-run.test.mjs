@@ -172,7 +172,7 @@ const routes = {
   '/to-hidden-login': (_, res) => res.writeHead(302, { location: '/hidden-login' }).end(),
   '/hidden-login': (req, res) => html(LOGIN_FORM.replace('<form', '<form hidden'))(req, res),
   '/to-login-in': (req, res) => res.writeHead(302, { location: `/login-in?${new URL(req.url, 'http://x').searchParams}` }).end(),
-  '/login-in': (req, res) => html(LOGIN_IN[new URL(req.url, 'http://x').searchParams.get('place')])(req, res),
+  '/login-in': (req, res) => html(LOGIN_IN[new URL(req.url, 'http://x').searchParams.get('place')].replace('{other site}', `http://localhost:${server.address().port}`))(req, res),
   '/to-missing': (_, res) => res.writeHead(302, { location: '/gone' }).end(),
   '/to-error': (_, res) => res.writeHead(302, { location: '/error' }).end(),
   '/error': (_, res) => res.writeHead(500, { 'content-type': 'text/html' }).end(fixture('clean.html')),
@@ -220,11 +220,16 @@ const SPA_LOGIN_FORM = `<!doctype html><html lang="en"><title>Sign in</title><fo
 });</script></html>`;
 const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form method="post"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form></html>';
 const loginInShadow = mode => `<!doctype html><html lang="en"><title>Sign in</title><app-login></app-login><script>document.querySelector('app-login').attachShadow({ mode: '${mode}' }).innerHTML = '<form><label>Password <input type="password"></label></form>';</script></html>`;
+const loginInFrame = attributes => `<!doctype html><html lang="en"><title>Sign in</title><iframe ${attributes} title="Sign in"></iframe></html>`;
 const LOGIN_IN = {
   open: loginInShadow('open'),
   closed: loginInShadow('closed'),
-  frame: '<!doctype html><html lang="en"><title>Sign in</title><iframe src="/auth/login" title="Sign in"></iframe></html>',
+  frame: loginInFrame('src="/auth/login"'),
+  sandbox: loginInFrame('src="/auth/login" sandbox="allow-forms"'),
+  otherSite: loginInFrame('src="{other site}/auth/login"'),
+  nested: loginInFrame('src="{other site}/login-in?place=sandbox"'),
   hidden: loginInShadow('open').replace('<app-login>', '<app-login hidden>'),
+  hiddenOtherSite: loginInFrame('src="{other site}/auth/login" hidden'),
 };
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
@@ -543,8 +548,8 @@ test('browser check runner exits 2 and names where it landed when the start page
 test('#644: browser check runner refuses a landing page that shows its password field in a web component or a frame, and checks one that hides it', { skip: noBrowser }, async () => {
   const places = Object.keys(LOGIN_IN);
   const runs = await Promise.all(places.map(place => runAsync([origin, `/to-login-in?place=${place}`, '--widths', '375'])));
-  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['hidden', 0]]);
-  for (const run of runs.slice(0, 3)) assert.match(run.stderr, /redirected to \/login-in\?place=\w+; .*--login/);
+  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['sandbox', 2], ['otherSite', 2], ['nested', 2], ['hidden', 0], ['hiddenOtherSite', 0]]);
+  for (const run of runs.filter(({ status }) => status === 2)) assert.match(run.stderr, /redirected to \/login-in\?place=\w+; .*--login/);
 });
 
 test('#644: browser check runner exits 2 and names the path and where it went on a redirect loop and on a redirect to another origin', { skip: noBrowser }, async () => {
