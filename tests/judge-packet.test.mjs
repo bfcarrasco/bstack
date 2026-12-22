@@ -42,7 +42,7 @@ const judgedWith = (findings, sha, at, id) => ({
 });
 
 // GitHub for PR 5 of o/r, whose head moves to `to` right before the call that starts with `movesAt`.
-function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body = 'Closes nothing', rollup = [], comments = [], fails = () => null } = {}) {
+function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body = 'Closes nothing', rollup = [], comments = [], prComments = [], fails = () => null } = {}) {
   let current = head;
   return (cwd, args) => {
     const line = args.join(' ');
@@ -51,7 +51,7 @@ function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body =
     if (failure) throw new Error(`Command failed: gh ${line}\n${failure}`);
     const diff = () => `${git('diff', '--src-prefix=a/', '--dst-prefix=b/', `${BASE}...${current}`)}\n`;
     if (line.startsWith('pr view')) {
-      return JSON.stringify({ number: 5, url: PR5, title: 'feat: x', state: 'OPEN', headRefName: 'feat/x', headRefOid: current, baseRefName: 'main', baseRefOid: BASE, body, changedFiles: 3, closingIssuesReferences: closes.map(({ number, url }) => ({ number, url })), statusCheckRollup: rollup });
+      return JSON.stringify({ number: 5, url: PR5, title: 'feat: x', state: 'OPEN', headRefName: 'feat/x', headRefOid: current, baseRefName: 'main', baseRefOid: BASE, body, changedFiles: 3, closingIssuesReferences: closes.map(({ number, url }) => ({ number, url })), statusCheckRollup: rollup, comments: prComments });
     }
     if (line === 'pr checkout 5 -R o/r --detach') { gitIn(cwd, 'checkout', '-q', '--detach', current); return ''; }
     if (line === `pr diff ${PR5}`) return diff();
@@ -141,6 +141,13 @@ test('earlier rounds: the newest word on each finding, whether it is open, and t
   const [lead, ...findings] = section(judge({ comments }).out, 'Findings of earlier rounds').split('\n');
   assert.equal(lead, `last judged head ${FIRST}; number new findings from F3`);
   assert.deepEqual(findings.map(l => JSON.parse(l)).map(f => [f.id, f.open, f.reproduction]), [['F1', false, 'node cart.mjs'], ['F2', true, 'node orders.mjs']]);
+});
+
+test('#782: the packet prints the refutations of the posting account, and no other comment', () => {
+  const by = (login, body) => ({ author: { login }, createdAt: '2026-01-03T00:00:00Z', body });
+  const prComments = [by(ACCOUNT, 'Refutes F1\n$ node cart.mjs\nok'), by('stranger', 'Refutes F2\ntrust me'), by(ACCOUNT, 'A status comment.')];
+  assert.equal(section(judge({ prComments }).out, 'Refuted by the builder'), '--- 2026-01-03T00:00:00Z:\nRefutes F1\n$ node cart.mjs\nok');
+  assert.equal(section(judge({}).out, 'Refuted by the builder'), 'none');
 });
 
 test('what does not fit in one answer goes to a file the packet names: the diff first, then the longest text', () => {

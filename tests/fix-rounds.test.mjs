@@ -310,6 +310,27 @@ test('judge FAIL on f4f52cb: a weakened-check finding is not fixed by a passing 
   assert.equal(repeatNote([{ ...weakened, blocks: 'no' }], [weakened]), 'Fixed: F1.');
   assert.equal(repeatNote([{ ...regression, head: 'pass' }], [regression]), 'Fixed: F2.');
 });
+test('#782: a finding a later judge calls no with a reason is withdrawn, not fixed, and is no longer open', () => {
+  const withdrawn = { ...F1, blocks: 'no', reason: 'The reproduction calls a removed helper.' };
+  const body = hookComment([judgedWith([F1, F2])], [withdrawn, F2]);
+  assert.match(body, /F1 does not block \(Empty cart crashes checkout\): The reproduction calls a removed helper\./);
+  assert.match(body, /still open, not new: F2\.\nWithdrawn: F1\.\n/);
+  assert.doesNotMatch(body, /Fixed:/);
+  assert.deepEqual(postedFindings([judgedWith([F1]), judgedWith([withdrawn], { sha: 'c'.repeat(40), at: '2026-11-21T10:00:00Z', result: 'PASS+NOTES' })], SHA).open, []);
+});
+
+test('#782: an empty commit on a failed head lets a fresh judge start on the open findings, and merges only after its verdict', () => {
+  const comments = [judgedWith([F1], { sha: '3'.repeat(40) })];
+  const refuted = () => github({ comments, changed: [] });
+  assert.equal(decide({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, refuted()), null);
+  const { prompt } = startJudge(null, refuted());
+  assert.ok(prompt.includes('"id":"F1"') && prompt.includes('The PR diff is the same as on 3'), prompt);
+  const merge = given => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github({ comments: given, changed: [] }));
+  assert.match(merge(comments) ?? '', /bstack:judge/);
+  const withdrawn = { ...F1, blocks: 'no', reason: 'The reproduction calls a removed helper.' };
+  assert.equal(merge([...comments, judgedWith([withdrawn], { sha: SHA, at: '2026-11-21T10:00:00Z', result: 'PASS+NOTES' })]), null);
+});
+
 test('#522: each saved text names its PR, so judges started side by side tell theirs apart, and other sessions get none', () => {
   const briefs = briefsIn();
   briefs.save('s1', { pr: '5', repo: 'o/r' }, 'five');

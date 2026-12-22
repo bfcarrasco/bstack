@@ -380,6 +380,16 @@ test('a FAIL waits for the checks and is then one round of fixes; UNPROVEN and t
   assert.equal((await w.land()).answer.next, 'wait');
 });
 
+test('#782: an empty commit after a FAIL is a new head land asks a fresh judge for, not a fix', async () => {
+  const { w } = await opened();
+  w.judge('FAIL tier=1 blocking=1');
+  w.end('success', '1 command passed');
+  const failed = w.head();
+  w.commit('chore: refute F1', {});
+  assert.notEqual(w.head(), failed);
+  assert.equal((await w.land()).answer.next, 'judge');
+});
+
 test('#614: a FAIL whose report GitHub does not answer for waits for GitHub, never leaves the findings out', async () => {
   const { w } = await opened();
   const finding = { id: 'F1', title: 'Empty cart crashes', reproduction: 'node cart.mjs', base: 'pass', head: 'fail', blocks: 'regression' };

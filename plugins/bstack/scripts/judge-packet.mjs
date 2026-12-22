@@ -10,13 +10,13 @@ import { isMain } from './lib/is-main.mjs';
 import { ciState } from './lib/merge-gate.mjs';
 import { firstLine, transient } from './lib/pending.mjs';
 import { postedFindings, postedReports } from './lib/rounds.mjs';
-import { readFindings } from './lib/verdicts.mjs';
+import { commentsBy, postingAccount, readFindings } from './lib/verdicts.mjs';
 import { DIFF_PREFIXES, WEAKENED, parseDiff, riskTier } from './risk-tier.mjs';
 
 // An agent's shell tool shows an answer of up to 30,000 characters and only the start of a longer one.
 export const MAX_PACKET_CHARS = 28000;
 const CALL_TIMEOUT_MS = 60 * 1000;
-const PR_FIELDS = 'number,url,title,state,headRefName,headRefOid,baseRefName,baseRefOid,body,changedFiles,closingIssuesReferences,statusCheckRollup';
+const PR_FIELDS = 'number,url,title,state,headRefName,headRefOid,baseRefName,baseRefOid,body,changedFiles,closingIssuesReferences,statusCheckRollup,comments';
 const ISSUE_FIELDS = 'number,url,title,state,body,comments';
 const FILE_LINES = '.[] | {path: .filename, from: .previous_filename, status, additions, deletions} | tojson';
 const DIFF_TOO_LARGE = /HTTP 406/;
@@ -91,6 +91,14 @@ function roundLines(reports, head) {
   ];
 }
 
+// A builder's evidence that a finding is wrong: a PR comment that starts `Refutes F<n>`, from the posting account only.
+const REFUTES = /^Refutes F\d+\b/;
+function refutations(comments, gh) {
+  const found = (comments ?? []).filter(c => REFUTES.test(c.body));
+  const ours = found.length ? commentsBy(postingAccount(gh), found) : [];
+  return ours.map(c => `--- ${c.createdAt}:\n${c.body}`);
+}
+
 const block = ({ title, text }) => `===== ${title}\n${text.trimEnd()}\n`;
 const lengthOf = sections => sections.reduce((sum, s) => sum + block(s).length + 1, 0);
 
@@ -162,6 +170,7 @@ export function packet({ number, repo, cwd }, deps) {
     { title: 'Checks on the head', text: listed(checkLines(pr.statusCheckRollup)) },
     { title: 'Weakened checks', text: listed(weakenedChecks(diff, p => git(['show', `${head}:${p}`]))) },
     { title: 'Findings of earlier rounds', text: listed(roundLines(reports, head)) },
+    { title: 'Refuted by the builder', text: listed(refutations(pr.comments, gh)) },
     { title: `Changed files (${files.length})`, text: listed(fileLines(pr, files, diff, git)) },
     { title: DIFF, text: diff || '(empty)' },
   ];

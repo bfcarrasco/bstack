@@ -84,7 +84,7 @@ test('notes and defects a later merge fixed are not filed', () => {
 
 test('a regression called a note is filed all the same', () => {
   const { gh, state } = fakeGh({ prs: [merged(1, 10)] });
-  fileReport(gh, report([finding(1, { blocks: 'no' })], judged(1)));
+  fileReport(gh, report([finding(1, { blocks: 'no', reason: 'Small.' })], judged(1)));
   assert.equal(state.issues.length, 1);
 });
 
