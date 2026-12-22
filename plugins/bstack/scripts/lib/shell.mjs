@@ -54,10 +54,10 @@ function printsTempName(commands) {
 const SKIPPED = /(?:[ \t\r]+|\\\n)*/y;
 const REDIRECT = /(?:\d+|\{\w+\})?(?:<<<|<<-?|<>|<&|>>|>&|>\||[<>](?!\()|&>>?)/y;
 const OPERATOR = /&&|\|\||\|&|;;&|;;|;&|[;&|)]/y;
-const EMPTY_PARENTHESES = /\(\s*\)/y;
-const WORD_END = /[\s;&|<>)]/;
-const ESAC = /esac(?![^\s;&|<>()])/y;
-const PLAIN_TEXT = /[^\s;&|<>()\\'"$`]+/y;
+const EMPTY_PARENTHESES = /\([ \t\r\n]*\)/y;
+const WORD_END = /[ \t\r\n;&|<>)]/;
+const ESAC = /esac(?![^ \t\r\n;&|<>()])/y;
+const PLAIN_TEXT = /[^ \t\r\n;&|<>()\\'"$`]+/y;
 const NAME_AFTER_DOLLAR = /[\w{(?!#*@$-]/;
 
 // The commands of a line or script, also those in bash -c '...', in the order they are read: a substitution's before the command
@@ -195,7 +195,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
   function array(word) {
     const words = [];
     for (i++, skipLines(); i < src.length && src[i] !== ')'; skipLines()) {
-      if (/[;&|]/.test(src[i])) i++; else words.push(readWord().text);
+      if (/^([;&|]|[<>](?!\())/.test(src.slice(i, i + 2))) i++; else words.push(readWord().text);
     }
     if (i >= src.length) unreadable(); else i++;
     word.text += `(${words.join(' ')})`;
@@ -257,7 +257,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
 
   function testExpression(command) {
     for (skipLines(); i < src.length; skipLines()) {
-      if (/^\]\](?![^\s;&|<>()])/.test(src.slice(i, i + 3))) { i += 2; return; }
+      if (/^\]\](?![^ \t\r\n;&|<>()])/.test(src.slice(i, i + 3))) { i += 2; return; }
       if (/[()<>;&|]/.test(src[i])) i += src[i + 1] === '#' ? 2 : 1; else command.words.push(readWord());
     }
   }

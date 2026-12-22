@@ -105,6 +105,28 @@ test('a -C path in which the shell fills something in is unknown, until an absol
   for (const line of ['git -C $X push', 'git -C "$(pwd)" push', 'git -C `pwd` push', 'git -C $X -C sub push']) assert.equal(dirKnown(line), false, line);
 });
 
+// Characters that JavaScript counts as space and bash as part of a word, in an escaped form so that they can be seen here.
+const NO_SPACE_IN_BASH = ['\u00a0', '\u2003', '\u3000', '\ufeff', '\f', '\v'];
+
+test('#764: only a space, a tab and a line break end a word, as in bash', () => {
+  for (const space of NO_SPACE_IN_BASH) {
+    assert.deepEqual(read(`echo a${space}: b; touch M`), [`echo a${space}: b`, 'touch M'], JSON.stringify(space));
+    assert.deepEqual(read(`${space}git push; touch M`), [`${space}git push`, 'touch M'], JSON.stringify(space));
+    for (const line of [`echo a${space}; touch M`, `a=(b${space} c); touch M`, `[[ a${space} == b ]]; touch M`, `case a${space} in b${space}) c;; esac; touch M`, `cat <<E${space}\nx\nE${space}\ntouch M`]) {
+      assert.ok(showsTouch(line), JSON.stringify(line));
+      if (!bashIsMissing) assert.ok(bashRunsTouch(line), `bash: ${JSON.stringify(line)}`);
+    }
+  }
+});
+
+test('#764: the reader ends on any text, also text bash refuses', () => {
+  const parts = [...'()[]{}<>;&|$`\'"\\#=!a \t\n\r', ...NO_SPACE_IN_BASH, 'a=(', '((', '[[ ', ']]', 'case ', ' in ', 'esac', '<<', '<(', '${', 'function ', 'bash -c '];
+  let seed = 764;
+  const pick = () => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return parts[Math.floor(seed / 65536) % parts.length]; };
+  for (let n = 0; n < 20000; n++) readCommands(Array.from({ length: 1 + n % 12 }, pick).join(''));
+  for (const line of ['a=(1 < 2); b', 'a=(1 > 2); b']) assert.equal(read(line).at(-1), 'b', line);
+});
+
 test('#477: the work on a run of unclosed brackets stays small, and a command before it is still seen', async () => {
   const { counted, workOf, stop } = await workCounter(new URL('../plugins/bstack/scripts/lib/shell.mjs', import.meta.url).href);
   try {

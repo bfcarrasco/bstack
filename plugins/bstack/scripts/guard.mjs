@@ -366,7 +366,8 @@ const PROBES = '-0';
 const SIGNAL = /^-(?!-)./;
 const SIGNAL_OPTION = /^(-[sn]|--signal)$/;
 const XARGS_VALUED = /^(-[0oprtx]*[adEILnPs]|--(arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var))$/;
-const LOOPS_ON = new Set(['while', 'until']);
+const READS_INTO = new Set(['read', 'mapfile', 'readarray']);
+const NAME = /[A-Za-z_]\w*/g;
 const VARIABLE = /\$\{?(\w+)/g;
 
 // The commands xargs runs, with its own options left out.
@@ -376,11 +377,11 @@ function runByXargs({ args }) {
   return readCommands(args.slice(i).map(quoted).join(' ')).commands;
 }
 
-// The variables that hold what a loop or a substitution in the line gives them.
+// The variables that hold what a loop, a read or a substitution in the line gives them.
 function filledByLine(commands) {
   return new Set(commands.flatMap(c => [
-    ...(c.cmd === 'for' ? c.args.slice(0, 1) : []),
-    ...(c.cmd === 'read' && c.prefix.some(word => LOOPS_ON.has(word)) ? c.args : []),
+    ...(c.cmd === 'for' ? c.args[0]?.match(NAME) ?? [] : []),
+    ...(READS_INTO.has(c.cmd) ? [...c.args, 'REPLY', 'MAPFILE'] : []),
     ...[...c.prefix, ...c.args].map(word => ASSIGNMENT.exec(word)).filter(set => set?.[2].includes('$(')).map(set => set[1]),
   ]));
 }
