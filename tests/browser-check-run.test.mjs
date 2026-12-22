@@ -149,6 +149,7 @@ const routes = {
   '/': html(fixture('defects.html')),
   '/clean': html(fixture('clean.html')),
   '/delay': (req, res) => setTimeout(() => html(fixture('defects.html'))(req, res), Number(new URL(req.url, 'http://x').searchParams.get('ms'))),
+  '/anchored': html('<!doctype html><html lang="en"><title>Anchored</title><style>body { margin: 0; } div { inline-size: 480px; text-align: end; }</style><body><div><a id="part" href="/clean">Part</a></div></body></html>'),
   '/hanging-image': html('<!doctype html><html lang="en"><title>Hanging image</title><img src="/never" alt=""></html>'),
   '/never': () => server.emit('never-requested'),
   '/unanswered-after-drop': req => req.headers['user-agent'] && req.socket.destroy(),
@@ -491,6 +492,28 @@ test('browser check runner accepts a start page that rewrites its own query with
   assert.deepEqual(JSON.parse(run.stdout), { findings: [], breakpoints: [] });
 });
 
+test('#579: browser check runner checks a path with a #fragment like the same path without it, with one width and with the default widths', { skip: noBrowser }, async () => {
+  for (const [page, status] of [['/clean', 0], ['/land', 1], ['/anchored', 1]]) {
+    for (const widths of [['--widths', '375'], []]) {
+      const [plain, ...withFragment] = await Promise.all([page, `${page}#part`, `${page}#`].map(p => runAsync([origin, p, ...widths, '--timeout', '20'])));
+      assert.equal(plain.status, status, plain.stderr);
+      for (const run of withFragment) {
+        assert.equal(run.status, status, `${page} ${widths}: ${run.stderr}`);
+        assert.deepEqual(JSON.parse(run.stdout.replaceAll(/#(part)?(?=",\n)/g, '')), JSON.parse(plain.stdout));
+      }
+    }
+  }
+});
+
+test('#579: browser check runner checks two paths that differ only in the fragment', { skip: noBrowser }, async () => {
+  const pages = ['/land#part', '/land#other'];
+  const run = await runAsync([origin, ...pages, '--timeout', '20']);
+  assert.equal(run.status, 1, run.stderr);
+  const report = JSON.parse(run.stdout);
+  assert.deepEqual(report.findings.map(f => f.path), pages.flatMap(page => Array(5).fill(page)));
+  assert.deepEqual(report.breakpoints.map(b => b.path), pages);
+});
+
 test('browser check runner checks a page whose CSP blocks the page from fetching its own origin', { skip: noBrowser }, async () => {
   const run = await runAsync([origin, '/csp-connect-none']);
   assert.equal(run.status, 0, run.stderr);
@@ -728,14 +751,16 @@ test('browser check runner waits for a start page that answers after 1000 ms', {
 });
 
 test('browser check runner gives up at --timeout on a page that never finishes loading and removes its profile', { skip: noBrowser }, async () => {
-  const tmp = shortTemp();
-  const run = await runAsync([origin, '/hanging-image', '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
-  const left = fs.readdirSync(tmp);
-  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  assert.equal(run.status, 2, run.stderr);
-  assert.match(run.stderr, /no result within 5 s/);
-  assert.ok(run.seconds < 15, `took ${run.seconds} s`);
-  assert.deepEqual(left, []);
+  for (const page of ['/hanging-image', '/hanging-image#part']) {
+    const tmp = shortTemp();
+    const run = await runAsync([origin, page, '--timeout', '5'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+    const left = fs.readdirSync(tmp);
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /no result within 5 s/);
+    assert.ok(run.seconds < 15, `took ${run.seconds} s`);
+    assert.deepEqual(left, []);
+  }
 });
 
 function requestOf(page) {
