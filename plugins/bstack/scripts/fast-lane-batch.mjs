@@ -119,7 +119,7 @@ export function issueBody(f, { tip, branch, report }) {
     f.files?.length ? `Files: ${f.files.map(p => `\`${p}\``).join(', ')}` : null,
     `## Acceptance criteria\n- [ ] The reproduction above passes.`,
     `Introduced-by: #${f.pr}`,
-    `The fix commit and its PR body carry that same line, \`Introduced-by: #${f.pr}\`: the reports count it.`,
+    `The fix commit and its PR body carry that same line, \`Introduced-by: #${f.pr}\`.`,
     marker(f, report),
   ];
   return withoutMachinePaths(parts.filter(Boolean).join('\n\n'));
