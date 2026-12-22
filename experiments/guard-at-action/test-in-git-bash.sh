@@ -38,7 +38,7 @@ echo; echo "== gh.exe, and gh started by a native program"
 made=$(mktemp -d)
 echo "temp folder: $made"
 mkdir "$made/real"
-cp "$(command -v true)" "$made/real/gh.exe"
+cp "$(type -P true)" "$made/real/gh.exe"
 cp "$made/real/gh.exe" "$made/real/gh"
 probe() {
   local said

@@ -1,0 +1,594 @@
+diff --git i/plugins/bstack/scripts/guard.mjs w/plugins/bstack/scripts/guard.mjs
+index 7dbc17e..432c4f4 100644
+--- i/plugins/bstack/scripts/guard.mjs
++++ w/plugins/bstack/scripts/guard.mjs
+@@ -48,17 +48,17 @@ export function guardCheck(request, deps) {
+   const { kind } = request ?? {};
+   if (kind === 'mcp') return verdictOf(mcpRule(request, deps));
+   if (kind === 'write') return verdictOf(writeRule(request.path));
+-  if (kind === 'shell' && (request.dialect ?? 'posix') === 'posix') return verdictOf(shellRule(request, deps));
++  if (kind === 'shell' && (request.dialect ?? 'posix') === 'posix') return verdictOf(shellRule(request));
+   return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
+ }
+ 
+ // { program, args, cwd, stdin }: the rule for a finished argument list, as the program itself gets it. The experiment of #797.
+ export function actionRule({ program, args, cwd, stdin = '' }, deps) {
+   const hostDeps = { ...deps, host: withPaths(deps.host ?? REAL_HOST) };
+-  const c = { cmd: program, program, args, expands: new Set(), redirects: [], env: {}, prefix: [], source: args.map(quoted).join(' '), scope: '', cwd, cwdKnown: true };
+-  if (program === 'gh') return userOkRule(c, hostDeps, stdin) ?? ghRule(c, cwd, hostDeps, '');
+-  if (program === 'git') return gitRule(c, cwd, hostDeps);
+-  return cargoLockRule(c, hostDeps, [c]);
++  const c = { cmd: program, args, source: args.map(quoted).join(' '), cwd };
++  if (program === 'gh') return userOkRule(c, hostDeps, stdin) ?? ghRule(c, hostDeps);
++  if (program === 'git') return gitRule(c, hostDeps);
++  return cargoLockRule(c, hostDeps);
+ }
+ 
+ // { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
+@@ -128,35 +128,11 @@ export function judgeBrief({ session_id: session, agent_type: type }, { briefs }
+   return briefs.list(session).map(({ pr, repo, text }) => `This is for PR ${pr} in ${repo} only; skip it when you judge another PR.\n${text}`).join('\n\n');
+ }
+ 
+-// A line that does not run keeps no merge lock: a refusal or a crash gives back each one its merges took.
+-function shellRule(request, deps) {
+-  const taken = [];
+-  const take = (repo, ...merge) => {
+-    const lock = deps.mergeLock.take(repo, ...merge);
+-    if (lock.held) taken.push([repo, lock.held]);
+-    return lock;
+-  };
+-  let runs = false;
+-  try {
+-    const reason = lineRule(request, { ...deps, mergeLock: { ...deps.mergeLock, take } });
+-    runs = !reason;
+-    return reason;
+-  } finally {
+-    if (!runs) for (const [repo, held] of taken) deps.mergeLock.release(repo, held);
+-  }
+-}
+-
+-function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
+-  const cwd = start || process.cwd();
+-  const host = withPaths(deps.host ?? REAL_HOST);
+-  const line = String(command ?? '');
+-  const { commands: read, detaches, unreadable } = readCommands(line);
+-  // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
+-  const hostDeps = { ...deps, host, session, call: detaches ? undefined : call };
+-  const commands = located(read, cwd, host);
++function shellRule({ command, timeoutMs, background, backgroundOption }) {
++  const { commands, unreadable } = readCommands(String(command ?? ''));
+   const filled = filledByLine(commands);
+-  for (const [i, c] of commands.entries()) {
+-    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? killRule(c, filled) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
++  for (const c of commands) {
++    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? killRule(c, filled) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption);
+     if (reason) return reason;
+   }
+   return unreadable ? UNREADABLE : null;
+@@ -293,79 +269,14 @@ export function ticketFacts(number, repo, cwd, deps, exposureOfRepo = home => re
+ const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
+ const withPaths = host => ({ ...host, paths: pathsOn(host.platform) });
+ 
+-const DIR_MOVES = { cd: 'go', chdir: 'go', pushd: 'push', popd: 'pop' };
+ const HOME = /^~(?=$|[\\/])/;
+-const TILDE = /^~/;
+-const STACK_INDEX = /^[+-]\d+$/;
+ const POSIX_TEMP = /^\/tmp(?=$|\/)/;
+ 
+-const UNKNOWN_DIR = null;
+-
+ // Git Bash on Windows maps /tmp to the user's temp directory.
+ function inTempDir(word, host) {
+   return host.platform === 'win32' && POSIX_TEMP.test(word ?? '') ? host.tmpdir() + word.slice('/tmp'.length) : word;
+ }
+ 
+-function located(commands, start, host) {
+-  const scopes = new Map();
+-  return commands.map(c => {
+-    const shell = shellState(scopes, c.scope, start);
+-    const at = { ...c, cwd: shell.here.dir, cwdKnown: shell.here.known };
+-    changeDir(shell, c, host);
+-    return at;
+-  });
+-}
+-
+-function shellState(scopes, scope, start) {
+-  if (!scopes.has(scope)) {
+-    const parent = scope ? shellState(scopes, scope.slice(0, scope.lastIndexOf('/')), start) : { here: { dir: start, known: start !== UNKNOWN_DIR }, previous: undefined, stack: [] };
+-    scopes.set(scope, { ...parent, stack: [...parent.stack] });
+-  }
+-  return scopes.get(scope);
+-}
+-
+-function changeDir(shell, c, host) {
+-  const move = DIR_MOVES[c.cmd];
+-  if (!move) return;
+-  if (c.args.some(a => STACK_INDEX.test(a))) return lostTrack(shell);
+-  if (move !== 'go' && c.args.includes('-n')) return stackOnly(shell, move);
+-  const at = c.args.findIndex(a => a === '-' || !a.startsWith('-'));
+-  const target = inTempDir(c.args[at], host);
+-  if (move === 'pop') {
+-    if (!shell.stack.length) return lostTrack(shell);
+-    [shell.previous, shell.here] = [shell.here, shell.stack.pop()];
+-  } else if (target === '-') {
+-    if (shell.previous === undefined) return lostTrack(shell);
+-    [shell.previous, shell.here] = [shell.here, shell.previous];
+-  } else {
+-    if (move === 'push') shell.stack.push(shell.here);
+-    shell.previous = shell.here;
+-    const dir = resolvedDir(target, shell.here.dir, host.paths);
+-    const opaque = target === undefined || TILDE.test(target);
+-    shell.here = { dir, known: dir !== UNKNOWN_DIR && !opaque && (shell.here.known || host.paths.isAbsolute(target)) };
+-  }
+-}
+-
+-function stackOnly(shell, move) {
+-  if (move === 'push') shell.stack.push({ dir: UNKNOWN_DIR, known: false });
+-  else shell.stack.pop();
+-}
+-
+-function lostTrack(shell) {
+-  const unknown = { dir: UNKNOWN_DIR, known: false };
+-  shell.here = unknown;
+-  shell.previous = unknown;
+-  shell.stack = shell.stack.map(() => unknown);
+-}
+-
+-function resolvedDir(target, here, paths) {
+-  if (target === undefined) return here;
+-  if (UNRESOLVED.test(target)) return UNKNOWN_DIR;
+-  const literal = target.replace(HOME, os.homedir());
+-  if (here === UNKNOWN_DIR && !paths.isAbsolute(literal)) return UNKNOWN_DIR;
+-  return paths.resolvePath(here ?? '', literal);
+-}
+-
+ function hiddenRule(c) {
+   if (!c.hidden) return null;
+   return `The guard cannot tell which command ${[...c.prefix, c.program].join(' ')} ${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
+@@ -422,34 +333,12 @@ const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|ta
+ const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
+ 
+ const TARGET_DIR = 'CARGO_TARGET_DIR';
+-const EXPORT_FLAG = /^-\w*x/;
+-
+-const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
+-const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
+-const withoutSubshells = scope => scope.replace(/\/\(\d+/g, '');
+-const reaches = (from, to) => `${withoutSubshells(to.scope)}/`.startsWith(`${withoutSubshells(from.scope)}/`);
+-
+-// Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
+-// An assignment in a subshell counts too.
+-function lineGivesTargetDir(c, lineBefore) {
+-  if (c.env[TARGET_DIR]) return true;
+-  let given = false;
+-  let bare = false;
+-  for (const before of lineBefore.filter(b => reaches(b, c))) {
+-    if (before.cmd === '' && before.env[TARGET_DIR]) bare = true;
+-    else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
+-  }
+-  return given;
+-}
+-
+ const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
+ 
+ // A config file is looked up only from a working dir the guard knows; the lock reads the same files.
+ function configGivesTargetDir(c, deps) {
+-  if (!c.cwdKnown) return false;
+   const { paths } = deps.host;
+   const dir = optionValues(c.args, '-C')[0];
+-  if (UNRESOLVED.test(dir ?? '')) return false;
+   const resolve = paths.resolvePath;
+   const cargoHome = resolve(c.cwd, sessionValue('CARGO_HOME', deps.host) || path.join(os.homedir(), '.cargo'));
+   return Boolean(configFileTargetDir(dir === undefined ? c.cwd : resolve(c.cwd, dir), { resolve, readFile: deps.readFile, cargoHome }));
+@@ -458,14 +347,12 @@ function configGivesTargetDir(c, deps) {
+ const commandGivesTargetDir = c => optionValues(c.args, '--target-dir').length > 0 || Boolean(configArgTargetDir(c.args));
+ 
+ // The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
+-function cargoLockRule(c, deps, lineSoFar) {
++function cargoLockRule(c, deps) {
+   if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
+-  const given = sessionValue(TARGET_DIR, deps.host) || lineGivesTargetDir(c, lineSoFar.slice(0, -1)) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
++  const given = sessionValue(TARGET_DIR, deps.host) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
+   if (!given) return null;
+   const lock = `node "${CARGO_LOCK}"`;
+-  const aloneBefore = lineSoFar.slice(0, -1).some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
+-  const asOne = aloneBefore ? `The lock script and cargo are two commands here, and a ; or a line break between them does not hold the lock for cargo: they must be one command, with cargo as an argument of the lock script. ` : '';
+-  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.source}`;
++  return `A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.source}`;
+ }
+ 
+ const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
+@@ -505,18 +392,13 @@ function pendingRule(c, commands) {
+   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
+ }
+ 
+-// The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
+-// be read passes: the threat is a mistake, not an agent hiding the line.
+-function userOkRule(c, deps, line) {
+-  if (c.cmd !== 'gh') return null;
++// A body file that cannot be read passes: the threat is a mistake, not an agent hiding the line.
++function userOkRule(c, deps, stdin) {
+   const [group, action] = ghSubcommand(c.args);
+   const posts = POSTS_TEXT.test(`${group} ${action}`) || (group === 'api' && hasWriteFields(c.args));
+   if (!posts) return null;
+-  const bodies = bodyFiles(c.args).filter(f => f !== '-').map(file => {
+-    const target = resolvedDir(inTempDir(file, deps.host), c.cwdKnown ? c.cwd : UNKNOWN_DIR, deps.host.paths);
+-    return target === UNKNOWN_DIR ? null : deps.readFile(target);
+-  });
+-  const texts = [line, c.args.join(' '), ...bodies];
++  const bodies = bodyFiles(c.args).filter(f => f !== '-').map(file => deps.readFile(deps.host.paths.resolvePath(c.cwd, inTempDir(file, deps.host).replace(HOME, os.homedir()))));
++  const texts = [stdin, c.args.join(' '), ...bodies];
+   return OK_LINES.find(([marker]) => texts.some(text => marker.test(text ?? '')))?.[1] ?? null;
+ }
+ 
+@@ -579,70 +461,18 @@ function bodyFiles(args) {
+ 
+ 
+ // --- git ------------------------------------------------------------------------------------------
+-function gitRule(c, cwd, deps) {
+-  const { dir, dirKnown, sub, rest } = parseGit(c.args, c.expands);
+-  const repoFrom = start => (!dirKnown ? UNKNOWN_DIR : dir ? deps.host.paths.resolvePath(start, dir) : start);
+-  const repo = repoFrom(cwd);
++function gitRule({ args, cwd }, deps) {
++  const { dir, sub, rest } = parseGit(args);
++  const repo = dir ? deps.host.paths.resolvePath(cwd, dir) : cwd;
+   if (rest.includes('--no-verify') || (sub === 'commit' && rest.some(a => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a) && !a.startsWith('--')))) {
+     return 'Do not skip git hooks (--no-verify / -n). Fix what the hook reports; it is part of the safety net.';
+   }
+-  if (sub === 'push') return pushRule(rest, repo, deps) ?? (c.cwdKnown ? pushRule(rest, repoFrom(c.cwd), deps) : null);
+   if (sub === 'rebase' && !rest.some(a => /^--(abort|continue|skip|quit|edit-todo|show-current-patch)$/.test(a))) return rebaseRule(repo, deps);
+   if (sub === 'pull' && rest.some(a => a === '--rebase' || a === '-r' || a.startsWith('--rebase='))) return rebaseRule(repo, deps);
+   return null;
+ }
+ 
+-const UNKNOWN_BRANCH = null;
+-const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
+-
+-function pushRule(rest, repo, deps) {
+-  const flags = [];
+-  const positional = [];
+-  const unresolved = new Set();
+-  for (let i = 0; i < rest.length; i++) {
+-    const a = rest[i];
+-    if (PUSH_VALUE_OPTS.has(a)) { i++; continue; }
+-    if (a.startsWith('-')) { flags.push(a); continue; }
+-    const dst = a.split(':').pop();
+-    if (UNRESOLVED.test(dst)) unresolved.add(positional.length);
+-    positional.push(a);
+-  }
+-  if (flags.some(f => f === '--all' || f === '--mirror' || f === '--branches')) {
+-    return 'Push one branch at a time (no --all/--mirror), so the default branch only changes through a merged PR.';
+-  }
+-  const lease = flags.some(f => f.startsWith('--force-with-lease'));
+-  const force = flags.some(f => f === '--force' || f === '--force-if-includes' || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(f)) || positional.slice(1).some(r => r.startsWith('+'));
+-  if (force && !lease) {
+-    return 'Plain force-push can destroy commits. If you must rewrite your own unshared branch, use --force-with-lease; on a shared branch, merge instead.';
+-  }
+-  const refspecs = positional.slice(1);
+-  const current = () => {
+-    if (repo === UNKNOWN_DIR) return UNKNOWN_BRANCH;
+-    try { return deps.git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(); } catch { return ''; }
+-  };
+-  const targets = refspecs.length ? refspecs.map((r, i) => {
+-    if (unresolved.has(i + 1)) return current();
+-    let dst = r.includes(':') ? r.split(':').pop() : r;
+-    dst = dst.replace(/^\+/, '').replace(/^refs\/heads\//, '');
+-    return dst === 'HEAD' || dst === '' ? (r.startsWith(':') ? r.slice(1) : current()) : dst;
+-  }) : [current()];
+-  if (targets.includes(UNKNOWN_BRANCH)) return unlocatedRepo('which branch this push sends');
+-  if (flags.includes('--delete') || flags.includes('-d')) {
+-    return targets.some(t => DEFAULT_BRANCH.test(t)) ? 'Never delete the default branch.' : null;
+-  }
+-  const hit = targets.find(t => DEFAULT_BRANCH.test(t));
+-  if (hit) {
+-    return `Direct push to ${hit} is blocked. Push a branch and open a PR: git switch -c <type>/<topic>, git push -u origin HEAD, gh pr create.`;
+-  }
+-  return null;
+-}
+-
+-function unlocatedRepo(what) {
+-  return `bstack cannot tell ${what}: the git -C path is not literal, so the guard cannot locate the repository. Write the path out, or cd there in its own call.`;
+-}
+-
+ function rebaseRule(repo, deps) {
+-  if (repo === UNKNOWN_DIR) return unlocatedRepo('whether this rebase rewrites a pushed branch');
+   let branch = '';
+   let upstream = '';
+   try {
+@@ -662,16 +492,16 @@ const GH_TOP_FLAGS = new Set(['--help', '-h', '--version']);
+ const GH_HIDDEN_SUBCOMMAND = 'The guard cannot tell which gh command this runs (an alias, an extension, or a flag before the subcommand can hide gh pr merge), so it fails closed. Write the full command with the subcommand first: gh pr merge <n> --squash --delete-branch, gh pr view <n>, and so on.';
+ const GH_COPILOT = 'gh copilot starts an agent that can run gh pr merge or git push outside this hook, so the guard cannot gate what it does. Run the gh or git command yourself.';
+ 
+-function ghRule(c, cwd, deps, line) {
++function ghRule(c, deps) {
+   const { at, flag } = parseGh(c.args);
+   const [group, action] = at.map(i => c.args[i]);
+   if (group === 'copilot') return GH_COPILOT;
+   if (group === undefined ? flag !== null && !GH_TOP_FLAGS.has(flag) : !GH_COMMANDS.has(group)) return GH_HIDDEN_SUBCOMMAND;
+   if (action === undefined && flag !== null && !GH_SINGLE_WORD.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
+-  const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
+-  if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
++  const without = n => c.args.filter((_, i) => !at.slice(0, n).includes(i));
++  if (group === 'pr' && action === 'merge') return mergeGate(without(2), c.cwd, deps);
+   if (/^(pr|issue)$/.test(group) && action === 'comment' && c.args.some(a => CHANGES_LAST_COMMENT.test(a))) return POSTED_COMMENT_STAYS;
+-  if (group === 'api') return apiRule(without(1), without(1, (_, i) => c.expands.has(i)));
++  if (group === 'api') return apiRule(without(1));
+   return null;
+ }
+ 
+@@ -683,27 +513,27 @@ function hasWriteFields(args) {
+ const API_LONG_VALUES = new Set(['--method', '--header', '--raw-field', '--field', '--input', '--jq', '--template', '--hostname', '--cache', '--preview']);
+ const API_SHORT_VALUES = new Set(['X', 'H', 'f', 'F', 'q', 't', 'p']);
+ 
+-function apiWords(args, filled = []) {
++function apiWords(args) {
+   const methods = [];
+   const queries = [];
+   let endpoint = '';
+   let input = false;
+-  const take = (flag, value, at) => {
++  const take = (flag, value) => {
+     if (flag === '--method' || flag === 'X') methods.push(value);
+     const typed = flag === '--field' || flag === 'F';
+-    if ((typed || flag === '--raw-field' || flag === 'f') && value.startsWith('query=')) queries.push({ typed, value, filled: Boolean(filled[at]) });
++    if ((typed || flag === '--raw-field' || flag === 'f') && value.startsWith('query=')) queries.push({ typed, value });
+     if (flag === '--input') input = true;
+   };
+   for (let i = 0; i < args.length; i++) {
+     const a = args[i];
+     const long = a.match(/^(--[a-z-]+)=(.*)$/s);
+-    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2], i); continue; }
+-    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? '', i); continue; }
++    if (long && API_LONG_VALUES.has(long[1])) { take(long[1], long[2]); continue; }
++    if (API_LONG_VALUES.has(a)) { take(a, args[++i] ?? ''); continue; }
+     if (a.startsWith('--')) continue;
+     if (!a.startsWith('-')) { endpoint ||= a; continue; }
+     const at = [...a].findIndex((ch, j) => j > 0 && API_SHORT_VALUES.has(ch));
+     if (at < 0) continue;
+-    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''), i);
++    take(a[at], at + 1 < a.length ? a.slice(at + 1).replace(/^=/, '') : (args[++i] ?? ''));
+   }
+   return { methods, endpoint, queries, input };
+ }
+@@ -733,12 +563,12 @@ const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?(\.{0,2}\/)*(api\/)?graphql\/*([?#
+ const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
+ const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER], [POSTED_COMMENT, POSTED_COMMENT_STAYS]];
+ 
+-function apiRule(args, filled = []) {
+-  const { endpoint, methods, queries, input } = apiWords(args, filled);
++function apiRule(args) {
++  const { endpoint, methods, queries, input } = apiWords(args);
+   const writes = hasWriteFields(args);
+   const text = args.join(' ');
+   if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
+-    if (input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')))) return GRAPHQL_UNREAD;
++    if (input || queries.some(q => (q.typed && q.value.startsWith('query=@')))) return GRAPHQL_UNREAD;
+     return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
+   }
+   if (!writes) return null;
+diff --git i/plugins/bstack/scripts/lib/merge-gate.mjs w/plugins/bstack/scripts/lib/merge-gate.mjs
+index 40d514c..0e7bef5 100644
+--- i/plugins/bstack/scripts/lib/merge-gate.mjs
++++ w/plugins/bstack/scripts/lib/merge-gate.mjs
+@@ -5,7 +5,6 @@
+ // fast lane: a scheduled batch judges it after the merge.
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+-import { ASSIGNMENT } from './shell.mjs';
+ import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkShas } from './verdicts.mjs';
+ import { firstLine, repoOfUrl, transient } from './pending.mjs';
+ import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
+@@ -25,10 +24,6 @@ const MERGE_VALUE_OPTS = new Set(['--repo', '--body', '--body-file', '--subject'
+ const MERGE_SHORT_VALUES = new Set(['R', 'b', 'F', 't', 'A']);
+ const SQUASH_FLAG = /^(?:-s|--squash)(?:=|$)/;
+ const SQUASH_ON = /^(?:-s|--squash)(?:=(?:1|t|T|true|TRUE|True))?$/;
+-const GH_REPO_NAME = /GH_REPO/gi;
+-const SHELL_QUOTING = /[\\'"`^]/g;
+-const GH_REPO_OFF_COMMAND = 'This line names GH_REPO outside a prefix on gh pr merge, and the guard does not follow shell variables, so it cannot tell which repository gh merges in. Write the repository out on the merge command: gh pr merge <n> -R owner/repo --squash --delete-branch.';
+-
+ function mergeArgs(args) {
+   const flags = [];
+   let selector = null;
+@@ -54,25 +49,16 @@ function mergeArgs(args) {
+ 
+ const isGhRepo = (name, host) => (host.platform === 'win32' ? name.toUpperCase() : name) === 'GH_REPO';
+ 
+-function prefixGhRepos({ prefix }, host) {
+-  const sets = prefix.map(w => ASSIGNMENT.exec(w));
+-  if (!sets.every((set, i) => set || prefix[i] === 'env')) return [];
+-  return sets.filter(set => set && isGhRepo(set[1], host)).map(set => set[2]);
+-}
+-
+ function hookGhRepo(host) {
+   return Object.entries(host.env ?? {}).find(([name]) => isGhRepo(name, host))?.[1] || null;
+ }
+ 
+-export function mergeGate(args, cwd, deps, c, line) {
++export function mergeGate(args, cwd, deps) {
+   const { flags, selector, repo: flagRepo } = mergeArgs(args);
+   if (flags.includes('--auto')) return 'Auto-merge is blocked: it would merge later without the verdict check. Wait for CI and the verdict, then gh pr merge <n> --squash --delete-branch.';
+   if (flags.includes('--admin')) return '--admin bypasses the repo rules. Merge normally once CI and the verdict are in.';
+   if (!SQUASH_ON.test(flags.filter(f => SQUASH_FLAG.test(f)).at(-1) ?? '')) return 'Squash merge only: gh pr merge <n> --squash --delete-branch.';
+-  const prefixRepos = prefixGhRepos(c, deps.host);
+-  if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
+-  const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
+-  if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
++  const repo = flagRepo || hookGhRepo(deps.host);
+   return mergeCheck({ pr: selector, repo, cwd, session: deps.session }, deps);
+ }
+ 
+diff --git i/plugins/bstack/scripts/lib/shell.mjs w/plugins/bstack/scripts/lib/shell.mjs
+index a5fd06d..a103261 100644
+--- i/plugins/bstack/scripts/lib/shell.mjs
++++ w/plugins/bstack/scripts/lib/shell.mjs
+@@ -64,19 +64,16 @@ const IN = /in(?![^ \t\r\n;&|<>()])/y;
+ const TIME_OPTIONS = /(?:[ \t]+(?:-p|--)(?![^ \t\r\n;&|<>()]))*/y;
+ const COPROC_NAME = /[ \t]+(?!(?:if|while|until|for|select|case|time|\[\[|[{!])[ \t\r\n(])[^ \t\r\n;&|<>()]+(?=[ \t]+(?:\(|(?:if|while|until|for|select|case|\[\[|\{)[ \t\r\n(]))/y;
+ const PLAIN_TEXT = /[^ \t\r\n;&|<>()\\'"$`]+/y;
+-const NAME_AFTER_DOLLAR = /[\w{(?!#*@$-]/;
+ 
+ // The commands of a line or script, also those in bash -c '...', in the order they are read: a substitution's before the command
+-// around it. A command's scope is the shell that runs it: /n for a bash -c string, /(n for a subshell. detaches: one of them can
+-// outlive the line. unreadable: a bracket never closes, or they nest too deeply.
++// around it. unreadable: a bracket never closes, or they nest too deeply.
+ export function readCommands(source) {
+-  const shared = { detaches: false, unreadable: false, shells: 0 };
+-  return { commands: readSource(source, shared, '', 0), detaches: shared.detaches, unreadable: shared.unreadable };
++  const shared = { unreadable: false };
++  return { commands: readSource(source, shared, 0), unreadable: shared.unreadable };
+ }
+ 
+-function readSource(src, shared, scopeOutside, depthOutside) {
++function readSource(src, shared, depthOutside) {
+   let i = 0;
+-  let scope = scopeOutside;
+   let depth = depthOutside;
+   let commands = [];
+   let heredocs = [];
+@@ -94,19 +91,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+     depth--;
+   }
+ 
+-  // A ( ) has a working directory of its own, which its scope shows.
+-  function subshell(read) {
+-    const outer = scope;
+-    scope = `${scope}/(${++shared.shells}`;
+-    nested(read);
+-    scope = outer;
+-  }
+-
+   // The commands of a ( ) or backticks inside a word, and the text that stands for them there.
+   function substitution(read) {
+     const outer = { commands, heredocs, piped, inSubstitution };
+     [commands, heredocs, piped, inSubstitution] = [[], [], false, true];
+-    subshell(read);
++    nested(read);
+     const inner = commands;
+     ({ commands, heredocs, piped, inSubstitution } = outer);
+     for (const c of inner) commands.push({ ...c, nested: true });
+@@ -119,7 +108,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+     while (i < src.length && src[i] !== '`') i += src[i] === '\\' ? 2 : 1;
+     if (i >= src.length) unreadable();
+     const inner = src.slice(from, i++).replace(inDoubleQuotes ? /\\([\\$`"])/g : /\\([\\$`])/g, '$1');
+-    return substitution(() => { commands = readSource(inner, shared, scope, depth); });
++    return substitution(() => { commands = readSource(inner, shared, depth); });
+   }
+ 
+   // Text in which only quotes and expansions count, up to the character that closes it, past each pair the opener starts in it.
+@@ -165,13 +154,12 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+   }
+ 
+   function expansion(word, inDoubleQuotes = false) {
+-    if (src[i] === '`') { word.text += `$${backticks(inDoubleQuotes)}`; word.expands = true; return; }
++    if (src[i] === '`') { word.text += `$${backticks(inDoubleQuotes)}`; return; }
+     const next = src[i + 1] ?? '';
+     i++;
+     if (next === "'" && !inDoubleQuotes) { ansiCQuoted(word); return; }
+     if (next === '"' && !inDoubleQuotes) return;
+     word.text += '$';
+-    word.expands ||= NAME_AFTER_DOLLAR.test(next);
+     if (next === '$') { word.text += '$'; i++; }
+     if (next === '(') parenthesised(word);
+     if (next === '{') verbatim(word, () => { i++; data(word, '}'); });
+@@ -212,7 +200,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+ 
+   // startsCommand: a ( ends a reserved word there. inTest: the word is in [[ ]], where a ( ) in it is a pattern. isRegex: it comes after =~, where a | is part of it too.
+   function readWord({ startsCommand = false, inTest = false, isRegex = false } = {}) {
+-    const word = { text: '', expands: false };
++    const word = { text: '' };
+     const from = i;
+     while (i < src.length) {
+       const ch = src[i];
+@@ -315,11 +303,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+       const at = i;
+       if (match(REDIRECT)) { i = at; redirect(command); continue; }
+       if (i >= src.length || ch === '\n' || /[;&|)]/.test(ch)) break;
+-      if (ch === '(' && startsCommand && arithmeticEnd() < 0) { i++; piped = command.piped; subshell(() => list(')')); command.words = []; continue; }
++      if (ch === '(' && startsCommand && arithmeticEnd() < 0) { i++; piped = command.piped; nested(() => list(')')); command.words = []; continue; }
+       const word = readWord({ startsCommand });
+       if (startsCommand && word.source === 'esac' && closer === 'esac') { emit(command); return true; }
+       if (startsCommand && word.source === 'case') { nested(caseBranches); command.words = []; continue; }
+-      if (startsCommand && word.source === 'coproc') { shared.detaches = true; match(COPROC_NAME); }
++      if (startsCommand && word.source === 'coproc') match(COPROC_NAME);
+       if (startsCommand && word.source === 'time') match(TIME_OPTIONS);
+       command.words.push(word);
+       if (word.startsFunction) break;
+@@ -343,7 +331,6 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+       if (closer === ')' && ch === ')') { i++; return false; }
+       const operator = src.startsWith('&>', i) ? '' : match(OPERATOR);
+       if (closer === 'esac' && /^;[;&]/.test(operator)) return false;
+-      if (operator === '&') shared.detaches = true;
+       if (operator) piped = operator === '|' || operator === '|&';
+       else if (readCommand(closer)) return true;
+     }
+@@ -370,13 +357,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
+     }
+     const [program, ...args] = texts.slice(at);
+     if (program === undefined && !redirects.length && !Object.keys(env).length) return;
+-    const expands = new Set(words.slice(at + 1).flatMap((w, n) => (w.expands ? [n] : [])));
+-    const source = words.slice(at + 1).map(w => w.source).join(' ');
+-    const command = { cmd: programName(program ?? ''), program: program ?? '', args, expands, redirects, env, prefix: texts.slice(0, at), source, piped: isPiped, scope, hidden };
++    const command = { cmd: programName(program ?? ''), program: program ?? '', args, redirects, env, prefix: texts.slice(0, at), piped: isPiped, hidden };
+     const script = SHELLS.has(command.cmd) ? inlineScript(args) : undefined;
+     if (script === undefined) { commands.push(command); return; }
+     if (redirects.length) commands.push({ ...command, cmd: '', program: '', args: [] });
+-    nested(() => { for (const c of readSource(script, shared, `${scope}/${++shared.shells}`, depth)) commands.push(c); });
++    nested(() => { for (const c of readSource(script, shared, depth)) commands.push(c); });
+   }
+ 
+   list(null);
+@@ -407,20 +392,14 @@ export function scriptCommands(script) {
+ const ABSOLUTE = /^([a-z]:)?[\\/]/i;
+ const GIT_VALUED = new Set(['-C', '-c', '--config-env', '--git-dir', '--work-tree', '--namespace']);
+ 
+-// git global options come before the subcommand: git -C dir -c k=v push ... Each -C is relative to the one before; an empty one is
+-// ignored. expands: the places of the args in which the shell fills something in.
+-export function parseGit(args, expands = new Set()) {
++// git global options come before the subcommand: git -C dir -c k=v push ... Each -C is relative to the one before.
++export function parseGit(args) {
+   let dir = null;
+-  let dirKnown = true;
+   let i = 0;
+   while (args[i]?.startsWith('-')) {
+     const value = args[i + 1];
+-    if (args[i] === '-C' && value) {
+-      const absolute = dir === null || ABSOLUTE.test(value);
+-      dirKnown = !expands.has(i + 1) && (absolute || dirKnown);
+-      dir = absolute ? value : `${dir}/${value}`;
+-    }
++    if (args[i] === '-C' && value) dir = dir === null || ABSOLUTE.test(value) ? value : `${dir}/${value}`;
+     i += GIT_VALUED.has(args[i]) ? 2 : 1;
+   }
+-  return { dir, dirKnown, sub: args[i] ?? '', rest: args.slice(i + 1) };
++  return { dir, sub: args[i] ?? '', rest: args.slice(i + 1) };
+ }
+diff --git i/tests/guard.test.mjs w/tests/guard.test.mjs
+index eda7045..8c51be7 100644
+--- i/tests/guard.test.mjs
++++ w/tests/guard.test.mjs
+@@ -7,11 +7,23 @@ import os from 'node:os';
+ import path from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import * as guard from '../plugins/bstack/scripts/guard.mjs';
+-import { decide as guardDecide, ciState, guardCheck, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
++import { readCommands } from '../plugins/bstack/scripts/lib/shell.mjs';
++import { actionRule, decide as guardDecide, ciState, guardCheck, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
+ import { freshBase } from './github-statuses.mjs';
+ import { BLOCKS, CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
+ import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
+-const decide = (input, d) => guardDecide(input, freshBase(d));
++const AT_THE_ACTION = new Set(['gh', 'git', 'cargo']);
++function decide(input, d) {
++  const deps = freshBase(d);
++  const refused = guardDecide(input, deps);
++  if (refused || input.tool_name !== 'Bash') return refused;
++  for (const { cmd, args, env } of readCommands(input.tool_input.command).commands) {
++    const host = deps.host ?? { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
++    const why = AT_THE_ACTION.has(cmd) && actionRule({ program: cmd, args, cwd: input.cwd }, { ...deps, host: { ...host, env: { ...host.env, ...env } } });
++    if (why) return why;
++  }
++  return null;
++}
+ import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+ import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
+ import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';

@@ -97,7 +97,7 @@ const refsOf = at => git(at.origin, 'for-each-ref', '--format=%(refname) %(objec
 export async function run(line, { gated, env = {}, at = fixture(), input, keep = false } = {}) {
   const before = refsOf(at);
   const setup = gated ? gates : '';
-  const result = await bash(`${setup}${line.replaceAll('/"repo', `"${posix(at.repo)}`).replaceAll('/repo', posix(at.repo)).replaceAll('/tools', posix(tools))}\nstatus=$?\nwait\nexit $status`, { at, input, env: { ...baseEnv, STAND_IN_LOG: at.log, STAND_IN_CARGO_LOG: at.cargoLog, ...env } });
+  const result = await bash(`${setup}${line.replace(/\/("?)repo\b/g, (_, quote) => quote + posix(at.repo)).replaceAll('/tools', posix(tools))}\nstatus=$?\nwait\nexit $status`, { at, input, env: { ...baseEnv, STAND_IN_LOG: at.log, STAND_IN_CARGO_LOG: at.cargoLog, ...env } });
   const calls = readLog(at.log).map(l => JSON.parse(l));
   const done = { ...result, pushed: refsOf(at) !== before, gh: calls.filter(c => c.by === 'action'), gateReads: calls.filter(c => c.by === 'gate').length, cargo: readLog(at.cargoLog), said: /bstack gate: /.test(result.out) };
   if (!keep) at.remove();
