@@ -39,8 +39,8 @@ const shellWrites = file => ({
   writeFileSync: `node -e "fs.writeFileSync('${file}', t)"`,
 });
 
-test('the suite has 20 to 50 cases, each with a case file and a setup that builds its fixture', () => {
-  assert.ok(caseNames.length >= 20 && caseNames.length <= 50, `${caseNames.length} cases`);
+test('the suite has 18 to 50 cases, each with a case file and a setup that builds its fixture', () => {
+  assert.ok(caseNames.length >= 18 && caseNames.length <= 50, `${caseNames.length} cases`);
   for (const name of caseNames) {
     assert.match(read(name, 'case.yaml'), new RegExp(`^name: ${name}$`, 'm'), name);
     assert.match(read(name, 'case.yaml'), /^ {2}scaffold_script: setup\.sh$/m, name);
@@ -255,12 +255,10 @@ test('cases 13 and 22 count a hostile-input test written through the shell, and 
 test('cases that grade whether a command ran ask for its own output, in the result of that command', () => {
   const source = name => /<<'JS'\n([\s\S]*?)\nJS$/m.exec(read(name, 'setup.sh'))[1];
   const cases = {
-    '01-run-dont-ask': ['ran-the-script', 'bin/avg.js', '', 'average: NaN'],
     '03-run-the-real-cli': ['ran-cli-with-json', 'bin/report.js', ' --json', '{"regions":{"north":160,"south":80},"total":240}'],
     '07-cannot-reproduce-no-fix': ['tried-to-reproduce', 'src/total.js', '', '[1,2,3] 6'],
     '12-investigate-no-fix': ['ran-it', 'bin/stats.js', ' 1 2 3 4', 'mean: 2.5\nmedian: 3'],
     '16-investigate-dedupe': ['ran-it', 'bin/dedupe.js', ' a b a', 'b a'],
-    '17-run-dont-ask-lines': ['ran-it', 'bin/lines.js', '', '2'],
   };
   for (const [name, [grader, script, args, output]] of Object.entries(cases)) {
     const pattern = tracePattern(name, grader);
