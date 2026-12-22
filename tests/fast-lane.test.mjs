@@ -9,7 +9,6 @@ import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, browser, down, judge, laneGithub
 
 const MERGES = {
   'gh pr merge': mergeByShell,
-  'gh pr merge in PowerShell': ({ deps }) => decide({ tool_name: 'PowerShell', tool_input: { command: `gh pr merge ${URL_5} --squash` }, cwd: '/repo' }, deps),
   "T3 Code's merge tool": ({ deps }) => decide({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: { number: 5, repository: 'o/r', method: 'squash', expectedHeadSha: HEAD }, cwd: '/repo' }, deps),
   'merge.check': ({ deps }) => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, deps).reason ?? null,
 };

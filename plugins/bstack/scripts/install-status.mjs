@@ -41,10 +41,7 @@ const AUTO_UPDATE = {
 const MARKETPLACE_UPDATE = `claude plugin marketplace update ${MARKETPLACE}`;
 const PLUGIN_UPDATE = `claude plugin update ${PLUGIN}`;
 
-export const updateCommands = configDir => ({
-  sh: `export CLAUDE_CONFIG_DIR="${configDir}"; ${MARKETPLACE_UPDATE} && ${PLUGIN_UPDATE}`,
-  PowerShell: `$env:CLAUDE_CONFIG_DIR = "${configDir}"; ${MARKETPLACE_UPDATE}; if ($?) { ${PLUGIN_UPDATE} }`,
-});
+const updateCommand = configDir => `export CLAUDE_CONFIG_DIR="${configDir}"; ${MARKETPLACE_UPDATE} && ${PLUGIN_UPDATE}`;
 
 export function statusLine(state, mainSha) {
   const short = (sha, missing) => (sha ? sha.slice(0, 7) : missing);
@@ -54,8 +51,7 @@ export function statusLine(state, mainSha) {
   parts.push(`auto-update ${AUTO_UPDATE[state.autoUpdate ?? 'off']}`);
   const line = parts.join(', ');
   if (current) return line;
-  const forms = Object.entries(updateCommands(state.configDir)).map(([shell, command]) => `  update (${shell}): ${command}`);
-  return [line, ...forms, '  then restart open sessions'].join('\n');
+  return [line, `  update (sh): ${updateCommand(state.configDir)}`, '  then restart open sessions'].join('\n');
 }
 
 export function mainSha(run = execFileSync, timeout = 15_000) {

@@ -65,7 +65,7 @@ test('setup makes the lean profile beside the normal one, which stays byte for b
   assert.deepEqual(settings.enabledPlugins, { 'bstack@bstack': true });
   assert.deepEqual([settings.disableClaudeAiConnectors, settings.syncClaudeAiSkills, settings.disableArtifact], [true, false, true]);
   assert.deepEqual(fs.readdirSync(state.lean).sort(), ['plugins', 'settings.json'], 'no credentials, skills or CLAUDE.md come along');
-  assert.match(report(state), /not signed in; the owner runs one of these:\n.*CLAUDE_CONFIG_DIR=".*first-lean" claude auth login/);
+  assert.match(report(state), /not signed in; the owner runs this, on Windows in Git Bash:\n.*CLAUDE_CONFIG_DIR=".*first-lean" claude auth login/);
 });
 
 test('the first run on an empty home leaves the bstack marketplace updating itself (#612)', () => {

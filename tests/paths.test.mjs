@@ -38,9 +38,9 @@ test('on a Windows host a Git Bash drive path is the drive even when the base is
   assert.equal(resolvePath('', '/checkout'), '/checkout');
 });
 
-test('on a Windows host PowerShell and cmd resolve /x against the drive of a Windows base, without Git Bash translation', () => {
+test('on a Windows host cmd resolves /x against the drive of a Windows base, without Git Bash translation', () => {
   const { resolvePath, isAbsolute } = windows;
-  for (const dialect of ['powershell', 'cmd']) {
+  for (const dialect of ['cmd']) {
     assert.equal(resolvePath('C:\\repo', '/tmp/x', dialect), 'C:\\tmp\\x');
     assert.equal(resolvePath('D:/wt', '/c/proj', dialect), 'D:\\c\\proj');
     assert.equal(resolvePath('C:\\repo', 'src', dialect), 'C:\\repo\\src');
@@ -54,7 +54,7 @@ test('on a Windows host PowerShell and cmd resolve /x against the drive of a Win
 
 test('on a POSIX host every dialect resolves as path.posix: //x is /x, no drive letters, no UNC', () => {
   const { resolvePath, isAbsolute } = posix;
-  for (const dialect of ['posix', 'powershell', 'cmd']) {
+  for (const dialect of ['posix', 'cmd']) {
     assert.equal(resolvePath('/home/u/repo', '//home/u/wt', dialect), '/home/u/wt');
     assert.equal(resolvePath('/home/u/repo', '/home/u/wt', dialect), '/home/u/wt');
     assert.equal(resolvePath('/home/u/repo', '../wt', dialect), '/home/u/wt');

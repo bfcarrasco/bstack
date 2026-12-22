@@ -1,4 +1,4 @@
-// Splits a shell command line (bash, sh or PowerShell) into simple commands, well enough to
+// Splits a shell command line (bash or sh, or what cmd /c runs) into simple commands, well enough to
 // recognise git and gh invocations. It evaluates nothing: variables and substitutions stay text.
 
 // Whether a closed ${...} is one word, and whether $'...' takes backslash escapes; a POSIX sh may lack the latter.
@@ -15,9 +15,9 @@ export const READINGS = Object.freeze({
 const DEEPEST_NESTING = 30;
 const stopOutline = (reading, unreadable) => { if (reading.outline && unreadable) throw new RangeError('a bracket never closes or is nested too deeply'); };
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'pwsh', 'powershell', 'cmd']);
-const PREFIXES = new Set(['&', 'env', 'command', 'builtin', 'exec', 'time', 'nohup', 'sudo', 'call',
-  'if', 'then', 'elif', 'else', 'elseif', 'while', 'until', 'do', '!']);
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'cmd']);
+const PREFIXES = new Set(['env', 'command', 'builtin', 'exec', 'time', 'nohup', 'sudo', 'call',
+  'if', 'then', 'elif', 'else', 'while', 'until', 'do', '!']);
 const flagSet = (valued = '', bare = '', chdir = '') => ({ valued: new Set(valued.split(' ')), bare: new Set(bare.split(' ')), chdir: new Set(chdir.split(' ')) });
 const WRAPPER_FLAGS = {
   env: flagSet('-C --chdir -u --unset', '- -i --ignore-environment -0 --null -v --debug', '-C --chdir'),
@@ -67,18 +67,6 @@ function wrapperFlags(wrapper, parsed) {
   return { rest: parsed.slice(i), movesDir };
 }
 
-const HERE_STRING_OPEN = /^@(['"])\r?\n/;
-
-function hereString(text, i) {
-  if (text[i] !== '@') return null;
-  const open = HERE_STRING_OPEN.exec(text.slice(i, i + 4));
-  if (!open) return null;
-  const bodyStart = i + open[0].length;
-  const close = text.indexOf(`\n${open[1]}@`, bodyStart - 1);
-  if (close < 0) return null;
-  return { body: text.slice(bodyStart, close).replace(/\r$/, ''), end: close + 3 };
-}
-
 const LONGEST_HEAD = 200;
 const CLOSER = { '(': ')', '{': '}' };
 const BRACKETS = new Set(['(', ')', '{', '}']);
@@ -86,11 +74,12 @@ const BRACKETS = new Set(['(', ')', '{', '}']);
 const PLACEHOLDER = /(?<=[/=])\{\w*\}/y;
 const GLUED_TO_WORD = /[\w$@]/;
 const LETTER = /[a-z]/i;
-const POWERSHELL_OPERATOR = /(^|\s)-[a-z]+$/i;
+// The {} of xargs -I{} cuts the line, which shows the command after it.
+const FLAG = /(^|\s)-[a-z]+$/i;
 
 function opensGroup(textBefore) {
   const last = textBefore.slice(-1);
-  return !GLUED_TO_WORD.test(last) || (LETTER.test(last) && POWERSHELL_OPERATOR.test(textBefore));
+  return !GLUED_TO_WORD.test(last) || (LETTER.test(last) && FLAG.test(textBefore));
 }
 
 const LONGEST_PREFIX = Math.max(...[...PREFIXES].map(p => p.length));
@@ -102,14 +91,11 @@ function isArgument(textBefore, dialect, reading) {
   return first !== undefined && !PREFIXES.has(first.toLowerCase());
 }
 
-const DOUBLE_QUOTE_ESCAPE = { posix: '\\', powershell: '`' };
-const escapesInDoubleQuotes = (ch, dialect) => ch === DOUBLE_QUOTE_ESCAPE[dialect];
+const escapes = (ch, dialect) => ch === '\\' && dialect === 'posix';
 const ANSI_C_QUOTE = "$'";
-const escapesInQuote = (ch, quote, dialect) => (quote === '"' ? escapesInDoubleQuotes(ch, dialect) : quote === ANSI_C_QUOTE && ch === '\\');
+const escapesInQuote = (ch, quote, dialect) => (quote === '"' ? escapes(ch, dialect) : quote === ANSI_C_QUOTE && ch === '\\');
 const closesQuote = (ch, quote) => ch === quote.at(-1);
-const escapesUnquoted = (ch, dialect) => ch === '\\' && dialect === 'posix';
 const startsPosixComment = (ch, dialect, atWordStart) => ch === '#' && dialect === 'posix' && atWordStart;
-const startsComment = (ch, dialect, atWordStart, reading) => startsPosixComment(ch, dialect, atWordStart) || (reading.powershellComments && ch === '#' && dialect === 'powershell' && atWordStart);
 function knownDialect(dialect) {
   if (!Object.hasOwn(ESCAPE, dialect)) throw new Error(`unknown shell dialect: ${dialect}`);
 }
@@ -181,7 +167,7 @@ function segmentsInData(line, open, end, dialect, reading, closes, hasComments) 
     } else if (quote) {
       if (closesQuote(ch, quote)) quote = null;
       else if (escapesInQuote(ch, quote, dialect)) i++;
-    } else if (escapesUnquoted(ch, dialect)) i++;
+    } else if (escapes(ch, dialect)) i++;
     else if (hasComments && startsPosixComment(ch, dialect, atWordStart)) { const eol = line.indexOf('\n', i); i = (eol < 0 ? end : eol) - 1; }
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, dialect, reading);
   }
@@ -241,9 +227,7 @@ function* simpleParenScan(line, open, dialect, closes, reading) {
       else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
-    const here = hereString(line, i);
-    if (here) { i = here.end - 1; continue; }
-    if (escapesUnquoted(ch, dialect)) i++;
+    if (escapes(ch, dialect)) i++;
     else if (reading.parameters && startsPosixComment(ch, dialect, WORD_BREAK.test(line[i - 1]))) { const eol = line.indexOf('\n', i); if (eol < 0) break; i = eol; }
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, dialect, reading);
     else if (ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) i++;
@@ -295,7 +279,7 @@ function* exactParenScanOf(line, open, dialect, closes, reading, readsCase) {
     }
     stopOutline(reading, opens.length > DEEPEST_NESTING);
     const whole = ch === '`' ? closingBacktick(line, i, reading)
-      : ch === '{' && opensParameter(line, i, dialect, reading) ? yield braceScan(line, i, reading, closes)
+      : ch === '{' && opensParameter(line, i, reading) ? yield braceScan(line, i, reading, closes)
         : ch === '(' ? arithmeticClose(line, i, closes, reading) : -1;
     if (whole > 0) { if (i === open) return whole; i = whole; continue; }
     if (readsCase && atWordStart && opens.length) opens.at(-1).cases += caseChange(line, i, opens.at(-1).cases);
@@ -431,11 +415,10 @@ function quoteAt(line, i, dialect, reading) {
   return ansiC ? ANSI_C_QUOTE : line[i];
 }
 
-// Bash pairs $$ as the PID and lets an odd run of \ escape the first $; PowerShell's $$ is a variable too and ` escapes.
-function opensParameter(line, brace, dialect = 'posix', reading = READINGS.bash) {
+// Bash pairs $$ as the PID and lets an odd run of \ escape the first $.
+function opensParameter(line, brace, reading) {
   if (!reading.parameters) return line[brace - 1] === '$' && line[brace - 2] !== '\\';
   const dollars = runBefore(line, brace, '$');
-  if (dialect === 'powershell') return dollars === 1 && line[brace - 2] !== '`';
   return (dollars - runBefore(line, brace - dollars, '\\') % 2) % 2 === 1;
 }
 
@@ -448,11 +431,9 @@ function* braceScan(line, open, reading, closes) {
   return closes.brace.get(open);
 }
 
-// PowerShell opens a ${ after a \, which escapes it here: such a scan counts each } without a ${ as one more to find.
 function* braceScanOf(line, open, reading, closes) {
   const known = closes.brace;
   const opens = [];
-  let unopened = 0;
   let quote = null;
   for (let i = open; i < line.length; i++) {
     const ch = line[i];
@@ -461,10 +442,9 @@ function* braceScanOf(line, open, reading, closes) {
       else if (escapesInQuote(ch, quote, 'posix')) i++;
     } else if (ch === '\\') i++;
     else if (ch === '"' || ch === "'") quote = quoteAt(line, i, 'posix', reading);
-    else if (ch === '{' && opensParameter(line, i, 'posix', reading)) { if (known.get(i) < 0 && !unopened) break; opens.push(i); stopOutline(reading, opens.length > DEEPEST_NESTING); }
+    else if (ch === '{' && opensParameter(line, i, reading)) { if (known.get(i) < 0) break; opens.push(i); stopOutline(reading, opens.length > DEEPEST_NESTING); }
     else if (reading.exact && ch === '(' && (/[<>]/.test(line[i - 1]) || followsLiveDollar(line, i))) i = Math.max(i, yield parenScan(line, i, 'posix', closes, reading));
-    else if (ch === '}' && !opens.length) unopened++;
-    else if (ch === '}') { known.set(opens.pop(), i); if (opens.length === unopened) return i; }
+    else if (ch === '}') { known.set(opens.pop(), i); if (!opens.length) return i; }
   }
   stopOutline(reading, true);
   return closeAll(opens, known, -1);
@@ -473,20 +453,10 @@ function* braceScanOf(line, open, reading, closes) {
 const UNSEEN_PIPE_SOURCE = Object.freeze({ cmd: '', args: [], text: '' });
 // Bash reads a closed ${...} as one word, so these do not end a command there; an unclosed one is a syntax error.
 const LITERAL_IN_PARAMETER = new Set([';', '|', '&', '(', '\n', '\r', '#']);
-const CALLS_AFTER = /(=|^\s*(return|throw))\s*$/i;
 const SUBSTITUTION_BEFORE_PAREN = new Set(['$', '<', '>']);
 
 // What the open groups around a place are, so that the groups are not all asked again at every character.
 const WITHIN_NOTHING = Object.freeze({ literal: false, arithmetic: false, parameter: false, paren: false });
-
-// PowerShell's ${...} is a variable name: nothing nests or runs in it, and it ends at the first } a backtick does not escape.
-function closingPowerShellBrace(line, open) {
-  for (let i = open + 1; i < line.length; i++) {
-    if (line[i] === '`') i++;
-    else if (line[i] === '}') return i;
-  }
-  return -1;
-}
 
 export function splitSegments(line, dialect = 'posix', reading = READINGS.bash) {
   return segmentsOf(line, dialect, reading).map(s => s.text);
@@ -503,7 +473,6 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
   let inGh = false;
   const groups = [];
   const closes = emptyCloses();
-  const lastBrace = line.lastIndexOf('}');
   const exact = readsExactly(dialect, reading);
   let heredocs = [];
   const outerCases = [];
@@ -545,7 +514,6 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
       wordStart = false;
       continue;
     }
-    const here = reading.outline ? null : hereString(line, i);
     const atWordStart = wordStart;
     wordStart = false;
     const heredoc = exact && !within().arithmetic && !within().parameter ? heredocAt(line, i) : null;
@@ -558,9 +526,8 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
       heredocs = [];
       continue;
     }
-    if (here) { cur += line.slice(i, here.end); i = here.end - 1; continue; }
-    if (escapesUnquoted(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
-    if (startsComment(ch, dialect, atWordStart, reading) && !within().arithmetic) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
+    if (escapes(ch, dialect) && i + 1 < line.length) { cur += ch + line[++i]; wordStart = line[i] === '\n' && atWordStart; continue; }
+    if (startsPosixComment(ch, dialect, atWordStart) && !within().arithmetic) { const eol = line.indexOf('\n', i); i = (eol < 0 ? line.length : eol) - 1; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(line, i, dialect, reading); cur += ch; continue; }
     if (!exact && ch === '`' && (line[i + 1] === '`' || BRACKETS.has(line[i + 1]))) { cur += ch + line[++i]; continue; }
     if (reading.outline) {
@@ -594,17 +561,15 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
       i = close;
       continue;
     }
-    const variableName = reading.parameters && ch === '{' && i < lastBrace && dialect === 'powershell' && opensParameter(line, i, dialect) ? closingPowerShellBrace(line, i) : -1;
-    if (variableName > 0) { cur += line.slice(i, variableName + 1); i = variableName; continue; }
-    if (exact && ch === '{' && !opensParameter(line, i, dialect, reading) && !(atWordStart && /\s/.test(line[i + 1] ?? ' '))) { cur += ch; continue; }
-    if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, dialect, reading)) { cur += ch; continue; }
+    if (exact && ch === '{' && !opensParameter(line, i, reading) && !(atWordStart && /\s/.test(line[i + 1] ?? ' '))) { cur += ch; continue; }
+    if (ch === '{' && groups.at(-1)?.parameter && !opensParameter(line, i, reading)) { cur += ch; continue; }
     PLACEHOLDER.lastIndex = i;
     const placeholder = PLACEHOLDER.exec(line)?.[0];
     if (placeholder) inGh ||= runsGh(cur, dialect, reading);
     if (placeholder && inGh) { cur += placeholder; i += placeholder.length - 1; continue; }
     if (ch in CLOSER) {
       const splits = opensGroup(cur);
-      const parameter = ch === '{' && opensParameter(line, i, dialect, reading);
+      const parameter = ch === '{' && opensParameter(line, i, reading);
       const literal = reading.parameters && parameter && closingBrace(line, i, reading, closes) > 0;
       const arithmetic = exact && ch === '(' && arithmeticClose(line, i, closes, reading) > 0;
       const outer = within();
@@ -637,11 +602,10 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
       const prev = line[i - 1];
       if (prev === '>' || line[i + 1] === '>') { cur += ch; continue; } // 2>&1, &>
       if (line[i + 1] === '&') { i++; emit(); continue; }
-      const callOperator = cur.trim() === ''; // PowerShell
-      const calls = dialect === 'powershell' && CALLS_AFTER.test(cur);
-      const detached = callOperator ? !reading.outline && /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
-      if (detached && !calls && prev !== '<' && dialect !== 'cmd') detached.detached = true;
-      if (callOperator) { cur = reading.outline ? '' : `${cur} `; wordStart = true; }
+      const afterGroup = cur.trim() === '';
+      const detached = afterGroup ? !reading.outline && /[)}][ \t]*$/.test(line.slice(0, i)) && segments.at(-1) : emit();
+      if (detached && prev !== '<' && dialect !== 'cmd') detached.detached = true;
+      if (afterGroup) { cur = reading.outline ? '' : `${cur} `; wordStart = true; }
       continue;
     }
     cur += ch;
@@ -652,12 +616,12 @@ function segmentsOf(line, dialect, reading, heredocTexts = []) {
 }
 
 const EXPANDS_AFTER_DOLLAR = /^[\w{(?!#*@$-]/;
-const EXPANDS_AFTER_BARE_DOLLAR = { posix: /^[\w{(?!#*@$'-]/, powershell: EXPANDS_AFTER_DOLLAR };
+const EXPANDS_AFTER_BARE_DOLLAR = /^[\w{(?!#*@$'-]/;
 
 function expandsAt(segment, i, dialect, quoted) {
   const escaped = segment[i - 1] === ESCAPE[dialect];
   if (segment[i] === '`') return dialect === 'posix' && !escaped;
-  const after = quoted ? EXPANDS_AFTER_DOLLAR : EXPANDS_AFTER_BARE_DOLLAR[dialect] ?? EXPANDS_AFTER_DOLLAR;
+  const after = !quoted && dialect === 'posix' ? EXPANDS_AFTER_BARE_DOLLAR : EXPANDS_AFTER_DOLLAR;
   return segment[i] === '$' && !escaped && after.test(segment[i + 1] ?? '');
 }
 
@@ -696,8 +660,8 @@ function closingAnsiCQuote(text, open) {
 const QUOTED_CHAR = '\0';
 const ASSIGNMENT_NAME = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
-// Split one segment into words, removing quotes and POSIX backslash escapes. Only an unquoted ( is an expression;
-// PowerShell reads a(b) as two arguments. With endsAt only the first word is read, and no further than where endsAt(start, next) is true.
+// Split one segment into words, removing quotes and POSIX backslash escapes. Only an unquoted ( is an expression.
+// With endsAt only the first word is read, and no further than where endsAt(start, next) is true.
 export function words(segment, dialect, reading = READINGS.bash, endsAt = null) {
   knownDialect(dialect);
   const out = [];
@@ -720,15 +684,13 @@ export function words(segment, dialect, reading = READINGS.bash, endsAt = null) 
     if (quote) {
       if (closesQuote(ch, quote)) { quote = null; continue; }
       if (quote === ANSI_C_QUOTE && ch === '\\' && i + 1 < segment.length) { addQuoted(/['"\\]/.test(segment[++i]) ? segment[i] : ch + segment[i]); continue; }
-      if (quote === '"' && escapesInDoubleQuotes(ch, dialect) && /["\\$`]/.test(segment[i + 1] ?? '')) { addQuoted(segment[++i]); continue; }
+      if (quote === '"' && escapes(ch, dialect) && /["\\$`]/.test(segment[i + 1] ?? '')) { addQuoted(segment[++i]); continue; }
       if (quote === '"' && expandsAt(segment, i, dialect, true)) expands = true;
       const sub = quote === '"' && readsExactly(dialect, reading) ? quotedSubstitution(segment, i, dialect, closes, reading) : null;
       if (sub) { addQuoted(segment.slice(i, sub.close + 1)); i = sub.close; continue; }
       addQuoted(ch);
       continue;
     }
-    const here = reading.outline ? null : hereString(segment, i);
-    if (here) { expands ||= segment[i + 1] === '"' && /\$[\w{(]/.test(here.body); addQuoted(here.body); started = true; i = here.end - 1; continue; }
     if (ch === '\\' && dialect === 'posix' && i + 1 < segment.length) {
       if (segment[++i] !== '\n') { addQuoted(segment[i]); started = true; }
       continue;
@@ -747,7 +709,7 @@ export function words(segment, dialect, reading = READINGS.bash, endsAt = null) 
       continue;
     }
     const backtick = ch === '`' && dialect === 'posix' ? closingBacktick(segment, i, reading) : -1;
-    const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1, 'posix', reading) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1, reading, closes) : -1;
+    const brace = ch === '$' && segment[i + 1] === '{' && opensParameter(segment, i + 1, reading) && dialect === 'posix' && inPrefixAssignment() ? closingBrace(segment, i + 1, reading, closes) : -1;
     const value = reading.outline && segment.startsWith('((', i);
     const substitution = ch === '(' && readsExactly(dialect, reading) && (value || SUBSTITUTION_BEFORE_PAREN.has(segment[i - 1])) ? closingParen(segment, i, dialect, closes, reading) : -1;
     if (substitution > 0) expression = true;
@@ -785,9 +747,7 @@ export function redirectTargets(segment, dialect, reading = READINGS.bash) {
       else if (escapesInQuote(ch, quote, dialect)) i++;
       continue;
     }
-    const here = hereString(segment, i);
-    if (here) { i = here.end - 1; continue; }
-    if (escapesUnquoted(ch, dialect)) { i++; continue; }
+    if (escapes(ch, dialect)) { i++; continue; }
     if (ch === '"' || ch === "'") { quote = quoteAt(segment, i, dialect, reading); continue; }
     if (ch !== '>') continue;
     if (segment[i + 1] === '>') i++;
@@ -800,7 +760,7 @@ export function redirectTargets(segment, dialect, reading = READINGS.bash) {
   return targets;
 }
 
-export const ESCAPE = { posix: '\\', powershell: '`', cmd: '^' };
+export const ESCAPE = { posix: '\\', cmd: '^' };
 const HEREDOC_OPEN = /<<[-~]?[ \t]*(\\|(['"]))?([\w.-]+)\2/y;
 
 function heredocWords(text, state) {
@@ -895,7 +855,6 @@ function programName(word) {
   return word.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
 }
 
-const DIALECT_OF_SHELL = { pwsh: 'powershell', powershell: 'powershell', cmd: 'cmd' };
 export const ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
 export const UNRESOLVED = /[$%`]/;
 
@@ -919,7 +878,7 @@ function outlineWords(parsed) {
   return out;
 }
 
-// Every simple command in a line, including commands nested in bash -c, pwsh -Command and cmd /c.
+// Every simple command in a line, including commands nested in bash -c and cmd /c.
 export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shellCount = { n: 0 }, underDirWrapper = false, reading = READINGS.exact) {
   const out = [];
   const commandOf = new Map();
@@ -959,17 +918,12 @@ export function commandsIn(line, depth = 0, dialect = 'posix', scope = '', shell
     const command = { cmd, program: parsed[0].text, args, expressions, expands, text: segment, dialect, reading, env, scope, movesDir, pipedFrom: part.pipedFrom && (commandOf.get(part.pipedFrom) ?? UNSEEN_PIPE_SOURCE) };
     const unreadableFrom = at => args.some((a, i) => i >= at && (expressions.has(i) || UNRESOLVED.test(a)));
     if (depth < MAX_NESTING && SHELLS.has(cmd)) {
-      const at = args.findIndex(a => /^(-c|-command|\/c|-encodedcommand)$/i.test(a));
+      const at = args.findIndex(a => /^(-c|\/c)$/i.test(a));
       if (at >= 0) {
         if (unreadableFrom(at + 1)) out.push(command);
-        out.push(...commandsIn(args.slice(at + 1).join(' '), depth + 1, DIALECT_OF_SHELL[cmd] ?? 'posix', `${scope}/${++shellCount.n}`, shellCount, movesDir, reading));
+        out.push(...commandsIn(args.slice(at + 1).join(' '), depth + 1, cmd === 'cmd' ? 'cmd' : 'posix', `${scope}/${++shellCount.n}`, shellCount, movesDir, reading));
         continue;
       }
-    }
-    if (depth < MAX_NESTING && /^(invoke-expression|iex)$/.test(cmd) && args.length) {
-      if (unreadableFrom(0)) out.push(command);
-      out.push(...commandsIn(args.join(' '), depth + 1, dialect, scope, shellCount, movesDir, reading));
-      continue;
     }
     commandOf.set(part, command);
     out.push(command);
@@ -986,10 +940,10 @@ function withHeredocTextsAsData(line) {
 
 // The commands the guard checks, one list per reading. The older readings do not know heredocs, so of each heredoc outside a
 // substitution they read only what bash runs, and the whole text too unless keepsTextAsData(commands, line) says no command runs it.
-export function guardedCommands(line, dialect, keepsTextAsData) {
-  const data = dialect === 'posix' ? withHeredocTextsAsData(line) : line;
+export function guardedCommands(line, keepsTextAsData) {
+  const data = withHeredocTextsAsData(line);
   return Object.values(READINGS).map(reading => {
-    const read = text => commandsIn(text, 0, dialect, '', { n: 0 }, false, reading);
+    const read = text => commandsIn(text, 0, 'posix', '', { n: 0 }, false, reading);
     if (reading.exact || data === line) return read(line);
     const commands = read(data);
     return keepsTextAsData(commands, data) ? commands : [...commands, ...read(line)];
@@ -1005,16 +959,14 @@ export function scriptCommands(script) {
   return commandsIn(script, 0, 'posix', '', { n: 0 }, false, OUTLINE).filter(c => !BLOCK_ENDS.has(c.cmd));
 }
 
-const JOB = /(?<![\w-])(start-(thread)?job|sajb|coproc|-asjob)(?![\w-])/i;
+const JOB = /(?<![\w-])coproc(?![\w-])/i;
 const startsJob = c => c.cmd !== 'gh' && JOB.test(words(c.text, c.dialect, c.reading).map(w => w.unquoted).join(' '));
-const POWERSHELL_BLOCK_COMMENT = /<#[\s\S]*?#>/g;
 
-// Whether a command of the line can outlive it: a single & after it, or a PowerShell or bash job. Quoted
+// Whether a command of the line can outlive it: a single & after it, or a coproc. Quoted
 // text, heredoc bodies and comments do not count.
-export function detaches(line, dialect = 'posix') {
-  const code = dialect === 'powershell' ? line.replace(POWERSHELL_BLOCK_COMMENT, ' ') : withoutHeredocBodies(line);
+export function detaches(line) {
   const shells = { n: 0 };
-  return commandsIn(code, 0, dialect, '', shells, false, { ...READINGS.bash, powershellComments: true }).some(startsJob) || Boolean(shells.detaches);
+  return commandsIn(withoutHeredocBodies(line), 0, 'posix', '', shells, false, READINGS.bash).some(startsJob) || Boolean(shells.detaches);
 }
 
 const runsGh = (segment, dialect, reading) => commandsIn(segment, MAX_NESTING, dialect, '', { n: 0 }, false, reading).at(-1)?.cmd === 'gh';

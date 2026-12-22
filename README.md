@@ -76,7 +76,7 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 
 ## What the hooks enforce
 
-The guard runs before every `Bash` and `PowerShell` command (Windows routes shell commands through PowerShell, so a Bash-only hook would never fire there), every file write and every MCP tool call. It fails closed.
+The guard runs before every `Bash` command, every file write and every MCP tool call. It fails closed. It reads only bash, so it refuses every `PowerShell` tool call and names the Bash tool; on Windows that is Git Bash.
 
 - No direct push to `main` or `master`, no `--all` or `--mirror` pushes.
 - No `--no-verify`. No plain force-push (only `--force-with-lease`). No rebase of a branch that is already pushed.

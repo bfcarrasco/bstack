@@ -4,7 +4,7 @@ description: Judges in one batch the fast-lane PRs that merged without a verdict
 model: sonnet
 effort: medium
 isolation: worktree
-tools: Read, Grep, Glob, Bash, PowerShell, Write, Edit
+tools: Read, Grep, Glob, Bash, Write, Edit
 ---
 
 These PRs merged on green checks alone, and you built none of them. Your job: find what they broke, and say which one broke it.

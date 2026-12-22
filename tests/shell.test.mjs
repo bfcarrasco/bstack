@@ -14,11 +14,8 @@ test('segments split on operators outside quotes', () => {
   assert.deepEqual(splitSegments('& git status'), ['git status']);
 });
 
-test('a backslash escapes a quote only in POSIX shells; PowerShell escapes with a backtick', () => {
-  assert.deepEqual(splitSegments('Write-Output "C:\\"; git status', 'powershell'), ['Write-Output "C:\\"', 'git status']);
-  assert.deepEqual(splitSegments('Write-Output "a`"; b"; git status', 'powershell'), ['Write-Output "a`"; b"', 'git status']);
+test('a backslash escapes a quote in a POSIX shell', () => {
   assert.deepEqual(splitSegments('echo "a\\"; b"; git status'), ['echo "a\\"; b"', 'git status']);
-  assert.deepEqual(commandsIn('Write-Output "C:\\" x', 0, 'powershell')[0].args, ['C:\\', 'x']);
 });
 
 test('a | after > always splits, even when the > is escaped', () => {
@@ -30,7 +27,6 @@ test('a | after > always splits, even when the > is escaped', () => {
 test('an unquoted backslash in a POSIX shell escapes the next character, so an escaped space stays in the word', () => {
   assert.deepEqual(tokenize('ls a\\ b c\\"d \\$HOME'), ['ls', 'a b', 'c"d', '$HOME']);
   assert.deepEqual(commandsIn('X=1 CARGO_TARGET_DIR=/a\\ b cargo build').map(c => [c.cmd, c.args, c.env]), [['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }]]);
-  assert.deepEqual(tokenize('Write-Output C:\\a\\ b', 'powershell'), ['Write-Output', 'C:\\a\\', 'b']);
 });
 
 test('the splitter reads an unquoted POSIX backslash as an escape: no quote opens, a continued line stays one command', () => {
@@ -39,7 +35,6 @@ test('the splitter reads an unquoted POSIX backslash as an escape: no quote open
   assert.deepEqual(splitSegments('echo \\; git push'), ['echo \\; git push']);
   assert.deepEqual(redirectTargets("echo \\' > a.txt", 'posix').map(w => w.text), ['a.txt']);
   assert.deepEqual(redirectTargets('echo \\> a.txt', 'posix'), []);
-  assert.deepEqual(redirectTargets('echo {} > C:\\a\\b.json', 'powershell').map(w => w.text), ['C:\\a\\b.json']);
 });
 
 test('a POSIX # after an escaped space or a continued line stays in the word; after a real space it is a comment', () => {
@@ -76,30 +71,12 @@ test('tokens drop quotes', () => {
   assert.deepEqual(tokenize('a ""'), ['a', '']);
 });
 
-test('a PowerShell here-string is one word and never splits', () => {
-  const line = "git commit -m @'\nfix: don't break x; or y\n'@; git status";
-  assert.deepEqual(splitSegments(line), ["git commit -m @'\nfix: don't break x; or y\n'@", 'git status']);
-  assert.deepEqual(tokenize(splitSegments(line)[0]), ['git', 'commit', '-m', "fix: don't break x; or y"]);
-  assert.deepEqual(tokenize('a @"\r\nsay "hi" @x\r\n  "@ still\r\n"@ b'), ['a', 'say "hi" @x\r\n  "@ still', 'b']);
-  assert.deepEqual(tokenize("a @'\n'@"), ['a', '']);
-  assert.deepEqual(commandsIn("git commit -m @'\nfix: x\n\nbody\n'@\ngit push").map(c => c.cmd), ['git', 'git']);
-  assert.deepEqual(tokenize("a @'b'"), ['a', '@b']);
-});
-
 test('nested shells are unwrapped', () => {
-  const cmds = commandsIn('pwsh -NoProfile -Command "git status; gh pr list"');
+  const cmds = commandsIn('bash --norc -c "git status; gh pr list"');
   assert.deepEqual(cmds.map(c => c.cmd), ['git', 'gh']);
 });
 
 const gitCalls = line => commandsIn(line).filter(c => c.cmd === 'git').map(c => c.args.join(' '));
-
-test('commands inside PowerShell if, elseif and else blocks are reached', () => {
-  assert.deepEqual(gitCalls('if ($?) { git push origin main }'), ['push origin main']);
-  assert.deepEqual(gitCalls('git add -A; if ($?) { git commit -m "x" }'), ['add -A', 'commit -m x']);
-  assert.deepEqual(gitCalls('if ($x) { git status } elseif ($y) { git fetch } else { git push origin main }'), ['status', 'fetch', 'push origin main']);
-  assert.deepEqual(gitCalls('if (git push origin main) { echo ok }'), ['push origin main']);
-  assert.deepEqual(gitCalls('Get-ChildItem | ForEach-Object { git -C $_ push origin main }'), ['-C $_ push origin main']);
-});
 
 test('a group glued to an operator is still a group', () => {
   assert.deepEqual(gitCalls('if (!(git push origin main)) { echo x }'), ['push origin main']);
@@ -110,12 +87,12 @@ test('a group glued to an operator is still a group', () => {
   assert.deepEqual(gitCalls('! ( git push origin main )'), ['push origin main']);
 });
 
-test('a PowerShell backtick-escaped bracket neither opens nor closes a group', () => {
+test('the older readings skip a backtick with the bracket after it, which neither opens nor closes a group', () => {
   assert.deepEqual(splitSegments('{ echo `{ } git push origin main }'), ['echo `{', 'git push origin main }']);
   assert.deepEqual(splitSegments('( echo `) ) ; git status'), ['echo `)', 'git status']);
 });
 
-test('a stray closer after an escaped brace stays text: PowerShell refuses to parse that line and runs none of it', () => {
+test('a stray closer after a skipped brace stays text', () => {
   assert.deepEqual(splitSegments('echo `{ } git push origin main'), ['echo `{ } git push origin main']);
 });
 
@@ -130,7 +107,7 @@ test('commands inside bash if, while, for, subshells and groups are reached', ()
 });
 
 test('#106: in a gh command a {name} placeholder after / or = is part of its word, a block is still a group', () => {
-  for (const dialect of ['posix', 'powershell']) {
+  for (const dialect of ['posix', 'cmd']) {
     for (const line of ['gh api repos/{owner}/{repo}/x -X DELETE', 'gh api -F ref={branch} x', 'gh api x/{}']) assert.deepEqual(splitSegments(line, dialect), [line], dialect);
     assert.deepEqual(splitSegments('{ gh api repos/{owner}/x }', dialect), ['gh api repos/{owner}/x'], dialect);
     assert.deepEqual(splitSegments('if ($x) {foo} git push', dialect).at(-1), 'git push', dialect);
@@ -158,47 +135,30 @@ test('a $( ), backtick or argument ( ) substitution adds its commands and stays 
   assert.deepEqual(gitCalls('git -C (Get-Location) push origin main'), ['-C (Get-Location) push origin main']);
   assert.deepEqual(gitCalls('git push origin (git branch --show-current)'), ['branch --show-current', 'push origin (git branch --show-current)']);
   assert.deepEqual(commandsIn('git -C (Join-Path a b) push').find(c => c.cmd === 'git').args, ['-C', '(Join-Path a b)', 'push']);
-  assert.deepEqual(commandsIn('echo `git push origin main`', 0, 'powershell').map(c => c.cmd), ['echo']);
   assert.deepEqual(gitCalls('f() { git push origin main; }'), ['push origin main']);
 });
 
 test('a $( ) or bash backtick substitution inside double quotes adds its commands, nested to any depth', () => {
-  const psCalls = line => commandsIn(line, 0, 'powershell').filter(c => c.cmd === 'git').map(c => c.args.join(' '));
   assert.deepEqual(gitCalls('echo "$(git push origin main)"'), ['push origin main']);
   assert.deepEqual(gitCalls('echo "a `git push origin main` b"'), ['push origin main']);
   assert.deepEqual(gitCalls('git commit -m "$(git log -1)"'), ['log -1', 'commit -m $(git log -1)']);
   assert.deepEqual(gitCalls('echo "$(echo ")"; git push origin main)"'), ['push origin main']);
   assert.deepEqual(gitCalls('echo "$(echo "$(echo ")"; git push origin main)")"'), ['push origin main']);
   assert.deepEqual(gitCalls('echo "$(echo "`git push origin main`")"'), ['push origin main']);
-  assert.deepEqual(psCalls('Write-Output "$(git push origin main)"'), ['push origin main']);
-  assert.deepEqual(psCalls('Write-Output "$(Write-Output "$(git push origin main)")"'), ['push origin main']);
-});
-
-test('a backslash escapes nothing in a PowerShell double-quoted string, so a following $( ) is still run', () => {
-  const psCalls = line => commandsIn(line, 0, 'powershell').filter(c => c.cmd === 'git').map(c => c.args.join(' '));
-  assert.deepEqual(psCalls('Write-Output "C:\\$(git push origin main)"'), ['push origin main']);
-  assert.deepEqual(psCalls('Write-Output "$env:TEMP\\$(git push origin main)"'), ['push origin main']);
-  assert.deepEqual(psCalls('Write-Output "\\$(git push origin main)"'), ['push origin main']);
-  assert.deepEqual(gitCalls('echo "\\$(git push origin main)"'), []);
 });
 
 test('a long run of unclosed quoted $( parses in linear time', () => {
   const line = 'echo ' + '"$('.repeat(40) + 'x';
   const started = performance.now();
   splitSegments(line);
-  splitSegments(line, 'powershell');
   assert.ok(performance.now() - started < 500, `took ${Math.round(performance.now() - started)} ms`);
 });
 
-test('single quotes, an escaped $( and a PowerShell backtick keep a quoted substitution literal', () => {
-  const psCalls = line => commandsIn(line, 0, 'powershell').filter(c => c.cmd === 'git');
+test('single quotes and an escaped $( keep a quoted substitution literal', () => {
   assert.deepEqual(gitCalls("echo '$(git push origin main)'"), []);
   assert.deepEqual(gitCalls("echo '`git push origin main`'"), []);
   assert.deepEqual(gitCalls('echo "\\$(git push origin main)"'), []);
   assert.deepEqual(gitCalls('echo "\\`git push origin main\\`"'), []);
-  assert.deepEqual(psCalls("Write-Output '$(git push origin main)'"), []);
-  assert.deepEqual(psCalls('Write-Output "`git push origin main`"'), []);
-  assert.deepEqual(psCalls('Write-Output "`$(git push origin main)"'), []);
 });
 
 test('git global options are skipped', () => {
@@ -228,7 +188,6 @@ test('#238: ; | & ( and # inside a closed ${...} are literal, as bash reads them
   assert.deepEqual(splitSegments('echo ${X:-a\nb}; git status'), ['echo ${X:-a\nb}', 'git status']);
   assert.deepEqual(gitCalls('echo ${X:-$(git push --force)}'), ['push --force']);
   assert.deepEqual(gitCalls('echo ${X:-a; git push --force }'), []);
-  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell'), ['echo ${a;b}', 'git status']);
   assert.deepEqual(splitSegments('echo ${X; git status'), ['echo ${X', 'git status'], 'an unclosed ${ splits as before');
 });
 
@@ -243,11 +202,6 @@ test('#238: a # comment inside $(...) hides its ), so the next line is still a c
     assert.deepEqual(gitCalls(line), ['push --force origin main'], line);
   }
   assert.deepEqual(gitCalls('echo $(echo a#b) && git push --force'), ['push --force'], 'a # inside a word is no comment');
-});
-
-test('#238: a PowerShell ${...} does not nest and ends at the first } a backtick does not escape', () => {
-  assert.deepEqual(splitSegments('echo ${a${b}; git push --force origin main; echo }', 'powershell'), ['echo ${a${b}', 'git push --force origin main', 'echo }']);
-  assert.deepEqual(splitSegments('echo ${a`}; b}; git status', 'powershell'), ['echo ${a`}; b}', 'git status']);
 });
 
 const BEFORE_A_BRACE = [
@@ -286,16 +240,8 @@ test('#238: what comes before ${ decides whether bash reads a parameter; the spl
   }
 });
 
-test('#238: in PowerShell only a lone, unescaped $ before { opens a braced variable', () => {
-  for (const line of ['echo $${a; touch M; echo }', 'echo $$${a; touch M; echo }', 'echo `${a; touch M; echo }', "echo '$'{a; touch M; echo }", 'echo "$"{a; touch M; echo }']) {
-    assert.ok(commandsIn(line, 0, 'powershell').some(c => c.cmd === 'touch'), line);
-  }
-  assert.ok(!commandsIn('echo ${a; touch M; echo }', 0, 'powershell').some(c => c.cmd === 'touch'));
-});
-
 test('#238: with literal parameters off, the split is the plain one the guard also checks', () => {
   assert.deepEqual(splitSegments('echo ${X:-a;b}; git status', 'posix', READINGS.plain), ['echo ${X:-a', 'b}', 'git status']);
-  assert.deepEqual(splitSegments('echo ${a;b}; git status', 'powershell', READINGS.plain), ['echo ${a', 'b}', 'git status']);
 });
 
 const ANSI_C_QUOTES = [
@@ -351,8 +297,7 @@ test("#313: words, redirects and heredocs end a $'...' where bash does", () => {
   assert.equal(withoutHeredocBodies("echo $'\\' <<E'\ntouch M\nE"), "echo $'\\' <<E'\ntouch M\nE");
 });
 
-test("#313: PowerShell and the plain split read $'...' as a single-quoted string", () => {
-  assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'powershell'), ["echo $'\\'", "git push #'"]);
+test("#313: the plain split reads $'...' as a single-quoted string", () => {
   assert.deepEqual(splitSegments("echo $'\\' ; git push #'", 'posix', READINGS.plain), ["echo $'\\'", 'git push']);
   assert.deepEqual(redirectTargets("echo $'\\' > a.txt", 'posix', READINGS.plain).map(w => w.text), ['a.txt']);
 });
@@ -364,14 +309,14 @@ test('#445: a long run of unclosed arithmetic parses in seconds at most', () => 
 
 function readLikeTheGuard(shell, line, dialect) {
   for (const reading of Object.values(shell.READINGS)) shell.commandsIn(line, 0, dialect, '', { n: 0 }, false, reading);
-  shell.detaches(line, dialect);
+  shell.detaches(line);
 }
 
 test('#477: the work on a run of unclosed substitutions grows in step with its length', async () => {
   const { counted, workOf, stop } = await workCounter(new URL('../plugins/bstack/scripts/lib/shell.mjs', import.meta.url).href);
   try {
     for (const unit of ['$((', '$(cat <<E\n', '$(cat <<E ', '${X:-$(', '"$(', '$(( "${X:-$( ']) {
-      for (const dialect of ['posix', 'powershell']) {
+      for (const dialect of ['posix', 'cmd']) {
         const once = await workOf(() => readLikeTheGuard(counted, unit.repeat(150), dialect));
         const twice = await workOf(() => readLikeTheGuard(counted, unit.repeat(300), dialect));
         assert.ok(once > 0 && twice < 2.2 * once, `${JSON.stringify(unit)} in ${dialect}: ${once} steps, ${twice} for twice the length`);
@@ -395,8 +340,6 @@ const READ_AS_BEFORE = [
   ['posix', 'exact', '(( #))', [['#']]],
   ['posix', 'posix', '${$((}', [['${$((}']]],
   ['posix', 'plain', 'builtin (){(', []],
-  ['powershell', 'posix', '\\${`};${ `}', [['${`}'], ['${', '`}']]],
-  ['powershell', 'exact', '$$$((` ${$(\\$\\)', [['$$$('], ['`', '${$(\\$\\)']]],
 ];
 
 test('#477: a bracket that the scan of another one passed closes where a scan of its own finds it', () => {
@@ -608,29 +551,21 @@ test('#445: in the exact reading no text of a heredoc changes the commands, thei
 });
 
 const MERGE = 'gh pr merge 5 --squash';
-const PS = 'powershell';
 const FOREGROUND = [
   [`${MERGE} && echo "a & b"`], [`${MERGE} |& tee log`], [`${MERGE} &> log`], [`${MERGE} >&2`], [`if ${MERGE}; then echo ok; fi`],
   [`for i in 1 2; do ${MERGE} && break; done`], [`${MERGE} --body "$(cat <<-'E'\n\tx & (y\n\tE\n)" && git push`],
   [`${MERGE} --body "$(cat <<'EOF'\nit's a & b) "c\nEOF\n)"`], [`${MERGE} --body "$(cat <<EOF\r\nQ & A\r\nEOF\r\n)"`],
   [`cat > b.md <<EOF\nit's a & b\nEOF\n${MERGE} --body-file b.md`], [`# don't & do\n${MERGE}`], [`X="a&b" ${MERGE}`],
   [`curl "https://x/?a=1&b=2"; ${MERGE}`], [`${MERGE} --subject a\\&b`], [`${MERGE} --subject $'it\\'s a & b'`], [`bash -c "${MERGE} --subject 'a & b'"`],
-  [`$b = @'\nQ & A # x\n'@\n${MERGE} --body $b`, PS], [`$b = @"\nQ & A\n"@; & ${MERGE} --body $b`, PS],
-  [`& "C:/Program Files/GitHub CLI/gh.exe" pr merge 5`, PS], [`# don't & do\n${MERGE}`, PS],
-  [`if ($?) { ${MERGE} }; if ($LASTEXITCODE) { & echo no }`, PS], [`Get-Job; ${MERGE}`, PS], [`${MERGE} 2>&1 | Select-Object -Last 1`, PS],
-  [`try { ${MERGE} } catch { }\n\n& echo a`, PS], [`$out = & ${MERGE} 2>&1`, PS], [`$out = (& ${MERGE})`, PS], [`1..3 | % { & ${MERGE} }`, PS],
-  [`${MERGE} --subject "Start-Job & co"`, PS], [`try { & ${MERGE} } finally { & echo a }`, PS],
 ];
 const DETACHED = [
   [`${MERGE}&`], [`${MERGE} & disown`], [`nohup ${MERGE} >/dev/null 2>&1 &`], [`(${MERGE})&`], [`for i in 1; do ${MERGE}; done &`], [`sh -c "${MERGE} &"`],
   [`echo $(${MERGE} &)`], [`bash <<EOF\n${MERGE} &\nEOF`], [`${MERGE} --body "$(cat <<E\na\nE\n)" &`], [`if true; then ${MERGE} & fi`], [`{ ${MERGE}; } >log 2>&1 &`],
   [`${MERGE} &\n`], [`${MERGE} & # later`], [`echo "$(${MERGE} &)"`], [`while true; do ${MERGE}; done & sleep 1`],
-  [`${MERGE} &`, PS], [`$x = start-job -ScriptBlock { ${MERGE} }`, PS], [`Microsoft.PowerShell.Core\\Start-Job { ${MERGE} }`, PS],
-  [`1..2 | ForEach-Object -Parallel { ${MERGE} } -AsJob`, PS], [`Start-Job -ScriptBlock {\n  ${MERGE}\n} | Out-Null`, PS], [`$s = { ${MERGE} }; $j = Start-Job $s`, PS],
 ];
 test('#351: a line detaches a command only with a real background & or a job, never through text', () => {
-  for (const [line, dialect] of FOREGROUND) assert.equal(detaches(line, dialect), false, line);
-  for (const [line, dialect] of DETACHED) assert.equal(detaches(line, dialect), true, line);
+  for (const [line] of FOREGROUND) assert.equal(detaches(line), false, line);
+  for (const [line] of DETACHED) assert.equal(detaches(line), true, line);
 });
 
 test('#471: a script is read as its commands, without redirects, case patterns, block ends or comments', () => {

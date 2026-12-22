@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Structural checks for the plugin that `claude plugin validate` does not cover: skill and agent
 // frontmatter, links and plugin-root references that resolve, no Claude Code-only path in text every agent gets, the plugin's markdown total (reported, not capped),
-// shell hooks that also cover PowerShell, PreToolUse guards that block when they fail, and no private name from the private list in this public repo.
+// shell guards that also get PowerShell calls, PreToolUse guards that block when they fail, and no private name from the private list in this public repo.
 //   node tools/check-plugin.mjs [--names file]
 // The private list loads as in check-public-text.mjs; without one the name check is skipped.
 import fs from 'node:fs';
@@ -89,11 +89,11 @@ export function run({ repo = REPO, args = [], env = process.env, defaultFile = D
     }
   }
 
-  // Hooks: every referenced script exists, and shell guards cover PowerShell
+  // Hooks: every referenced script exists, and shell guards get PowerShell calls
   const hooks = JSON.parse(fs.readFileSync(path.join(plugin, 'hooks', 'hooks.json'), 'utf8')).hooks;
   for (const [event, groups] of Object.entries(hooks)) {
     for (const g of groups) {
-      if (event === 'PreToolUse' && /\bBash\b/.test(g.matcher ?? '') && !/PowerShell/.test(g.matcher)) fail(`hooks.json: PreToolUse matcher "${g.matcher}" must also match PowerShell (Windows routes shell commands there)`);
+      if (event === 'PreToolUse' && /\bBash\b/.test(g.matcher ?? '') && !/PowerShell/.test(g.matcher)) fail(`hooks.json: PreToolUse matcher "${g.matcher}" must also match PowerShell, so the guard can refuse it`);
       for (const h of g.hooks) {
         for (const a of h.args ?? []) {
           const m = /^\$\{CLAUDE_PLUGIN_ROOT\}\/(.+)$/.exec(a);
