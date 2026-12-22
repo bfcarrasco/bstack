@@ -1,1 +1,0 @@
-{"type":"assistant","timestamp":"2026-11-25T08:00:00Z","isSidechain":false,"message":{"role":"assistant","content":[{"type":"tool_use","id":"n1","name":"Bash","input":{}}]}}

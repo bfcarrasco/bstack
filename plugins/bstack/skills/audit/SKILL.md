@@ -46,5 +46,5 @@ One message: the findings ranked, each with its evidence, its risk tier, and the
 
 ## 6. Close
 
-- A finding class that showed up twice or more goes to `bstack:correct`, so a check prevents it from now on.
+- A finding class that showed up twice or more gets a check that prevents it from now on.
 - Final report: merged PRs, findings left open with the reason for each, and what goes live at the next deploy, with the fast-lane PRs no judge has seen yet (session rules, Done).
