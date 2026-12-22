@@ -1,16 +1,13 @@
 import { tempFolder } from './temp.mjs';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { failCause, findingItems, handoffs, judgeRun, judges, judgesReport, mergeMinutes, readJudges, repoLabel } from '../plugins/bstack/scripts/judges.mjs';
-import { githubDirs } from '../plugins/bstack/scripts/friction-report.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const fixture = path.join(here, 'fixtures', 'friction-judges');
-const script = path.join(here, '..', 'plugins', 'bstack', 'scripts', 'friction-report.mjs');
+const fixture = path.join(here, 'fixtures', 'judges');
 const range = { configDirs: [fixture], since: '2026-11-21', until: '2026-11-25', home: '/home/u' };
 const SHOP = 'work-shop';
 const CAFE = 'work-cafe';
@@ -131,9 +128,6 @@ test('PR open-to-merge minutes come from gh in each given dir, never without one
   const merges = mergeMinutes({ dirs: [dir], since: '2026-11-21', until: '2026-11-25', home: path.resolve('/home/u'), gh });
   assert.deepEqual(asked, [[dir, 'pr list --state merged']]);
   assert.deepEqual(merges, { count: 1, medianMinutes: 120, rows: [{ repo: SHOP, pr: '7', minutes: 120 }] });
-  assert.deepEqual(githubDirs(['--github', '/a', '--json', '--github', '/b']), { dirs: ['/a', '/b'], rest: ['--json'] });
-  assert.throws(() => githubDirs(['--github']), /--github needs a repo dir/);
-  assert.throws(() => githubDirs(['--github', '--json']), /--github needs a repo dir/);
 });
 
 test('the repo label is the project folder without the home dir or a worktree suffix', () => {
@@ -150,9 +144,8 @@ test('a range with no judges reports zeros', async () => {
   assert.equal(j.handoff.medianMinutes, null);
 });
 
-test('the CLI prints the judges after the stop tables and puts them in --json', () => {
-  const cli = (...args) => execFileSync(process.execPath, [script, '--since', range.since, '--until', range.until, ...args, fixture], { encoding: 'utf8' });
-  const text = cli();
+test('the report prints runs per judge, FAIL causes, findings, hand-offs and rounds per PR', async () => {
+  const text = judgesReport(judges(await readJudges(range))).join('\n');
   assert.match(text, /^Judges: 6 runs, 1 without a result line$/m);
   assert.match(text, /^ {2}reviewer {2}FAIL 2, PASS 1, PASS\+NOTES 1$/m);
   assert.match(text, /^ {2}FAIL causes: 1 could not run the proof, 1 finding$/m);
@@ -160,12 +153,6 @@ test('the CLI prints the judges after the stop tables and puts them in --json', 
   assert.match(text, /^ {2}Builder hand-off to judge: 2 hand-offs, median 7\.5 min$/m);
   assert.match(text, /#7 reviews=2 heads=2 rounds=1 confirmed=2 blocking=1$/m);
   assert.doesNotMatch(text, /PR opened to merged/);
-  const json = JSON.parse(cli('--json'));
-  assert.equal(json.judges.runs, 6);
-  assert.equal(json.judges.withoutResult, 1);
-  assert.equal(json.judges.merges, null);
-  const bad = spawnSync(process.execPath, [script, '--github'], { encoding: 'utf8' });
-  assert.match(bad.stderr, /--github needs a repo dir/);
 });
 
 test('#252: a bstack:judge run is counted under judge with the result the hook posts', () => {

@@ -9,6 +9,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBrowser } from '../plugins/bstack/skills/verify/find-browser.mjs';
 
 // No prefix: Chrome's socket path inside the profile stops at 107 characters on Linux.
 const shortTemp = () => tempFolder('');
@@ -98,6 +99,49 @@ test('browser check runner waits for the browser to open DevTools for 30 s even 
   assert.deepEqual(left, []);
 });
 
+const longTemp = () => {
+  const base = shortTemp();
+  const dir = path.join(base, 'l'.repeat(Math.max(1, 150 - base.length - 1)));
+  fs.mkdirSync(dir);
+  return dir;
+};
+const SOCKET_IN_PROFILE = '/org.chromium.Chromium.XXXXXX/SingletonSocket';
+const posixOnly = process.platform === 'win32' && 'Chromium makes its singleton socket only on Linux and macOS';
+
+test('#641: under a 150-character TMPDIR the runner gives the browser a profile whose socket path stays under 100 bytes, and removes it', { skip: posixOnly }, () => {
+  const tmp = longTemp();
+  const seen = path.join(path.dirname(tmp), 'seen');
+  const browser = path.join(path.dirname(tmp), 'fake-browser');
+  fs.writeFileSync(browser, `#!/bin/sh\nprintf '%s' "$TMPDIR" > '${seen}'\nexit 3\n`, { mode: 0o755 });
+  const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', browser], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+  const profile = fs.readFileSync(seen, 'utf8');
+  const left = fs.readdirSync(tmp);
+  const profileLeft = fs.existsSync(profile);
+  fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  assert.equal(tmp.length, 150);
+  assert.equal(run.status, 2, run.stderr);
+  assert.match(run.stderr, /browser exited \(3\) before DevTools was ready/);
+  assert.ok(Buffer.byteLength(profile + SOCKET_IN_PROFILE) < 100, profile);
+  assert.equal(profileLeft, false);
+  assert.deepEqual(left, []);
+});
+
+test('#641: under a 150-character TMPDIR the runner sweeps a dead run\'s profile from the short folder it uses there', { skip: posixOnly }, () => {
+  const tmp = longTemp();
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  const stale = path.join('/tmp', `browser-check-${deadPid}-abc641`);
+  fs.mkdirSync(stale, { recursive: true });
+  fs.writeFileSync(path.join(stale, 'Local State'), '{}');
+  try {
+    const run = spawnSync(process.execPath, [runner, 'http://127.0.0.1:9', '--browser', 'no-such-browser-exe'], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp, TEMP: tmp, TMP: tmp } });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(fs.existsSync(stale), false);
+  } finally {
+    fs.rmSync(stale, { recursive: true, force: true });
+    fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  }
+});
+
 const fixture = name => fs.readFileSync(new URL(`fixtures/browser-check/${name}`, import.meta.url));
 let releaseHeld;
 const held = new Promise(resolve => { releaseHeld = resolve; });
@@ -155,6 +199,9 @@ const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form m
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
 }
+function slowToLeave(event) {
+  return (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('${event}', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res);
+}
 function fetchLogin(rejected) {
   return `<!doctype html><html lang="en"><title>Sign in</title><form id="f"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>
 <script>document.getElementById('f').addEventListener('submit', async event => {
@@ -195,7 +242,8 @@ Object.assign(routes, {
   '/drops-slash/': html(rewritesPathTo('/drops-slash')),
   '/moves-away': html(rewritesPathTo('/elsewhere/')),
   '/busy-connections': html(String(fixture('clean.html')).replace('</body>', "<script>addEventListener('load', () => { for (let i = 0; i < 6; i++) fetch(`/delay?ms=8000&i=${i}`); });</script></body>")),
-  '/slow-to-leave': (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('beforeunload', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res),
+  '/slow-to-leave': slowToLeave('beforeunload'),
+  '/slow-to-hide': slowToLeave('pagehide'),
   '/rotating/login': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
   '/rotating/form': rotating(html(LOGIN_FORM.replace('method="post"', 'method="post" action="/rotating/session"'))),
   '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
@@ -633,6 +681,11 @@ test('browser check runner leaves the browser\'s wait before it requests a page 
   assert.doesNotMatch(never.stderr, /did not answer/);
 });
 
+test('browser check runner leaves the browser\'s time leaving a page out of --timeout, also when the next page has already answered (#773)', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/slow-to-hide?ms=6000', '/clean', '--widths', '375', '--timeout', '10']);
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('browser check runner starts a page\'s --timeout when the browser has sent the request, not while the request waits for one of the six connections the page left holds (#722)', { skip: noBrowser }, async () => {
   const run = await runAsync([origin, '/busy-connections', '/clean', '--widths', '375', '--timeout', '5']);
   assert.equal(run.status, 0, run.stderr);
@@ -662,7 +715,8 @@ test('browser check runner names the status of a start page that answers with a 
 test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
   const tmp = shortTemp();
   const browser = path.join(tmp, 'slow-browser');
-  fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
+  const realBrowser = process.env.BROWSER_CHECK_BROWSER || findBrowser();
+  fs.writeFileSync(browser, `#!/bin/sh\nsleep 3\nexec '${realBrowser.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
   const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.equal(run.status, 2, run.stderr);
@@ -671,6 +725,10 @@ test('browser check runner gives the page the whole --timeout, however long the 
 });
 
 const profilesIn = dir => fs.readdirSync(dir).filter(name => name.startsWith('browser-check-'));
+const profileRoots = tmp => (process.platform === 'win32' ? [tmp] : [tmp, '/tmp']);
+const profilesOf = (tmp, ...runs) => profileRoots(tmp).flatMap(root => fs.readdirSync(root)
+  .filter(name => runs.some(run => name.startsWith(`browser-check-${run.child.pid}-`)))
+  .map(name => path.join(root, name)));
 
 test('browser check runner whose reader closes before the report still removes its profile and keeps its exit code', { skip: noBrowser }, async () => {
   const tmp = shortTemp();
@@ -701,12 +759,13 @@ test('browser check runner keeps the profile of a concurrent run, and that run c
   const env = { TMPDIR: tmp, TEMP: tmp, TMP: tmp };
   const first = runAsync([origin, '/held'], env);
   await requestBeforeExit('held', first);
-  const [profile] = profilesIn(tmp);
-  const second = await runAsync([origin, '/clean'], env);
-  const kept = fs.existsSync(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, first);
+  const concurrent = runAsync([origin, '/clean'], env);
+  const second = await concurrent;
+  const kept = fs.existsSync(profile);
   releaseHeld();
   const run = await first;
-  const left = profilesIn(tmp);
+  const left = profilesOf(tmp, first, concurrent);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(second.status, 0, second.stderr);
   assert.ok(kept, `${profile} was removed while its run was going`);
@@ -738,10 +797,10 @@ test('browser check runner ends at once when the page renderer crashes, exits 2 
   const tmp = shortTemp();
   const running = runAsync([origin, '/hanging-image', '--timeout', '30'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
   await requestBeforeExit('never', running);
-  const [profile] = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
-  await killRenderers(path.join(tmp, profile));
+  const [profile] = profilesOf(tmp, running);
+  await killRenderers(profile);
   const run = await running;
-  const left = fs.readdirSync(tmp).filter(name => name.startsWith('browser-check-'));
+  const left = profilesOf(tmp, running);
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /the page crashed while checking \/hanging-image/);
@@ -763,4 +822,17 @@ test('browser check runner stopped by SIGTERM exits 2 and removes its profile', 
   assert.equal(run.status, 2, run.stderr);
   assert.match(run.stderr, /stopped by SIGTERM/);
   assert.deepEqual(left, []);
+});
+
+test('#641: the runner checks a page under a 150-character TMPDIR and leaves no profile behind', { skip: noBrowser || posixOnly }, async () => {
+  const tmp = longTemp();
+  const running = runAsync([origin, '/clean'], { TMPDIR: tmp, TEMP: tmp, TMP: tmp });
+  const run = await running;
+  const left = fs.readdirSync(tmp);
+  const profilesLeft = profilesOf(tmp, running);
+  fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { findings: [], breakpoints: [] });
+  assert.deepEqual(left, []);
+  assert.deepEqual(profilesLeft, []);
 });

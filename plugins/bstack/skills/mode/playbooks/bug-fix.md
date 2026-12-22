@@ -6,7 +6,7 @@
    - The only exemption: pure styling or layout with no logic. A before/after screenshot replaces the test.
 4. **Fix the cause** at the most durable level that holds (data shape, type, validation at the boundary), not the symptom at one call site. Remove any temporary instrumentation.
 5. **Confirm on the same surface** as step 1: same steps, new output.
-6. **Same class elsewhere?** Search for the pattern. Identical cases go in this PR; others go to the final report for `bstack:correct`.
-7. **Ship** ([ship](ship.md)). When the cause is traced to a PR, the fix commit and PR body carry `Introduced-by: #<n>`, so it counts as an escaped defect.
+6. **Same class elsewhere?** Search for the pattern. Identical cases go in this PR; others go to the final report.
+7. **Ship** ([ship](ship.md)). When the cause is traced to a PR, the fix commit and PR body carry `Introduced-by: #<n>`.
 
 **Gate to ship:** the reproduction output, the test failing before and passing after, and the confirmation output.
