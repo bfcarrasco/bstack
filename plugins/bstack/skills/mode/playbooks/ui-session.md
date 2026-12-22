@@ -10,7 +10,7 @@ Not a UI session: a request that changes stored data, an API or who may do what.
 
 **Each tweak**
 1. Make it, per `bstack:frontend`.
-2. Prove it as `bstack:verify` says for a UI change, in the preview where its tools are loaded: show the changed page and run the browser check on it. Without those tools, or when the preview fails, run the headless browser check (`browser-check-run.mjs`) on the changed pages instead, as `bstack:verify` does. A failing check is fixed before the owner sees the result.
+2. Prove it and look at it as `bstack:verify` says for a UI change, in the preview where its tools are loaded, else headless. A failing check is fixed before the owner sees the result.
 3. Read the clock at the turn's first tool call and again when the result is shown (its last). The clock starts at that first tool call, so the time from the request to it is not counted. Commit with the tweak as the subject and the measured seconds from first tool call to visible result in the body, never an estimate. Answer in one or two lines. No PR, no judge, no question whether to go on.
 
 **Every turn ends with the branch pushed.** Nothing is shipped because time passed.

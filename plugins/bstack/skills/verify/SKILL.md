@@ -35,6 +35,12 @@ The runner reads each page once it is at rest: no request under way and no timer
 
 On a PR add `--pr <n> --base <origin>` after the push: the base commit served on another port, with the same data. The runner then posts the status `bstack/browser` on the head: success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base answers with 404, every finding is new. Sideways overflow is compared by size alone, per page and width: new when the base does not overflow there, or overflows less. So a new overflow narrower than one the page already had is not reported, and an old one that moved further out counts as new. Inputs without a label and `href="#"` links are compared by what they are (tag, type, name, placeholder; a link by its text, title and `aria-label`) and how many there are, not by id. So swapping one for another of the same kind is not reported. It needs a clean tree at the PR's head, else it says why and posts nothing (exit 2).
 
+### Look at the page
+
+The check finds only what can be counted, so look too. `--screenshots` saves a full-page PNG of each page at 375 and 1280 px in a new temp folder and names the files under `screenshots` in the JSON; what a page scrolls inside an element shows only its visible part. Open every one, compare it with the request and any sketch or picture attached to it, fix what looks worst, and look again: at most two rounds. In T3's preview, a `preview_snapshot` of the changed page serves the same end.
+
+A new page or a redesign: within the same two rounds, a fresh subagent that did not build it critiques the screenshots once, given only them and the request. A small tweak needs none. Remove the folder when done.
+
 ### In T3's preview browser
 
 A standing request of the owner for every UI change, without a mention of a browser. It applies only where this thread has T3's `preview_*` tools, and never to the judge, who runs the headless check above, as does an agent without those tools or whose preview fails.
