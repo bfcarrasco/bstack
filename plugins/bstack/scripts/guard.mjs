@@ -647,18 +647,16 @@ function rebaseRule(repo, deps) {
 }
 
 // --- gh -------------------------------------------------------------------------------------------
-const GH_COMMANDS = new Set(['auth', 'browse', 'codespace', 'discussion', 'gist', 'issue', 'org', 'pr', 'project', 'release', 'repo', 'skill', 'cache', 'run', 'workflow', 'agent-task', 'alias', 'api', 'attestation', 'completion', 'config', 'extension', 'gpg-key', 'label', 'licenses', 'preview', 'ruleset', 'search', 'secret', 'ssh-key', 'status', 'variable', 'help', 'version']);
-const GH_SINGLE_WORD = new Set(['api', 'browse', 'completion', 'help', 'licenses', 'status', 'version']);
+const GH_READS_ACTION = new Set([undefined, 'pr', 'issue']);
 const GH_TOP_FLAGS = new Set(['--help', '-h', '--version']);
-const GH_HIDDEN_SUBCOMMAND = 'The guard cannot tell which gh command this runs (an alias, an extension, or a flag before the subcommand can hide gh pr merge), so it fails closed. Write the full command with the subcommand first: gh pr merge <n> --squash --delete-branch, gh pr view <n>, and so on.';
+const GH_HIDDEN_SUBCOMMAND = 'The guard cannot tell which gh command this runs (a flag before the subcommand can hide gh pr merge), so it fails closed. Write the full command with the subcommand first: gh pr merge <n> --squash --delete-branch, gh pr view <n>, and so on.';
 const GH_COPILOT = 'gh copilot starts an agent that can run gh pr merge or git push outside this hook, so the guard cannot gate what it does. Run the gh or git command yourself.';
 
 function ghRule(c, cwd, deps, line) {
   const { at, flag } = parseGh(c.args);
   const [group, action] = at.map(i => c.args[i]);
   if (group === 'copilot') return GH_COPILOT;
-  if (group === undefined ? flag !== null && !GH_TOP_FLAGS.has(flag) : !GH_COMMANDS.has(group)) return GH_HIDDEN_SUBCOMMAND;
-  if (action === undefined && flag !== null && !GH_SINGLE_WORD.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
+  if (action === undefined && flag !== null && GH_READS_ACTION.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
   const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
   if (/^(pr|issue)$/.test(group) && action === 'comment' && c.args.some(a => CHANGES_LAST_COMMENT.test(a))) return POSTED_COMMENT_STAYS;
