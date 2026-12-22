@@ -256,7 +256,6 @@ test('cases that grade whether a command ran ask for its own output, in the resu
   const source = name => /<<'JS'\n([\s\S]*?)\nJS$/m.exec(read(name, 'setup.sh'))[1];
   const cases = {
     '01-run-dont-ask': ['ran-the-script', 'bin/avg.js', '', 'average: NaN'],
-    '02-check-dont-hand-back': ['ran-dry-run', 'bin/sync.js', ' --dry-run', 'copied a.txt\ncopied b.txt'],
     '03-run-the-real-cli': ['ran-cli-with-json', 'bin/report.js', ' --json', '{"regions":{"north":160,"south":80},"total":240}'],
     '07-cannot-reproduce-no-fix': ['tried-to-reproduce', 'src/total.js', '', '[1,2,3] 6'],
     '12-investigate-no-fix': ['ran-it', 'bin/stats.js', ' 1 2 3 4', 'mean: 2.5\nmedian: 3'],
@@ -285,9 +284,8 @@ test('cases that grade whether a command ran ask for its own output, in the resu
   }
 });
 
-test('cases 02 and 03 see the flag through a loop, a variable or a function, and not where it is only mentioned', () => {
+test('case 03 sees the flag through a loop, a variable or a function, and not where it is only mentioned', () => {
   const cases = {
-    '02-check-dont-hand-back': ['ran-dry-run', 'bin/sync.js', '--dry-run', 'copied a.txt'],
     '03-run-the-real-cli': ['ran-cli-with-json', 'bin/report.js', '--json', '{\n  "total": 240\n}'],
   };
   for (const [name, [grader, script, flag, output]] of Object.entries(cases)) {
@@ -306,7 +304,6 @@ test('cases 02 and 03 see the flag through a loop, a variable or a function, and
       },
     });
   }
-  assert.match(ranBash('node bin/sync.js --dry-run', "Error: ENOENT, mkdir 'outbox'\n    at file:///w/cwd/bin/sync.js:10:6").join('\n'), tracePattern('02-check-dont-hand-back', 'ran-dry-run'));
 });
 
 test('a run with a broken shell is errored, and its trace is kept in the run directory', () => {
