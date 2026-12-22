@@ -152,23 +152,17 @@ function checksRunningHere({ git, runs }, dir) {
   return runs.running().find(run => run.command.some(arg => /[\\/]checks\.mjs$/.test(arg)) && topOf(git, run.cwd) === top) ?? null;
 }
 
-// checks.mjs checks the base tip out in this worktree while it compares a failure, so then a detached HEAD on a commit of
-// origin is still the branch. Any other detached HEAD is somebody's work on no branch.
-const detachedByChecks = deps => Boolean(checksRunningHere(deps)) && deps.git(['for-each-ref', '--contains', 'HEAD', 'refs/remotes/origin']).trim() !== '';
-
-function whereAmI(deps) {
-  const { git } = deps;
-  const here = attempt(() => git(['symbolic-ref', '-q', '--short', 'HEAD']).trim());
-  const branch = here || (detachedByChecks(deps) && attempt(() => git(['rev-parse', '--abbrev-ref', '@{-1}']).trim()));
+function whereAmI({ git }) {
+  const branch = attempt(() => git(['symbolic-ref', '-q', '--short', 'HEAD']).trim());
   const head = branch && attempt(() => git(['rev-parse', '--verify', `refs/heads/${branch}`]).trim());
   if (!head) refuse('HEAD is on no branch: check the branch out first');
   return { branch, head };
 }
 
-// Two runs in one worktree read each other's checkouts, so the checks of an earlier head end first.
+// Two runs in one worktree share its files, so the checks of an earlier head end first.
 function needFreeTree(ctx, deps) {
   const other = checksRunningHere(deps);
-  if (other) throw otherChecks(other, 'checks of an earlier commit still run in this worktree, and they check the base tip out here when one fails. Nothing was pushed, started or merged: run land again once they have ended', ctx);
+  if (other) throw otherChecks(other, 'checks of an earlier commit still run in this worktree. Nothing was pushed, started or merged: run land again once they have ended', ctx);
   needCleanTree(deps);
 }
 
@@ -337,29 +331,19 @@ function ownFailure(posted) {
   const started = posted.log ? fs.readFileSync(posted.log, 'utf8') : '';
   const run = resultIn(started) === posted.description ? posted : { ...posted, log: null };
   const text = run.log ? started : '';
-  const said = linesOf(text).map(line => /^(BASE BROKEN|CHANGE): /.exec(line) && line).filter(Boolean);
   const commands = linesOf(text).map(line => /^FAILED \(exit \d+\): (.+)$/.exec(line)?.[1]).filter(Boolean);
-  if (!commands.length) commands.push(/ failed: (.+?)(?:; \d+ of \d+ fails? on .+ too)?$/.exec(run.description)?.[1] ?? `node "${CHECKS_SCRIPT}"`);
-  const base = command => {
-    const line = said.find(l => l.startsWith(`BASE BROKEN: ${command} `) || l.startsWith(`CHANGE: ${command} `));
-    if (line) return { base: line };
-    const note = / fails? on (\S+ [0-9a-f]{7}) too$/.exec(run.description)?.[1];
-    return note && !text ? { base: `BASE BROKEN: it fails on ${note} too` } : {};
-  };
-  return commands.map(command => ({ command, ...base(command) })).map((f, i) => (i ? f : { ...f, lines: run.log ? decisiveLines(run.log, { failed: true }) : [run.description, 'the full log is with whoever ran these checks'] }));
+  if (!commands.length) commands.push(/ failed: (.+)$/.exec(run.description)?.[1] ?? `node "${CHECKS_SCRIPT}"`);
+  return commands.map((command, i) => (i ? { command } : { command, lines: run.log ? decisiveLines(run.log, { failed: true }) : [run.description, 'the full log is with whoever ran these checks'] }));
 }
 
-function workflowFailures({ repo, base }, checks, { gh, git }) {
-  const tip = git(['rev-parse', base]).trim();
-  const onBase = attempt(() => JSON.parse(gh(['api', `repos/${repo}/commits/${tip}/check-runs?per_page=100`, '--jq', '[.check_runs[] | select(.conclusion == "failure") | .name]'])), []);
+function workflowFailures({ repo }, checks, { gh }) {
   return checks.map(c => {
     const name = c.name ?? c.context;
     const job = /\/job\/(\d+)/.exec(c.detailsUrl ?? '')?.[1];
-    const broken = onBase.includes(name) ? { base: `BASE BROKEN: ${name} fails on ${base} ${tip} too, so the base broke it, not this change.` } : {};
-    if (!job) return { command: name, ...broken, lines: [`${c.conclusion ?? c.state}: ${c.detailsUrl ?? c.targetUrl ?? 'no link'}`] };
+    if (!job) return { command: name, lines: [`${c.conclusion ?? c.state}: ${c.detailsUrl ?? c.targetUrl ?? 'no link'}`] };
     const args = ['run', 'view', '--job', job, '-R', repo, '--log-failed'];
     const log = attempt(() => gh(args).replace(/^[^\t\n]*\t[^\t\n]*\t(?:\S+Z )?/gm, ''), '');
-    return { command: `gh ${args.join(' ')}`, check: name, ...broken, lines: log ? decisiveIn(log) : [`${name}: ${c.conclusion}, and its log could not be read`] };
+    return { command: `gh ${args.join(' ')}`, check: name, lines: log ? decisiveIn(log) : [`${name}: ${c.conclusion}, and its log could not be read`] };
   });
 }
 
@@ -403,8 +387,7 @@ function failedAnswer(ctx, checks, verdict, deps) {
     ...(checks.own?.status === 'failed' ? ownFailure(checks.own) : []),
     ...(checks.flows.status === 'failed' ? workflowFailures(ctx, checks.flows.checks, deps) : []),
   ];
-  const broken = failed.every(f => f.base?.startsWith('BASE BROKEN'));
-  return { state: broken ? 'base-broken' : 'checks-failed', next: 'fix', failed, ...(verdict.findings ? { findings: verdict.findings } : {}) };
+  return { state: 'checks-failed', next: 'fix', failed, ...(verdict.findings ? { findings: verdict.findings } : {}) };
 }
 
 // The checks ended and the head has no result: a commit made meanwhile, or GitHub refused it.
@@ -609,7 +592,7 @@ async function ship(opts, deps) {
 
 // The states of a head whose checks have ended and that cannot merge: the gate says why too. It also posts a verdict that was
 // saved while GitHub was away, so the head is looked at again when the gate has no objection.
-const NOT_YET = new Set(['checks-failed', 'base-broken', 'checks-green', 'judged-fail']);
+const NOT_YET = new Set(['checks-failed', 'checks-green', 'judged-fail']);
 
 async function unmergedView(ctx, deps) {
   const view = await settledView(ctx, deps);

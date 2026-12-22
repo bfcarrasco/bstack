@@ -46,7 +46,7 @@ export function memoryRepo() {
   const heads = {};
   const origin = {};
   const tracking = {};
-  const at = { branch: 'main', previous: null, detached: null, left: '', tree: true, shell: '/memory' };
+  const at = { branch: 'main', detached: null, left: '', tree: true, shell: '/memory' };
   const add = (parents, tree) => { const sha = sha1([parents, tree, commits.size]); commits.set(sha, { parents, tree }); return sha; };
   const resolve = ref => {
     const parent = /^(.+)\^([12])$/.exec(ref);
@@ -86,9 +86,8 @@ export function memoryRepo() {
 
   const answers = {
     'symbolic-ref': () => { if (at.detached) throw failed('fatal: ref HEAD is not a symbolic ref'); return at.branch; },
-    'rev-parse': (args, dir) => (args.includes('--show-toplevel') ? dir ?? at.shell : args.includes('@{-1}') ? at.previous ?? (() => { throw failed('fatal: no earlier branch'); })() : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
+    'rev-parse': (args, dir) => (args.includes('--show-toplevel') ? dir ?? at.shell : args.at(-1).endsWith('^{tree}') ? treeId(treeOf(resolve(args.at(-1).slice(0, -7)))) : resolve(args.at(-1))),
     status: () => at.left,
-    'for-each-ref': () => Object.entries(tracking).filter(([, sha]) => past(sha).has(resolve('HEAD'))).map(([branch]) => `refs/remotes/origin/${branch}`).join('\n'),
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
     show: ([spec]) => { const [ref, file] = [spec.slice(0, spec.indexOf(':')), spec.slice(spec.indexOf(':') + 1)]; const text = treeOf(resolve(ref))[file]; if (text === undefined) throw failed(`fatal: path '${file}' does not exist`); return text; },
     diff: args => (args.includes('--name-only') ? at.conflicts.join('\n') : diff(args.at(-1))),
@@ -133,7 +132,7 @@ export function memoryRepo() {
     },
   };
   const move = sha => { heads[at.branch] = sha; return sha; };
-  const go = () => { at.previous = at.branch; at.detached = null; };
+  const go = () => { at.detached = null; };
   return {
     git: given => {
       const [command, ...args] = given[0] === '-C' ? given.slice(2) : given;

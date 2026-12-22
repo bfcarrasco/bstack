@@ -34,7 +34,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   repo.branch('feat/it');
   let head = repo.commit('change', Object.keys(files).length ? files : { 'b.js': 'export const b = 2;\n' });
 
-  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, baseRuns: [], tickets: { 5: 'OPEN' }, closes: [5], merges: 0, fetchFails: [], holds: [], reports: {} };
+  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, tickets: { 5: 'OPEN' }, closes: [5], merges: 0, fetchFails: [], holds: [], reports: {} };
   const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
   // What GitHub does when PR `n` merges at `sha`.
   const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); for (const ticket of hub.closes) hub.tickets[ticket] = 'CLOSED'; };
@@ -78,7 +78,6 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint)?.[1];
     if (compared) return args.includes('--jq') ? `${repo.git(['rev-list', '--count', `${compared}..${baseTip()}`]).trim()}\t${baseTip()}\n` : repo.git(['diff', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', `${baseTip()}...${compared}`]);
     if (/\/pulls\/\d+\/commits/.test(endpoint)) return repo.git(['rev-list', '--parents', `${baseTip()}..${repo.remote('feat/it')}`]);
-    if (/\/check-runs/.test(args[1])) return JSON.stringify(hub.baseRuns);
     if (call.startsWith('run view')) return 'check\tTests\t2026-12-17T12:00:00Z not ok 3 - adds\ncheck\tTests\t2026-12-17T12:00:01Z # fail 1\n';
     throw new Error(`unexpected gh ${call}`);
   };
@@ -251,24 +250,13 @@ test('a new commit waits for the checks of the commit before it, then is pushed 
   assert.deepEqual([answer.next, answer.head, w.hub.prs.length, w.hub.pushes, w.runs.started.length], ['judge', w.head(), 1, 2, 2]);
 });
 
-test('failed checks give the failed command, its decisive lines and whose failure it is', async () => {
+test('failed checks give the failed command and its decisive lines', async () => {
   const { w } = await opened();
-  w.end('failure', '1 of 1 failed: npm test', 'ok 1 - a\nError: b is wrong\nFAILED (exit 1): npm test\nCHANGE: npm test passes on main abc, so this change broke it.\n');
-  let { answer } = await w.land();
+  w.end('failure', '1 of 1 failed: npm test', 'ok 1 - a\nError: b is wrong\nFAILED (exit 1): npm test\n');
+  const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, answer.failed[0].command], ['fix', 'checks-failed', 'npm test']);
   assert.ok(answer.failed[0].lines.includes('Error: b is wrong'));
-  assert.match(answer.failed[0].base, /^CHANGE: /);
   assert.equal(w.runs.started.length, 1);
-
-  fs.writeFileSync(w.runs.states[w.runs.started[0].handle].log, 'Error: old\nFAILED (exit 1): npm test\nBASE BROKEN: npm test fails on main abc too, so the base broke it, not this change.\nbstack/checks: 1 of 1 failed: npm test\n');
-  ({ answer } = await w.land());
-  assert.equal(answer.state, 'base-broken');
-  assert.match(answer.failed[0].base, /^BASE BROKEN: npm test fails on main/);
-
-  delete w.runs.states[w.runs.started[0].handle];
-  w.post(w.head(), 'failure', '1 of 1 failed: npm test; 1 of 1 fails on main abcdef0 too');
-  ({ answer } = await w.land());
-  assert.deepEqual([answer.state, answer.failed[0].command], ['base-broken', 'npm test']);
 });
 
 test('checks that ended without a status on the head are a fix with the reason, not a new run', async () => {
@@ -296,10 +284,10 @@ test('a commit made while the checks run leads to land, with the check that fail
 
 test('a rerun by hand that fails elsewhere is reported by its own result, not by the log of the first run', async () => {
   const { w } = await opened();
-  w.end('failure', '1 of 2 failed: npm test', 'FAILED (exit 1): npm test\nCHANGE: npm test passes on main abc, so this change broke it.\n');
+  w.end('failure', '1 of 2 failed: npm test', 'FAILED (exit 1): npm test\n');
   w.post(w.head(), 'failure', '1 of 2 failed: npm run types');
   const { failed } = (await w.land()).answer;
-  assert.deepEqual([failed.length, failed[0].command, failed[0].base], [1, 'npm run types', undefined]);
+  assert.deepEqual([failed.length, failed[0].command], [1, 'npm run types']);
 });
 
 test('failing fast checks stop before the push', async () => {
@@ -466,7 +454,7 @@ test('a conflict with the base is a fix that names the files, before anything is
   assert.deepEqual([answer.next, answer.state, answer.files, w.hub.pushes], ['fix', 'conflict', ['a.js'], 0]);
 });
 
-test('a repo gated by a workflow waits for it, and a failed job gives its lines and whether the base fails it too', async () => {
+test('a repo gated by a workflow waits for it, and a failed job gives its lines without a look at the base', async () => {
   const w = world({ base: { '.github/bstack-checks.txt': '# none\n', '.github/bstack-checks-fast.txt': '# none\n', '.github/workflows/ci.yml': 'on: pull_request\n' } });
   const run = more => [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/1/job/2', ...more }];
   assert.equal((await w.land(...OPEN)).answer.next, 'wait');
@@ -475,11 +463,9 @@ test('a repo gated by a workflow waits for it, and a failed job gives its lines 
   w.hub.rollup = run({ status: 'IN_PROGRESS', conclusion: '' });
   assert.equal((await w.land()).answer.next, 'wait');
   w.hub.rollup = run();
-  let { answer } = await w.land();
+  const { answer } = await w.land();
   assert.deepEqual([answer.state, answer.failed[0].command, answer.failed[0].lines[0]], ['checks-failed', 'gh run view --job 2 -R o/r --log-failed', 'not ok 3 - adds']);
-  w.hub.baseRuns = ['check'];
-  ({ answer } = await w.land());
-  assert.equal(answer.state, 'base-broken');
+  assert.ok(!w.hub.calls.some(call => call.includes('/check-runs')));
 });
 
 test('wait answers when the checks of its head ended, outlives a GitHub that is away, and neither pushes nor starts', async () => {
@@ -516,12 +502,6 @@ test('input land refuses exits 2, says all that is missing, and leaves GitHub as
   good.repo.checkout('main');
   assert.match((await good.land(...OPEN)).answer.problems[0], /main is a base branch/);
   assert.deepEqual([w.hub.pushes, good.hub.pushes, w.hub.prs.length, good.hub.prs.length], [0, 0, 0, 0]);
-});
-
-test('a checks run that has the base tip checked out does not stop a second run', async () => {
-  const { w, first } = await opened();
-  w.repo.detach('origin/main');
-  assert.deepEqual((await w.land()).answer, first.answer);
 });
 
 test('a detached HEAD with other work never touches the PR of the branch before it', async () => {
