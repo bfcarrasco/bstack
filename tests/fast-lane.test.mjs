@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide, judgeMayStart, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
-import { fastLane } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { fastLane, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { BASE_TIP } from './github-statuses.mjs';
 import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeByShell, notFound } from './fast-lane-github.mjs';
 
@@ -95,6 +95,25 @@ for (const [name, diff, why] of NEEDS) {
     needsVerdict({ diff: CODE_DIFF + diff });
   });
 }
+
+const LANE_ONLY_AUTH = ['src/auth/handlers.mjs', 'src/Login/form/config.json', '.env', 'app/.env.production', 'config/credentials.json', 'config/credentials/production.yml.enc'];
+for (const p of LANE_ONLY_AUTH) {
+  test(`#804: an internal repo needs a verdict for ${p}, whose tier stays 1`, () => {
+    const diff = CODE_DIFF + added(p, 'x');
+    needsVerdict({ diff }, new RegExp(`no verdict for head aaaaaaa.*It does not take the fast lane: auth or secrets code: ${p.replaceAll('.', '\\.')}`));
+    for (const exposure of ['internal', 'external']) assert.deepEqual(riskTier(added(p, 'x'), { exposure }), { tier: 1, reasons: [] });
+  });
+}
+
+test('#804: a file moved out of an auth folder needs a verdict', () => {
+  const moved = 'diff --git a/src/auth/a.mjs b/src/a.mjs\nsimilarity index 90%\nrename from src/auth/a.mjs\nrename to src/a.mjs\nindex 1234567..89abcde 100644\n--- a/src/auth/a.mjs\n+++ b/src/a.mjs\n@@ -1 +1 @@\n-x\n+y\n';
+  needsVerdict({ diff: moved }, /auth or secrets code: src\/auth\/a\.mjs/);
+});
+
+test('#804: a stylesheet, a document and a runnable test in an auth folder keep the lane open', () => {
+  const diff = ['src/auth/form.css', 'src/auth/README.md', 'src/auth/handlers.test.mjs', 'docs/credentials.md'].map(p => added(p, 'x')).join('');
+  assert.equal(mergeByShell(laneGithub({ diff, readFile: () => 'x\n' })), null);
+});
 
 test('#766: a listed risk path needs a verdict', () => {
   needsVerdict({ riskPaths: 'app/static/**\n' }, /no verdict for head aaaaaaa.*tier 2: listed in \.github\/risk-paths\.txt/);

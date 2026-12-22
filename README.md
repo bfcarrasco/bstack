@@ -147,7 +147,8 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 
 `risk-tier.mjs` also prints `fastLane`, and in `notFastLane` the first reason when it is false. It is true for a tier 1 change when:
 - the base branch marks the repo internal,
-- no check is weakened and no reason is `auth or secrets code`, and
+- no check is weakened,
+- no file is auth or secrets code: a path where a folder or the file name contains `auth`, `login`, `session`, `permission`, `password`, `secret`, `crypt`, `token` or `credential`, except stylesheets, documents and runnable tests; and any `.env` or `.env.*`. The tier reads only the file name, without `credential` and `.env`, and
 - the diff shows every file to be a plain file: no executable, symlink or submodule. A file moved without a change is not shown to be one.
 
 ### Fast lane
