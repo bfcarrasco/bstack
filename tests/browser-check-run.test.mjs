@@ -160,6 +160,27 @@ const routes = {
   },
   '/below-the-fold': html('<!doctype html><html lang="en"><title>Tall</title><body style="margin: 0"><div style="block-size: 5000px"></div><img loading="lazy" src="/lazy.png" alt="" width="10" height="10"></body></html>'),
   '/settings': (_, res) => res.writeHead(302, { location: '/login' }).end(),
+  '/admin': (_, res) => res.writeHead(302, { location: '/admin/' }).end(),
+  '/admin/': (_, res) => res.writeHead(302, { location: '/land?from=admin' }).end(),
+  '/land': html(fixture('defects.html')),
+  '/to-login': (_, res) => res.writeHead(302, { location: '/auth/login' }).end(),
+  '/login-slash': (_, res) => res.writeHead(302, { location: '/login-slash/' }).end(),
+  '/login-slash/': (req, res) => html(LOGIN_FORM)(req, res),
+  '/by-query': (req, res) => (req.url.endsWith('?page=login') ? html(LOGIN_FORM)(req, res) : res.writeHead(302, { location: '/by-query?page=login' }).end()),
+  '/to-refused-login': (_, res) => res.writeHead(302, { location: '/refused-login' }).end(),
+  '/refused-login': (_, res) => res.writeHead(403, { 'content-type': 'text/html' }).end(LOGIN_FORM),
+  '/to-hidden-login': (_, res) => res.writeHead(302, { location: '/hidden-login' }).end(),
+  '/hidden-login': (req, res) => html(LOGIN_FORM.replace('<form', '<form hidden'))(req, res),
+  '/to-missing': (_, res) => res.writeHead(302, { location: '/gone' }).end(),
+  '/to-error': (_, res) => res.writeHead(302, { location: '/error' }).end(),
+  '/error': (_, res) => res.writeHead(500, { 'content-type': 'text/html' }).end(fixture('clean.html')),
+  '/loop': (_, res) => res.writeHead(302, { location: '/loop/on' }).end(),
+  '/loop/on': (_, res) => res.writeHead(302, { location: '/loop' }).end(),
+  '/to-elsewhere': (_, res) => res.writeHead(302, { location: `${secureOrigin}/clean` }).end(),
+  '/to-elsewhere-and-back': (_, res) => res.writeHead(302, { location: `${secureOrigin}/back` }).end(),
+  '/back': (_, res) => res.writeHead(302, { location: `${origin}/clean` }).end(),
+  '/to-silent-elsewhere': (_, res) => res.writeHead(302, { location: `${secureOrigin}/never` }).end(),
+  '/to-dead-elsewhere': (_, res) => res.writeHead(302, { location: `http://127.0.0.1:${deadPort}/` }).end(),
   '/no-content': (_, res) => res.writeHead(204).end(),
   '/login': html(fixture('clean.html')),
   '/spa': html(String(fixture('clean.html')).replace('</body>', '<script>history.replaceState(null, "", "/spa?tab=home")</script></body>')),
@@ -483,11 +504,57 @@ test('browser check runner exits 2 when a page does not load', { skip: noBrowser
   assert.match(run.stderr, /pages did not load: \/missing \(404\)/);
 });
 
-test('browser check runner exits 2 and names where it landed when the start page or another page redirects to login', { skip: noBrowser }, async () => {
-  for (const args of [['/settings'], ['/clean', '/settings']]) {
+test('#644: browser check runner follows a redirect within the origin, checks the page it lands on and names both paths', { skip: noBrowser }, async () => {
+  for (const pages of [['/admin'], ['/clean', '/admin']]) {
+    const run = await runAsync([origin, ...pages]);
+    assert.equal(run.status, 1, run.stderr);
+    const report = JSON.parse(run.stdout);
+    assert.equal(report.findings.length, 5);
+    assert.ok(report.findings.every(f => f.path === '/admin'), run.stdout);
+    assert.deepEqual(report.redirects, [{ path: '/admin', landed: '/land?from=admin' }]);
+  }
+  const clean = await runAsync([origin, '/settings', '/clean', '/to-hidden-login', '/login-slash']);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.deepEqual(JSON.parse(clean.stdout), {
+    findings: [],
+    breakpoints: [],
+    redirects: [{ path: '/settings', landed: '/login' }, { path: '/to-hidden-login', landed: '/hidden-login' }, { path: '/login-slash', landed: '/login-slash/' }],
+  });
+});
+
+test('browser check runner exits 2 with the advice to sign in when the start page or another page lands on a password field', { skip: noBrowser }, async () => {
+  for (const [args, landed] of [[['/to-login'], '/auth/login'], [['/clean', '/to-login'], '/auth/login'], [['/by-query'], '/by-query?page=login'], [['/to-refused-login'], '/refused-login']]) {
     const run = await runAsync([origin, ...args]);
     assert.equal(run.status, 2, `${args.join(' ')}: ${run.stdout}`);
-    assert.match(run.stderr, /\/settings redirected to \/login; .*--login .*--cookie/, args.join(' '));
+    assert.ok(run.stderr.includes(`${args.at(-1)} redirected to ${landed}; `), run.stderr);
+    assert.match(run.stderr, /--login .*--cookie/, args.join(' '));
+  }
+});
+
+test('#644: browser check runner exits 2 and names the path and where it went on a redirect loop and on a redirect to another origin', { skip: noBrowser }, async () => {
+  for (const [page, landed] of [
+    ['/loop', /\/loop(\/on)?, .*ERR_TOO_MANY_REDIRECTS/],
+    ['/to-elsewhere', `${secureOrigin}/clean`],
+    ['/to-elsewhere-and-back', `${secureOrigin}/back`],
+    ['/to-silent-elsewhere', `${secureOrigin}/never`],
+    ['/to-dead-elsewhere', `http://127.0.0.1:${deadPort}/`],
+  ]) {
+    for (const pages of [[page], ['/clean', page]]) {
+      const run = await runAsync([origin, ...pages, '--timeout', '20']);
+      assert.equal(run.status, 2, `${pages.join(' ')}: ${run.stdout}`);
+      const [before, after] = run.stderr.split(' redirected to ');
+      assert.equal(before, page, run.stderr);
+      if (typeof landed === 'string') assert.ok(after.startsWith(landed), run.stderr);
+      else assert.match(after, landed);
+    }
+  }
+});
+
+test('#644: browser check runner exits 2 when the page a redirect lands on answers 404 or 500', { skip: noBrowser }, async () => {
+  for (const [page, answer] of [['/to-missing', '/gone (404)'], ['/to-error', '/error (500)']]) {
+    const run = await runAsync([origin, '/clean', page]);
+    assert.equal(run.status, 2, run.stdout);
+    assert.ok(run.stderr.includes(`${page} redirected to ${answer}`), run.stderr);
   }
 });
 
