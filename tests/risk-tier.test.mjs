@@ -60,7 +60,7 @@ test('weakened checks are tier 1, marked weakened', () => {
 });
 
 test('markdown that names a suppression token is not a suppression', () => {
-  assert.equal(tier(file('plugins/bstack/agents/comment-critic.md', { add: ['Look for `eslint-disable`, `# noqa` and `@ts-ignore`.'] })), 1);
+  assert.equal(tier(file('plugins/bstack/agents/batch-judge.md', { add: ['Look for `eslint-disable`, `# noqa` and `@ts-ignore`.'] })), 1);
   assert.equal(tier(file('docs/guide.md', { add: ['Never add `type: ignore`.'] })), 0);
 });
 
