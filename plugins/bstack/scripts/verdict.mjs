@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, resultText, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, STATUS_CONTEXTS, commentBody, computeResult, disagreements, kindOf, unprovenText, parseReport, prRefs, readFindings, reasonedNote, resultText, statusArgs } from './lib/verdicts.mjs';
 import { isHandback, reportTexts } from './transcripts.mjs';
 import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { firstLine, pendingStore, repoOfUrl, transient } from './lib/pending.mjs';
@@ -24,9 +24,9 @@ const LAST_LINE = 'bstack-judge: <PASS|PASS+NOTES|FAIL|UNPROVEN> pr=<number> sha
 const OUTCOMES = OUTCOME_VALUES.join('|');
 const SCHEMA = [
   `\`\`\`${FINDINGS_TAG}`,
-  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>", "files": ["<repo-relative files the defect lives in>"]}]`,
+  `[{"id": "F1", "title": "<one line>", "reproduction": "<command or file path>", "base": "${OUTCOMES}", "head": "${OUTCOMES}", "blocks": "${BLOCKS_VALUES.join('|')}", "criterion": "<quoted; only for blocks criterion>", "reason": "<only for blocks no: why it does not matter>", "files": ["<repo-relative files the defect lives in>"]}]`,
   '```',
-  'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note.',
+  'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note; with base pass and head fail it needs reason, else it blocks.',
   '[] means no findings. For UNPROVEN: {"findings": [...], "missing": "<tool, device or access>"}.',
 ].join('\n');
 const RESTATE = `End the report with this block, right before the result line, and end with the line again:\n${SCHEMA}`;
@@ -42,6 +42,9 @@ function hookNote(judged, sha) {
   const raised = judged.raised.map(id => `${id} raised to blocking: passes on base, fails on head.`);
   return [...raised, ...(judged.blocking.length ? [`Blocking: ${judged.blocking.join(', ')}.`] : [])].join('\n');
 }
+
+const reasonNote = findings => findings.filter(reasonedNote)
+  .map(f => `${f.id} does not block (${f.title.trim()}): ${f.reason.trim()}`.replace(/\s+/g, ' ')).join('\n');
 
 function readTranscript(file) {
   if (!file) return [];
@@ -278,7 +281,8 @@ function readVerdict({ kind, agentType, texts, prompt = '', repo: named, cwd, by
   const shownRepo = unread ? null : repo ?? repoOfUrl(pr.url);
   const { report, judged, ...privacy } = publicView(read, shownRepo, names, cwd, gh);
   const note = privacyNote(privacy, shownRepo);
-  const notedFor = (head, open = []) => [hookNote(judged, head), repeatNote(readFindings(report.body).findings ?? [], open), report.body].filter(Boolean).join('\n\n');
+  const findings = readFindings(report.body).findings ?? [];
+  const notedFor = (head, open = []) => [hookNote(judged, head), reasonNote(findings), repeatNote(findings, open), report.body].filter(Boolean).join('\n\n');
   if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha), by }, note };
   let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(cwd, args)));
   if (pr.headRefOid !== report.sha) {

@@ -87,6 +87,7 @@ test('every field is checked against the schema', () => {
     [{ ...REGRESSION, head: undefined }, /F1: head must be one of pass, fail, not run/],
     [{ ...REGRESSION, id: 'H1' }, /finding 1: id must be F followed by a number/],
     [{ ...REGRESSION, title: '' }, /F1: title must be a non-empty string/],
+    [{ ...REGRESSION, blocks: 'no', reason: 7 }, /F1: reason must be a string/],
     ['not an object', /finding 1 must be an object/],
   ];
   for (const [bad, why] of cases) {
@@ -173,6 +174,30 @@ test('round 4 F1: passing on base and failing on head blocks whatever the label 
   assert.equal(lines[3], 'F1 raised to blocking: passes on base, fails on head.');
   assert.equal(lines[4], 'Blocking: F1.');
   assert.deepEqual(readFindings(out.post.body).findings, [labelledNote, NOTE], 'the block is kept as the judge wrote it');
+});
+
+test('#782: the posted result for each combination of label, base, head and reason', () => {
+  const OUTCOMES = ['pass', 'fail', 'not run'];
+  const LABELS = { regression: {}, criterion: { criterion: '"It works"' }, 'weakened-check': {}, no: {} };
+  const expected = (blocks, regressed, reason) => {
+    if (blocks === 'regression' && !regressed) return 'sent back';
+    return blocks === 'no' && (!regressed || reason?.trim()) ? 'PASS+NOTES pr=7' : 'FAIL blocking=1 pr=7';
+  };
+  for (const [blocks, fields] of Object.entries(LABELS)) for (const base of OUTCOMES) for (const head of OUTCOMES) for (const reason of [undefined, '', '  ', 'Only a contrived input.']) {
+    const found = finding('F1', { base, head, blocks, ...fields, reason });
+    const { out, description } = judge('bstack:judge', report('Prose.', [found], judgeLine('PASS+NOTES')));
+    assert.equal(out.decision === 'block' ? 'sent back' : description, expected(blocks, base === 'pass' && head === 'fail', reason), JSON.stringify(found));
+  }
+});
+
+test('#782: a reasoned note makes a PASS line PASS+NOTES, leaves UNPROVEN and another blocking finding as they are, and the comment shows its reason on one line', () => {
+  const reasoned = { ...REGRESSION, id: 'F3', blocks: 'no', reason: 'Only a name of\n10,000 characters.' };
+  assert.equal(posted('bstack:judge', report('Prose.', [reasoned], judgeLine('PASS'))), 'PASS+NOTES pr=7');
+  assert.equal(posted('bstack:judge', report('Prose.', [reasoned, REGRESSION], judgeLine('PASS+NOTES'))), 'FAIL blocking=1 pr=7');
+  assert.equal(posted('bstack:judge', report('Prose.', { findings: [reasoned], missing: 'a phone' }, judgeLine('UNPROVEN'))), 'UNPROVEN missing=a phone pr=7');
+  const out = handle({ agent_type: 'bstack:judge', last_assistant_message: report('Prose.', [reasoned], judgeLine('PASS+NOTES')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
+  assert.equal(out.post.body.split('\n')[3], 'F3 does not block (Empty cart crashes checkout): Only a name of 10,000 characters.');
+  assert.deepEqual(readFindings(out.post.body).findings, [reasoned]);
 });
 
 test('round 4 F2: a report that quotes its own result line earlier is read by its last copy', () => {
