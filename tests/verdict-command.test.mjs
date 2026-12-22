@@ -1,12 +1,11 @@
 // #398: a judge that is not a Claude Code subagent checks and posts its verdict by command.
 import { tempFolder } from './temp.mjs';
-import { after, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { build } from '../plugins/bstack/scripts/antigravity-plugin.mjs';
 import { deliver, envAuthor, verdictCheck, verdictPost } from '../plugins/bstack/scripts/verdict.mjs';
 import { authorOf, sessionKey, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
@@ -20,7 +19,7 @@ const block = findings => `\n\`\`\`json bstack-findings\n${JSON.stringify(findin
 const PASSING = `PR 7 in o/r works.${block([])}${LINE}: PASS pr=7 sha=${SHA}`;
 const REGRESSION = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
 const MALFORMED = `Broken.${block([{ id: 'X', title: '', reproduction: 'node t.mjs', base: 'pass', head: 'fail', blocks: 'regression' }])}${LINE}: FAIL pr=7 sha=${SHA}`;
-const AUTHOR = { provider: 'antigravity', model: 'gemini-4-carbon', session: '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b' };
+const AUTHOR = { provider: 'claude-code', model: 'claude-opus-5-5', session: '0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b' };
 
 function recording(head = SHA) {
   const calls = [];
@@ -89,7 +88,7 @@ test('#398: the status names provider, model and session, and the gate still rea
   const github = recording();
   verdictPost({ report: PASSING, cwd: '/repo', by: AUTHOR }, { gh: github.gh });
   const description = field(statusOf(github.calls), 'description');
-  assert.equal(description, `PASS pr=7 by=antigravity/gemini-4-carbon/${AUTHOR.session}`);
+  assert.equal(description, `PASS pr=7 by=claude-code/claude-opus-5-5/${AUTHOR.session}`);
   assert.deepEqual(authorOf(description).by, AUTHOR);
   const status = { sha: SHA, context: 'bstack/judge', description, targetUrl: field(statusOf(github.calls), 'target_url'), createdAt: '2026-12-10T10:00:00Z' };
   assert.match(statusRecords([status], PR7)[0].body, new RegExp(`^${LINE}: PASS sha=${SHA}$`, 'm'));
@@ -110,7 +109,7 @@ test('#398: the description stays within 140 characters, and the result gives wa
     assert.match(description, / pr=12345( by=\S+)?$/);
   }
   const roomy = field(statusArgs(PR7, SHA, 'judge', { result: 'UNPROVEN', missing }, null, null, '', null, AUTHOR), 'description');
-  assert.ok(roomy.endsWith(` pr=7 by=antigravity/gemini-4-carbon/${AUTHOR.session}`), roomy);
+  assert.ok(roomy.endsWith(` pr=7 by=claude-code/claude-opus-5-5/${AUTHOR.session}`), roomy);
   assert.equal(field(statusArgs(PR7, SHA, 'judge', { result: 'PASS' }, null, null, '', null, { provider: 'claude-code' }), 'description'), 'PASS pr=7 by=claude-code/?/?');
   assert.deepEqual(authorOf('PASS pr=7 by=claude-code/?/?').by, { provider: 'claude-code', model: null, session: null });
 });
@@ -217,29 +216,11 @@ test('#512: with no writable temp folder the guard still posts a saved verdict a
 
 test('#398: verdict.mjs post with a report file posts the comment and the status, exit 0', () => {
   const { work, env, reportFile, calls } = fakeGh();
-  const run = spawnSync(process.execPath, [VERDICT, 'post', reportFile(PASSING), '--provider', 'antigravity', '--model', 'gemini-4-carbon', '--session', 'thread-1'], { cwd: work, env, encoding: 'utf8' });
+  const run = spawnSync(process.execPath, [VERDICT, 'post', reportFile(PASSING), '--provider', 'claude-code', '--model', 'claude-opus-5-5', '--session', 'thread-1'], { cwd: work, env, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { posted: PR7 });
   assert.match(calls(), /^pr comment https:\/\/github\.com\/o\/r\/pull\/7 -R o\/r --body-file -$/m);
-  assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=antigravity/gemini-4-carbon/thread-1 `, 'm'));
-});
-
-const PLUGIN = tempFolder('bstack-verdict-antigravity-');
-after(() => fs.rmSync(PLUGIN, { recursive: true, force: true }));
-
-test('#416: an Antigravity judge that runs its skill\'s command with the id the session-start hook gave it is recorded by that id', () => {
-  const { out } = build(path.join(PLUGIN, 'plugin'), fileURLToPath(new URL('../plugins/bstack', import.meta.url)));
-  const { work, env, reportFile, calls } = fakeGh();
-  const conversationId = AUTHOR.session;
-  const hook = spawnSync(process.execPath, ['./hooks/session-start.mjs'], { cwd: out, env, encoding: 'utf8', input: JSON.stringify({ conversationId, rootConversationId: conversationId }) });
-  const context = JSON.parse(hook.stdout).injectSteps[0].systemMessage.systemMessage;
-  const given = /conversation id: `([^`]+)`/.exec(context)?.[1];
-  const skill = fs.readFileSync(path.join(out, 'skills', 'judge', 'SKILL.md'), 'utf8');
-  const filled = { '<report-file>': reportFile(PASSING), '<owner/repo>': 'o/r', '<your model>': AUTHOR.model, '<your conversation id>': given };
-  const args = /verdict\.mjs" (post .*)$/m.exec(skill)[1].match(/<[^>]+>|\S+/g).map(a => filled[a] ?? a);
-  const run = spawnSync(process.execPath, [path.join(out, 'scripts', 'verdict.mjs'), ...args], { cwd: work, env: { ...env, T3CODE_THREAD_ID: 't3-thread' }, encoding: 'utf8' });
-  assert.equal(run.status, 0, run.stderr);
-  assert.match(calls(), new RegExp(` -f description=PASS pr=7 by=antigravity/${AUTHOR.model}/${conversationId} `));
+  assert.match(calls(), new RegExp(`^api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f description=PASS pr=7 by=claude-code/claude-opus-5-5/thread-1 `, 'm'));
 });
 
 test('#398: verdict.mjs post with a malformed report posts nothing, exits 1 and prints each problem', () => {

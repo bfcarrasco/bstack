@@ -238,12 +238,8 @@ test('#434: an answer longer than GitHub takes is cut, in the body and in the ti
   assert.ok([...gh.sent[0].title].length <= 100);
 });
 
-test('#434: the version comes from the install folder, the Antigravity stamp, or the checkout', () => {
+test('#434: the version comes from the install folder or the checkout', () => {
   assert.equal(bstackVersion(path.join('/u', 'plugins', 'cache', 'bstack', 'bstack', '0123456789ab', 'scripts')), '0123456789ab');
-  const built = path.join(temp, 'built');
-  fs.mkdirSync(path.join(built, 'scripts'), { recursive: true });
-  fs.writeFileSync(path.join(built, 'bstack-version'), 'feedbeef00112233\n');
-  assert.equal(bstackVersion(path.join(built, 'scripts')), 'feedbeef00112233');
   assert.match(bstackVersion(), /^[0-9a-f]{12}$/);
 });
 
