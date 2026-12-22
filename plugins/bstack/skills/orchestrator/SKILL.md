@@ -105,4 +105,4 @@ After a renewal, before anything else:
 
 The owner gets two kinds of message only: owner questions, all at once, and one report when the goal is done. A turn with neither (a lane finished, a lane started again, a renewal) ends with `—` only: no progress, no running lanes, no plans.
 
-Danish, at the `ultra` level of `bstack:style`. The report: per lane, the ticket, the state and the PR, as links, its harness problems, and what was left undone; then the `skipped` line of each machine the run went on without, and each ticket on a machine that is off. Questions, and any warning in them or in the report, are full sentences: what is at stake, the options, your pick and why.
+In the default answer style. The report: per lane, the ticket, the state and the PR, as links, its harness problems, and what was left undone; then the `skipped` line of each machine the run went on without, and each ticket on a machine that is off. Questions and warnings say what is at stake, the options, your pick and why.
