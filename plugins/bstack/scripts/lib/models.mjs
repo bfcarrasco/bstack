@@ -22,8 +22,8 @@ export const MODEL_TABLE = {
     { kind: 'mechanical', model: 'haiku', effort: 'low' },
     { kind: 'research', model: 'sonnet', effort: 'medium' },
     { kind: 'build', failedLanes: { min: 2 }, model: 'fable', effort: 'high' },
-    { kind: 'build', expectedTier: [0, 1], effort: 'medium' },
-    { kind: 'build', effort: 'high' },
+    { kind: 'build', failedLanes: { min: 1 }, effort: 'high' },
+    { kind: 'build', effort: 'medium' },
   ],
 };
 
