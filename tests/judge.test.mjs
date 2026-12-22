@@ -279,11 +279,13 @@ test('#321: a lane starts on the model and effort of its kind, a build lane on t
   assert.deepEqual(lane(['mechanical', '12', '-R', 'o/r'], internal(2)), { model: 'haiku', effort: 'low' });
   assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(1)), { model: 'sonnet', effort: 'medium' });
   assert.deepEqual(lane(['build', '12'], { issues: { 12: ticket(1) } }), { model: 'session', effort: 'medium' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(2)), { model: 'session', effort: 'high' });
-  assert.deepEqual(lane(['build']), { model: 'session', effort: 'high' }, 'no ticket, no known tier: the riskier effort');
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(2)), { model: 'session', effort: 'medium' });
+  assert.deepEqual(lane(['build']), { model: 'session', effort: 'medium' }, 'no ticket, no known tier');
   assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '2'], internal(1)), { model: 'fable', effort: 'high' });
   assert.deepEqual(lane(['build', '--failed', '3']), { model: 'fable', effort: 'high' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(1)), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(1)), { model: 'sonnet', effort: 'high' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(2)), { model: 'session', effort: 'high' });
+  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '2'], internal(2)), { model: 'fable', effort: 'high' });
   for (const kind of ['research', 'mechanical']) assert.notEqual(lane([kind, '--failed', '5']).model, 'fable', `${kind} never gets the strongest model`);
 });
 
