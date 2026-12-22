@@ -369,11 +369,11 @@ test('a seed that never ends is stopped, and the app runs on', async () => {
   const root = repo('slow-seed', { seed: [process.execPath, '-e', "require('fs').writeFileSync('.preview/seed.pid', String(process.pid)); setInterval(() => {}, 1000)"] });
   const started = start(root, '--timeout', '4');
   const { url } = await started.server();
-  assert.match(started.output, /the seed did not finish within 4 seconds; the app runs on/);
   assert.equal(isAlive(Number(fs.readFileSync(path.join(root, '.preview', 'seed.pid'), 'utf8'))), false);
+  await started.ended();
+  assert.match(started.output, /the seed did not finish within 4 seconds; the app runs on/);
   await ask(url);
   run(root, 'stop');
-  await started.ended();
 });
 
 test('a launch configuration that cannot give a preview is refused with the reason', () => {
@@ -488,13 +488,13 @@ test('cargo: package, binary, profile, program arguments and what cargo run sets
     assert.equal(path.dirname(exe), path.join(root, '.preview', 'app'));
     assert.deepEqual(fs.readdirSync(path.join(root, '.preview', 'app')), [path.basename(exe)]);
     assert.equal(fs.existsSync(path.join(root, '.preview', 'app.json')), false);
+    await started.ended();
     assert.equal(/no bstack with a build lock/.test(started.output), name === 'kept-old-bstack');
     if (name === 'kept-old-bstack') {
       fs.appendFileSync(path.join(root, 'web', 'src', 'bin', 'other.rs'), '// changed\n');
       assert.equal(buildIn(root, 'cargo').status, 0);
     }
     run(root, 'stop');
-    await started.ended();
   }
 });
 
