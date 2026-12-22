@@ -88,12 +88,14 @@ test('#295 PR 290: a blocks no finding with base pass and head fail is sent back
   const first = verdict.handbackCheck(preToolUse(s.main, bad));
   assert.equal(first?.hookSpecificOutput.permissionDecision, 'deny');
   const reason = first.hookSpecificOutput.permissionDecisionReason;
-  assert.match(reason, /F1 says blocks no, but base pass and head fail is a regression, which always blocks/);
+  assert.match(reason, /F1 says blocks no, but base pass and head fail is a regression, which blocks without a reason/);
   assert.match(reason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
 
   const good = `Works.\n\n${block([{ ...NOTE, base: 'pass', head: 'fail', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
   s.write([prompt, handback(bad), refused(reason), handback(good)]);
   assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the agreeing report goes through');
+  const reasoned = report([{ ...NOTE, base: 'pass', head: 'fail', reason: 'Only a contrived input.' }]);
+  assert.equal(verdict.handbackCheck(preToolUse(s.main, reasoned)), null, 'a reason lets the note through');
 });
 
 test('#295: a result line the findings block contradicts is sent back, both ways', () => {

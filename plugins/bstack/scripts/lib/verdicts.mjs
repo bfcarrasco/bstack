@@ -78,6 +78,7 @@ function findingProblems(f, i) {
     ...(filled(f.reproduction) ? [] : ['reproduction must be a command or a file path']),
     ...['base', 'head'].filter(k => !OUTCOME_VALUES.includes(f[k])).map(k => `${k} must be one of ${OUTCOME_VALUES.join(', ')}`),
     ...(f.criterion === undefined || typeof f.criterion === 'string' ? [] : ['criterion must be a string']),
+    ...(f.reason === undefined || typeof f.reason === 'string' ? [] : ['reason must be a string']),
     ...(f.files === undefined || (Array.isArray(f.files) && f.files.every(filled)) ? [] : ['files must be a list of repo-relative paths']),
     ...(Object.hasOwn(CONSISTENT, String(f.blocks)) ? [] : [`blocks must be one of ${BLOCKS_VALUES.join(', ')}`]),
   ];
@@ -106,10 +107,11 @@ export function readFindings(text) {
   return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
 }
 
-// A regression blocks whatever its label: the measured failure is a judge naming one and calling it
-// non-blocking.
+// A regression labelled `no` blocks unless the judge gives a reason: the measured failure is a judge
+// naming one and calling it non-blocking.
 const regressed = f => f.base === 'pass' && f.head === 'fail';
-export const blocks = f => f.blocks !== 'no' || regressed(f);
+export const reasonedNote = f => f.blocks === 'no' && filled(f.reason);
+export const blocks = f => f.blocks !== 'no' || (regressed(f) && !reasonedNote(f));
 
 // The result the hook posts, from the judge's line and its findings block. Returns { result, blocking,
 // raised } with the ids of the blocking findings and of those the hook raised from a `no` label, or
@@ -118,14 +120,14 @@ export function computeResult(kind, report) {
   const read = readFindings(report.body);
   if (read.error) return { ask: 'restate', problems: read.problems ?? [read.error] };
   const blocking = read.findings.filter(blocks).map(f => f.id);
-  const raised = read.findings.filter(f => f.blocks === 'no' && regressed(f)).map(f => f.id);
+  const raised = read.findings.filter(f => f.blocks === 'no' && blocks(f)).map(f => f.id);
   const posted = result => ({ result, blocking, raised });
   const claimed = kind === 'interrogate' ? report.result.blocking > 0 : report.result === 'FAIL';
   if (claimed && !read.findings.length) return { ask: 'findings' };
   if (kind === 'interrogate') return posted({ confirmed: Math.max(report.result.confirmed, blocking.length), blocking: blocking.length });
   if (blocking.length) return posted({ result: 'FAIL', ...(kind === 'judge' ? { blocking: blocking.length } : {}) });
   if (kind === 'judge' && read.missing) return posted({ result: 'UNPROVEN', missing: missingText(read.missing) });
-  if (report.result === 'FAIL') return posted({ result: 'PASS+NOTES' });
+  if (report.result === 'FAIL' || (report.result === 'PASS' && read.findings.some(reasonedNote))) return posted({ result: 'PASS+NOTES' });
   if (report.result !== 'UNPROVEN') return posted({ result: report.result });
   return read.missing ? posted({ result: 'UNPROVEN', missing: missingText(read.missing) }) : { ask: 'missing' };
 }
@@ -134,7 +136,7 @@ export function computeResult(kind, report) {
 // regression, or a result line other than the posted one. Returns { posted, problems }.
 export function disagreements(report, judged) {
   const posted = resultText('judge', judged.result);
-  const labels = judged.raised.map(id => `${id} says blocks no, but base pass and head fail is a regression, which always blocks: set blocks to regression, or correct base or head.`);
+  const labels = judged.raised.map(id => `${id} says blocks no, but base pass and head fail is a regression, which blocks without a reason: set blocks to regression, correct base or head, or give the reason your instructions allow.`);
   const line = judged.result.result === report.result ? []
     : [`The result line says ${report.result}, but the findings block makes it ${posted}: make the line and the block agree.`];
   return { posted, problems: [...labels, ...line] };

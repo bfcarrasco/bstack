@@ -89,7 +89,7 @@ export function readReport(text, prs) {
   const read = readFindings(body.replace(RESULT_LINE, '').trim());
   if (read.error) return { problems: [...problems, read.error] };
   const report = reportId(body);
-  const blocking = read.findings.filter(f => blocks(f) && !fixedSince(f));
+  const blocking = read.findings.filter(f => blocks({ ...f, reason: undefined }) && !fixedSince(f));
   for (const f of read.findings) if (!lines.some(l => l.pr === f.pr)) problems.push(`${f.id}: pr must be the number of a PR with a result line.`);
   for (const f of blocking) problems.push(...blockingProblems(f, prs.find(p => p.number === f.pr)?.filed ?? [], report));
   return { tip: lines[0]?.sha, results: lines, findings: blocking, report, problems };

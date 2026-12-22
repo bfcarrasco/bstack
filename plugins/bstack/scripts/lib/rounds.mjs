@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { blocks, isAccount, postingAccount, readFindings, shaOf } from './verdicts.mjs';
+import { blocks, isAccount, postingAccount, readFindings, reasonedNote, shaOf } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 import { transient } from './pending.mjs';
 import { whenFree } from './merge-lock.mjs';
@@ -88,14 +88,14 @@ export function roundBrief({ last, open, next, unreadable }, head, changed) {
   ].join('\n');
 }
 
-// The hook's note on a later round's report: which findings repeat an open posted one, and which of
-// those now pass on the head.
+// The hook's note on a later round's report: which findings repeat an open posted one, which of those
+// now pass on the head, and which the judge withdrew with a reason.
 export function repeatNote(findings, open) {
   if (!open.length) return '';
   const fresh = newFindings(findings, open);
   const posted = findings.filter(f => !fresh.includes(f));
   const line = (lead, list) => (list.length ? `${lead}: ${list.map(f => f.id).join(', ')}.` : '');
-  return [line('Posted before and still open, not new', posted.filter(f => !fixed(f))), line('Fixed', posted.filter(fixed)), line('New', fresh)].filter(Boolean).join('\n');
+  return [line('Posted before and still open, not new', posted.filter(f => !fixed(f))), line('Withdrawn', posted.filter(reasonedNote)), line('Fixed', posted.filter(f => fixed(f) && !reasonedNote(f))), line('New', fresh)].filter(Boolean).join('\n');
 }
 
 // The briefs the guard saved for the judges a session starts, one file per session and PR. Agents may not
