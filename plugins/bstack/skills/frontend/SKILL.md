@@ -54,4 +54,4 @@ Web apps, not public sites, so basics only:
 ## Existing repos
 
 - No forced migration. A PR that touches a component's CSS moves that component to tokens and container queries, and resolves name collisions there: a `--text` colour becomes `--text-dark`, freeing the `--text-*` sizes.
-- Harmonisation keeps function (routes, data, actions); the look may change, shown by before and after screenshots at 375 and 1280 px.
+- Harmonisation keeps function (routes, data, actions); the look may change, shown by before and after screenshots (`bstack:verify`).
