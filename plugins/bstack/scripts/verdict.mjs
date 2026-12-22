@@ -502,7 +502,7 @@ async function handbackMain() {
   }
 }
 
-export const VERDICT_ENTRY_POINTS = {
+const VERDICT_ENTRY_POINTS = {
   'verdict.check': { run: verdictCheck, deps: () => ({ gh: retrying(ghCli(25000)) }) },
   'verdict.post': { run: verdictPost, deps: () => ({ gh: retrying(ghCli(25000)), author: envAuthor }) },
 };

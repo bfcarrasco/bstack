@@ -10,11 +10,10 @@ const underDanish = body => JSON.parse(execFileSync(process.execPath, ['--input-
   ${body}
 `], { encoding: 'utf8', env: DANISH }));
 
-test('judge rounds per PR sort by repo code point under a Danish locale', () => {
+test('byCodePoint sorts by code point under a Danish locale', () => {
   const repos = underDanish(`
-    const { perPr } = await import(scripts + 'judges.mjs');
-    const run = repo => ({ repo, pr: '1', sha: 'a'.repeat(40), judge: 'judge', result: 'PASS', startedAt: 0 });
-    console.log(JSON.stringify(perPr([run('b'), run('aa')]).map(p => p.repo)));
+    const { byCodePoint } = await import(scripts + 'transcripts.mjs');
+    console.log(JSON.stringify(['b', 'aa'].sort(byCodePoint)));
   `);
   assert.deepEqual(repos, ['aa', 'b']);
 });

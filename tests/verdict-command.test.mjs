@@ -12,7 +12,6 @@ import { authorOf, sessionKey, statusArgs, statusRecords } from '../plugins/bsta
 const SHA = 'c'.repeat(40);
 const PR7 = 'https://github.com/o/r/pull/7';
 const VERDICT = fileURLToPath(new URL('../plugins/bstack/scripts/verdict.mjs', import.meta.url));
-const DECIDE = fileURLToPath(new URL('../plugins/bstack/scripts/decide.mjs', import.meta.url));
 const LINE = ['bstack', 'judge'].join('-');
 
 const block = findings => `\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\`\n`;
@@ -231,9 +230,9 @@ test('#398: verdict.mjs post with a malformed report posts nothing, exits 1 and 
   assert.equal(calls(), '');
 });
 
-test('#398: decide.mjs runs verdict.check with a JSON request', () => {
-  const { work, env } = fakeGh();
-  const run = spawnSync(process.execPath, [DECIDE, 'verdict.check'], { input: JSON.stringify({ report: PASSING, cwd: work }), cwd: work, env, encoding: 'utf8' });
+test('#398: verdict.mjs check prints the result it would post', () => {
+  const { work, env, reportFile } = fakeGh();
+  const run = spawnSync(process.execPath, [VERDICT, 'check', reportFile(PASSING)], { cwd: work, env, encoding: 'utf8' });
   assert.equal(run.status, 0, run.stderr);
   assert.deepEqual(JSON.parse(run.stdout), { ok: true, pr: '7', repo: 'o/r', sha: SHA, result: 'PASS' });
 });
