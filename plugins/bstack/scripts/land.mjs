@@ -19,7 +19,6 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from './bounded-run.mjs';
 import { CHECKS_FILE, commandsOf, underTargetLock } from './checks.mjs';
-import { BASELINE } from './comments.mjs';
 import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { sameChange } from './lib/carry.mjs';
@@ -195,9 +194,9 @@ function riskOf({ base, head, intoDefault }, onBase, { git }) {
   return { ...risk, policyChange, extraPaths, fastLane: intoDefault && fastLane(diff, risk, { exposure }).fastLane };
 }
 
-function checksAt(onHead, onBase, { git, env, readFile }) {
+function checksAt(onHead, { git, env, readFile }) {
   const full = commandsOf(onHead.read(CHECKS_FILE));
-  const own = full.length > 0 || onHead.has(BASELINE) || onBase.has(BASELINE);
+  const own = full.length > 0;
   const fast = commandsOf(onHead.read(FAST_CHECKS_FILE));
   const cargoHome = env.CARGO_HOME || path.join(os.homedir(), '.cargo');
   const shared = full.some(c => /\bcargo\b/.test(c)) && Boolean(env.CARGO_TARGET_DIR || configFileTargetDir(topOf(git), { resolve: path.resolve, readFile, cargoHome }));
@@ -553,7 +552,7 @@ function contextOf(at, { repo, defaultBranch }, baseName, deps) {
   fetchBase(baseName, deps);
   const ctx = { ...at, repo, baseName, base: `origin/${baseName}`, intoDefault: baseName === defaultBranch };
   const [onHead, onBase] = [ctx.head, ctx.base].map(ref => policyAt(deps.git, ref));
-  return { ...ctx, risk: riskOf(ctx, onBase, deps), checks: checksAt(onHead, onBase, deps) };
+  return { ...ctx, risk: riskOf(ctx, onBase, deps), checks: checksAt(onHead, deps) };
 }
 
 function textFor(opts, before, { readFile }) {

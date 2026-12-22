@@ -10,7 +10,6 @@ import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy,
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
-import { BASELINE } from '../comments.mjs';
 import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, fastLane } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
@@ -165,16 +164,11 @@ function gate(pr, repo, cwd, deps) {
 
   const assessed = assess();
   if (assessed.refused) return assessed.refused;
-  const { prRepo, readPolicy, unreadable, extraPaths, exposure, risk, plan } = assessed;
+  const { prRepo, extraPaths, exposure, risk, plan } = assessed;
   const ci = ciState(pr.statusCheckRollup);
   if (risk.tier === 0) return postDocsOnly(pr, cwd, deps);
 
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
-  let baseline;
-  try { baseline = readPolicy(BASELINE); }
-  catch (e) { return unreadable(BASELINE, e); }
-  const checked = pr.statusCheckRollup.some(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS');
-  if (baseline.trim() && !checked) return `${pr.baseRefName} carries ${BASELINE}, so the comment ratchet must pass on ${short}, and it has no ${CHECKS_CONTEXT} success. Run node "${CHECKS_SCRIPT}" on the pushed head; it posts ${CHECKS_CONTEXT}.`;
   const fastRefused = fastChecksRefused(pr, prRepo, extraPaths, cwd, deps);
   if (fastRefused) return fastRefused;
   const judgeRow = rowFor('judge', { tier: risk.tier, riskPath: plan.flow === 'rounds' });
@@ -317,7 +311,7 @@ export function prRisk(pr, repo, cwd, deps) {
     catch (e) { return { refused: unreadable(EXPOSURE, e) }; }
     if (exposure === 'internal') risk = riskTier(diff, { extraPaths, readFile, exposure });
   }
-  return { diff, prRepo, readPolicy, unreadable, extraPaths, exposure, risk, readFile, plan: gatePlan(diff, risk.tier, { extraPaths }) };
+  return { diff, prRepo, readPolicy, extraPaths, exposure, risk, readFile, plan: gatePlan(diff, risk.tier, { extraPaths }) };
 }
 
 // The conditions of the orchestrator's OK at the cap that the PR diff decides (#327), each failing

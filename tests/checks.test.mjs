@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checks, realDeps } from '../plugins/bstack/scripts/checks.mjs';
+import { realRepo } from './land-git.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/checks.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -39,7 +40,6 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
         if (!pr) throw new Error('no pull requests found for branch "x"');
         return JSON.stringify(pr);
       }
-      if (/\/contents\/\.github\/comment-baseline\.json\?ref=/.test(args.at(-1) ?? '')) throw new Error('gh: Not Found (HTTP 404)');
       if (postError) throw new Error(postError);
       return '{}';
     },
@@ -161,6 +161,27 @@ test('#595: a result is for the head the checks began on, so a commit made meanw
   assert.equal(checks([], w.deps), 0);
   assert.deepEqual(w.posts(), []);
   assert.match(w.notPosted()[0], /the checks ran on aaaaaaa, and the head is ccccccc now/);
+});
+
+test('#831: a PR that adds comment lines passes in a repo that still carries a comment baseline', () => {
+  const dir = tempFolder('bstack-checks-baseline-');
+  try {
+    const repo = realRepo(dir);
+    const baseline = `.github/comment-${'baseline'}.json`;
+    repo.commit('base', { 'app.py': 'x = 1\n', '.github/bstack-checks.txt': 'npm test\n', [baseline]: '{"files":{"app.py":0}}\n' });
+    repo.push('main');
+    repo.branch('feat/x');
+    const head = repo.commit('change', { 'app.py': '# one\n# two\nx = 1\n' });
+    const run = file => {
+      const w = world({ file, pr: { ...PR, headRefOid: head } });
+      const gh = args => (args.at(-1).includes(`/contents/${baseline}?ref=`) ? repo.git(['show', `main:${baseline}`]) : w.deps.gh(args));
+      return { ...w, code: checks([], { ...w.deps, git: args => repo.git(args), gh }) };
+    };
+    const { code, posts, field } = run('npm test\n');
+    assert.deepEqual([code, posts().map(p => [field(p, 'state'), field(p, 'description')])], [0, [['success', '1 command passed']]]);
+    const without = run(null);
+    assert.deepEqual([without.code, without.posts()], [2, []]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a missing checks file is a setup error and nothing runs', () => {

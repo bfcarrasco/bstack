@@ -37,7 +37,7 @@ const MERGED_ONCE = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), com
 
 const verdict = (result, at = JUDGED) => ({ body: commentBody('verdict', result, at, 'report'), createdAt: '2026-11-25T10:00:00Z' });
 const interrogate = (blocking, at = JUDGED) => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, at, 'report'), createdAt: '2026-11-25T11:00:00Z' });
-const POLICY_READ = /\/contents\/\.github\/(risk-paths\.txt|bstack-exposure\.txt|comment-baseline\.json)\?ref=/;
+const POLICY_READ = /\/contents\/\.github\/(risk-paths\.txt|bstack-exposure\.txt)\?ref=/;
 const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endpoint}`); };
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql /;
