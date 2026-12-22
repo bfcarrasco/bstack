@@ -199,6 +199,9 @@ const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form m
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
 }
+function slowToLeave(event) {
+  return (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('${event}', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res);
+}
 function fetchLogin(rejected) {
   return `<!doctype html><html lang="en"><title>Sign in</title><form id="f"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>
 <script>document.getElementById('f').addEventListener('submit', async event => {
@@ -239,7 +242,8 @@ Object.assign(routes, {
   '/drops-slash/': html(rewritesPathTo('/drops-slash')),
   '/moves-away': html(rewritesPathTo('/elsewhere/')),
   '/busy-connections': html(String(fixture('clean.html')).replace('</body>', "<script>addEventListener('load', () => { for (let i = 0; i < 6; i++) fetch(`/delay?ms=8000&i=${i}`); });</script></body>")),
-  '/slow-to-leave': (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('beforeunload', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res),
+  '/slow-to-leave': slowToLeave('beforeunload'),
+  '/slow-to-hide': slowToLeave('pagehide'),
   '/rotating/login': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
   '/rotating/form': rotating(html(LOGIN_FORM.replace('method="post"', 'method="post" action="/rotating/session"'))),
   '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
@@ -670,6 +674,11 @@ test('browser check runner leaves the browser\'s wait before it requests a page 
   assert.equal(never.status, 2, never.stderr);
   assert.ok(never.stderr.includes(`the browser did not request ${origin}/slow-to-leave?ms=45000 within 30 s (raise --timeout on a slow or busy machine)`), never.stderr);
   assert.doesNotMatch(never.stderr, /did not answer/);
+});
+
+test('browser check runner leaves the browser\'s time leaving a page out of --timeout, also when the next page has already answered (#773)', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/slow-to-hide?ms=6000', '/clean', '--widths', '375', '--timeout', '10']);
+  assert.equal(run.status, 0, run.stderr);
 });
 
 test('browser check runner starts a page\'s --timeout when the browser has sent the request, not while the request waits for one of the six connections the page left holds (#722)', { skip: noBrowser }, async () => {
