@@ -21,7 +21,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | A prototype or POC the user asked for | the `bstack:vibecoding` skill |
 | A branch exists and must land | [ship](playbooks/ship.md) |
 | A goal to run without the user in T3 Code (its delegate tools are loaded), or work across repos | the `bstack:orchestrator` skill; a lane it started (a brief with a Result form) is a ticket |
-| "Keep going until X", or a run without the user outside T3 Code | [autonomous-run](playbooks/autonomous-run.md) |
+| "Keep going until X", or a goal to run without the user, where those tools are not loaded | tickets one at a time through [ticket](playbooks/ticket.md), until the stated goal holds |
 | Review or clean up a whole repo | the `bstack:audit` skill |
 | The scheduled fast-lane batch of a repo | [fast-lane-batch](playbooks/fast-lane-batch.md) |
 | Incoming issues to sort | the `bstack:triage` skill |
