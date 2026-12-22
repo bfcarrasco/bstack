@@ -4,7 +4,6 @@
 // stays: every worktree builds into the machine's shared target dir, and the guard sends those builds to the lock.
 // `--env-file` (session start) adds a line to CLAUDE_ENV_FILE, which Claude Code runs before every Bash call in
 // every permission mode, so the command text stays as written; the line runs `--bash-lane` only inside a worktree.
-// PowerShell gets no lane: rewriting its command would stop permission allow rules from matching it (#260).
 // Never fails. `--prune` (run at session start) removes the lanes of worktrees that no longer exist.
 import crypto from 'node:crypto';
 import fs from 'node:fs';

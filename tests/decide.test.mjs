@@ -19,7 +19,7 @@ test('#397: guard.check allows and denies a shell command, a file write and an M
   assert.equal(shell('git push origin main').decision, 'deny');
   assert.match(shell('git push origin main').reason, /Direct push to main is blocked/);
   assert.deepEqual(shell('git status'), { decision: 'allow' });
-  assert.equal(guardCheck({ kind: 'shell', command: 'cmd /c git push origin main', dialect: 'powershell', cwd: 'C:\\repo' }, deps).decision, 'deny');
+  assert.equal(guardCheck({ kind: 'shell', command: 'cmd /c git push origin main', dialect: 'posix', cwd: 'C:\\repo' }, deps).decision, 'deny');
   assert.equal(guardCheck({ kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd: '/repo', timeoutMs: 600000 }, deps).decision, 'deny');
   assert.deepEqual(guardCheck({ kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd: '/repo', timeoutMs: 600000, background: true }, deps), { decision: 'allow' });
   assert.equal(guardCheck({ kind: 'write', path: path.join(os.homedir(), '.claude', 'bstack', 'pending-verdicts', 'x.json') }, deps).decision, 'deny');
@@ -29,7 +29,7 @@ test('#397: guard.check allows and denies a shell command, a file write and an M
 });
 
 test('#397: guard.check denies a request it cannot read, so a wrong adapter does not switch the guard off', () => {
-  for (const request of [{ kind: 'Shell', command: 'git status' }, { kind: 'shell', command: 'git status', dialect: 'pwsh' }, {}, null, []]) {
+  for (const request of [{ kind: 'Shell', command: 'git status' }, { kind: 'shell', command: 'git status', dialect: 'powershell' }, {}, null, []]) {
     const result = guardCheck(request, deps);
     assert.equal(result.decision, 'deny', JSON.stringify(request));
     assert.match(result.reason, /cannot read this request: kind must be shell, write or mcp/);
@@ -49,7 +49,7 @@ test('#397: each entry point runs as a command with a JSON request on stdin and 
   const noGh = { ...process.env, PATH: cwd, Path: cwd };
   try {
     assert.equal(run('guard.check', { kind: 'shell', command: 'git push origin main', dialect: 'posix', cwd }).decision, 'deny');
-    assert.deepEqual(run('guard.check', { kind: 'shell', command: 'git status', dialect: 'powershell', cwd }), { decision: 'allow' });
+    assert.deepEqual(run('guard.check', { kind: 'shell', command: 'git status', dialect: 'posix', cwd }), { decision: 'allow' });
     const wait = run('guard.check', { kind: 'shell', command: 'node checks.mjs', dialect: 'posix', cwd, timeoutMs: 600000 });
     assert.equal(wait.decision, 'deny');
     assert.match(wait.reason, /Run it in the background or through node ".*bounded-run\.mjs" run/);

@@ -245,10 +245,8 @@ test('#434: the version comes from the install folder or the checkout', () => {
 
 test('#434: the guard lets the main session run the script from another repo', () => {
   const never = () => assert.fail('the guard asked git or gh');
-  for (const tool_name of ['Bash', 'PowerShell']) {
-    for (const flag of ['', ' --dry-run']) {
-      assert.equal(decide({ tool_name, cwd: temp, tool_input: { command: `node "${SCRIPT.replace(/\\/g, '/')}" "${reportFile.replace(/\\/g, '/')}"${flag}` } }, { git: never, gh: never, readFile: () => null }), null);
-    }
+  for (const flag of ['', ' --dry-run']) {
+    assert.equal(decide({ tool_name: 'Bash', cwd: temp, tool_input: { command: `node "${SCRIPT.replace(/\\/g, '/')}" "${reportFile.replace(/\\/g, '/')}"${flag}` } }, { git: never, gh: never, readFile: () => null }), null);
   }
 });
 

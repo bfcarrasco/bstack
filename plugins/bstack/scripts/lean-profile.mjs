@@ -119,9 +119,8 @@ export function report({ lean, changed, added, start, personal, signedIn: ready 
     ...(added.length ? [`  settings beside bstack's, kept: ${list(added)}; remove what is personal`] : []),
     ...personal.map(item => `  personal, remove it: ${item}`),
     ...(ready ? ['  signed in'] : [
-      '  not signed in; the owner runs one of these:',
-      `    sh: CLAUDE_CONFIG_DIR="${lean}" claude auth login`,
-      `    PowerShell: $env:CLAUDE_CONFIG_DIR = "${lean}"; claude auth login; Remove-Item Env:CLAUDE_CONFIG_DIR`,
+      '  not signed in; the owner runs this, on Windows in Git Bash:',
+      `    CLAUDE_CONFIG_DIR="${lean}" claude auth login`,
     ]),
   ].join('\n');
 }

@@ -36,20 +36,18 @@ test('a profile behind main names both commits and the command for that config d
   const line = statusLine(profileState(dir), MAIN);
   assert.match(line, /installed bbbbbbb, main aaaaaaa, behind/);
   assert.ok(line.includes(`export CLAUDE_CONFIG_DIR="${dir}"; claude plugin marketplace update bstack && claude plugin update bstack@bstack`));
-  assert.ok(line.includes(`$env:CLAUDE_CONFIG_DIR = "${dir}"; claude plugin marketplace update bstack; if ($?) { claude plugin update bstack@bstack }`));
   assert.equal(line.split('then restart open sessions').length, 2);
 });
 
-test('each update form sets the config dir before both commands, each on its own line', () => {
+test('the update sets the config dir before both commands, on one line', () => {
   const dir = profile({ installed: OLD, autoUpdate: true });
   const lines = statusLine(profileState(dir), MAIN).split('\n');
-  for (const setter of [`export CLAUDE_CONFIG_DIR="${dir}";`, `$env:CLAUDE_CONFIG_DIR = "${dir}";`]) {
-    const form = lines.find(l => l.includes(setter));
-    assert.ok(form, setter);
-    const after = form.slice(form.indexOf(setter) + setter.length);
-    assert.ok(after.includes('claude plugin marketplace update bstack'));
-    assert.ok(after.includes('claude plugin update bstack@bstack'));
-  }
+  const setter = `export CLAUDE_CONFIG_DIR="${dir}";`;
+  const form = lines.find(l => l.includes(setter));
+  assert.ok(form, setter);
+  const after = form.slice(form.indexOf(setter) + setter.length);
+  assert.ok(after.includes('claude plugin marketplace update bstack'));
+  assert.ok(after.includes('claude plugin update bstack@bstack'));
 });
 
 test('auto-update missing or not literally true is off, with the setting that turns it on', () => {

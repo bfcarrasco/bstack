@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse guard for Bash, PowerShell, file writes, subagents and MCP tools. It blocks what a rule
+// PreToolUse guard for Bash, file writes, subagents and MCP tools; it refuses the PowerShell tool. It blocks what a rule
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
 // branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
@@ -29,18 +29,16 @@ import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
 import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
-const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'select-string', 'sls', 'cat', 'type', 'get-content', 'gc', 'jq', 'less', 'head', 'tail', 'wc']);
+const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less', 'head', 'tail', 'wc']);
 const lists = c => c.cmd === 'ls' && c.dialect === 'posix';
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
-const SHELL_DIALECTS = { Bash: 'posix', PowerShell: 'powershell' };
+const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash.';
 
 // --- entry points: neutral JSON in and out, the same for every agent's adapter ----------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
-const DIALECTS = new Set(['posix', 'powershell']);
-
-// { kind: 'shell', command, dialect: 'posix'|'powershell', cwd, timeoutMs, background, backgroundOption, session, call }
+// { kind: 'shell', command, dialect: 'posix', cwd, timeoutMs, background, backgroundOption, session, call }
 // | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session, call }. backgroundOption names the agent's own
 // way to run a call in the background, for the reason text; session, the asking session's id when its hook
 // names one, for the merge gate; call, the id the agent's hook gets again when this call is over, which then
@@ -50,8 +48,8 @@ export function guardCheck(request, deps) {
   const { kind } = request ?? {};
   if (kind === 'mcp') return verdictOf(mcpRule(request, deps));
   if (kind === 'write') return verdictOf(writeRule(request.path));
-  if (kind === 'shell' && DIALECTS.has(request.dialect ?? 'posix')) return verdictOf(shellRule(request, deps));
-  return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and a shell dialect posix or powershell (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
+  if (kind === 'shell' && (request.dialect ?? 'posix') === 'posix') return verdictOf(shellRule(request, deps));
+  return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
 }
 
 // { agent, task, cwd } or { agent, pr, repo, cwd }: may this agent start on the PR its task names.
@@ -87,8 +85,9 @@ export function decide(input, deps) {
   if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
   if (STARTS_SUBAGENT.has(tool)) return reasonOf(judgeMayStart({ agent: given.subagent_type, task: given.prompt, cwd }, deps)) ?? modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
-  if (!SHELL_DIALECTS[tool]) return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, dialect: SHELL_DIALECTS[tool], cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
+  if (tool === 'PowerShell') return USE_BASH;
+  if (tool !== 'Bash') return null;
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
 }
 
 // A judge names the table's model, and no other effort than the table's: without one the agent file gives
@@ -138,15 +137,15 @@ function shellRule(request, deps) {
   }
 }
 
-function lineRule({ command, dialect, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
+function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
-  const hostDeps = { ...deps, host, session, call: detaches(line, dialect ?? 'posix') ? undefined : call };
+  const hostDeps = { ...deps, host, session, call: detaches(line) ? undefined : call };
   // Every reading is checked, so one can only add refusals; a command two of them read alike runs its rules once.
   const checked = new Set();
-  for (const read of guardedCommands(line, dialect ?? 'posix', keepsTextAsData)) {
+  for (const read of guardedCommands(line, keepsTextAsData)) {
     const commands = located(read, cwd, host);
     for (const [i, c] of commands.entries()) {
       const key = JSON.stringify([c.scope, c.text, c.env, c.cmd, c.args, c.cwd, c.cwdKnown]);
@@ -290,15 +289,10 @@ export function ticketFacts(number, repo, cwd, deps, exposureOfRepo = home => re
 const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
 const withPaths = host => ({ ...host, paths: pathsOn(host.platform) });
 
-const DIR_MOVES = {
-  cd: 'go', chdir: 'go', 'set-location': 'go', sl: 'go',
-  pushd: 'push', 'push-location': 'push',
-  popd: 'pop', 'pop-location': 'pop',
-};
+const DIR_MOVES = { cd: 'go', chdir: 'go', pushd: 'push', popd: 'pop' };
 const HOME = /^~(?=$|[\\/])/;
 const TILDE = /^~/;
 const STACK_INDEX = /^[+-]\d+$/;
-const LOCATION_HISTORY = /^[+-]$/;
 const OPAQUE = /[$`]|%[^%\s]+%/;
 const POSIX_TEMP = /^\/tmp(?=$|\/)/;
 
@@ -331,7 +325,7 @@ function shellState(scopes, scope, start) {
 function changeDir(shell, c, host) {
   const move = DIR_MOVES[c.cmd];
   if (!move) return;
-  if (c.args.some(a => STACK_INDEX.test(a) || (c.dialect === 'powershell' && LOCATION_HISTORY.test(a)))) return lostTrack(shell);
+  if (c.args.some(a => STACK_INDEX.test(a))) return lostTrack(shell);
   if (move !== 'go' && c.dialect === 'posix' && c.args.includes('-n')) return stackOnly(shell, move);
   const at = c.args.findIndex(a => a === '-' || (!a.startsWith('-') && !/^\/d$/i.test(a)));
   const { word: target, dialect } = inTempDir(c.args[at], c.dialect, host);
@@ -429,18 +423,11 @@ const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|ta
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
 const TARGET_DIR = 'CARGO_TARGET_DIR';
-const POWERSHELL_TARGET_DIR = /^\$(?:env:CARGO_TARGET_DIR|\{env:CARGO_TARGET_DIR\})(?:=(.*))?$/is;
-const POWERSHELL_EMPTY = new Set(['', '$null']);
 const EXPORT_FLAG = /^-\w*x/;
 
 const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
 const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
 const reaches = (from, to) => to.scope === from.scope || (to.scope ?? '').startsWith(`${from.scope ?? ''}/`);
-
-function powershellValue(c) {
-  const set = c.dialect === 'powershell' && POWERSHELL_TARGET_DIR.exec(c.program ?? '');
-  return set ? set[1] ?? (c.args[0] === '=' ? c.args[1] : '') : undefined;
-}
 
 // Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
 // A subshell in ( ) shares its parent's scope in the parser, so an assignment there counts too.
@@ -449,9 +436,7 @@ function lineGivesTargetDir(c, lineBefore) {
   let given = false;
   let bare = false;
   for (const before of lineBefore.filter(b => reaches(b, c))) {
-    const powershell = powershellValue(before);
-    if (powershell !== undefined) given ||= !POWERSHELL_EMPTY.has(powershell ?? '');
-    else if (before.cmd === '' && before.env?.[TARGET_DIR]) bare = true;
+    if (before.cmd === '' && before.env?.[TARGET_DIR]) bare = true;
     else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
   }
   return given;
@@ -507,11 +492,10 @@ const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about it
 const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
-const NULL_DEVICE = /^(\/dev\/null|nul|\$null)$/i;
+const NULL_DEVICE = /^(\/dev\/null|nul)$/i;
 const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && !lists(d) && (d.pipedFrom || [d.program ?? '', ...d.args].some(a => UNRESOLVED.test(a)));
 
-// A bash ls may name a guarded folder only when no other command of the line can take the names it prints as paths. A PowerShell
-// listing is objects whose methods delete the files, as in (Get-ChildItem <folder>).Delete().
+// A bash ls may name a guarded folder only when no other command of the line can take the names it prints as paths.
 function pendingRule(c, commands) {
   const redirects = redirectTargets(c.text, c.dialect, c.reading).map(w => w.text);
   const listsOnly = lists(c) && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
@@ -601,7 +585,7 @@ function gitRule(c, cwd, deps) {
   if (rest.includes('--no-verify') || (sub === 'commit' && rest.some(a => /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a) && !a.startsWith('--')))) {
     return 'Do not skip git hooks (--no-verify / -n). Fix what the hook reports; it is part of the safety net.';
   }
-  if (sub === 'push') return pushRule(rest, i => c.expressions?.has(c.args.length - rest.length + i), repo, deps);
+  if (sub === 'push') return pushRule(rest, repo, deps);
   if (sub === 'rebase' && !rest.some(a => /^--(abort|continue|skip|quit|edit-todo|show-current-patch)$/.test(a))) return rebaseRule(repo, deps);
   if (sub === 'pull' && rest.some(a => a === '--rebase' || a === '-r' || a.startsWith('--rebase='))) return rebaseRule(repo, deps);
   return null;
@@ -610,7 +594,7 @@ function gitRule(c, cwd, deps) {
 const UNKNOWN_BRANCH = null;
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 
-function pushRule(rest, isExpression, repo, deps) {
+function pushRule(rest, repo, deps) {
   const flags = [];
   const positional = [];
   const unresolved = new Set();
@@ -619,7 +603,7 @@ function pushRule(rest, isExpression, repo, deps) {
     if (PUSH_VALUE_OPTS.has(a)) { i++; continue; }
     if (a.startsWith('-')) { flags.push(a); continue; }
     const dst = a.split(':').pop();
-    if (UNRESOLVED.test(dst) || /[()]/.test(dst) || (isExpression(i) && !a.includes(':'))) unresolved.add(positional.length);
+    if (UNRESOLVED.test(dst) || /[()]/.test(dst)) unresolved.add(positional.length);
     positional.push(a);
   }
   if (flags.some(f => f === '--all' || f === '--mirror' || f === '--branches')) {

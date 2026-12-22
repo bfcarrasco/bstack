@@ -243,11 +243,8 @@ function shellCall(command, payload, tool = 'Bash') {
   return g;
 }
 
-test('#351: a merge call that failed or ended frees the lock through the post hooks, on both shells', () => {
-  for (const tool of ['Bash', 'PowerShell']) {
-    for (const payload of [FAILED, ENDED]) assert.equal(merge(shellCall(MERGE_5, payload, tool), 7), null, `${tool} ${payload.hook_event_name}`);
-  }
-  for (const command of [`& ${MERGE_5} 2>&1`, `if ($true) { echo ready }\n& ${MERGE_5}`]) assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, 'the call operator and a redirect run in the foreground');
+test('#351: a merge call that failed or ended frees the lock through the post hooks', () => {
+  for (const payload of [FAILED, ENDED]) assert.equal(merge(shellCall(MERGE_5, payload), 7), null, payload.hook_event_name);
 });
 
 test('#351: the lock stays while the merge may still run: another call ended, or this one runs in the background', () => {
@@ -257,10 +254,8 @@ test('#351: the lock stays while the merge may still run: another call ended, or
     [MERGE_5, IN_BACKGROUND],
     [`${MERGE_5} &`, ENDED],
     [`(${MERGE_5}) & echo started`, ENDED],
-    [`Start-Job { ${MERGE_5} }`, ENDED],
   ]) {
-    const tool = command.startsWith('Start-Job') ? 'PowerShell' : 'Bash';
-    assert.match(merge(shellCall(command, payload, tool), 7), LOCK_HELD, `${command} ${JSON.stringify(payload)}`);
+    assert.match(merge(shellCall(command, payload), 7), LOCK_HELD, `${command} ${JSON.stringify(payload)}`);
   }
 });
 test('#351: a second call for the same PR ends without freeing the lock of the first, whichever ends first', () => {
@@ -332,17 +327,8 @@ test('#351: an & in a heredoc body, a comment or a closed descriptor is no backg
     `${MERGE_5} --body "$(cat <<EOF\nSearch & filter\nEOF\n)" --subject "a & b"`,
     `${MERGE_5} <&-`,
   ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
-  for (const command of [`# squash & delete\n${MERGE_5}`, `<# squash & delete #>\n${MERGE_5} # a & b`, `Write-Output 'Start-Job'; ${MERGE_5}`]) {
-    assert.equal(merge(shellCall(command, FAILED, 'PowerShell'), 7), null, command);
-  }
+  assert.equal(merge(shellCall(`# squash & delete\n${MERGE_5} # a & b`, FAILED), 7), null, 'a comment');
   assert.match(merge(shellCall(`echo "$(cat <<'EOF'\na\nEOF\n)"; ${MERGE_5} &`, ENDED), 7), LOCK_HELD, 'the line after the heredoc is still read');
-});
-
-test('#351: a merge in a PowerShell job keeps the lock, however the job is started', () => {
-  for (const command of [
-    `$job = Start-Job { ${MERGE_5} }`, `$job=Start-ThreadJob { ${MERGE_5} }`, `$null = Start-Job -ScriptBlock { ${MERGE_5} }`,
-    `[void](Start-Job { ${MERGE_5} })`, `$jobs += @(sajb { ${MERGE_5} })`, `$j = Invoke-Command -ComputerName . -ScriptBlock { ${MERGE_5} } -AsJob`,
-  ]) assert.match(merge(shellCall(command, ENDED, 'PowerShell'), 7), LOCK_HELD, command);
 });
 
 test('#351: a takeover lock left by a crash, readable or not, is cleared after a few seconds', () => {
