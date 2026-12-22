@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // The guard's decisions for any agent: reads one JSON request on stdin, prints one JSON result.
 // Usage: node decide.mjs <entry point> < request.json
-//   guard.check     { kind: 'shell', command, dialect, cwd, timeoutMs, background, backgroundOption, session?, provider?, call? } | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session?, provider?, call? }
-//   merge.check     { pr, repo, cwd, session?, provider? }
-//   provider: the agent asking, 'antigravity' or omitted for Claude Code (the default); it picks the wording of how to start a judge.
+//   guard.check     { kind: 'shell', command, dialect, cwd, timeoutMs, background, backgroundOption, session?, call? } | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session?, call? }
+//   merge.check     { pr, repo, cwd, session? }
 //   judge.mayStart  { agent, task, cwd } or { agent, pr, repo, cwd }
 //   agent.plan      { agent, task, model, cwd } -> { model?, task? }
 //   verdict.check   { report, repo?, cwd } -> { ok: true, pr, repo, sha, result } or { ok: false, refused, ask }
