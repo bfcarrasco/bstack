@@ -1,5 +1,7 @@
+import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,4 +52,28 @@ test('CI workflow defines every GitHub Actions required status check in ruleset-
   for (const context of required) {
     assert.ok(defined.has(context), `required status check "${context}" is not defined as a CI job`);
   }
+});
+
+const { NODE_TEST_CONTEXT, ...outsideTheRunner } = process.env;
+const suiteCommand = fs.readFileSync(path.join(root, '.github/bstack-checks.txt'), 'utf8').split(/\r?\n/).find(line => line.includes('node --test'));
+
+test('the check job and the local checks run the suite with one command', () => {
+  const inWorkflow = `run: ${suiteCommand.replace('"tests/*.test.mjs"', "'${{ env.TEST_FILES }}'")}`;
+  assert.ok(workflow.split(/\r?\n/).some(line => line.trim() === inWorkflow), inWorkflow);
+});
+
+test('a test that never ends fails at the suite time limit, naming its file, and the run ends (#703)', () => {
+  const file = path.join(tempFolder('hang-'), 'hang.test.mjs');
+  fs.writeFileSync(file, `import { test, after } from 'node:test';
+const server = setTimeout(() => {}, 60000);
+after(() => clearTimeout(server));
+test('waits for a request that never comes', () => new Promise(() => {}));
+`);
+  const [command, ...args] = suiteCommand.split(' ').map(arg => arg.replace(/^"(.*)"$/, '$1'));
+  const shortLimit = args.map(arg => arg.replace(/^--test-timeout=\d+$/, '--test-timeout=1000')).map(arg => arg === 'tests/*.test.mjs' ? file : arg);
+  const run = spawnSync(command, shortLimit, { cwd: root, encoding: 'utf8', env: outsideTheRunner, timeout: 30000 });
+  assert.equal(run.signal, null, `the run was still going after 30 s:\n${run.stdout}`);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stdout, /test timed out after 1000ms/);
+  assert.match(run.stdout, /hang\.test\.mjs:\d+:\d+/);
 });
