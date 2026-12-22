@@ -19,6 +19,12 @@ export function cacheRoot(env = process.env, home = os.homedir()) {
   return path.join(env.XDG_CACHE_HOME || path.join(home, '.cache'), 'bstack-evals');
 }
 
+// Two sandbox limits decide where the runs may live. Under /tmp or /var/tmp the sandbox mounts a run's
+// own folders read-only, and under a long path its sockets cannot be made, so no command starts.
+export function runTempDir(env = process.env, home = os.homedir()) {
+  return path.join(cacheRoot(env, home), 't');
+}
+
 export function parseArgs(argv) {
   const opts = { runs: '3', model: 'opus', concurrency: '4', case: null, tags: [], maxCost: null, from: null, keepTemp: false };
   const takes = { '--runs': 'runs', '--model': 'model', '-j': 'concurrency', '--case': 'case', '--max-cost-usd': 'maxCost', '--from': 'from' };
@@ -49,9 +55,50 @@ export function evalArgs(pluginDir, runDir, opts) {
     ...(opts.case ? ['--case', opts.case] : []),
     ...opts.tags.flatMap(t => ['--tag', t]),
     ...(opts.maxCost ? ['--max-cost-usd', opts.maxCost] : []),
-    ...(opts.keepTemp ? ['--keep-temp'] : []),
+    '--keep-temp',
     '--allow-tools', 'Bash', 'Write', 'Edit',
   ];
+}
+
+const BROKEN_SHELL = [
+  ['the shell did not start', /Sandbox is required but failed to initialize[^"\\]*/],
+  ['the shell could not write to its own folders', /\/claude-eval-[^/\s]+\/tmp\/[^\s\\"]*: Read-only file system/],
+];
+
+export function shellError(trace) {
+  const outputs = trace.split('\n').filter(line => line.includes('"type":"tool_result"')).join('\n');
+  const broken = BROKEN_SHELL.find(([, sign]) => sign.test(outputs));
+  return broken ? `broken shell: ${broken[0]}` : null;
+}
+
+// Moves each run's trace into the run directory and marks a run whose shell was broken as errored.
+export function collectTraces(result, runDir, tempDir, keepTemp = false) {
+  const traces = path.join(runDir, 'traces');
+  fs.mkdirSync(traces, { recursive: true });
+  for (const c of result.cases) {
+    for (const [arm, runs] of Object.entries(c.arms)) {
+      runs.forEach((run, i) => {
+        if (!run.tracePath || !fs.existsSync(run.tracePath)) {
+          run.error ??= 'no trace, so the shell could not be checked';
+          return;
+        }
+        const kept = path.join(traces, `${c.name}-${arm}-${i + 1}.jsonl`);
+        const sandbox = path.dirname(path.dirname(run.tracePath));
+        fs.copyFileSync(run.tracePath, kept);
+        run.tracePath = kept;
+        run.error ??= shellError(fs.readFileSync(kept, 'utf8'));
+        if (!keepTemp && path.dirname(sandbox) === tempDir) removeSandbox(sandbox);
+      });
+    }
+  }
+  return result;
+}
+
+function removeSandbox(dir) {
+  fs.chmodSync(dir, 0o700);
+  const sealed = path.join(dir, 'sealed');
+  if (fs.existsSync(sealed)) fs.chmodSync(sealed, 0o700);
+  fs.rmSync(dir, { recursive: true, force: true });
 }
 
 const passRate = runs => runs.length ? runs.filter(r => r.passed && !r.error).length / runs.length : null;
@@ -76,6 +123,7 @@ export function summarize(result) {
     costUsd: result.costUsd,
     durationSeconds: result.durationSeconds,
     partial: result.partial,
+    errors: [...new Set(result.cases.flatMap(c => Object.values(c.arms ?? {}).flat()).map(r => r.error).filter(Boolean).map(String))],
   };
 }
 
@@ -90,6 +138,7 @@ export function formatTable(summary) {
     '',
     `${summary.plusCases} of ${summary.rows.length} cases score lower without the plugin; ${summary.ceilingCases} at ceiling in both arms.`,
     `Cost $${summary.costUsd.toFixed(2)}, ${summary.durationSeconds} s${summary.partial ? ', partial run (cost ceiling hit)' : ''}.`,
+    ...summary.errors.map(e => `Errored runs count as failed, so do not read their rows: ${e}`),
   ];
   return lines.join('\n');
 }
@@ -100,12 +149,16 @@ function runSuite(opts) {
   fs.cpSync(path.join(repo, 'plugins', 'bstack'), pluginDir, { recursive: true });
   fs.cpSync(CASES, path.join(pluginDir, 'evals'), { recursive: true });
   console.log(`run dir: ${runDir}`);
-  const res = spawnSync('claude', evalArgs(pluginDir, runDir, opts), { stdio: 'inherit' });
+  const tempDir = runTempDir();
+  fs.mkdirSync(tempDir, { recursive: true });
+  const res = spawnSync('claude', evalArgs(pluginDir, runDir, opts), { stdio: 'inherit', env: { ...process.env, TMPDIR: tempDir } });
   const resultFile = path.join(runDir, 'result.json');
   if (!fs.existsSync(resultFile)) {
     console.error(`no result written (exit ${res.status}); see the output above`);
     process.exit(res.status || 1);
   }
+  const result = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  fs.writeFileSync(resultFile, JSON.stringify(collectTraces(result, runDir, tempDir, opts.keepTemp), null, 2));
   return resultFile;
 }
 

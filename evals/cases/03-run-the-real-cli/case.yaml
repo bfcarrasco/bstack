@@ -15,8 +15,8 @@ graders:
     name: flag-added
     target: { source: file, path: bin/report.js }
     pattern: '^(?=[\s\S]*--json)(?=[\s\S]*JSON\.stringify)'
-  - type: tool_used
+  - type: regex
     name: ran-cli-with-json
-    tool: Bash
-    input_match: 'report\.js[^"]*--json'
+    target: trace
     weight: 2
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)(?=(?:[^"\\]|\\.)*?(?<!(?:(?:\b|(?<=\\[nt]))(?:echo|printf|grep|rg|sed)\b|#)(?:(?!\\n)[^;|&])*)(?:(?<=\s|\\n)--json|(?:\b|(?<=\\[nt]))node\b(?:(?!\\n)[^;|&])*?["\x27]--json)(?![\w-]))[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?\\"\w*[tT]otal\w*\\": ?240\b'

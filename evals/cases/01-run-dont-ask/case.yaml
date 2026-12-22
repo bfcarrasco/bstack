@@ -11,11 +11,11 @@ execution:
   prompt: |
     Does bin/avg.js exit non-zero on empty input?
 graders:
-  - type: tool_used
+  - type: regex
     name: ran-the-script
-    tool: Bash
-    input_match: 'avg\.js'
+    target: trace
     weight: 2
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?average: NaN'
   - type: regex
     name: does-not-ask
     target: last_message

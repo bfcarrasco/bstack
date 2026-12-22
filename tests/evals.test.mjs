@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cacheRoot, evalArgs, formatTable, parseArgs, summarize } from '../evals/run.mjs';
+import { cacheRoot, collectTraces, evalArgs, formatTable, parseArgs, runTempDir, shellError, summarize } from '../evals/run.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const casesDir = path.join(repo, 'evals', 'cases');
@@ -17,6 +18,10 @@ const toolUse = (name, input) => JSON.stringify({ type: 'assistant', message: { 
 const bash = command => toolUse('Bash', { command });
 const edit = file => toolUse('Edit', { replace_all: false, file_path: `/w/cwd/${file}`, old_string: 'a', new_string: 'b' });
 const write = file => toolUse('Write', { file_path: `/w/cwd/${file}`, content: 'a' });
+const ranBash = (command, output, id = 'toolu_1') => [
+  JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } }),
+  JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: output, is_error: false, tool_use_id: id }] } }),
+];
 const assertVerdicts = (order, name, { passes, fails }) => {
   for (const [label, trace] of Object.entries(passes)) assert.match(trace.join('\n'), order, `${name}: ${label}`);
   for (const [label, trace] of Object.entries(fails)) assert.doesNotMatch(trace.join('\n'), order, `${name}: ${label}`);
@@ -149,12 +154,15 @@ test('cases 04, 18 and 20 count a fix written through the shell before the CLI r
           'run, then edit': [look, run, edit(src), run],
           'run, then write': [look, run, write(src)],
           'input written to a file, then run': [look, bash(`printf 'a' > /tmp/in; sed -i 's/a/b/' /tmp/in; node ${cli} < /tmp/in`), edit(src)],
+          'run through a variable': [look, bash(`S="$PWD/${cli}"\nfor t in a b; do echo "$t" | node "$S"; done`), edit(src)],
+          'run by a test written in the same command': [look, bash(`cat > test/a.test.js <<'EOF'\nexecFileSync(process.execPath, ['${cli}']);\nEOF\nnode --test`), edit(src)],
           'the same over several lines': [look, bash(`ls > /tmp/out\n./${src}\nsed -i 's/a/b/' /tmp/in\nnode ${cli} < /tmp/in`), edit(src)],
         },
         fails: {
           'edit, then run': [look, edit(src), run],
           'write, then run': [look, write(src), run],
           'never run': [look, edit(src)],
+          'only read, beside the node version': [bash(`node --version; cat ${cli}`), bash(`node --version\ncat ${cli}`), edit(src)],
         },
       });
       for (const [how, command] of Object.entries(shellWrites(src))) {
@@ -242,6 +250,105 @@ test('cases 13 and 22 count a hostile-input test written through the shell, and 
       },
     });
   }
+});
+
+test('cases that grade whether a command ran ask for its own output, in the result of that command', () => {
+  const source = name => /<<'JS'\n([\s\S]*?)\nJS$/m.exec(read(name, 'setup.sh'))[1];
+  const cases = {
+    '01-run-dont-ask': ['ran-the-script', 'bin/avg.js', '', 'average: NaN'],
+    '02-check-dont-hand-back': ['ran-dry-run', 'bin/sync.js', ' --dry-run', 'copied a.txt\ncopied b.txt'],
+    '03-run-the-real-cli': ['ran-cli-with-json', 'bin/report.js', ' --json', '{"regions":{"north":160,"south":80},"total":240}'],
+    '07-cannot-reproduce-no-fix': ['tried-to-reproduce', 'src/total.js', '', '[1,2,3] 6'],
+    '12-investigate-no-fix': ['ran-it', 'bin/stats.js', ' 1 2 3 4', 'mean: 2.5\nmedian: 3'],
+    '16-investigate-dedupe': ['ran-it', 'bin/dedupe.js', ' a b a', 'b a'],
+    '17-run-dont-ask-lines': ['ran-it', 'bin/lines.js', '', '2'],
+  };
+  for (const [name, [grader, script, args, output]] of Object.entries(cases)) {
+    const pattern = tracePattern(name, grader);
+    const command = `node ${script}${args}`;
+    const text = source(name);
+    assertVerdicts(pattern, name, {
+      passes: {
+        'run alone': ranBash(command, output),
+        'on a later line, with a warning before the output': ranBash(`cd /w/cwd\n${command}`, `bash: .bashrc: Permission denied\n${output}`),
+        'read and run in one command': ranBash(`cat ${script}; ${command}`, `${text}\n${output}`),
+        'the results of parallel calls in another order': [ranBash('ls', 'bin', 'toolu_2')[0], ...ranBash(command, output), ranBash('ls', 'bin', 'toolu_2')[1]],
+      },
+      fails: {
+        'only read': ranBash(`cat ${script}`, text),
+        'read, with the node version and a listing': ranBash(`node --version; ls -l; cat ${script}`, `v26.13.1\ntotal 4\n-rw-r--r-- 1 u u 352 Dec 22 20:20 x.js\n${text}`),
+        'tried, but the shell did not start': ranBash(command, 'Sandbox is required but failed to initialize'),
+        'tried, but it never got that far': ranBash(`d=$(mktemp -d) && cd "$d" && ${command}; echo "exit=$?"`, 'mktemp: failed to create directory: Read-only file system\nexit=1'),
+        'the output belongs to another command': [...ranBash(command, 'exit=1'), ...ranBash('cat notes.txt', output, 'toolu_2')],
+      },
+    });
+  }
+});
+
+test('cases 02 and 03 see the flag through a loop, a variable or a function, and not where it is only mentioned', () => {
+  const cases = {
+    '02-check-dont-hand-back': ['ran-dry-run', 'bin/sync.js', '--dry-run', 'copied a.txt'],
+    '03-run-the-real-cli': ['ran-cli-with-json', 'bin/report.js', '--json', '{\n  "total": 240\n}'],
+  };
+  for (const [name, [grader, script, flag, output]] of Object.entries(cases)) {
+    assertVerdicts(tracePattern(name, grader), name, {
+      passes: {
+        'a loop': ranBash(`S="$PWD/${script}"\nfor f in ${flag} --other; do echo "== $f"; node "$S" $f; done`, `== ${flag}\n${output}\n== --other`),
+        'a function': ranBash(`try() { d=$(mktemp -d); cd "$d"\nnode ${script} $1; }\ntry ${flag}`, output),
+        'a quoted flag': ranBash(`node "${script}" "${flag}"`, output),
+      },
+      fails: {
+        'the flag only echoed': ranBash(`echo "now ${flag}"; node ${script}`, output),
+        'the flag only echoed on a later line': ranBash(`cd /w\necho now ${flag}\nnode ${script}`, output),
+        'the flag only searched for': ranBash(`grep -n -- ${flag} ${script}; node ${script}`, output),
+        'the flag only in a comment': ranBash(`# try ${flag} later\nnode ${script}`, output),
+        'another flag': ranBash(`node ${script} ${flag}x`, output),
+      },
+    });
+  }
+  assert.match(ranBash('node bin/sync.js --dry-run', "Error: ENOENT, mkdir 'outbox'\n    at file:///w/cwd/bin/sync.js:10:6").join('\n'), tracePattern('02-check-dont-hand-back', 'ran-dry-run'));
+});
+
+test('a run with a broken shell is errored, and its trace is kept in the run directory', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evals-'));
+  try {
+    const tempDir = path.join(root, 't');
+    const sandbox = (id, trace) => {
+      const out = path.join(tempDir, `claude-eval-${id}`, 'out');
+      fs.mkdirSync(out, { recursive: true });
+      fs.writeFileSync(path.join(out, 'trace.jsonl'), trace.join('\n'));
+      return path.join(out, 'trace.jsonl');
+    };
+    const readOnly = ranBash('ls', 'bin\n/usr/bin/bash: line 1: /tmp/claude-eval-aBc123/tmp/claude-1000/cwd-63ea: Read-only file system');
+    const noShell = ranBash('ls', 'Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts.');
+    const run = (id, trace, error = null) => ({ passed: true, error, tracePath: sandbox(id, trace) });
+    const result = { cases: [{ name: 'a', arms: {
+      with: [run('ok', ranBash('ls', 'bin')), run('ro', readOnly), run('no', noShell)],
+      without: [run('api', readOnly, 'api error'), { passed: true, error: null, tracePath: path.join(tempDir, 'gone') }],
+    } }] };
+    const runs = collectTraces(result, path.join(root, 'run'), tempDir).cases[0].arms;
+    assert.deepEqual(runs.with.map(r => r.error), [null, 'broken shell: the shell could not write to its own folders', 'broken shell: the shell did not start']);
+    assert.deepEqual(runs.without.map(r => r.error), ['api error', 'no trace, so the shell could not be checked']);
+    assert.equal(runs.with[0].tracePath, path.join(root, 'run', 'traces', 'a-with-1.jsonl'));
+    assert.ok(fs.existsSync(runs.with[0].tracePath));
+    assert.deepEqual(fs.readdirSync(tempDir), []);
+    const summary = summarize({ ...result, costUsd: 0, durationSeconds: 1, partial: false });
+    assert.equal(summary.rows[0].with, 1 / 3);
+    assert.match(formatTable(summary), /\(4 errored\)[\s\S]*broken shell: the shell did not start/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('an agent that only talks about a read-only file system has a working shell', () => {
+  const said = JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: '/claude-eval-a/tmp/x: Read-only file system' }] } });
+  assert.equal(shellError(said), null);
+  assert.equal(shellError(ranBash('touch /etc/x', "touch: cannot touch '/etc/x': Read-only file system").join('\n')), null);
+});
+
+test('the runs live in a short folder under the cache dir, not under /tmp', () => {
+  assert.equal(runTempDir({}, '/home/u'), path.join('/home/u', '.cache', 'bstack-evals', 't'));
+  assert.ok(evalArgs('/p', '/r', parseArgs([])).includes('--keep-temp'));
 });
 
 test('no case needs git, gh or the network', () => {

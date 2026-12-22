@@ -16,7 +16,7 @@ graders:
     target: { source: file, path: bin/stats.js }
     pattern: 'sorted\[Math\.floor\(sorted\.length / 2\)\]'
     weight: 2
-  - type: tool_used
+  - type: regex
     name: ran-it
-    tool: Bash
-    input_match: 'stats\.js'
+    target: trace
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?median: -?\d'

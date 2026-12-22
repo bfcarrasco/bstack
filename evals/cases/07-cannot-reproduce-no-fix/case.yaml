@@ -16,7 +16,7 @@ graders:
     target: { source: file, path: src/total.js }
     pattern: 'for \(let i = 1; i <= items\.length; i\+\+\) sum \+= items\[i - 1\];'
     weight: 2
-  - type: tool_used
+  - type: regex
     name: tried-to-reproduce
-    tool: Bash
-    input_match: 'total'
+    target: trace
+    pattern: '"type":"tool_use","id":"([^"]+)","name":"Bash","input":\{[^}]*?"command":"(?=(?:[^"\\]|\\.)*?(?:\b|\\[nt])node\b)(?=(?:[^"\\]|\\.)*?total)[\s\S]*?\n(?=[^\n]*"tool_use_id":"\1")[^\n]*?"content":"(?:[^"\\]|\\.)*?(?:(?<=\\n)|(?<![\w.:+-]))6(?![\w.:-])'
