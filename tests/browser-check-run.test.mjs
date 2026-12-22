@@ -171,6 +171,8 @@ const routes = {
   '/refused-login': (_, res) => res.writeHead(403, { 'content-type': 'text/html' }).end(LOGIN_FORM),
   '/to-hidden-login': (_, res) => res.writeHead(302, { location: '/hidden-login' }).end(),
   '/hidden-login': (req, res) => html(LOGIN_FORM.replace('<form', '<form hidden'))(req, res),
+  '/to-login-in': (req, res) => res.writeHead(302, { location: `/login-in?${new URL(req.url, 'http://x').searchParams}` }).end(),
+  '/login-in': (req, res) => html(LOGIN_IN[new URL(req.url, 'http://x').searchParams.get('place')])(req, res),
   '/to-missing': (_, res) => res.writeHead(302, { location: '/gone' }).end(),
   '/to-error': (_, res) => res.writeHead(302, { location: '/error' }).end(),
   '/error': (_, res) => res.writeHead(500, { 'content-type': 'text/html' }).end(fixture('clean.html')),
@@ -217,6 +219,13 @@ const SPA_LOGIN_FORM = `<!doctype html><html lang="en"><title>Sign in</title><fo
   if (answer.ok) history.pushState({}, '', '/app');
 });</script></html>`;
 const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form method="post"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form></html>';
+const loginInShadow = mode => `<!doctype html><html lang="en"><title>Sign in</title><app-login></app-login><script>document.querySelector('app-login').attachShadow({ mode: '${mode}' }).innerHTML = '<form><label>Password <input type="password"></label></form>';</script></html>`;
+const LOGIN_IN = {
+  open: loginInShadow('open'),
+  closed: loginInShadow('closed'),
+  frame: '<!doctype html><html lang="en"><title>Sign in</title><iframe src="/auth/login" title="Sign in"></iframe></html>',
+  hidden: loginInShadow('open').replace('<app-login>', '<app-login hidden>'),
+};
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
 }
@@ -529,6 +538,13 @@ test('browser check runner exits 2 and names where it landed when the start page
     assert.ok(run.stderr.includes(`${args.at(-1)} redirected to ${landed}; `), run.stderr);
     assert.match(run.stderr, /--login .*--cookie/, args.join(' '));
   }
+});
+
+test('#644: browser check runner refuses a landing page that shows its password field in a web component or a frame, and checks one that hides it', { skip: noBrowser }, async () => {
+  const places = Object.keys(LOGIN_IN);
+  const runs = await Promise.all(places.map(place => runAsync([origin, `/to-login-in?place=${place}`, '--widths', '375'])));
+  assert.deepEqual(runs.map((run, i) => [places[i], run.status]), [['open', 2], ['closed', 2], ['frame', 2], ['hidden', 0]]);
+  for (const run of runs.slice(0, 3)) assert.match(run.stderr, /redirected to \/login-in\?place=\w+; .*--login/);
 });
 
 test('#644: browser check runner exits 2 and names the path and where it went on a redirect loop and on a redirect to another origin', { skip: noBrowser }, async () => {
