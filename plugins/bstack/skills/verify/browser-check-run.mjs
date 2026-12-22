@@ -269,8 +269,19 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
   await cdp.send('Fetch.enable', { handleAuthRequests: true, patterns: [...logins.keys()].map(origin => ({ urlPattern: `${origin}/*` })) }, sessionId);
 }
 
+const hasFragment = url => url.href.includes('#');
+
+async function leavePage(cdp, sessionId) {
+  const left = cdp.nextEvent('Page.loadEventFired', sessionId);
+  await cdp.send('Page.navigate', { url: 'about:blank' }, sessionId);
+  await left;
+}
+
 async function visit(cdp, sessionId, url, shownPath, run, onRedirect = () => {}) {
   const { targetInfo: { targetId: mainFrame } } = await cdp.send('Target.getTargetInfo', {}, sessionId);
+  run.unanswered = withoutCredentials(url).href;
+  run.startBrowserTurn();
+  if (hasFragment(url)) await leavePage(cdp, sessionId);
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
   const sent = documentSent(cdp, sessionId);
   const answered = cdp.nextEvent('Network.responseReceived', sessionId, ({ type, frameId }) => type === 'Document' && frameId === mainFrame);
@@ -282,8 +293,6 @@ async function visit(cdp, sessionId, url, shownPath, run, onRedirect = () => {})
     hops.push({ requestId: params.requestId, to });
     onRedirect(to);
   });
-  run.unanswered = withoutCredentials(url).href;
-  run.startBrowserTurn();
   const navigated = cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
   await Promise.race([sent, answered, navigated]);
   run.startPageTurn();
@@ -547,6 +556,7 @@ async function runCheck(cdp, args, check, run) {
     const refuse = landed => redirectError(paths[i], landed, site);
     const redirect = await visit(cdp, sessionId, pages[i], paths[i], run, to => to.origin === pages[i].origin || run.stop(refuse(to)));
     await rest.atRest(run);
+    if (hasFragment(pages[i])) await evaluate(cdp, sessionId, "scrollTo({ top: 0, left: 0, behavior: 'instant' })");
     const landed = await landedOn(cdp, sessionId, pages[i]);
     if (!samePage(landed, redirect?.to ?? pages[i])) throw refuse(landed);
     if (!redirect) return;
