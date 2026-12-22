@@ -131,6 +131,23 @@ test('#764: a pattern in [[ ]] is one word, whatever it holds, as in bash', () =
   }
 });
 
+const STARTS_A_COMMAND = [
+  'if ((1)) then touch M; fi', 'if ((1))then touch M;fi', 'if [[ a ]] then touch M; fi', 'if { true; } then touch M; fi', 'if(true)then touch M; fi', 'if if true; then true; fi then touch M; fi',
+  'if((0))then true; elif((1))then touch M; fi', 'while ((n<3)) do touch M; n=3; done', 'until [[ ! a ]] do touch M; break; done', 'for ((i=0;i<1;i++)) do touch M; done', 'for((i=0;i<1;i++)) { touch M; }',
+  'set a; for x do touch M; done', 'set a; for x\ndo touch M; done', 'set a; for x; { touch M; }', 'for x in a; { touch M; }', 'for x\nin a\ndo touch M; done', 'set a; select x do touch M; break; done <<< 1', 'coproc X { touch M; }; wait', 'coproc X (touch M); wait',
+  'coproc X while true; do touch M; break; done; wait', 'coproc X if ((1)) then touch M; fi; wait', 'coproc X case a in a) touch M;; esac; wait', 'coproc touch M; wait', 'time -p if ((1)) then touch M; fi', 'time -p -- { touch M; }',
+  'case a in(a) touch M;; esac', '!(touch M)', '{(touch M);}', 'f() if ((1)) then touch M; fi; f', 'function f ((1)); touch M', '{ true; } >f && touch M',
+];
+
+test('#764: a command that no separator stands before is seen, as in bash', () => {
+  for (const line of STARTS_A_COMMAND) {
+    if (!bashIsMissing) assert.ok(bashRunsTouch(line), `bash: ${line}`);
+    assert.ok(showsTouch(line), line);
+  }
+  assert.deepEqual(read('echo fi } done then a'), ['echo fi } done then a']);
+  assert.deepEqual(read('coproc echo {a,b} for x'), ['echo {a,b} for x']);
+});
+
 test('#764: the reader ends on any text, also text bash refuses', () => {
   const parts = [...'()[]{}<>;&|$`\'"\\#=!a \t\n\r', ...NO_SPACE_IN_BASH, 'a=(', '((', '[[ ', ']]', 'case ', ' in ', 'esac', '<<', '<(', '${', 'function ', 'bash -c '];
   let seed = 764;

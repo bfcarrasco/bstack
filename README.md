@@ -182,7 +182,7 @@ It reads each command line once, as bash, and refuses in it:
 8. `cargo` that writes a shared target dir without the lock script, and a foreground wait on builds that outlasts the context cache.
 9. `kill`, `pkill`, `killall` or `taskkill` aimed at `-1`, or at a pid list built while the line runs (`$(...)`, backticks, `xargs`, a loop, or a variable filled by one of them): it can hit processes the agent did not start.
 
-It finds them anywhere in the line: after `&&`, `||`, `;`, `|` or a line break; after `cd <dir> &&`; behind `env`, `sudo`, `command`, `time`, `nohup` or `VAR=value`; inside `$(...)`, backticks, or the string of `bash -c` or `sh -c`; and with any word in quotes. It refuses a line in which, as bash reads it, a quote or a bracket never closes: what follows could not be checked.
+It finds them anywhere in the line: after `&&`, `||`, `;`, `|` or a line break; after `then`, `do`, `{` and the like; after `cd <dir> &&`; behind `env`, `sudo`, `command`, `time`, `nohup` or `VAR=value`; inside `$(...)`, backticks, or the string of `bash -c` or `sh -c`; and with any word in quotes. It refuses a line in which, as bash reads it, a quote or a bracket never closes: what follows could not be checked.
 
 It does not look for them in these, so one that slips past there is no defect:
 

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide as guardDecide, ciState, guardCheck, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
-import { CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
+import { BLOCKS, CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -1928,7 +1928,7 @@ for (const [item, { why, commands, lines = [], request }] of Object.entries(CONT
   const refused = line => assert.match(guardCheck(inRepo(line, request), contractDeps()).reason ?? '', why, line);
   const simple = commands.map(words => words.join(' '));
 
-  for (const [position, at] of Object.entries(POSITIONS)) {
+  for (const [position, at] of Object.entries({ ...POSITIONS, ...BLOCKS })) {
     test(`#764: refused ${position}: ${item}`, () => { for (const line of [...simple, ...lines]) refused(at(line)); });
   }
   for (const [position, at] of Object.entries(WRAPPERS)) {

@@ -4,6 +4,9 @@
 const DEEPEST_NESTING = 30;
 const SHELLS = new Set(['bash', 'sh', 'zsh']);
 const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', '{', 'time', 'coproc']);
+const BLOCK_ENDS = new Set(['fi', 'done', 'esac', '}']);
+const NAMES_A_LOOP = new Set(['for', 'select']);
+const ENDS_AT_PARENTHESIS = new Set([...KEYWORDS, ...NAMES_A_LOOP, 'in', '[[']);
 const flagSet = (valued = '', bare = '') => ({ valued: new Set(valued.split(' ')), bare: new Set(bare.split(' ')) });
 const WRAPPER_FLAGS = {
   env: flagSet('-C --chdir -u --unset', '- -i --ignore-environment -0 --null -v --debug'),
@@ -57,6 +60,9 @@ const OPERATOR = /&&|\|\||\|&|;;&|;;|;&|[;&|)]/y;
 const EMPTY_PARENTHESES = /\([ \t\r\n]*\)/y;
 const WORD_END = /[ \t\r\n;&|<>)]/;
 const ESAC = /esac(?![^ \t\r\n;&|<>()])/y;
+const IN = /in(?![^ \t\r\n;&|<>()])/y;
+const TIME_OPTIONS = /(?:[ \t]+(?:-p|--)(?![^ \t\r\n;&|<>()]))*/y;
+const COPROC_NAME = /[ \t]+(?!(?:if|while|until|for|select|case|time|\[\[|[{!])[ \t\r\n(])[^ \t\r\n;&|<>()]+(?=[ \t]+(?:\(|(?:if|while|until|for|select|case|\[\[|\{)[ \t\r\n(]))/y;
 const PLAIN_TEXT = /[^ \t\r\n;&|<>()\\'"$`]+/y;
 const NAME_AFTER_DOLLAR = /[\w{(?!#*@$-]/;
 
@@ -204,8 +210,8 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     word.text += `(${words.join(' ')})`;
   }
 
-  // inTest: the word is in [[ ]], where a ( ) in it is a pattern. isRegex: it comes after =~, where a | is part of it too.
-  function readWord({ inTest = false, isRegex = false } = {}) {
+  // startsCommand: a ( ends a reserved word there. inTest: the word is in [[ ]], where a ( ) in it is a pattern. isRegex: it comes after =~, where a | is part of it too.
+  function readWord({ startsCommand = false, inTest = false, isRegex = false } = {}) {
     const word = { text: '', expands: false };
     const from = i;
     while (i < src.length) {
@@ -215,6 +221,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       else if (ch === '"') doubleQuoted(word);
       else if (ch === '$' || ch === '`') expansion(word);
       else if (ch === '(') {
+        if (startsCommand && ENDS_AT_PARENTHESIS.has(src.slice(from, i))) break;
         if (ASSIGNMENT.exec(word.text)?.[2] === '') nested(() => array(word));
         else if (inTest || (/[?*+@]$/.test(word.text) && !/^\(\s*\)/.test(src.slice(i, i + 20)))) verbatim(word, () => { i++; data(word, ')', '('); });
         else if (match(EMPTY_PARENTHESES)) { word.text += '()'; word.startsFunction = true; break; }
@@ -275,7 +282,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     skipLines();
     readWord();
     skipLines();
-    if (readWord().text !== 'in') return;
+    if (readWord({ startsCommand: true }).text !== 'in') return;
     for (skipLines(); i < src.length && !match(ESAC); skipLines()) {
       if (src[i] === '(') i++;
       while (i < src.length && src[i] !== ')') { if (WORD_END.test(src[i])) i++; else readWord(); }
@@ -284,7 +291,19 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     }
   }
 
-  // One simple command, or the start of a compound one: what follows is then read as the next command. True when an esac ended it.
+  // The variable of a for or select, or the (( )) of a for. True when a list of words follows it, else a do or { can stand there at once.
+  function loopHead(command) {
+    match(SKIPPED);
+    command.words.push(readWord());
+    match(SKIPPED);
+    const at = i;
+    const hasWords = Boolean(match(IN));
+    i = at;
+    return hasWords;
+  }
+
+  // One simple command, or the start of a compound one: what follows is then read as the next command. So is what follows a (( )), a
+  // [[ ]] or the end of a block, since bash needs no separator between it and a then, do or {. True when an esac ended it.
   function readCommand(closer) {
     const command = { words: [], redirects: [], piped };
     let startsCommand = true;
@@ -297,14 +316,17 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       if (match(REDIRECT)) { i = at; redirect(command); continue; }
       if (i >= src.length || ch === '\n' || /[;&|)]/.test(ch)) break;
       if (ch === '(' && startsCommand && arithmeticEnd() < 0) { i++; piped = command.piped; subshell(() => list(')')); command.words = []; continue; }
-      const word = readWord();
+      const word = readWord({ startsCommand });
       if (startsCommand && word.source === 'esac' && closer === 'esac') { emit(command); return true; }
       if (startsCommand && word.source === 'case') { nested(caseBranches); command.words = []; continue; }
-      if (startsCommand && word.source === 'coproc') shared.detaches = true;
+      if (startsCommand && word.source === 'coproc') { shared.detaches = true; match(COPROC_NAME); }
+      if (startsCommand && word.source === 'time') match(TIME_OPTIONS);
       command.words.push(word);
       if (word.startsFunction) break;
       if (startsCommand && word.source === 'function') { match(SKIPPED); command.words.push(readWord()); match(SKIPPED); match(EMPTY_PARENTHESES); break; }
-      if (startsCommand && word.source === '[[') testExpression(command);
+      if (startsCommand && word.source === '[[') { testExpression(command); break; }
+      if (startsCommand && (word.source.startsWith('((') || BLOCK_ENDS.has(word.source))) break;
+      if (startsCommand && NAMES_A_LOOP.has(word.source) && !loopHead(command)) break;
       startsCommand &&= KEYWORDS.has(word.text);
     }
     emit(command);
@@ -373,8 +395,6 @@ function inlineScript(args) {
   }
   return runsString ? args[i] : undefined;
 }
-
-const BLOCK_ENDS = new Set(['fi', 'done', 'esac', '}']);
 
 // The commands of a bash, sh or zsh script, without the words that close a block. One that only assigns has an empty cmd and its
 // names in env. Throws a RangeError when it cannot read the script.

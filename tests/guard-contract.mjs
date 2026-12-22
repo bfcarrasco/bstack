@@ -128,6 +128,7 @@ export const CONTRACT = {
       'pgrep node | while read p; do kill ${p}; done',
       'pids=$(pgrep node); kill $pids',
       'for ((i=300;i<400;i++)); do kill $i; done',
+      'for ((i=300;i<400;i++)) do kill $i; done',
       'while true; do read -r p || break; kill $p; done',
       'pgrep node | while read; do kill $REPLY; done',
       'mapfile -t p < <(pgrep node); kill "${p[@]}"',
@@ -161,6 +162,28 @@ export const POSITIONS = {
   "inside sh -c '...'": line => `sh -c ${singleQuoted(line)}`,
   'inside sh -c "..."': line => `sh -c ${doubleQuoted(line)}`,
   'after cd, inside bash -c, after a wrapper': line => `cd /repo && sudo bash -c ${singleQuoted(`git status; ${line}`)}`,
+};
+
+// Where bash starts a command without a separator before it: after a reserved word that follows a finished test, block or loop head.
+export const BLOCKS = {
+  'after then, behind (( ))': line => `if ((1)) then ${line}; fi`,
+  'after then, behind [[ ]]': line => `if [[ a ]] then ${line}; fi`,
+  'after then, behind { }': line => `if { true; } then ${line}; fi`,
+  'after then, behind ( )': line => `if(true)then ${line}; fi`,
+  'after then, behind fi': line => `if if true; then true; fi then ${line}; fi`,
+  'after elif and else': line => `if false; then true; elif((0))then true; else ${line}; fi`,
+  'after do, behind while (( ))': line => `while ((n<3)) do ${line}; done`,
+  'after do, behind until [[ ]]': line => `until [[ a ]] do ${line}; done`,
+  'after do, behind for (( ))': line => `for((i=0;i<3;i++)) do ${line}; done`,
+  'after do, behind for x': line => `for x do ${line}; done`,
+  'after do, behind select x': line => `select x do ${line}; done`,
+  'after {, behind for (( ))': line => `for ((i=0;i<3;i++)) { ${line}; }`,
+  'after {, behind for x;': line => `for x; { ${line}; }`,
+  'after {, behind a coproc name': line => `coproc X { ${line}; }`,
+  'after while, behind a coproc name': line => `coproc X while true; do ${line}; done`,
+  'after if, behind time -p': line => `time -p if ((1)) then ${line}; fi`,
+  'in a case branch': line => `case a in(a) ${line};; esac`,
+  'in a function': line => `f() { ${line}; }; f`,
 };
 
 export const WRAPPERS = {
