@@ -9,6 +9,7 @@ import http from 'node:http';
 import https from 'node:https';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findBrowser } from '../plugins/bstack/skills/verify/find-browser.mjs';
 
 // No prefix: Chrome's socket path inside the profile stops at 107 characters on Linux.
 const shortTemp = () => tempFolder('');
@@ -198,6 +199,9 @@ const LOGIN_FORM = '<!doctype html><html lang="en"><title>Sign in</title><form m
 function rewritesPathTo(path) {
   return String(fixture('clean.html')).replace('</body>', `<script>history.replaceState(null, "", "${path}")</script></body>`);
 }
+function slowToLeave(event) {
+  return (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('${event}', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res);
+}
 function fetchLogin(rejected) {
   return `<!doctype html><html lang="en"><title>Sign in</title><form id="f"><label>User <input name="user" type="text"></label><label>Password <input name="password" type="password"></label><button>Sign in</button></form>
 <script>document.getElementById('f').addEventListener('submit', async event => {
@@ -238,7 +242,8 @@ Object.assign(routes, {
   '/drops-slash/': html(rewritesPathTo('/drops-slash')),
   '/moves-away': html(rewritesPathTo('/elsewhere/')),
   '/busy-connections': html(String(fixture('clean.html')).replace('</body>', "<script>addEventListener('load', () => { for (let i = 0; i < 6; i++) fetch(`/delay?ms=8000&i=${i}`); });</script></body>")),
-  '/slow-to-leave': (req, res) => html(String(fixture('clean.html')).replace('</body>', `<script>addEventListener('beforeunload', () => { const end = Date.now() + ${Number(new URL(req.url, 'http://x').searchParams.get('ms'))}; while (Date.now() < end); });</script></body>`))(req, res),
+  '/slow-to-leave': slowToLeave('beforeunload'),
+  '/slow-to-hide': slowToLeave('pagehide'),
   '/rotating/login': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
   '/rotating/form': rotating(html(LOGIN_FORM.replace('method="post"', 'method="post" action="/rotating/session"'))),
   '/rotating/session': rotating((req, res) => answerRotating(req, res, () => res.writeHead(303, { location: '/rotating/account' }).end())),
@@ -671,6 +676,11 @@ test('browser check runner leaves the browser\'s wait before it requests a page 
   assert.doesNotMatch(never.stderr, /did not answer/);
 });
 
+test('browser check runner leaves the browser\'s time leaving a page out of --timeout, also when the next page has already answered (#773)', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/slow-to-hide?ms=6000', '/clean', '--widths', '375', '--timeout', '10']);
+  assert.equal(run.status, 0, run.stderr);
+});
+
 test('browser check runner starts a page\'s --timeout when the browser has sent the request, not while the request waits for one of the six connections the page left holds (#722)', { skip: noBrowser }, async () => {
   const run = await runAsync([origin, '/busy-connections', '/clean', '--widths', '375', '--timeout', '5']);
   assert.equal(run.status, 0, run.stderr);
@@ -700,7 +710,8 @@ test('browser check runner names the status of a start page that answers with a 
 test('browser check runner gives the page the whole --timeout, however long the browser took to start (#488)', { skip: noBrowser || (process.platform !== 'linux' && 'the slow browser is a shell script around a Linux browser command') }, async () => {
   const tmp = shortTemp();
   const browser = path.join(tmp, 'slow-browser');
-  fs.writeFileSync(browser, '#!/bin/sh\nsleep 3\nfor name in "$BROWSER_CHECK_BROWSER" google-chrome google-chrome-stable chromium chromium-browser microsoft-edge; do command -v "$name" >/dev/null && exec "$name" "$@"; done\n', { mode: 0o755 });
+  const realBrowser = process.env.BROWSER_CHECK_BROWSER || findBrowser();
+  fs.writeFileSync(browser, `#!/bin/sh\nsleep 3\nexec '${realBrowser.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o755 });
   const run = await runAsync([origin, '/never', '--browser', browser, '--timeout', '6']);
   fs.rmSync(tmp, { recursive: true, force: true });
   assert.equal(run.status, 2, run.stderr);
