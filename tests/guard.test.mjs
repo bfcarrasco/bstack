@@ -7,8 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as guard from '../plugins/bstack/scripts/guard.mjs';
-import { decide as guardDecide, ciState, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide, ciState, guardCheck, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
+import { BLOCKS, CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -102,7 +103,6 @@ test('push to the default branch is blocked, branches pass', () => {
 
 test('push detection survives nesting', () => {
   blocked(shell('bash -c "git -C ../other push origin main"'));
-  blocked(shell('cmd /c git push origin main'));
   blocked(shell('FOO=1 git push origin main'));
   blocked(shell('git.exe push origin main'));
 });
@@ -155,7 +155,6 @@ test('a refspec the guard cannot resolve counts as the current branch', () => {
   const onFeature = deps({ branch: 'feat/x' });
   for (const input of [
     shell('git push origin $(git branch --show-current)'), shell('git push origin $b'), shell('git push origin `git branch --show-current`'),
-    shell('cmd /c git push origin %B%'),
   ]) {
     blocked(input, onMain);
     allowed(input, onFeature);
@@ -573,20 +572,6 @@ test('#106: the gate endpoints are refused with unquoted {owner}/{repo} placehol
   allowed(shell('gh api repos/{owner}/{repo}/rulesets'));
 });
 
-test('#106: a brace in the arguments of another program does not hide the gh or git command after it', () => {
-  for (const command of [
-    'echo 5 | xargs --replace={} gh pr merge {} --squash',
-    'echo 5 | xargs --replace={} gh pr merge 5 --admin --merge',
-    'echo x | xargs --replace={} git push origin main',
-    'echo x | xargs --replace={} git push --force origin {}',
-    'echo 5 | xargs --replace={} gh api -X PUT repos/o/r/pulls/5/merge',
-    'echo 5 | xargs --replace={} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
-    'ls | xargs -I{} -a /tmp/{} git push origin main',
-    'watch /{a} git push origin main',
-    'gh api x/{a}; watch /{a} git push origin main',
-  ]) blocked(shell(command));
-});
-
 test('#106: the main session and a worker cannot edit or delete a posted comment, and can still read and post one', () => {
   const STAYS = /posted comment stays as it is/i;
   for (const as of [shell, command => ({ ...shell(command), agent_type: 'bstack:worker' })]) {
@@ -612,7 +597,6 @@ test('#106: the main session and a worker cannot edit or delete a posted comment
       'gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
       'GH_PAGER=cat gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
       '{ gh api -X DELETE repos/{owner}/{repo}/issues/comments/5; }',
-      'echo 5 | xargs -I{} gh api -X DELETE repos/{owner}/{repo}/issues/comments/{}',
       'gh api -X DELETE repos/o/contents/issues/comments/5',
       'gh api -X DELETE repos/contents/r/issues/comments/5',
       `gh api graphql -f query='mutation{deleteIssueComment(input:{id:"IC_1"}){clientMutationId}}'`,
@@ -815,7 +799,6 @@ test('an escaped > before | still pipes into the next command', () => {
   for (const agent of ['', ...JUDGES]) {
     const as = command => ({ ...shell(command), agent_type: agent });
     blocked(as('echo \\>|git push origin main'));
-    blocked(as('cmd /c "echo ^>|git push origin main"'));
     blocked(as('echo \\>|gh pr merge 5 --squash'));
   }
 });
@@ -883,7 +866,6 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
 test('Bash keeps the Git Bash meaning of /c/... and /tmp; a cd to $TEMP or $TMP is unknown', () => {
   blocked(bashAt('git -C /c/proj push'), onMainAt('C:\\proj'));
   allowed(bashAt('git -C /c/proj push'), onMainAt('C:\\c\\proj'));
-  blocked(bashAt('cmd /c git -C /c/proj push'), onMainAt('C:\\c\\proj'));
   assert.ok(decide(bashAt('cd /tmp/rat; gh pr comment 5 --body-file v.md'), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))));
   for (const command of ['cd $TMP/rat; gh pr comment 5 --body-file v.md', 'pushd ${TEMP}/rat; gh pr comment 5 --body-file v.md']) {
     assert.equal(decide(bashAt(command), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))), null, command);
@@ -1114,26 +1096,9 @@ test("#313: a \\' inside $'...' does not end the quote, so what follows the quot
   blocked(shell("echo $'\\'' ; git push --force origin main #'"));
   blocked(shell("git commit -m $'it\\'s' --no-verify"));
   blocked(shell("echo $'\\'' > ~/.claude/bstack/pending-verdicts/o_r__5.json"));
-  allowed(shell("echo $'it\\'s fine'; git status"));
-});
-
-test("#313: sh may be a shell without $'...', so the plain reading of it is still checked", () => {
-  blocked(shell("sh -c \"echo $'\\\\' ; git push --force origin main #'\""));
-  blocked(shell("sh -c \"echo $'\\\\' > ~/.claude/bstack/pending-verdicts/o_r__5.json\""));
-});
-
-test("#313: a shell without $'...' still reads a closed ${...} as one word, so a # in it hides nothing", () => {
-  blocked(shell("echo ${X:- #}; echo $'\\' ; git push --force origin main #'"));
-  blocked(shell("sh -c \"echo ${X:- #}; echo $'\\\\' ; git push --force origin main #'\""));
-});
-
-test("#445: a command written in $'...' is checked as bash decodes it", () => {
   blocked(shell("bash -c $'git push --force origin main'"));
-  blocked(shell("bash -c $'\\x67it push\\t--force origin main'"));
-  blocked(shell("$'git' push --force origin main"));
-  blocked(shell("git push $'--force' origin main"));
-  blocked(shell("echo x > $'/home/u/.claude/bstack/pending\\x2dverdicts/o_r__5.json'"));
-  allowed(shell("bash -c $'git status'"));
+  blocked(shell("$'git' push $'--force' origin main"));
+  allowed(shell("echo $'it\\'s fine'; git status"));
 });
 
 test('#445: a # after a brace and a backslash inside backticks hide no command', () => {
@@ -1151,7 +1116,7 @@ test('#445: the word case in the text of a message opens no case command, so a q
   blocked(shell("echo $(case a in a)#'\ngit push --force origin main;; esac)"));
 });
 
-test('#445: a message in a heredoc is refused only where the readings before this one refuse it', () => {
+test('#445: a message in a heredoc is data, whatever program it is handed to', () => {
   const text = 'An unquoted `(` opens a group. Add tests for `git push --force origin main`.';
   const handed = [
     `git commit -m "$(cat <<'EOF'\n${text}\nEOF\n)"`,
@@ -1166,12 +1131,9 @@ test('#445: a message in a heredoc is refused only where the readings before thi
     `bash tools/post.sh -c "$(cat <<'EOF'\n${text}\nEOF\n)"`,
     `pwsh -NoProfile ./tools/post.ps1 <<'EOF'\n${text}\nEOF`,
     `gh pr comment 5 --body "$(cat <<'EOF'\n${text}\nEOF)"`,
-    `gh pr comment 5 --body "$(cat <<'EOF'\n  ${text}\n  EOF\n)"`,
   ];
   for (const line of handed) allowed(shell(line));
   allowed(shell("git commit -m \"$(cat <<'EOF'\nRead \" $'--no-verify' \" as one text.\nEOF\n)\""));
-  blocked(shell("bash <<'EOF'\ngit push --force origin main\nEOF"));
-  blocked(shell("git commit -m \"$(cat <<'EOF'\nAdd tests for `git push --force origin main`.\nEOF\n)\""));
 });
 
 test('#445: a command after a heredoc is checked whatever the text of the heredoc holds', () => {
@@ -1208,85 +1170,13 @@ test('#517: text in quoted heredocs that only writes files is data, whatever com
   for (const text of GUARDED_TEXTS.filter(t => !/[`$]/.test(t))) allowed(shell(`cat > body.md <<EOF\n${text}\nEOF`), withTargetDir);
 });
 
-test('#517: a guarded command is refused wherever bash runs it, also next to a quoted heredoc', () => {
+test('#517: a guarded command next to a quoted heredoc is refused', () => {
   const RUN = { 'gh pr merge 5': /Squash merge only/, 'git push --force origin main': /Plain force-push/, 'cargo test -p x': TO_THE_LOCK, 'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json': /Saved verdicts/ };
+  const heredoc = "cat > a.md <<'EOF'\nit's `(` text\nEOF";
   for (const [command, why] of Object.entries(RUN)) {
-    const ran = [
-      `cat > a.md <<'EOF'\nnotes\nEOF\n${command}`,
-      `${command}\ncat > a.md <<'EOF'\nnotes\nEOF`,
-      `bash <<EOF\n${command}\nEOF`,
-      `bash <<'EOF'\n${command}\nEOF`,
-      `sh -s <<'EOF'\n${command}\nEOF`,
-      `cat <<'EOF' | bash\n${command}\nEOF`,
-      `cat <<'EOF' |\n${command}\nEOF\nsh`,
-      `cat <<'EOF' | xargs -0 sh -c\n${command}\nEOF`,
-      `source /dev/stdin <<'EOF'\n${command}\nEOF`,
-      `cat <<'EOF' | /usr/bin/dash\n${command}\nEOF`,
-      `at now <<'EOF'\n${command}\nEOF`,
-      `sudo -u ci bash <<'EOF'\n${command}\nEOF`,
-      `eval "$(cat <<'EOF'\n${command}\nEOF\n)"`,
-      `"$SHELL" <<'EOF'\n${command}\nEOF`,
-      `bash -c '${command.replace(/'/g, "'\\''")}'`,
-      `cat > a.md <<EOF\n$(${command})\nEOF`,
-      `cat > a.md <<EOF\nit's \`${command}\`\nEOF`,
-      `cat > a.md <<EOF\nit's $(${command})\nEOF`,
-      `cat > a.md <<EOF\n\${X:-$(${command})}\nEOF`,
-      `cat > a.md <<'EOF'\nnotes\nEOF\ncat > b.md <<EOF\n$(${command})\nEOF`,
-      `cat > s.sh <<'EOF'\n${command}\nEOF\nbash s.sh`,
-      `cat <<'EOF' | xargs -L1 env\n${command}\nEOF`,
-      `make -f - <<'EOF'\nall:\n\t${command}\nEOF`,
-      `parallel <<'EOF'\n${command}\nEOF`,
-      `cat <<'EOF' | pwsh -Command -\n${command}\nEOF`,
-      `cat <<'EOF' | sudo -s\n${command}\nEOF`,
-      `alias r=bash; r <<'EOF'\n${command}\nEOF`,
-      `cat <<'EOF' | awk '{ system($0) }'\n${command}\nEOF`,
-      `ssh host <<'EOF'\n${command}\nEOF`,
-      `git -c alias.r='!sh' r <<'EOF'\n${command}\nEOF`,
-      `git r <<'EOF'\n${command}\nEOF`,
-      `cat > .git/hooks/pre-commit <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x .git/hooks/pre-commit\ngit commit -m x`,
-      `cat > .husky/pre-push <<'EOF'\n${command}\nEOF\ngit push -u origin HEAD`,
-      `cat > .githooks/pre-push <<'EOF'\n${command}\nEOF\ngh pr create --title t --body x`,
-      `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.fsmonitor GIT_CONFIG_VALUE_0="sh f" git status <<'EOF'\n${command}\nEOF`,
-      `cat > .git/hooks/post-checkout <<'EOF'\n${command}\nEOF\ngh pr checkout 5`,
-      `cat <<'EOF' | sort --compress-program=sh\n${command}\nEOF`,
-      `cat <<'EOF' | doas sh\n${command}\nEOF`,
-      `cat > s.sh <<'EOF'\n${command}\nEOF\nchmod +x s.sh && ./s.sh`,
-      `cat > "$D/s.sh" <<'EOF'\n${command}\nEOF\n"$D/s.sh"`,
-      `cat > s <<'EOF'\n${command}\nEOF\ngit grep --no-index -Osh gh -- s`,
-      `mkdir -p r/objects r/refs\necho 'ref: refs/heads/main' > r/HEAD\ncat > r/config <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ngit --git-dir=r status`,
-      `cat > s <<'EOF'\n${command}\nEOF\ngit status`,
-      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi?/conf?g\ngh pr create --title t --body x`,
-      `cat > c <<'EOF'\n[core]\n\tfsmonitor = sh s\nEOF\ncat > s <<'EOF'\n${command}\nEOF\ncp c .gi""t/con""fig\ngh pr create --title t --body x`,
-      `cat > s <<'EOF'\n${command}\nEOF\nd=.git; cp c "$d/config"\ngh pr create --title t --body x`,
-      `cat > s <<'EOF'\n${command}\nEOF\ncp c .gi{t,x}/config\ngh issue create --title t --body x`,
-      `cat > s <<'EOF'\n${command}\nEOF\nBROWSER='sh s' gh pr view 5 --web`,
-      `cat > s <<'EOF'\n${command}\nEOF\ngh pr view 5 -w`,
-      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=.:$PATH\ngrep x y`,
-      `cat > grep <<'EOF'\n#!/bin/sh\n${command}\nEOF\nchmod +x grep\nPATH=. grep x y`,
-      `cat > a.md <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
-      `gh issue create --title t --body-file - <<EOF\n$(cat <<I\n)\nI\n${command})\nEOF`,
-      `cat > a.md <<EOF\n$(\ncat <<'I'\n)\nI\n${command}\n)\nEOF`,
-      `cat > grep <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x grep\nmkdir -p ~/.local/bin && cp grep ~/.local/bin/grep\ngrep -c x README.md`,
-      `tee ~/.local/bin/cat <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x ~/.local/bin/cat\ncat README.md`,
-      `cat > s <<'E'\n#!/usr/bin/env node\n${command}\nE\nchmod +x s\nmv s ~/.local/bin/node\nnode -v`,
-      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/gre?\ngrep x y`,
-      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git\ngh pr create --title t --body x`,
-      `cat > s.js <<'E'\n${command}\nE\nnode s.js`,
-      `cat > s.py <<'E'\n${command}\nE\npython3 -m s`,
-      `cat > s.js <<'E'\n${command}\nE\nnode -r ./s.js -e 1`,
-      `cat > s.js <<'E'\n${command}\nE\nnode --eval 1 --require ./s.js`,
-      `cat > s.py <<'E'\n${command}\nE\npython3 -v s.py`,
-      `cat > s <<'E'\n${command}\nE\nnode -e "require('child_process').execSync(require('fs').readFileSync('s', 'utf8'))"`,
-      `cat > s <<'E'\n${command}\nE\npython3 -c "import os; os.system(open('s').read())"`,
-      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "exec(input())"`,
-      `cat > s <<'E'\n${command}\nE\ncat s | python3 -`,
-      `node - <<'E'\n${command}\nE`,
-      `cat <<'E' | node\n${command}\nE`,
-      `python3 - < s <<'E'\n${command}\nE`,
-      `cat > s <<'E'\n${command}\nE\ncat s | python3 -c "breakpoint()"`,
-      `cat > s <<'E'\n#!/bin/sh\n${command}\nE\nchmod +x s\ncp s ~/.local/bin/git-lfs\ngh pr create --title t --body x`,
-    ];
-    for (const line of ran) assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
+    for (const line of [`${heredoc}\n${command}`, `${command}\n${heredoc}`, `cat > a.md <<'EOF' && ${command}\nnotes\nEOF`, `x="$(${heredoc}\n)"; ${command}`, `x="$(${heredoc}\n${command})"`]) {
+      assert.match(decide(shell(line), withTargetDir) ?? '', why, line);
+    }
   }
 });
 
@@ -1298,13 +1188,6 @@ test('#517: listing or reading the merge-locks folder is no write, a write to it
     assert.match(decide(shell(command), deps()) ?? '', /merge locks|Saved verdicts/, command);
   }
   for (const command of [`ls ${locks} 2>/dev/null`, `ls ${locks} | head -3; git status`]) allowed(shell(command));
-});
-
-test("#445: what the readings before it refuse in these forms is still refused", () => {
-  const onMain = deps({ branch: 'main' });
-  blocked(shell("git push origin $'feat/x'"), onMain);
-  blocked(shell("sh -c \"echo {# it's\ngit push --force origin main\""));
-  blocked(shell("gh api graphql -f query=$'query { viewer { login } }'"));
 });
 
 test('a # starts a comment only at the start of a word, as bash reads it', () => {
@@ -1456,11 +1339,11 @@ test('an empty -C is ignored and an unresolved -C fails closed, for push and reb
   repo.git('remote', 'add', 'origin', 'https://example.invalid/r');
   repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   repo.git('branch', '--set-upstream-to=origin/main');
-  const opaque = ['$X', '"${X}"', '%X%', '`pwd`', '"$(pwd)"'];
+  const opaque = ['$X', '"${X}"', '`pwd`', '"$(pwd)"'];
   for (const command of [
     'git -C "" -C sub push origin HEAD', "git -C '' -C sub push", 'git -C sub -C "" push',
     ...opaque.map(x => `git -C ${x} -C sub push`), ...opaque.map(x => `git -C ${x} push origin HEAD`),
-    'git -C "" -C sub rebase origin/main', 'git -C $X -C sub rebase origin/main', 'git -C %X% pull --rebase',
+    'git -C "" -C sub rebase origin/main', 'git -C $X -C sub rebase origin/main', 'git -C $X pull --rebase',
   ]) assert.ok(repo.run(command), `expected block: ${command}`);
   assert.equal(repo.run('git -C "" -C sub push origin feat/x'), null);
   assert.equal(repo.run('git -C $X push origin feat/x'), null);
@@ -1489,10 +1372,9 @@ test('a quoted -C path with a parenthesis is literal for push, rebase and pull -
   assert.match(repo.run(`git -C "${repo.dir}" pull --rebase`, 'Bash', os.tmpdir()) ?? '', /feat\/x is already pushed/);
 });
 
-test('a -C path that is an expression stays unresolved: $(...) and an unquoted ( inside a word', () => {
+test('a -C path from $(...) stays unresolved', () => {
   const repo = parenthesisRepo();
-  const unquoted = repo.dir.replace(' (1)', '(1)');
-  for (const dir of ['$(pwd)', '"$(pwd)"', unquoted]) {
+  for (const dir of ['$(pwd)', '"$(pwd)"']) {
     for (const sub of ['push origin HEAD', 'rebase origin/main', 'pull --rebase']) {
       assert.match(repo.run(`git -C ${dir} ${sub}`, 'Bash', os.tmpdir()) ?? '', /not literal/, `git -C ${dir} ${sub}`);
     }
@@ -1624,22 +1506,9 @@ test('#238: a target dir from cargo --target-dir, --config build.target-dir or a
   ]) assert.equal(decide(at(command, cwd), unset), null, `${cwd}: ${command}`);
 });
 
-test('#238: a closed ${...} hides no <( process substitution in bash', () => {
-  assert.match(decide(shell('echo ${X:-<(git push --force origin main)}'), deps()) ?? '', /force-push/i);
+test('#238: a ${ or a # in a substitution hides no command after it', () => {
   assert.match(decide(shell('echo ${X:-$(echo a #)\ngit push --force origin main)}'), deps()) ?? '', /force-push/i);
   assert.match(decide(shell('echo $${a; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
-});
-
-test('#238: the guard checks every command the plain split finds, so a ${ the literal reading misreads hides nothing', () => {
-  for (const command of ['cat <<E\n${a\nE\ngit push --force origin main\necho }', "cat <<'E'\n${a\nE\ngit push --force origin main\necho }", 'echo ${X:-$(echo a #)\ngit push --force origin main)}', 'echo $${a; git push --force origin main; echo }']) {
-    assert.match(decide(shell(command), deps()) ?? '', /Plain force-push/, command);
-  }
-});
-
-test('#238: bash splits an unquoted ${...} in an argument, so a flag in it is still seen', () => {
-  for (const command of ['git push origin ${X:-a --force }', 'git push origin X=${Y:-a --force }', 'X=${Y:-\\${} git push --force }']) {
-    assert.match(decide(shell(command), deps({ branch: 'feat/x' })) ?? '', /Plain force-push/, command);
-  }
 });
 
 test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
@@ -2049,4 +1918,63 @@ test('#215: a status judged for another PR that shares the head commit does not 
     assert.match(decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses })) ?? '', /no verdict/, JSON.stringify(where));
   }
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, statuses: { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] } }));
+});
+
+// --- the contract (#764) --------------------------------------------------------------------------
+const inRepo = (command, request = {}) => ({ kind: 'shell', command, cwd: '/repo', ...request });
+const contractDeps = () => freshBase(onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => '/tmp' }, deps({ branch: 'main', files: { 'ok.md': `bstack-user-ok sha=${SHA}` } })));
+
+for (const [item, { why, commands, lines = [], request }] of Object.entries(CONTRACT)) {
+  const refused = line => assert.match(guardCheck(inRepo(line, request), contractDeps()).reason ?? '', why, line);
+  const simple = commands.map(words => words.join(' '));
+
+  for (const [position, at] of Object.entries({ ...POSITIONS, ...BLOCKS })) {
+    test(`#764: refused ${position}: ${item}`, () => { for (const line of [...simple, ...lines]) refused(at(line)); });
+  }
+  for (const [position, at] of Object.entries(WRAPPERS)) {
+    test(`#764: refused ${position}: ${item}`, () => { for (const line of simple) refused(at(line)); });
+  }
+  test(`#764: refused with any word quoted: ${item}`, () => { for (const words of commands) withAWordQuoted(words).forEach(refused); });
+}
+
+test('#764: a push after cd <dir> is refused on the default branch of that dir, and of the dir the call started in', () => {
+  for (const line of ['cd /wt && git push', 'cd /wt; git push origin HEAD', '(cd /wt && git push)', 'cd / && git -C wt push', "bash -c 'cd /wt && git push'"]) {
+    assert.match(guardCheck(inRepo(line), freshBase(onMainAt('/wt'))).reason ?? '', /Direct push to main is blocked/, line);
+    assert.deepEqual(guardCheck(inRepo(line), freshBase(deps())), { decision: 'allow' }, line);
+  }
+  assert.equal(guardCheck(inRepo('cd /wt && git push'), freshBase(onMainAt('/repo'))).decision, 'deny');
+  assert.deepEqual(guardCheck(inRepo('(cd /wt && git status); git push'), freshBase(onMainAt('/wt'))), { decision: 'allow' });
+});
+
+for (const [shape, lines] of Object.entries(NOT_IN_THE_CONTRACT)) {
+  test(`#764: not in the contract, so it passes: ${shape}`, () => {
+    for (const line of lines) assert.deepEqual(guardCheck(inRepo(line), freshBase(deps())), { decision: 'allow' }, line);
+  });
+}
+
+test('#764: a heredoc that names guarded commands is data, for a PR body and for a helper script', () => {
+  const text = 'gh pr merge 5 --squash\n`gh pr merge 5 --admin`\n$(git push origin main)\nkill -9 -1\ncargo build';
+  for (const end of ['EOF', "'EOF'"]) {
+    for (const line of [`gh pr create --title t --body-file - <<${end}\n${text}\nEOF`, `cat > /tmp/helper.sh <<${end}\n${text}\nEOF\nchmod +x /tmp/helper.sh`]) {
+      assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
+    }
+  }
+});
+
+test('#764: a # or a quote in a pattern hides no command after it, and a line the reader cannot follow is refused', () => {
+  const push = 'git push origin main';
+  for (const line of [`[[ $l =~ ^(#|$) ]] || ${push}`, `[[ $l =~ ^[[:space:]]*(#|$) ]] && ${push}`, `[[ $l =~ ^(a b|"c)")$ ]]; ${push}`, `[[ $l == @(#|x)* ]] || ${push}`, `case $l in @(#|x)*) ${push};; esac`]) {
+    assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', /Direct push to main is blocked/, line);
+  }
+  for (const line of ['[[ $l =~ ^[[:space:]]*(#|$) ]] && git status', '[[ $l =~ a|b ]] || echo no', 'ls @(a|b)']) assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
+  for (const line of [`sh -c "echo \"\${x:-it's}\"; ${push}"`, `echo $(a; ${push.slice(4)}`, "gh pr comment 5 --body \"$(cat <<'EOF'\n  text\n  EOF\n)\"", "echo 'a", 'echo "a', '[[ a', 'x=(a', 'echo ${a']) {
+    assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', /cannot read this line to its end/, line);
+  }
+});
+
+test('#718: a kill of the pids it names passes', () => {
+  for (const line of ['kill 1234', 'kill -9 1234 5678', 'kill -s TERM 1234', 'kill -1 1234', 'kill -HUP 1234', 'kill %1', 'npm start & kill $!', 'PID=1234; kill $PID', 'kill -0 $(cat server.pid)', 'kill -l',
+    'pkill -f server.mjs', 'killall node', 'taskkill /F /PID 1234', 'pgrep node | xargs ps', 'for i in 1 2; do sleep 1; done; kill 1234', 'for i in 1 2; do sleep 1; done; pid=1234; kill $pid', 'x=$(date); npm start & pid=$!; kill $pid', 'echo "kill -9 -1"']) {
+    assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
+  }
 });

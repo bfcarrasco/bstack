@@ -168,18 +168,31 @@ A PR whose diff is `uiOnly` merges without a ticket and without a verdict, and i
 
 ## What the guard holds
 
-The guard catches mistakes. For every agent, judges included, it holds four things:
+The guard catches mistakes, for every agent, judges included; judges run what builders run, and there is no command list for them. It is not a security boundary: a determined agent with the same token can go around it, by design.
 
-- no merge without green checks and a verdict status for the merged head (in the [fast lane](#fast-lane) a browser check instead of the verdict),
-- no push to the default branch,
-- no rewrite of shared history,
-- only the hook writes verdict statuses (and an agent does not post the owner's OK line).
+It reads each command line once, as bash, and refuses in it:
 
-Judges run what builders run: there is no command list for them.
+1. `gh pr merge` of a PR the merge gate refuses, also when `-R`, `--repo` or `GH_REPO` names the repo: no green checks, or no verdict status for the merged head (in the [fast lane](#fast-lane) a browser check instead of the verdict).
+2. A merge through `gh api`: method `PUT`, however it is written, on a path that ends in `/pulls/<n>/merge`.
+3. `git push` that updates the default branch: `main`, `master`, `HEAD:main`, `+main`, `--all`, `--mirror`, or no branch named while on it.
+4. A push that rewrites shared history: `--force`, `-f` or a `+` before the branch, and `--force-with-lease` to the default branch.
+5. `gh api` writes to commit statuses, check runs, rulesets and branch protection. Only the hook writes verdict statuses.
+6. The owner's OK line posted through `gh`, and a posted comment edited or deleted.
+7. Writes to the hook's own files: saved verdicts, merge locks and judge briefs.
+8. `cargo` that writes a shared target dir without the lock script, and a foreground wait on builds that outlasts the context cache.
+9. `kill`, `pkill`, `killall` or `taskkill` aimed at `-1`, or at a pid list built while the line runs (`$(...)`, backticks, `xargs`, a loop, or a variable filled by one of them): it can hit processes the agent did not start.
 
-It is not a security boundary. A determined agent with the same token can go around it, by design: the threat model is mistakes, not cheating.
+It finds them anywhere in the line: after `&&`, `||`, `;`, `|` or a line break; after `then`, `do`, `{` and the like; after `cd <dir> &&`; behind `env`, `sudo`, `command`, `time`, `nohup` or `VAR=value`; inside `$(...)`, backticks, or the string of `bash -c` or `sh -c`; and with any word in quotes. It refuses a line in which, as bash reads it, a quote or a bracket never closes: what follows could not be checked.
 
-A judge of a guard PR judges against the guard's contract, the four things above; a bypass outside it is not blocking.
+It does not look for them in these, so one that slips past there is no defect:
+
+- the text of a heredoc, also when a shell runs it, and backslash-newline in it: a PR body or a helper script may name any command,
+- `eval`, and a command built from variables, aliases or functions,
+- encoded text and `$'...'` escapes,
+- a script written to a file and run later,
+- code given to another interpreter (`python -c`, `node -e`) or to Windows `cmd`.
+
+A judge of a guard PR judges against this contract: a bypass outside it is not a blocking finding. `tests/guard-contract.mjs` holds the contract as test rows, with the lines outside it that pass.
 
 ## Comments
 

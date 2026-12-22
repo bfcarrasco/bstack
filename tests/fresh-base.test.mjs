@@ -314,7 +314,6 @@ test('#351: text that only looks like a background merge does not keep a failed 
   for (const command of [
     `${MERGE_5} --subject "feat: search & filter"`,
     `${MERGE_5} --body 'Q & A, setsid and Start-Job'`,
-    `cmd /c "${MERGE_5} & echo done"`,
     `${MERGE_5} --body-file - <<'EOF'\nQ & A\nEOF`,
   ]) assert.equal(merge(shellCall(command, FAILED), 7), null, command);
   for (const command of [`${MERGE_5} \\\n&`, `{ ${MERGE_5}; } &`, `bash -c '${MERGE_5} &'`, `bash -c '${MERGE_5}' &`, `coproc { ${MERGE_5}; }`]) {

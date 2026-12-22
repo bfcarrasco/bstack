@@ -17,7 +17,7 @@ import { guardCheck, realDeps } from './guard.mjs';
 import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { decisiveLines, lastLines } from './lib/decisive.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { commandsIn } from './lib/shell.mjs';
+import { quoted, readCommands } from './lib/shell.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const RETURN_MARGIN_MS = 15 * 1000;
@@ -69,13 +69,11 @@ function parseArgs([action, ...rest]) {
   throw new Refusal(USAGE);
 }
 
-const posixQuoted = arg => `'${arg.replaceAll("'", "'\\''")}'`;
-
 // The guard's hook sees only this script, so the command inside is put through the guard here. Its merge gate needs the
 // asking session, which only the hook knows: a gh command stays a call of its own.
 export function refusalOf(command, cwd, deps = realDeps) {
-  const line = command.map(posixQuoted).join(' ');
-  if (commandsIn(line).some(c => c.cmd === 'gh')) return 'gh runs in a call of its own, where the merge gate sees it, not through bounded-run.';
+  const line = command.map(quoted).join(' ');
+  if (readCommands(line).commands.some(c => c.cmd === 'gh')) return 'gh runs in a call of its own, where the merge gate sees it, not through bounded-run.';
   return guardCheck({ kind: 'shell', command: line, dialect: 'posix', cwd }, deps).reason ?? null;
 }
 

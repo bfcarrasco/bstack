@@ -5,7 +5,7 @@ import { pathsOn } from '../plugins/bstack/scripts/lib/paths.mjs';
 const windows = pathsOn('win32');
 const posix = pathsOn('linux');
 
-test('on a Windows host a drive or UNC path is absolute in every dialect', () => {
+test('on a Windows host a drive or UNC path is absolute', () => {
   const { resolvePath } = windows;
   assert.equal(resolvePath('C:/repo', 'C:/checkout/src/a.mjs'), 'C:\\checkout\\src\\a.mjs');
   assert.equal(resolvePath('/repo', 'D:\\checkout\\a.mjs'), 'D:\\checkout\\a.mjs');
@@ -38,31 +38,15 @@ test('on a Windows host a Git Bash drive path is the drive even when the base is
   assert.equal(resolvePath('', '/checkout'), '/checkout');
 });
 
-test('on a Windows host cmd resolves /x against the drive of a Windows base, without Git Bash translation', () => {
-  const { resolvePath, isAbsolute } = windows;
-  for (const dialect of ['cmd']) {
-    assert.equal(resolvePath('C:\\repo', '/tmp/x', dialect), 'C:\\tmp\\x');
-    assert.equal(resolvePath('D:/wt', '/c/proj', dialect), 'D:\\c\\proj');
-    assert.equal(resolvePath('C:\\repo', 'src', dialect), 'C:\\repo\\src');
-    assert.equal(resolvePath('/repo', '/tmp/x', dialect), '/tmp/x');
-    assert.equal(isAbsolute('/tmp/x', dialect), false);
-    assert.equal(isAbsolute('C:/tmp/x', dialect), true);
-  }
-  assert.equal(resolvePath('C:\\repo', '/c/proj', 'posix'), 'C:\\proj');
-  assert.equal(isAbsolute('/tmp/x'), true);
-});
-
-test('on a POSIX host every dialect resolves as path.posix: //x is /x, no drive letters, no UNC', () => {
+test('on a POSIX host a path resolves as path.posix: //x is /x, no drive letters, no UNC', () => {
   const { resolvePath, isAbsolute } = posix;
-  for (const dialect of ['posix', 'cmd']) {
-    assert.equal(resolvePath('/home/u/repo', '//home/u/wt', dialect), '/home/u/wt');
-    assert.equal(resolvePath('/home/u/repo', '/home/u/wt', dialect), '/home/u/wt');
-    assert.equal(resolvePath('/home/u/repo', '../wt', dialect), '/home/u/wt');
-    assert.equal(resolvePath('/home/u/repo', '/c/wt', dialect), '/c/wt');
-    assert.equal(resolvePath('/home/u/repo', 'C:\\wt', dialect), '/home/u/repo/C:\\wt');
-    assert.equal(isAbsolute('/home/u/wt', dialect), true);
-    assert.equal(isAbsolute('//home/u/wt', dialect), true);
-    assert.equal(isAbsolute('C:\\wt', dialect), false);
-    assert.equal(isAbsolute('\\\\srv\\share', dialect), false);
-  }
+  assert.equal(resolvePath('/home/u/repo', '//home/u/wt'), '/home/u/wt');
+  assert.equal(resolvePath('/home/u/repo', '/home/u/wt'), '/home/u/wt');
+  assert.equal(resolvePath('/home/u/repo', '../wt'), '/home/u/wt');
+  assert.equal(resolvePath('/home/u/repo', '/c/wt'), '/c/wt');
+  assert.equal(resolvePath('/home/u/repo', 'C:\\wt'), '/home/u/repo/C:\\wt');
+  assert.equal(isAbsolute('/home/u/wt'), true);
+  assert.equal(isAbsolute('//home/u/wt'), true);
+  assert.equal(isAbsolute('C:\\wt'), false);
+  assert.equal(isAbsolute('\\\\srv\\share'), false);
 });
