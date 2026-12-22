@@ -3,7 +3,7 @@
 // Everything else, and every doubt, is the normal gate.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide, judgeMayStart, mergeCheck } from '../plugins/bstack/scripts/guard.mjs';
+import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { fastLane, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { BASE_TIP } from './github-statuses.mjs';
@@ -12,7 +12,6 @@ import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeBy
 const MERGES = {
   'gh pr merge': mergeByShell,
   "T3 Code's merge tool": ({ deps }) => decide({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: { number: 5, repository: 'o/r', method: 'squash', expectedHeadSha: HEAD }, cwd: '/repo' }, deps),
-  'merge.check': ({ deps }) => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, deps).reason ?? null,
 };
 const STATUS = /^state=success context=bstack\/judge description=.*judged after the merge.* pr=5$/;
 const added = (p, line) => `diff --git a/${p} b/${p}\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1 @@\n+${line}\n`;
@@ -233,7 +232,7 @@ test('#534: nothing reads the status the lane posts as a judge result', () => {
   const description = github.state.writes[1].split('description=')[1];
   const line = JSON.stringify({ sha: HEAD, context: 'bstack/judge', description, targetUrl: URL_5, createdAt: '2026-12-16T10:00:00Z' });
   assert.deepEqual(judgedResults({ number: 5, url: URL_5, headRefOid: HEAD }, 'o/r', () => line), []);
-  assert.equal(judgeMayStart({ agent: 'bstack:judge', pr: 5, repo: 'o/r' }, github.deps).reason ?? null, null);
+  assert.equal(decide({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r', model: 'sonnet' }, cwd: '/repo' }, github.deps), null);
   const server = laneGithub({ diff: CSS_DIFF + added('app/auth.py', 'x') });
   const { gh } = server.deps;
   server.deps.gh = (cwd, args) => (args[1] === 'graphql' ? line : gh(cwd, args));
