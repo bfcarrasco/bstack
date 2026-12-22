@@ -8,10 +8,11 @@ import path from 'node:path';
 import { recordBrowserCheck } from './browser-status.mjs';
 import { findBrowser } from './find-browser.mjs';
 
-const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]... [--pr <number> [--base <origin>]]';
+const USAGE = 'usage: node browser-check-run.mjs <origin> <path>... [--widths 375,768,1280] [--browser <exe>] [--timeout 120] [--login <path> --user <name> --password <secret>] [--cookie <name>=<value>]... [--screenshots] [--pr <number> [--base <origin>]]';
 const HEIGHT = 900;
 const LONGEST_TIMEOUT_SECONDS = 28800;
 const DEFAULT_WIDTHS = [375, 768, 1280];
+const SCREENSHOT_WIDTHS = [375, 1280];
 const [SWEEP_FROM, SWEEP_TO] = [320, 1600];
 
 function parseArgs(argv) {
@@ -28,6 +29,7 @@ function parseArgs(argv) {
     else if (argv[i] === '--user') args.user = value(i++);
     else if (argv[i] === '--password') args.password = value(i++);
     else if (argv[i] === '--cookie') args.cookies.push(value(i++));
+    else if (argv[i] === '--screenshots') args.screenshots = true;
     else if (argv[i] === '--pr') args.pr = value(i++);
     else if (argv[i] === '--base') args.base = value(i++);
     else if (!args.origin) args.origin = argv[i];
@@ -77,7 +79,7 @@ function onBase(args) {
     const url = new URL(address, head);
     return url.origin === head.origin ? origin + pathOf(url) : url.href;
   };
-  return { ...args, origin, paths: args.paths.map(moved), login: args.login && moved(args.login), skipMissing: true };
+  return { ...args, origin, paths: args.paths.map(moved), login: args.login && moved(args.login), screenshots: false, skipMissing: true };
 }
 
 const WITHOUT_EXTENSIONS = ['--disable-extensions', '--disable-component-extensions-with-background-pages'];
@@ -500,7 +502,49 @@ async function runCheck(cdp, args, check, run) {
     await load(i, SWEEP_FROM);
     report.breakpoints.push(...(await checkLoaded({ paths: [path], widths: [], range: [SWEEP_FROM, SWEEP_TO] })).breakpoints);
   }
+  if (args.screenshots) report.screenshots = await takeScreenshots(cdp, sessionId, { pages, paths, load, settle: () => rest.atRest(run) });
   return report;
+}
+
+const SCROLL_THROUGH = `(async () => {
+  const drawn = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+  const end = document.documentElement.scrollHeight;
+  for (let top = 0; top < end; top += innerHeight) {
+    scrollTo({ top, behavior: 'instant' });
+    await drawn();
+  }
+  scrollTo({ top: 0, behavior: 'instant' });
+})()`;
+
+const FINISH_ANIMATIONS = `for (const animation of document.getAnimations()) {
+  if (Number.isFinite(animation.effect?.getComputedTiming().endTime) && animation.playbackRate > 0) animation.finish();
+}`;
+
+async function takeScreenshots(cdp, sessionId, { pages, paths, load, settle }) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-screenshots-'));
+  const taken = [];
+  try {
+    await cdp.send('Emulation.setScrollbarsHidden', { hidden: true }, sessionId);
+    for (const [i, page] of pages.entries()) {
+      const name = page.pathname.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'root';
+      for (const width of SCREENSHOT_WIDTHS) {
+        await load(i, width);
+        await evaluate(cdp, sessionId, SCROLL_THROUGH);
+        await settle();
+        await evaluate(cdp, sessionId, FINISH_ANIMATIONS);
+        const { cssContentSize } = await cdp.send('Page.getLayoutMetrics', {}, sessionId);
+        const clip = { x: 0, y: 0, width, height: cssContentSize.height, scale: 1 };
+        const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip }, sessionId);
+        const file = path.join(folder, `${i + 1}-${name}-${width}.png`);
+        fs.writeFileSync(file, data, 'base64');
+        taken.push({ path: paths[i], width, file });
+      }
+    }
+  } catch (error) {
+    fs.rmSync(folder, { recursive: true, force: true });
+    throw error;
+  }
+  return taken;
 }
 
 const GONE = [404, 410];

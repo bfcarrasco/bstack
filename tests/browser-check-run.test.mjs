@@ -158,6 +158,7 @@ const routes = {
     await held;
     html(fixture('clean.html'))(req, res);
   },
+  '/below-the-fold': html('<!doctype html><html lang="en"><title>Tall</title><body style="margin: 0"><div style="block-size: 5000px"></div><img loading="lazy" src="/lazy.png" alt="" width="10" height="10"></body></html>'),
   '/settings': (_, res) => res.writeHead(302, { location: '/login' }).end(),
   '/no-content': (_, res) => res.writeHead(204).end(),
   '/login': html(fixture('clean.html')),
@@ -510,6 +511,33 @@ test('browser check runner signs in through a login form and checks a page that 
 
 test('browser check runner given a session cookie checks a page behind login', { skip: noBrowser }, async () => {
   assertSignedInReport(await runAsync([origin, '/auth/account', '--cookie', 'session=ok']));
+});
+
+const pngSize = file => {
+  const png = fs.readFileSync(file);
+  assert.equal(png.toString('latin1', 1, 4), 'PNG', file);
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
+};
+const repo = fileURLToPath(new URL('..', import.meta.url));
+
+test('#781: --screenshots saves each page behind a sign-in at 375 and 1280 px outside the repo and names the files, whatever --widths says', { skip: noBrowser }, async () => {
+  for (const session of [['--cookie', 'session=ok'], ['--login', '/auth/login', '--user', 'demo', '--password', 'secret']]) {
+    const run = await runAsync([origin, '/auth/account', '/clean', ...session, '--screenshots', '--widths', '768']);
+    assert.equal(run.status, 1, run.stderr);
+    const { screenshots } = JSON.parse(run.stdout);
+    assert.deepEqual(screenshots.map(s => [s.path, s.width]), [['/auth/account', 375], ['/auth/account', 1280], ['/clean', 375], ['/clean', 1280]]);
+    for (const { width, file } of screenshots) {
+      assert.equal(pngSize(file).width, width);
+      assert.ok(path.isAbsolute(file) && path.relative(repo, file).startsWith('..'), file);
+    }
+  }
+});
+
+test('#781: a screenshot holds the whole page, with an image that loads only once it is scrolled to', { skip: noBrowser }, async () => {
+  const run = await runAsync([origin, '/below-the-fold', '--screenshots']);
+  assert.equal(run.status, 0, run.stderr);
+  for (const { file } of JSON.parse(run.stdout).screenshots) assert.ok(pngSize(file).height >= 5010, file);
+  assert.ok(firstRequestAt.has('/lazy.png'));
 });
 
 test('browser check runner without a session reports the redirect to login, not a pass', { skip: noBrowser }, async () => {
