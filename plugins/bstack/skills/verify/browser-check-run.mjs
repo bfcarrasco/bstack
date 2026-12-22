@@ -119,9 +119,9 @@ function connect(url) {
     pending.set(id, { resolve, reject });
     ws.send(JSON.stringify({ id, method, params, sessionId }));
   });
-  const nextEvent = (method, sessionId) => new Promise(resolve => {
+  const nextEvent = (method, sessionId, wanted = () => true) => new Promise(resolve => {
     const waiter = msg => {
-      if (msg.method !== method || msg.sessionId !== sessionId) return;
+      if (msg.method !== method || msg.sessionId !== sessionId || !wanted(msg.params)) return;
       eventWaiters.delete(waiter);
       resolve(msg.params);
     };
@@ -264,12 +264,21 @@ async function answerLoginPrompts(cdp, sessionId, urls) {
 }
 
 async function visit(cdp, sessionId, url, shownPath, run) {
+  const { targetInfo: { targetId: mainFrame } } = await cdp.send('Target.getTargetInfo', {}, sessionId);
   const loaded = cdp.nextEvent('Page.loadEventFired', sessionId);
+  const sent = documentSent(cdp, sessionId);
+  const answered = cdp.nextEvent('Network.responseReceived', sessionId, ({ type, frameId }) => type === 'Document' && frameId === mainFrame);
+  const previousPageLeft = cdp.nextEvent('Page.frameNavigated', sessionId, ({ frame }) => frame.id === mainFrame);
   run.unanswered = withoutCredentials(url).href;
-  const requested = run.waitForRequest();
-  documentSent(cdp, sessionId).then(requested);
-  const { errorText } = await cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
-  requested();
+  run.startBrowserTurn();
+  const navigated = cdp.send('Page.navigate', { url: run.unanswered }, sessionId);
+  await Promise.race([sent, answered, navigated]);
+  run.startPageTurn();
+  await Promise.race([answered, navigated]);
+  run.startBrowserTurn();
+  const { errorText, loaderId } = await navigated;
+  if (loaderId && !errorText) await previousPageLeft;
+  run.startPageTurn();
   if (errorText) throw await navigationError(url, shownPath, errorText, run.ended);
   run.unanswered = undefined;
   await loaded;
@@ -527,6 +536,7 @@ function startRun(seconds) {
   let timer;
   let phase;
   let endsAt;
+  let pageLeft;
   const stopAt = at => {
     endsAt = at;
     clearTimeout(timer);
@@ -541,14 +551,13 @@ function startRun(seconds) {
     stopAt(Date.now() + (next === 'checking' ? seconds : browserSeconds) * 1000);
   };
   run.extend = ms => stopAt(endsAt + ms);
-  run.waitForRequest = () => {
-    const pageLeft = endsAt - Date.now();
+  run.startBrowserTurn = () => {
+    pageLeft = endsAt - Date.now();
     run.startPhase('requesting');
-    return () => {
-      if (phase !== 'requesting') return;
-      phase = 'checking';
-      stopAt(Date.now() + pageLeft);
-    };
+  };
+  run.startPageTurn = () => {
+    phase = 'checking';
+    stopAt(Date.now() + pageLeft);
   };
   run.end = () => {
     clearTimeout(timer);
