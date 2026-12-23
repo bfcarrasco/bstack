@@ -265,10 +265,10 @@ function ownBuild(program, args, target) {
 
 function run(program, args, onSpawn = () => {}, env = process.env, argv0 = undefined) {
   return new Promise(resolve => {
-    const child = spawn(program, args, { stdio: 'inherit', env, argv0 });
-    if (child.pid) onSpawn(child.pid);
     process.on('SIGINT', () => {});
     process.on('SIGTERM', () => child.kill('SIGTERM'));
+    const child = spawn(program, args, { stdio: 'inherit', env, argv0 });
+    if (child.pid) onSpawn(child.pid);
     child.on('error', e => { say(`${program}: ${e.message}`); resolve(127); });
     child.on('close', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
   });

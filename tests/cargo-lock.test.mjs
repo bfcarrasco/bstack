@@ -403,13 +403,14 @@ test('real cargo: a wrapped cargo run of an app that keeps running does not hold
 
 test('real cargo: stopping the wrapper of a cargo run stops the app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
-  const worktree = appWorktree('println!("{}", std::process::id()); std::thread::sleep(std::time::Duration::from_secs(60));');
+  const worktree = appWorktree('println!("started"); std::thread::sleep(std::time::Duration::from_secs(60)); println!("ended by itself");');
   const server = spawn(process.execPath, [WRAPPER, 'cargo', 'run', '--offline', '--quiet'], { cwd: worktree, env: envWith(target) });
   const closed = new Promise(resolve => server.on('close', resolve));
-  const appPid = Number(await new Promise(resolve => server.stdout.once('data', resolve)));
+  let serverOut = '';
+  await new Promise(resolve => server.stdout.on('data', d => { serverOut += d; resolve(); }));
   server.kill('SIGTERM');
   assert.notEqual(await closed, 0);
-  assert.throws(() => process.kill(appPid, 0), { code: 'ESRCH' });
+  assert.equal(serverOut, 'started\n');
 });
 
 test('real cargo: a wrapped cargo run waits for another worktree\'s build and then runs its own app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
