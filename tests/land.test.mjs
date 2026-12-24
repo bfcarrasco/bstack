@@ -170,7 +170,9 @@ test('GitHub not answering at all changes nothing', async () => {
 const MISSING_REF = "fatal: couldn't find remote ref refs/heads/main";
 const NO_NETWORK = "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com";
 
-for (const fails of [MISSING_REF, NO_NETWORK]) {
+const LOST_LOCK = "error: cannot lock ref 'refs/remotes/origin/main': is at 59e918a but expected 10b05cf";
+
+for (const fails of [MISSING_REF, NO_NETWORK, LOST_LOCK]) {
   test(`a fetch that fails once with "${fails.slice(7, 40)}…" is run again after a short wait, and land goes on`, async () => {
     const w = world();
     w.hub.fetchFails = [fails];
@@ -185,6 +187,16 @@ test('a fetch that fails twice stops land with the git error, and pushes nothing
   const { answer, code } = await w.land(...OPEN);
   assert.deepEqual([code, answer.state, answer.next, w.hub.holds.length, w.hub.pushes], [1, 'failed', 'fix', 1, 0]);
   assert.match(answer.error, /couldn't find remote ref refs\/heads\/main/);
+});
+
+test('#848: the fetch after the merge that loses the ref lock to another lane is run again, and land answers merged', async () => {
+  const w = await ready();
+  const { git } = w.deps;
+  w.deps.git = (args, options) => {
+    if (args[0] === 'fetch' && w.hub.merges) { w.deps.git = git; w.hub.fetchFails = [LOST_LOCK]; }
+    return git(args, options);
+  };
+  assert.deepEqual([...brief(await w.land()), w.hub.merges, w.hub.fetchFails.length, w.hub.holds.length], ['done', 'merged', 1, 0, 1]);
 });
 
 test('a fetch that fails otherwise is not run again', async () => {
