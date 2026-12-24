@@ -192,8 +192,9 @@ test('a fetch that fails twice stops land with the git error, and pushes nothing
 test('#848: the fetch after the merge that loses the ref lock to another lane is run again, and land answers merged', async () => {
   const w = await ready();
   const { git } = w.deps;
+  let lost = false;
   w.deps.git = (args, options) => {
-    if (args[0] === 'fetch' && w.hub.merges) { w.deps.git = git; w.hub.fetchFails = [LOST_LOCK]; }
+    if (args[0] === 'fetch' && w.hub.merges && !lost) { lost = true; w.hub.fetchFails = [LOST_LOCK]; }
     return git(args, options);
   };
   assert.deepEqual([...brief(await w.land()), w.hub.merges, w.hub.fetchFails.length, w.hub.holds.length], ['done', 'merged', 1, 0, 1]);
