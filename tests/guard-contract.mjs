@@ -101,7 +101,7 @@ export const CONTRACT = {
     ],
   },
   '8 a long wait in the foreground': {
-    why: /waits on cargo builds in the foreground/,
+    why: /^(?!.*cargo).*waits in the foreground/,
     request: { timeoutMs: 600000 },
     commands: [
       ['node', 'checks.mjs'],
