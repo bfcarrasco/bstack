@@ -228,7 +228,6 @@ Changes go through pull requests like anything else. Changes to rules and playbo
 Which defects get fixed:
 - A bstack defect is fixed only when it happened in real use in a work repo (not bstack's own repo or a trial repo), or when it blocks work.
 - A defect that a judge, audit or review of bstack finds with a contrived input is closed `wontfix`, citing the threat model under [What the guard holds](#what-the-guard-holds).
-- Budget: bstack stays under 10 % of a week's weighted tokens, its repo's share in `node plugins/bstack/scripts/usage-report.mjs --since <date 7 days ago>`. Over that, only real-use defects that block work are fixed until the share falls.
 - The guard (`guard.mjs`, with its bash reader) and the risk tier (`risk-tier.mjs`) get no new features. A change to them fixes a defect the rules above allow, follows a removal elsewhere, or removes lines.
 
 ## License
