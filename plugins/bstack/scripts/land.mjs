@@ -8,7 +8,8 @@
 // build, the lint and the touched tests on this commit, in a repo without .github/bstack-checks-fast.txt. --revert-undoes: the
 // builder's word that a revert undoes this tier 2 change, carried into the land command an answer gives. `wait` answers once
 // the checks on that head have ended, and pushes, starts and merges nothing. `clean` cleans up after a merged PR from any checkout, also when its worktree is gone.
-// stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, owner, done. Exit 0: an answer. Exit 1: GitHub
+// stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, land, owner, done;
+// `land` means that the only step is to run `command`, which is land again. Exit 0: an answer. Exit 1: GitHub
 // did not answer or refused. Exit 2: land refused the input.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -62,6 +63,7 @@ class Stop extends Error {
 }
 const refuse = (...problems) => { throw new Stop({ state: 'refused', next: 'fix', problems }, 2); };
 const fix = (state, more) => { throw new Stop({ state, next: 'fix', ...more }); };
+const runLand = (state, ctx, why) => ({ state, next: 'land', command: again(ctx), why });
 const askOwner = (state, question, more) => ({ state, next: 'owner', question, ...more });
 const short = sha => sha.slice(0, 7);
 const again = ({ revertUndoes }) => `node "${SELF}"${revertUndoes ? ' --revert-undoes' : ''}`;
@@ -399,7 +401,7 @@ function unposted(ctx, run, { git }) {
 }
 
 function greenAnswer(ctx) {
-  return { state: READY, next: 'fix', command: again(ctx), why: 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up' };
+  return runLand(READY, ctx, 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up');
 }
 
 function answerFor(ctx, view, checks, verdict, deps) {
@@ -431,7 +433,7 @@ async function settledView(ctx, deps) {
   }
   if (view.state === 'MERGED') return view;
   if (view.state !== 'OPEN') throw closedPr(ctx);
-  if (view.headRefOid !== ctx.head) fix('head-moved', { ...factsOf(ctx), remote: view.headRefOid, command: again(ctx), why: `the head of the PR is ${short(view.headRefOid)}, not ${short(ctx.head)}: land goes on from the new one` });
+  if (view.headRefOid !== ctx.head) throw new Stop({ ...runLand('head-moved', ctx, `the head of the PR is ${short(view.headRefOid)}, not ${short(ctx.head)}: land goes on from the new one`), ...factsOf(ctx), remote: view.headRefOid });
   return view;
 }
 
@@ -595,7 +597,7 @@ const NOT_YET = new Set(['checks-failed', 'checks-green', 'judged-fail']);
 
 async function unmergedView(ctx, deps) {
   const view = await settledView(ctx, deps);
-  if (view.state === 'MERGED') fix('merged', { ...factsOf(ctx), command: again(ctx), why: 'the PR is merged: land cleans up' });
+  if (view.state === 'MERGED') throw new Stop({ ...runLand('merged', ctx, 'the PR is merged: land cleans up'), ...factsOf(ctx) });
   return view;
 }
 
@@ -606,7 +608,7 @@ async function waitFor({ pr, head, 'revert-undoes': revertUndoes }, deps) {
   const from = deps.now();
   for (;;) {
     const { checks, answer } = await patiently(async () => look(ctx, await unmergedView(ctx, deps), deps), from, deps);
-    if (['none', 'lost'].includes(checks.status)) return { ...answer, state: 'checks-lost', next: 'fix', command: again(ctx), why: 'no checks run on this head any more: land starts them again' };
+    if (['none', 'lost'].includes(checks.status)) return { ...answer, ...runLand('checks-lost', ctx, 'no checks run on this head any more: land starts them again') };
     if (checks.unseen && deps.now() - from > NO_CHECK_MS) return { ...answer, state: 'no-checks', next: 'fix', command: undefined, why: 'no workflow has reported on this head for five minutes' };
     if (checks.status !== 'running' || answer.next === 'owner' || answer.state === 'conflict' || deps.now() - from > WAIT_MS) return answer;
     await deps.pause(checks.local ? LOCAL_POLL_MS : GITHUB_POLL_MS);
@@ -628,12 +630,13 @@ function failure(e, argv) {
 const COMMANDS = { ship, wait: waitFor, clean: ({ pr }, deps) => clean({ ...repoHere(deps), pr }, deps) };
 
 const FETCH_AGAIN_MS = 3000;
-const REF_NOT_SEEN_YET = /couldn't find remote ref/i;
+const PASSING_FETCH_ERROR = /couldn't find remote ref|cannot lock ref/i;
 
-// GitHub can list a ref a moment before it serves it, and the network can drop a fetch: one fetch more, a moment later (#634).
+// GitHub can list a ref a moment before it serves it (#634), the network can drop a fetch, and another lane's fetch in the same
+// clone can hold the ref (#848): one fetch more, a moment later.
 const fetchTwice = (git, hold) => (args, options) => {
   try { return git(args, options); } catch (e) {
-    if (args[0] !== 'fetch' || !(REF_NOT_SEEN_YET.test(String(e?.message)) || unreachable(e))) throw e;
+    if (args[0] !== 'fetch' || !(PASSING_FETCH_ERROR.test(String(e?.message)) || unreachable(e))) throw e;
     hold(FETCH_AGAIN_MS);
     return git(args, options);
   }

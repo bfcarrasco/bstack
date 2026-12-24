@@ -24,7 +24,7 @@ One term per thing, no sentence that fits any project, numbers true on the landi
 
 **Done when** land answers `done`. New work starts on a fresh branch from main.
 
-Run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` on the committed branch and do what its `next` says. Run it again at any point: it goes on from where the PR is, and an open PR needs neither flag. With the worktree gone: `land.mjs clean <n>` from another checkout. The worktree land runs in stays, on the base tip without the merged branch, and the answer names it under `kept`: the next branch starts there; when nothing follows, its `command` is the session's last. The judge and a command marked `background` run in the background.
+Run `node "<bstack scripts>/land.mjs" --body <file> --title "<title>"` on the committed branch and do what its `next` says; `land` means run its `command`, nothing needs fixing. Run it again at any point: it goes on from where the PR is, and an open PR needs neither flag. With the worktree gone: `land.mjs clean <n>` from another checkout. The worktree land runs in stays, on the base tip without the merged branch, and the answer names it under `kept`: the next branch starts there; when nothing follows, its `command` is the session's last. The judge and a command marked `background` run in the background.
 
 What land cannot know, you tell it:
 - `--fast-passed`: in a repo without `.github/bstack-checks-fast.txt`, the build and lint commands that gate the PR and the tests the change touches passed on this commit. The judge may then run beside the checks.

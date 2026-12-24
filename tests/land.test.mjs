@@ -20,6 +20,8 @@ const LAND = fileURLToPath(new URL('../plugins/bstack/scripts/land.mjs', import.
 const tmp = fs.realpathSync.native(tempFolder('bstack-land-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 
+for (const name of ['XDG_CACHE_HOME', 'LOCALAPPDATA']) process.env[name] = path.join(tmp, 'cache');
+
 const REPO = 'o/r';
 const CHECKS = 'bstack/checks';
 const BODY = '## Request\n\nAdd it.\n\nCloses #5\n\n## Verification\n\n```\n1 passed\n```\n';
@@ -170,7 +172,9 @@ test('GitHub not answering at all changes nothing', async () => {
 const MISSING_REF = "fatal: couldn't find remote ref refs/heads/main";
 const NO_NETWORK = "fatal: unable to access 'https://github.com/o/r/': Could not resolve host: github.com";
 
-for (const fails of [MISSING_REF, NO_NETWORK]) {
+const LOST_LOCK = "error: cannot lock ref 'refs/remotes/origin/main': is at 59e918a but expected 10b05cf";
+
+for (const fails of [MISSING_REF, NO_NETWORK, LOST_LOCK]) {
   test(`a fetch that fails once with "${fails.slice(7, 40)}…" is run again after a short wait, and land goes on`, async () => {
     const w = world();
     w.hub.fetchFails = [fails];
@@ -185,6 +189,17 @@ test('a fetch that fails twice stops land with the git error, and pushes nothing
   const { answer, code } = await w.land(...OPEN);
   assert.deepEqual([code, answer.state, answer.next, w.hub.holds.length, w.hub.pushes], [1, 'failed', 'fix', 1, 0]);
   assert.match(answer.error, /couldn't find remote ref refs\/heads\/main/);
+});
+
+test('#848: the fetch after the merge that loses the ref lock to another lane is run again, and land answers merged', async () => {
+  const w = await ready();
+  const { git } = w.deps;
+  let lost = false;
+  w.deps.git = (args, options) => {
+    if (args[0] === 'fetch' && w.hub.merges && !lost) { lost = true; w.hub.fetchFails = [LOST_LOCK]; }
+    return git(args, options);
+  };
+  assert.deepEqual([...brief(await w.land()), w.hub.merges, w.hub.fetchFails.length, w.hub.holds.length], ['done', 'merged', 1, 0, 1]);
 });
 
 test('a fetch that fails otherwise is not run again', async () => {
@@ -491,10 +506,10 @@ test('wait answers when the checks of its head ended, outlives a GitHub that is 
   w.hub.onPause = null;
   w.hub.statuses = {};
   w.runs.states[handle] = null;
-  assert.equal((await w.land('wait', '1', w.head())).answer.state, 'checks-lost');
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'checks-lost']);
   w.commit('more', { 'c.js': 'export const c = 3;\n' });
   w.repo.push('feat/it');
-  assert.equal((await w.land('wait', '1', 'a'.repeat(40))).answer.state, 'head-moved');
+  assert.deepEqual(brief(await w.land('wait', '1', 'a'.repeat(40))), ['land', 'head-moved']);
   assert.deepEqual([w.hub.pushes, w.runs.started.length], [1, 1]);
 });
 
@@ -876,7 +891,7 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
   assert.match(running.wait.command, /land\.mjs" wait 1 [0-9a-f]{40} --revert-undoes$/);
   const waited = await made();
   const { answer: green } = await waited.land('wait', '1', waited.head(), '--revert-undoes');
-  assert.deepEqual([green.next, green.state], ['fix', 'ready-to-merge']);
+  assert.deepEqual([green.next, green.state], ['land', 'ready-to-merge']);
   assert.match(green.command, /land\.mjs" --revert-undoes$/);
   assert.deepEqual(brief(await waited.land('--revert-undoes')), ['done', 'merged']);
 
@@ -891,13 +906,13 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
 
 test('land that cannot name its session leaves the merge to the guard, and wait merges nothing', async () => {
   const w = await ready();
-  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['fix', 'ready-to-merge']);
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'ready-to-merge']);
   w.deps.env = {};
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, w.hub.merges], ['fix', 'session-unknown', 0]);
   assert.equal(answer.command, `gh pr merge 1 -R o/r --squash --match-head-commit ${w.head()}`);
   w.merged(1, w.head());
-  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['fix', 'merged']);
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'merged']);
 });
 
 test('clean is for a merged PR', async () => {
@@ -958,6 +973,25 @@ test('a run bounded-run starts under a given handle is found again by that handl
   assert.deepEqual([running, code], [false, 3]);
   assert.ok(fs.existsSync(log));
   fs.rmSync(path.dirname(log), { recursive: true, force: true });
+});
+
+test('#852: under another temp dir land still sees the checks it started: none are lost and none start twice', async t => {
+  const w = world();
+  const gate = path.join(tmp, 'gate-852');
+  const waits = `const t = setInterval(() => { if (require('fs').existsSync(${JSON.stringify(gate)})) clearInterval(t); }, 50);`;
+  const started = [];
+  w.deps.runs = { stateOf, running: runningNow, start: (_command, handle) => { started.push(handle); start([process.execPath, '-e', waits], handle); } };
+  await w.land(...OPEN);
+  const names = ['TMPDIR', 'TEMP', 'TMP'];
+  const before = names.map(name => process.env[name]);
+  t.after(() => { fs.writeFileSync(gate, ''); names.forEach((name, i) => { process.env[name] = before[i]; }); });
+  const other = path.join(tmp, 'other-temp');
+  fs.mkdirSync(other);
+  for (const name of names) process.env[name] = other;
+  assert.equal((await w.land()).answer.state, 'checks-running');
+  w.hub.onPause = () => { w.hub.onPause = null; fs.writeFileSync(gate, ''); w.post(w.head(), 'success', '1 command passed'); };
+  assert.equal((await w.land('wait', '1', w.head())).answer.state, 'checks-green');
+  assert.equal(started.length, 1);
 });
 
 test('the script prints one JSON object and exits 2 on arguments it does not know', () => {
