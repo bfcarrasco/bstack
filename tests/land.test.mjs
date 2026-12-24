@@ -20,6 +20,8 @@ const LAND = fileURLToPath(new URL('../plugins/bstack/scripts/land.mjs', import.
 const tmp = fs.realpathSync.native(tempFolder('bstack-land-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 
+for (const name of ['XDG_CACHE_HOME', 'LOCALAPPDATA']) process.env[name] = path.join(tmp, 'cache');
+
 const REPO = 'o/r';
 const CHECKS = 'bstack/checks';
 const BODY = '## Request\n\nAdd it.\n\nCloses #5\n\n## Verification\n\n```\n1 passed\n```\n';
@@ -958,6 +960,25 @@ test('a run bounded-run starts under a given handle is found again by that handl
   assert.deepEqual([running, code], [false, 3]);
   assert.ok(fs.existsSync(log));
   fs.rmSync(path.dirname(log), { recursive: true, force: true });
+});
+
+test('#852: under another temp dir land still sees the checks it started: none are lost and none start twice', async t => {
+  const w = world();
+  const gate = path.join(tmp, 'gate-852');
+  const waits = `const t = setInterval(() => { if (require('fs').existsSync(${JSON.stringify(gate)})) clearInterval(t); }, 50);`;
+  const started = [];
+  w.deps.runs = { stateOf, running: runningNow, start: (_command, handle) => { started.push(handle); start([process.execPath, '-e', waits], handle); } };
+  await w.land(...OPEN);
+  const names = ['TMPDIR', 'TEMP', 'TMP'];
+  const before = names.map(name => process.env[name]);
+  t.after(() => { fs.writeFileSync(gate, ''); names.forEach((name, i) => { process.env[name] = before[i]; }); });
+  const other = path.join(tmp, 'other-temp');
+  fs.mkdirSync(other);
+  for (const name of names) process.env[name] = other;
+  assert.equal((await w.land()).answer.state, 'checks-running');
+  w.hub.onPause = () => { w.hub.onPause = null; fs.writeFileSync(gate, ''); w.post(w.head(), 'success', '1 command passed'); };
+  assert.equal((await w.land('wait', '1', w.head())).answer.state, 'checks-green');
+  assert.equal(started.length, 1);
 });
 
 test('the script prints one JSON object and exits 2 on arguments it does not know', () => {
