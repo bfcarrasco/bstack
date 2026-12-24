@@ -18,6 +18,7 @@ import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { decisiveLines, lastLines } from './lib/decisive.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { quoted, readCommands } from './lib/shell.mjs';
+import { cacheRoot } from './lane-env.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const RETURN_MARGIN_MS = 15 * 1000;
@@ -35,11 +36,31 @@ const USAGE = `usage: node bounded-run.mjs run [--for <seconds, at most ${LONGES
 
 class Refusal extends Error {}
 
-const runsDir = () => path.join(os.tmpdir(), `bstack-runs-${os.userInfo().username.replace(/[^\w.-]/g, '_')}`);
+// The temp dir can differ between two calls of one session, so a run lives in the user's cache dir, where every call finds it
+// (#852). A call that cannot write there (a sandbox) keeps its runs in its temp dir.
+const NOT_WRITABLE = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOTDIR', 'EEXIST', 'ENOENT']);
+const runsDirs = () => {
+  const cache = cacheRoot();
+  const inTemp = path.join(os.tmpdir(), `bstack-runs-${os.userInfo().username.replace(/[^\w.-]/g, '_')}`);
+  return [...(cache ? [path.join(cache, 'bstack', 'runs')] : []), inTemp];
+};
+
+const handlesIn = dir => { try { return fs.readdirSync(dir).filter(name => HANDLE.test(name)); } catch { return []; } };
+
+function makeRunDir(handle) {
+  const dirs = runsDirs();
+  for (const [i, dir] of dirs.entries()) {
+    try {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      return fs.mkdirSync(path.join(dir, handle), { mode: 0o700 });
+    } catch (e) { if (i === dirs.length - 1 || !NOT_WRITABLE.has(e.code)) throw e; }
+  }
+}
 
 // A run is a folder: run.json (what was asked and who supervises it), child.json (the command's pid), output.log, ended.json.
 const filesOf = handle => {
-  const dir = path.join(runsDir(), handle);
+  const dirs = runsDirs().map(runs => path.join(runs, handle));
+  const dir = dirs.find(run => fs.existsSync(run)) ?? dirs[0];
   return { dir, run: path.join(dir, 'run.json'), child: path.join(dir, 'child.json'), log: path.join(dir, 'output.log'), ended: path.join(dir, 'ended.json') };
 };
 
@@ -88,12 +109,11 @@ export function stateOf(handle) {
 
 // The runs of this machine that still go on: { handle, command, cwd }.
 export function runningNow() {
-  const handles = fs.existsSync(runsDir()) ? fs.readdirSync(runsDir()).filter(name => HANDLE.test(name)) : [];
-  return handles.filter(handle => isRunning(filesOf(handle))).map(handle => ({ handle, ...readJson(filesOf(handle).run) })).filter(run => run.command && run.cwd);
+  return runsDirs().flatMap(handlesIn).filter(handle => isRunning(filesOf(handle))).map(handle => ({ handle, ...readJson(filesOf(handle).run) })).filter(run => run.command && run.cwd);
 }
 
 function removeOldRuns(now = Date.now()) {
-  for (const handle of fs.readdirSync(runsDir()).filter(name => HANDLE.test(name))) {
+  for (const handle of runsDirs().flatMap(handlesIn)) {
     const files = filesOf(handle);
     try {
       if (now - fs.statSync(files.dir).mtimeMs > KEEP_RUNS_MS && !isRunning(files)) fs.rmSync(files.dir, { recursive: true, force: true });
@@ -104,10 +124,9 @@ function removeOldRuns(now = Date.now()) {
 export const newHandle = () => randomBytes(4).toString('hex');
 
 export function start(command, handle = newHandle()) {
-  fs.mkdirSync(runsDir(), { recursive: true, mode: 0o700 });
   removeOldRuns();
+  makeRunDir(handle);
   const files = filesOf(handle);
-  fs.mkdirSync(files.dir, { mode: 0o700 });
   fs.writeFileSync(files.log, '');
   const launched = spawnSync(process.execPath, [SELF, LAUNCH, handle, ...command], { encoding: 'utf8', windowsHide: true });
   writeJson(files.run, { command, cwd: process.cwd(), supervisor: Number(launched.stdout) || null, startedAt: Date.now() });
