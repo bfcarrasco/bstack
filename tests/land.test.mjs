@@ -491,10 +491,10 @@ test('wait answers when the checks of its head ended, outlives a GitHub that is 
   w.hub.onPause = null;
   w.hub.statuses = {};
   w.runs.states[handle] = null;
-  assert.equal((await w.land('wait', '1', w.head())).answer.state, 'checks-lost');
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'checks-lost']);
   w.commit('more', { 'c.js': 'export const c = 3;\n' });
   w.repo.push('feat/it');
-  assert.equal((await w.land('wait', '1', 'a'.repeat(40))).answer.state, 'head-moved');
+  assert.deepEqual(brief(await w.land('wait', '1', 'a'.repeat(40))), ['land', 'head-moved']);
   assert.deepEqual([w.hub.pushes, w.runs.started.length], [1, 1]);
 });
 
@@ -876,7 +876,7 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
   assert.match(running.wait.command, /land\.mjs" wait 1 [0-9a-f]{40} --revert-undoes$/);
   const waited = await made();
   const { answer: green } = await waited.land('wait', '1', waited.head(), '--revert-undoes');
-  assert.deepEqual([green.next, green.state], ['fix', 'ready-to-merge']);
+  assert.deepEqual([green.next, green.state], ['land', 'ready-to-merge']);
   assert.match(green.command, /land\.mjs" --revert-undoes$/);
   assert.deepEqual(brief(await waited.land('--revert-undoes')), ['done', 'merged']);
 
@@ -891,13 +891,13 @@ test('a tier 2 change merges on the builder\'s word that a revert undoes it, or 
 
 test('land that cannot name its session leaves the merge to the guard, and wait merges nothing', async () => {
   const w = await ready();
-  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['fix', 'ready-to-merge']);
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'ready-to-merge']);
   w.deps.env = {};
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state, w.hub.merges], ['fix', 'session-unknown', 0]);
   assert.equal(answer.command, `gh pr merge 1 -R o/r --squash --match-head-commit ${w.head()}`);
   w.merged(1, w.head());
-  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['fix', 'merged']);
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'merged']);
 });
 
 test('clean is for a merged PR', async () => {
