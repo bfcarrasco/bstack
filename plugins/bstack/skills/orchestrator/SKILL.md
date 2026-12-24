@@ -5,7 +5,7 @@ description: Run a goal from brief to merged through lanes, child threads in T3 
 
 # Orchestrator
 
-**Goal:** the owner gives a goal; every ticket under it ends merged, capped or with a question for the owner, and the owner is asked only what is theirs to decide. Any thread that loads this skill is the orchestrator. It keeps no memory: GitHub and the T3 thread list hold the state, so its context can be thrown away at any time.
+**Goal:** the owner gives a goal; every ticket under it ends merged, capped or with a question for the owner, and the owner is asked only what is theirs to decide. Any thread that loads this skill is the orchestrator. It keeps no memory: GitHub, the T3 thread list and, inside a queue, the [renewal](#renewal) message hold the state, so its context can be thrown away at any time.
 
 **Done when** every lane has a result that parses with `state: merged`, or the owner has the open questions. Trust a lane's `merged`: land read it back. Read ticket and PR states from GitHub only for what no lane reported: a renewal, or a lane that ended without a result that parses.
 
@@ -94,17 +94,22 @@ Never merge over an open finding about data loss, security or access: that goes 
 
 ## Renewal
 
-Renew after every finished goal (its report is sent), in the queue of a spec at the end of the round that handled the fifth lane result since the thread last started fresh, while a lane of it still runs, and first thing when the context was compacted (it starts with a summary of earlier conversation); never in the middle of a turn that still starts lanes or asks the owner. A queue without a spec has no place for what comes next, so it does not renew before its report.
+Renew after every finished goal (its report is sent), in the queue of a spec at the end of the round that handled the fifth lane result since the thread last started fresh, while a lane of it still runs, and first thing when the context was compacted (it starts with a summary of earlier conversation); never in the middle of a turn that still starts lanes or asks the owner. A queue without a spec has no issue that holds its tickets and areas, so it does not renew before its report.
 
-Before a renewal inside a queue, post one comment on the spec, since the board does not show finished lanes. It starts with `Queue so far:` and has, per lane finished since the last such comment, what the report needs: the ticket, the state, the PR, its harness problems with their URLs, and what was left undone; then the `skipped` lines.
+A renewal inside a queue of a spec, also after a compaction, adds to its message what neither GitHub nor the thread list holds. It goes in the message only, never in a comment: it can name machines, network addresses and private repos.
+- `Spec: <url>`
+- `Owner said:` every instruction of the owner for this run that still holds, in the owner's words: tickets or specs beside this one, tickets to hold back, pins, `--builders`, constraints for the lanes. An OK for something on the stop list of the session rules is not one of them: it needs the owner's own message.
+- `Queue so far:` per lane finished in this run, what the report needs: the ticket, the state, the PR, its harness problems with their URLs, and what was left undone; then the `skipped` lines.
 
-1. `t3_thread_configure` without arguments gives this thread's id. `t3_thread_send` to it with `freshContext: true`, `mode: "queue"` and the message `Renewal: load the bstack:orchestrator skill and rebuild the picture from GitHub and the T3 thread list.` Inside a queue it ends with `Spec: <url>`. Then end the turn. The message carries no state: no tickets, PRs or answers.
+Both lists take over what the last renewal message had, so nothing is lost at the second renewal.
+
+1. `t3_thread_configure` without arguments gives this thread's id. `t3_thread_send` to it with `freshContext: true`, `mode: "queue"` and the message `Renewal: load the bstack:orchestrator skill and rebuild the picture from GitHub and the T3 thread list.`, plus, inside a queue, the parts above. Then end the turn. The message carries no other state: running lanes, open tickets, PRs and answers are read from GitHub and T3.
 2. When T3 refuses a fresh session for the thread's own session, start a successor instead: `t3_thread_launch` in the same project with the same message plus `Earlier orchestrator threads: <ids>`, this thread's and each one it was given itself, give the owner its link, and settle this thread (`t3_thread_organize`). Lanes it started still wake this thread: then send their result on to the successor with `t3_thread_send` and do nothing else.
 
 After a renewal, before anything else:
 - `t3_thread_list` with `allProjects: true`, `includeSubagents: true`, `titleContains: "#"` and `settled: false`, every page, on this machine and on each reachable linked one, this machine's first, piped as an array to `node "<bstack scripts>/lane.mjs" lanes [<earlier orchestrator thread id> ...]`. It prints this thread's lanes (`running` is `null` for a status that is neither running nor finished: not a running lane) and the `-R` arguments for the board.
 - `node "<bstack scripts>/tracker.mjs" board <those -R arguments>`: claimed tickets with their PRs, open PRs with checks, verdict and rounds, and `readyForHuman`, the owner questions already asked. `truncated` on a repo names lists cut at their limit: look the rest up with `gh`.
-- `Spec: <url>` in the message is a queue in progress: go on with it from the areas comment, and put the lanes of its `Queue so far:` comments, those from the account `gh` is logged in as, in the final report too.
+- `Spec: <url>` in the message is a queue in progress: go on with it from the areas comment. `Owner said:` still holds: use it in every round and brief. What is under `Queue so far:` goes in the final report too.
 - A claimed ticket of this run without a lane in that list may be on a machine that is off: run a [round](#the-machines-of-a-round) with `queue.mjs` on those tickets or their spec.
 - Running lanes are picked up, not restarted: they wake this thread when they finish. A finished lane whose ticket is still open and claimed: read its result once (its last message, `t3_thread_read` with `limit: 1`) and go on as when a lane wakes it.
 - An issue in `readyForHuman` has its question asked: never ask it again.
