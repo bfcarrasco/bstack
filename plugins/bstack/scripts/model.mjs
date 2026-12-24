@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The model a judge or worker starts on, from MODEL_TABLE, for a workflow stage that starts agents
 // without the Agent tool and so without the guard's hook (#227). Prints the model, `session` for the
-// session's model, or `none` for a change that needs no judge. `lane` prints the model and effort a
+// session's model, or NO_JUDGE for a change that needs no judge. `lane` prints the model and effort a
 // lane starts on as JSON (#321); `--failed` counts the ticket's failed lanes on the largest regular model.
 import { agentRow, realDeps, ticketFacts } from './guard.mjs';
 import { isMain } from './lib/is-main.mjs';
@@ -10,6 +10,7 @@ import { rowFor } from './lib/models.mjs';
 const USAGE = 'usage: model.mjs judge <pr> -R owner/repo | model.mjs worker <issue> [-R owner/repo]'
   + ' | model.mjs lane build|research|mechanical [<issue>] [-R owner/repo] [--failed <n>]';
 const REPO = /^[\w.-]+\/[\w.-]+$/;
+const NO_JUDGE = 'none: this change needs no judge. Start none and run land';
 const COUNT = /^\d+$/;
 const SINGLE_USE = ['-R', '--failed'];
 
@@ -22,7 +23,7 @@ export function modelOf(args, deps, cwd) {
   if (!valid || !(role === 'worker' || (role === 'judge' && repo))) throw new Error(USAGE);
   const prompt = role === 'judge' ? `PR ${number} in ${repo}` : `${repo ?? ''}#${number}`;
   const row = agentRow(role, prompt, cwd, deps);
-  if (!row || row.needed === false) return 'none';
+  if (!row || row.needed === false) return NO_JUDGE;
   return row.model ?? 'session';
 }
 

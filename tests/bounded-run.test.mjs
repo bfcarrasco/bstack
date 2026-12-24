@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LONGEST_WAIT_S, STILL_RUNNING } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 import { decisiveLines } from '../plugins/bstack/scripts/lib/decisive.mjs';
@@ -15,7 +15,8 @@ const BOUNDED_RUN = fileURLToPath(new URL('../plugins/bstack/scripts/bounded-run
 const tmp = fs.realpathSync.native(tempFolder('bstack-bounded-run-'));
 after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
 const outside = Object.fromEntries(Object.entries(process.env).filter(([name]) => !['CARGO_TARGET_DIR', 'NODE_TEST_CONTEXT'].includes(name.toUpperCase())));
-const isolated = { ...outside, TMPDIR: tmp, TEMP: tmp, TMP: tmp };
+const cache = path.join(tmp, 'cache');
+const isolated = { ...outside, TMPDIR: tmp, TEMP: tmp, TMP: tmp, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache };
 
 function bounded(args, { cwd = tmp, env = {} } = {}) {
   return new Promise(resolve => {
@@ -67,6 +68,29 @@ test('a command that has not ended gives a handle, goes on after the call, and w
     assert.equal(ended.code, 0, again + ended.out);
     assert.match(ended.out, /^exit code 0 after [\s\S]*^7 passed$/m, again);
   }
+});
+
+test('#852: a run is found by its handle and in the list of running ones under another temp dir', async () => {
+  const gate = path.join(tmp, 'gate-other-temp');
+  const going = await run(opensWith(gate), '--for', '1');
+  const other = path.join(tmp, 'other-temp');
+  fs.mkdirSync(other);
+  const env = { TMPDIR: other, TEMP: other, TMP: other };
+  const waited = await bounded(['wait', '--for', '1', going.handle], { env });
+  assert.equal(waited.code, STILL_RUNNING, waited.out);
+  const list = `import(${JSON.stringify(pathToFileURL(BOUNDED_RUN).href)}).then(m => console.log(m.runningNow().map(r => r.handle).join()))`;
+  assert.match(execFileSync(process.execPath, ['-e', list], { encoding: 'utf8', env: { ...isolated, ...env } }), new RegExp(going.handle));
+  fs.writeFileSync(gate, '');
+  assert.equal((await bounded(['wait', going.handle], { env })).code, 0);
+});
+
+test('#852: a cache dir that cannot be written leaves the runs in the temp dir', async () => {
+  const file = path.join(tmp, 'no-dir');
+  fs.writeFileSync(file, '');
+  const env = { XDG_CACHE_HOME: file, LOCALAPPDATA: file };
+  const done = await bounded(['run', ...node("console.log('7 passed')")], { env });
+  assert.equal(done.code, 0, done.out);
+  assert.equal((await bounded(['wait', done.handle], { env })).code, 0);
 });
 
 test('a command that prints nothing', async () => {
@@ -128,7 +152,8 @@ const treeKill = pid => {
 test('#609: a tree kill of the call before it returns leaves the command running, and its handle is found and waited on', async () => {
   const gate = path.join(tmp, 'gate-tree-kill');
   const call = spawn(process.execPath, [BOUNDED_RUN, 'run', ...node(opensWith(gate))], { cwd: tmp, env: isolated, stdio: 'ignore' });
-  const runs = () => fs.readdirSync(tmp).filter(name => name.startsWith('bstack-runs-')).flatMap(dir => fs.readdirSync(path.join(tmp, dir)).map(handle => path.join(tmp, dir, handle)));
+  const runsDir = path.join(cache, 'bstack', 'runs');
+  const runs = () => (fs.existsSync(runsDir) ? fs.readdirSync(runsDir).map(handle => path.join(runsDir, handle)) : []);
   const ours = () => runs().find(dir => { try { return fs.readFileSync(path.join(dir, 'run.json'), 'utf8').includes('gate-tree-kill'); } catch { return false; } });
   await untilGoes(() => ours() && fs.existsSync(path.join(ours(), 'child.json')), 'the command starts');
   const handle = path.basename(ours());

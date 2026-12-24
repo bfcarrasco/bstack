@@ -535,7 +535,7 @@ test('#594 real cargo: a test run given to bounded-run through the lock gives a 
   fs.writeFileSync(path.join(crate, 'Cargo.toml'), '[package]\nname = "bounded"\nversion = "0.1.0"\nedition = "2021"\n');
   fs.writeFileSync(path.join(crate, 'src', 'lib.rs'), '#[test] fn good() {}\n#[test] fn bad() { assert_eq!(1, 2, "numbers differ"); }\n#[test] fn slow() { std::thread::sleep(std::time::Duration::from_secs(3)); }\n');
   const runs = tempDir('runs');
-  const env = { ...envWith(tempDir('target')), TMPDIR: runs, TEMP: runs, TMP: runs };
+  const env = { ...envWith(tempDir('target')), TMPDIR: runs, TEMP: runs, TMP: runs, XDG_CACHE_HOME: runs, LOCALAPPDATA: runs };
   const bounded = (...args) => spawnSync(process.execPath, [path.join(path.dirname(WRAPPER), 'bounded-run.mjs'), ...args], { cwd: crate, encoding: 'utf8', env });
   const first = bounded('run', '--for', '1', process.execPath, WRAPPER, 'cargo', 'test');
   assert.equal(first.status, 75, first.stdout + first.stderr);
