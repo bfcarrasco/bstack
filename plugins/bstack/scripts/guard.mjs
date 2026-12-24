@@ -5,7 +5,7 @@
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
-// without the target lock, foreground waits on cargo builds past the cache lifetime, kills of processes the command does not name, a second judge on a judged head, and a judge after three blocking rounds.
+// without the target lock, foreground waits on builds or checks past the cache lifetime, kills of processes the command does not name, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
 // MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
@@ -436,12 +436,12 @@ function cargoLockRule(c, deps, lineSoFar) {
 }
 
 const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
-const WAITS_ON_BUILDS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
-const waitsOnBuilds = c => (c.cmd === 'node' && WAITS_ON_BUILDS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
+const LONG_SCRIPTS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
+const runsLong = c => (c.cmd === 'node' && LONG_SCRIPTS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
 
 function foregroundWaitRule(c, timeout, background, backgroundOption) {
-  if (background || !(Number(timeout) > MAX_WAIT_MS) || !waitsOnBuilds(c)) return null;
-  return `This call waits on cargo builds in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
+  if (background || !(Number(timeout) > MAX_WAIT_MS) || !runsLong(c)) return null;
+  return `This call waits in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
 // --- saved verdicts and the user-OK line --------------------------------------------------------

@@ -182,7 +182,7 @@ It reads each command line once, as bash, and refuses in it:
 5. `gh api` writes to commit statuses, check runs, rulesets and branch protection. Only the hook writes verdict statuses.
 6. The owner's OK line posted through `gh`, and a posted comment edited or deleted.
 7. Writes to the hook's own files: saved verdicts, merge locks and judge briefs.
-8. `cargo` that writes a shared target dir without the lock script, and a foreground wait on builds that outlasts the context cache.
+8. `cargo` that writes a shared target dir without the lock script, and a foreground wait on builds or checks that outlasts the context cache.
 9. `kill`, `pkill`, `killall` or `taskkill` aimed at `-1`, or at a pid list built while the line runs (`$(...)`, backticks, `xargs`, a loop, or a variable filled by one of them): it can hit processes the agent did not start.
 
 It finds them anywhere in the line: after `&&`, `||`, `;`, `|` or a line break; after `then`, `do`, `{` and the like; after `cd <dir> &&`; behind `env`, `sudo`, `command`, `time`, `nohup` or `VAR=value`; inside `$(...)`, backticks, or the string of `bash -c` or `sh -c`; and with any word in quotes. It refuses a line in which, as bash reads it, a quote or a bracket never closes: what follows could not be checked.

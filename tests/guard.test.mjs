@@ -1407,7 +1407,7 @@ test('#524: the lock and cargo as two commands are stopped with a message that s
   assert.doesNotMatch(decide(shell('cargo test --workspace'), shared) ?? '', /two commands/);
 });
 
-test('a call that waits on cargo builds runs in the background or with a timeout inside the cache lifetime', () => {
+test('a call that waits on builds or checks runs in the background or with a timeout inside the cache lifetime', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
   const call = (command, tool_input) => ({ ...shell(command), tool_input: { command, ...tool_input } });
   const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
