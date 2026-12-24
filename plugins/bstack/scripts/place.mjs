@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Where the orchestrator starts a lane (#325): a slot is one machine and one Claude account.
 //   place.mjs quota [--settings <file>]   probes each Claude account in T3's settings once
-//   place.mjs machines <owner/repo>... [--round <file>]   which machines a round uses (#537)
-//   place.mjs pick [--round <file>] [--queue <file>] [--builders <n>]
+//   place.mjs machines <owner/repo>... [--run <file>] [--round <file>]   which machines a round uses (#537)
+//   place.mjs pick [--run <file>] [--round <file>] [--queue <file>] [--builders <n>]
 // The round is read from stdin without --round: { links, environments, quota, pin?, normal? }, T3's own answers (links,
 // and per machine platform, capabilities, projects and threads). `machines` prints { machines, off, running, skipped, args }:
 // `args` goes to queue.mjs as it is, `skipped` to the report. `pick` places the `start` list of queue.mjs (--queue), or the round's
-// own { repo, tickets }, and prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
+// own { repo, tickets }. --run names a file { environments } with what stays the same for a whole run (platform,
+// capabilities, projects), so a round's own environments need only their threads (#864). `pick` prints { placed, waiting }: per placed ticket its slot, the line the orchestrator posts
 // on it and extra constraints for its brief; per waiting ticket why no machine may take it now. `pin` maps a ticket to
 // the only machine it may run on, `normal` lists those that keep the normal profile where an account has a lean one
 // (#601). A machine's cap counts every lane thread on it. A lane of a repo that builds into a shared target dir (#589)
@@ -23,7 +24,7 @@ import { isLean, normalOf } from './lib/lean.mjs';
 import { capsOf, HOLDS_A_PROCESS, laneOf, laneRef, machineName, plural, repoOfRef, ticketsIn } from './lib/lane-threads.mjs';
 import { realGh, sharedBuilds } from './queue.mjs';
 
-const USAGE = 'usage: place.mjs quota [--settings <file>] | machines <owner/repo>... [--round <file>] | pick [--round <file>] [--queue <file>] [--builders <n>]';
+const USAGE = 'usage: place.mjs quota [--settings <file>] | machines <owner/repo>... [--run <file>] [--round <file>] | pick [--run <file>] [--round <file>] [--queue <file>] [--builders <n>]';
 const CLAUDE_DRIVER = 'claudeAgent';
 const PROBE_ARGS = ['-p', '--model', 'haiku', '--output-format', 'stream-json', '--verbose', '--max-turns', '1'];
 
@@ -337,10 +338,24 @@ function reposOf(input) {
   return [...startsOf(input).map(s => s.repo), ...laneRepos];
 }
 
-function pickCommand(args) {
-  const { round = STDIN, queue, builders, rest } = roundArgs(args, ['round', 'queue', 'builders']);
-  if (rest.length) throw new Error(USAGE);
+export function withRun(round, run) {
+  const fixed = new Map((run.environments ?? []).map(env => [env.environmentId, env]));
+  const unread = (round.environments ?? []).filter(env => !env.error && !env.projects && !fixed.has(env.environmentId));
+  if (unread.length) {
+    throw new Error(`not in the --run file: ${unread.map(env => machineName(env.environmentId)).join(', ')}; add its platform, capabilities and projects there`);
+  }
+  return { ...round, environments: round.environments?.map(env => ({ ...fixed.get(env.environmentId), ...env })) };
+}
+
+function readRound({ round = STDIN, run }) {
   const input = readJson(round);
+  return run ? withRun(input, readJson(run)) : input;
+}
+
+function pickCommand(args) {
+  const { queue, builders, rest, ...files } = roundArgs(args, ['round', 'run', 'queue', 'builders']);
+  if (rest.length) throw new Error(USAGE);
+  const input = readRound(files);
   if (queue) {
     const { start, machines: caps, shared } = readJson(queue);
     Object.assign(input, { start, machines: caps, shared });
@@ -351,8 +366,8 @@ function pickCommand(args) {
 }
 
 function machinesCommand(args) {
-  const { round = STDIN, rest } = roundArgs(args, ['round']);
-  return machines(readJson(round), rest, currentNameOnGithub());
+  const { rest, ...files } = roundArgs(args, ['round', 'run']);
+  return machines(readRound(files), rest, currentNameOnGithub());
 }
 
 const MODES = {
