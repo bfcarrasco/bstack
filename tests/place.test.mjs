@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { accounts, machines, pick as pickRound, quota, quotaOf } from '../plugins/bstack/scripts/place.mjs';
+import { accounts, machines, pick as pickRound, quota, quotaOf, withRun } from '../plugins/bstack/scripts/place.mjs';
 import { plan } from '../plugins/bstack/scripts/queue.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -291,6 +291,34 @@ test('#537: the commands read the round and the queue from files and refuse what
     assert.equal(run(...bad).status, 1, bad.join(' '));
   }
   fs.rmSync(dir, { recursive: true });
+});
+
+// #864: what stays the same for a run is read once, so a round carries only the threads.
+test('#864: a round with only threads places as the full round does, from the file of the run', () => {
+  const dir = tempFolder('place-');
+  const file = (name, value) => { const f = path.join(dir, name); fs.writeFileSync(f, JSON.stringify(value)); return f; };
+  const full = round([env('mach1', { running: [lane('o/r#7')] }), env('mach2')]);
+  const fullFile = file('full.json', full);
+  const runFile = file('run.json', { environments: full.environments.map(({ threads: _, ...fixed }) => fixed) });
+  const small = file('small.json', { ...full, environments: full.environments.map(({ environmentId, threads }) => ({ environmentId, threads })) });
+  const queueFile = file('queue.json', { start: [{ ref: 'o/r#1' }, { ref: 'o/r#2' }], shared: {} });
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
+  for (const args of [['machines', 'o/r'], ['pick', '--queue', queueFile]]) {
+    const wanted = run(...args, '--round', fullFile);
+    assert.equal(wanted.status, 0, wanted.stderr);
+    assert.equal(run(...args, '--run', runFile, '--round', small).stdout, wanted.stdout);
+    assert.notEqual(run(...args, '--round', small).stdout, wanted.stdout);
+  }
+  fs.rmSync(dir, { recursive: true });
+});
+
+test('#864: a machine the run has not read is refused by name; one that did not answer is only off', () => {
+  const run = { environments: [env('mach1')] };
+  assert.throws(() => withRun(round([{ environmentId: 'mach1', threads: [] }, { environmentId: 'mach2', threads: [] }]), run), /not in the --run file: machine mach2;/);
+  const out = machines(withRun(round([{ environmentId: 'mach1', threads: [] }, { environmentId: 'mach2', error: 'timeout' }]), run), ['o/r']);
+  assert.deepEqual([out.machines, out.off], [['mach1'], ['mach2']]);
+  const failed = machines(withRun(round([{ environmentId: 'mach1', error: 'timeout' }, env('mach2')]), run), ['o/r']);
+  assert.deepEqual([failed.machines, failed.off], [['mach2'], ['mach1']]);
 });
 
 // #589: lanes that build into one shared target dir take one builder per machine, across repos.
