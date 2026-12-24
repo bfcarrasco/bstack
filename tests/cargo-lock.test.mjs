@@ -379,6 +379,16 @@ test('#317 real cargo: more worktrees than build slots start cargo run at once, 
   }
 });
 
+test('#861 real cargo: a shell command that builds and then runs the app under the lock gets its own worktree\'s app', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
+  const target = tempDir('cargo-target');
+  const trees = { first: appWorktree('println!("first")'), second: appWorktree('println!("second")') };
+  const app = path.join(target, 'debug', process.platform === 'win32' ? 'branchy.exe' : 'branchy');
+  const buildAndRun = `const run = (...a) => require('child_process').execFileSync(...a, { stdio: 'inherit' }); run('cargo', ['build', '--offline', '--quiet']); run(process.argv[1], []);`;
+  const ran = [];
+  for (const tree of ['first', 'second', 'first']) ran.push((await wrapped([process.execPath, '-e', buildAndRun, app], { cwd: trees[tree], targetDir: target })).stdout.trim());
+  assert.deepEqual(ran, ['first', 'second', 'first']);
+});
+
 test('real cargo: a wrapped cargo run of an app that keeps running does not hold up other worktrees, nor a second run of its own', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
   const target = tempDir('cargo-target');
   const worktree = appWorktree('println!("server listening"); if std::env::args().len() == 1 { std::io::stdin().read_line(&mut String::new()).unwrap(); println!("server stopped"); }');

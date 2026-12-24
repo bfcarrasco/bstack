@@ -8,7 +8,8 @@
 // RUSTC_WORKSPACE_WRAPPER too, and every slot has that pass-through program at its own path. Clippy, whose
 // cargo command sets that variable itself, gets the slot as a --cfg, which it records with its result. A
 // worktree that takes a slot over has its workspace sources marked as changed; so has a command that
-// cannot use a slot, when another worktree built last.
+// cannot use a slot, when another worktree built last. A program other than cargo, such as a shell that
+// builds and copies the app, counts as one: the workspace of the current directory is marked.
 // The app of a `cargo run` may run for hours and cargo builds every worktree's app at one path, so cargo starts this script as
 // its runner: under the lock it starts a copy of the app just built, then releases the lock.
 // With BSTACK_APP_RUNNER, a command as a JSON list, cargo hands the app to that command under the lock instead (the preview launcher, #528).
@@ -263,6 +264,11 @@ function ownBuild(program, args, target) {
   return { args, env };
 }
 
+function ownBuildInside(args, target) {
+  markSourcesChanged(workspaceOf('cargo', []), target);
+  return { args, env: process.env };
+}
+
 function run(program, args, onSpawn = () => {}, env = process.env, argv0 = undefined) {
   return new Promise(resolve => {
     process.on('SIGINT', () => {});
@@ -333,7 +339,7 @@ async function main([program, ...args]) {
   fs.mkdirSync(path.dirname(lock), { recursive: true });
   await acquire(lock);
   try {
-    const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(givenRunner || ownAppRunner(lock))) : args, path.dirname(lock)) : { args, env: process.env };
+    const own = isCargo(program) ? ownBuild(program, startsApp ? withConfig(args, runnerSetting(givenRunner || ownAppRunner(lock))) : args, path.dirname(lock)) : ownBuildInside(args, path.dirname(lock));
     return await run(program, own.args, childPid => recordChild(lock, childPid), own.env);
   } finally {
     release(lock);
