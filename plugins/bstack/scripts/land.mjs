@@ -630,12 +630,13 @@ function failure(e, argv) {
 const COMMANDS = { ship, wait: waitFor, clean: ({ pr }, deps) => clean({ ...repoHere(deps), pr }, deps) };
 
 const FETCH_AGAIN_MS = 3000;
-const REF_NOT_SEEN_YET = /couldn't find remote ref/i;
+const PASSING_FETCH_ERROR = /couldn't find remote ref|cannot lock ref/i;
 
-// GitHub can list a ref a moment before it serves it, and the network can drop a fetch: one fetch more, a moment later (#634).
+// GitHub can list a ref a moment before it serves it (#634), the network can drop a fetch, and another lane's fetch in the same
+// clone can hold the ref (#848): one fetch more, a moment later.
 const fetchTwice = (git, hold) => (args, options) => {
   try { return git(args, options); } catch (e) {
-    if (args[0] !== 'fetch' || !(REF_NOT_SEEN_YET.test(String(e?.message)) || unreachable(e))) throw e;
+    if (args[0] !== 'fetch' || !(PASSING_FETCH_ERROR.test(String(e?.message)) || unreachable(e))) throw e;
     hold(FETCH_AGAIN_MS);
     return git(args, options);
   }
