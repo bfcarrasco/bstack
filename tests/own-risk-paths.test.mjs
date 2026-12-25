@@ -16,10 +16,8 @@ const gateFiles = [
   `${LIB}/verdicts.mjs`,
   'plugins/bstack/scripts/risk-tier.mjs',
   'plugins/bstack/hooks/hooks.json',
-  'plugins/bstack/skills/verify/browser-check-run.mjs',
   'plugins/bstack/skills/verify/browser-check.js',
   'plugins/bstack/skills/verify/browser-status.mjs',
-  'plugins/bstack/skills/verify/find-browser.mjs',
 ];
 const decidesNothing = ['cache.mjs', 'cargo.mjs', 'decisive.mjs', 'land-cleanup.mjs', 'land-merge.mjs', 'lane-threads.mjs', 'lean.mjs', 'leftover-folders.mjs', 'private-names.mjs', 'prune-lanes.mjs'].map(f => `${LIB}/${f}`);
 const listed = pathMatcher(extraPaths);

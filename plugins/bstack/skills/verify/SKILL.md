@@ -53,9 +53,9 @@ A new page or a redesign: within the same two rounds, a fresh subagent that did 
 
 ### When the browser does not work
 
-- **No `preview_*` tools, or no T3 Code window open**: run the headless [browser-check-run.mjs](browser-check-run.mjs), `node "<this skill's folder>/browser-check-run.mjs" <origin> /changed --screenshots`; it finds an installed Chromium itself, and its usage line names the login options.
+- **No `preview_*` tools, or no T3 Code window open**: there is no browser to check in.
 - **Clicks and snapshots time out while opening and evaluating work**: T3's window is hidden and its desktop stops drawing it. On Hyprland the window rule `render_unfocused = true` for class `com.t3tools.T3Code` cures it; tell the owner.
-- **Neither works**: say plainly that no browser check was made and why. The builder writes it in the PR's Verification; the judge answers UNPROVEN for each criterion that needs it. Never call it a pass, and never put reading the code in its place.
+- **It stays that way**: say plainly that no browser check was made and why. The builder writes it in the PR's Verification; the judge answers UNPROVEN for each criterion that needs it. Never call it a pass, and never put reading the code in its place.
 
 ### Finish
 

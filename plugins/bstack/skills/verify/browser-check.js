@@ -1,4 +1,4 @@
-(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, here = false, statics = true, sweep = true, keys = false } = {}) => {
+(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, here = false, statics = true, sweep = true, keys = false } = {}) => {
   const IGNORED = '[hidden], [aria-hidden="true"], dialog:not([open]), template';
   const PLACEHOLDER = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}/g;
   const CONTROLS = 'input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea';
@@ -41,12 +41,6 @@
   const statusRefusal = (status, path) => {
     if (!status) return `${path} did not tell its status to the browser; there is no result for it`;
     if (status >= 400) return `${path} answered ${status} without a page to check`;
-  };
-
-  const openHere = async width => {
-    await resize(width);
-    await freeze(document);
-    return { doc: document, size: resize, close() {} };
   };
 
   const openAsShown = async path => {
@@ -102,10 +96,7 @@
     return { doc, size: async w => { frame.style.width = `${w}px`; }, close: () => frame.remove() };
   };
 
-  const open = (path, width) => {
-    if (here) return openAsShown(path);
-    return resize ? openHere(width) : openInFrame(path, width);
-  };
+  const open = (path, width) => (here ? openAsShown(path) : openInFrame(path, width));
 
   const overflow = doc => {
     const root = doc.documentElement;

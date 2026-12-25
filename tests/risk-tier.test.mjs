@@ -554,7 +554,7 @@ test('a stylesheet listed in risk-paths stays tier 2', () => {
 });
 
 test('a new file that removes files at runtime is tier 2 with a reason that does not read as a deletion', () => {
-  const p = 'plugins/bstack/skills/verify/browser-check-run.mjs';
+  const p = 'plugins/bstack/skills/verify/browser-status.mjs';
   const r = riskTier(file(p, { created: true, add: ['fs.rmSync(tmp, { recursive: true, force: true });'] }));
   assert.equal(r.tier, 2);
   assert.deepEqual(r.reasons, [`code that removes files: ${p}`]);
