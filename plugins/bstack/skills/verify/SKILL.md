@@ -38,7 +38,7 @@ When the diff touches HTML, CSS, templates or client JS, check each changed page
 
 ### Count
 
-Store the check once per origin, in any of its tabs: `preview_evaluate` with `localStorage.bstackCheck = String(<the text of browser-check.js>)`, the file [browser-check.js](browser-check.js). Every tab of that origin then runs it without the text. For each changed page, in the desktop tab: `(0, eval)(localStorage.bstackCheck)({ paths: ['/changed'] }).then(r => JSON.stringify(r))`. It loads the page in frames off screen, so the tab keeps its size. One call may last at most 15 s: give a slow page a call of its own. The result:
+Store the check once per origin, in any of its tabs: `preview_evaluate` with `localStorage.bstackCheck = String(<the text of browser-check.js>)`, the file [browser-check.js](browser-check.js), pasted as code, without quotes around it. Every tab of that origin then runs it without the text. For each changed page, in the desktop tab: `(0, eval)(localStorage.bstackCheck)({ paths: ['/changed'] }).then(r => JSON.stringify(r))`. It loads the page in frames off screen, so the tab keeps its size. One call may last at most 15 s: give a slow page a call of its own. The result:
 - `pages`: the pages checked.
 - `findings`: overflow at 375, 768 and 1280 px, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
 - `breakpoints`: each grid or flex-wrap switch from 320 to 1600 px with its narrowest column in ch. A report, not a gate.
@@ -47,7 +47,7 @@ It fails with a message, never with an empty result, on a page that refuses fram
 
 ### Look
 
-The check finds only what can be counted. Take a `preview_snapshot` with `includeImage: true` of each changed page in both tabs, scroll for the rest of a long page, and read `consoleEntries` in the same answer: an error the change introduced is a finding. For failed requests evaluate `JSON.stringify(performance.getEntriesByType('resource').filter(e => e.responseStatus >= 400).map(e => e.name))`; the snapshot may leave `networkEntries` out. Use what changed: click it, fill it in, see the result. Compare with the request and any sketch or picture attached to it, fix what looks worst, and look again: at most two rounds.
+The check finds only what can be counted. Take a `preview_snapshot` with `includeImage: true` of each changed page in both tabs, scroll for the rest of a long page, and read `consoleEntries` in the same answer: an error the change introduced is a finding. For failed requests evaluate `JSON.stringify(performance.getEntriesByType('resource').filter(e => e.responseStatus >= 400).map(e => e.name))`; the snapshot may leave `networkEntries` out. When it lists `consoleEntries` under `omitted`, load the page in a fresh tab and read them there; still omitted, say so. Use what changed: click it, fill it in, see the result. Compare with the request and any sketch or picture attached to it, fix what looks worst, and look again: at most two rounds.
 
 A new page or a redesign: within the same two rounds, a fresh subagent that did not build it critiques the pages once, given only their addresses and the request. A small tweak needs none.
 
