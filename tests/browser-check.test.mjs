@@ -7,8 +7,8 @@ const source = fs.readFileSync(new URL('../plugins/bstack/skills/verify/browser-
 
 test('browser check is one expression, so an agent can inject the file followed by its arguments', async () => {
   assert.equal(typeof vm.runInNewContext(source), 'function');
-  const result = await vm.runInNewContext(`${source.trimEnd()}({ paths: [] })`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { pages: [], findings: [], breakpoints: [] });
+  const result = await vm.runInNewContext(`${source.trimEnd()}({ paths: [] })`, { location: {} });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { pages: [], widths: [375, 768, 1280], statics: true, findings: [], breakpoints: [] });
 });
 
 test('browser check fixtures exist', () => {
@@ -76,13 +76,16 @@ const shown = status => {
     createTreeWalker: () => ({ nextNode: () => null }),
   };
   const window = { performance: { getEntriesByType: () => [{ responseStatus: status }] } };
-  return vm.runInNewContext(source, { document, window, innerWidth: 375, NodeFilter: {}, location: { pathname: '/orders', search: '?q=1' } });
+  return vm.runInNewContext(source, { document, window, innerWidth: 375, NodeFilter: {}, location: { origin: 'http://app.test', pathname: '/orders', search: '?q=1' } });
 };
 
 test('browser check with { here: true } measures the page as it stands, under its own address and width', async () => {
   const result = await shown(200)({ here: true, paths: ['/claimed'], widths: [1280] });
   assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+    origin: 'http://app.test',
     pages: ['/orders?q=1'],
+    widths: [375],
+    statics: true,
     findings: [{ check: 'overflow', path: '/orders?q=1', width: 375, scrollWidth: 500, clientWidth: 375, elements: [] }],
     breakpoints: [],
   });

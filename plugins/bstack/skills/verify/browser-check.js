@@ -221,5 +221,5 @@
     }
     if (sweep) report.push(...await breakpoints(path));
   }
-  return { pages: paths, findings, breakpoints: report };
+  return { origin: location.origin, pages: paths, widths, statics, findings, breakpoints: report };
 })

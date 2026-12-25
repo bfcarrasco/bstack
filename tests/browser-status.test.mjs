@@ -290,14 +290,16 @@ function postResults(head, { base, sha = commit, pr = '12' } = {}) {
   const run = spawnSync(process.execPath, [STATUS, '--pr', pr, '--sha', sha, ...save('head', head), ...save('base', base ?? [])], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
   return { ...run, post: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' };
 }
-const measured = (pages, ...findings) => ({ pages, findings });
+const measured = (pages, ...findings) => ({ origin: 'http://head.localhost:4000', pages, widths: [375, 768, 1280], statics: true, findings });
+const onBase = result => ({ ...result, origin: 'http://base.localhost:4001' });
+const inPlace = (width, ...findings) => ({ ...measured(['/'], ...findings), widths: [width], statics: width === 375 });
 
 test('#867: measured results post success without new findings and failure with one, and results of several files count together', () => {
   const old = measured(['/'], found('x'), overflow(375, 500));
-  const same = postResults([old], { base: [old] });
+  const same = postResults([old], { base: [onBase(old)] });
   assert.equal(same.status, 0, same.stderr);
   assert.match(same.post, /state=success.*description=1 page checked, 0 new findings: \//);
-  const more = postResults([old, measured(['/orders'], overflow(1280, 1300, '/orders'))], { base: [old] });
+  const more = postResults([old, measured(['/orders'], overflow(1280, 1300, '/orders'))], { base: [onBase(old)] });
   assert.equal(more.status, 1, more.stderr);
   assert.match(more.post, /state=failure.*description=2 pages checked, 1 new finding: \/ \/orders/);
   assert.match(postResults([old]).post, /2 new findings/);
@@ -310,9 +312,12 @@ test('#867: a result that is missing, malformed or measured at another commit po
     [['null'], {}, /names no page/],
     [[''], {}, /is no result/],
     [[{ findings: [] }], {}, /names no page/],
+    [[{ ...clean, origin: undefined }], {}, /`origin` is missing/],
+    [[{ ...clean, widths: [] }], {}, /`widths` names no width/],
+    [[{ ...clean, statics: undefined }], {}, /`statics` is missing/],
     [[measured([])], {}, /names no page/],
     [[measured(['orders'])], {}, /names no page/],
-    [[{ pages: ['/'] }], {}, /`findings` is missing/],
+    [[{ ...clean, findings: undefined }], {}, /`findings` is missing/],
     [[measured(['/'], null)], {}, /a finding lacks/],
     [[measured(['/'], { check: 'href-hash', path: '/' })], {}, /keys: true/],
     [[measured(['/'], { ...overflow(375, 500), scrollWidth: '500' })], {}, /a finding lacks/],
@@ -446,5 +451,28 @@ test('#559: in a browser, a basic-auth login in the address opens the head and t
     const refused = await runnerAt(origin, '/locked/moved', '--pr', '12');
     assert.equal(refused.code, 2, refused.stdout);
     assert.match(refused.stderr, /401/);
+  }
+});
+
+test('#867: one result per width counts as a whole, and a width, a side or the static checks left out post nothing', () => {
+  const all = [inPlace(375, overflow(375, 592)), inPlace(768), inPlace(1280)];
+  const clean = [inPlace(375), inPlace(768), inPlace(1280)];
+  const whole = postResults(all, { base: clean.map(onBase) });
+  assert.equal(whole.status, 1, whole.stderr);
+  assert.match(whole.post, /state=failure.*1 page checked, 1 new finding/);
+  for (const [head, base, why] of [
+    [all.slice(1), clean.map(onBase), /\/ was not measured at 375 px/],
+    [all.slice(2), undefined, /\/ was not measured at 375, 768 px/],
+    [clean, clean.slice(0, 2).map(onBase), /\/ was not measured at 1280 px/],
+    [all, all, /same server/],
+    [all, all.map(r => ({ ...r, origin: 'http://127.0.0.1:4000' })), /same server/],
+    [[all[0], onBase(all[1]), all[2]], undefined, /several servers/],
+    [all.map(r => ({ ...r, statics: false })), undefined, /exactly one result with \{ statics: true \}/],
+    [all.map(r => ({ ...r, statics: true })), undefined, /exactly one result/],
+  ]) {
+    const run = postResults(head, { base });
+    assert.equal(run.status, 2, String(why));
+    assert.match(run.stderr, why);
+    assert.equal(run.post, '', String(why));
   }
 });

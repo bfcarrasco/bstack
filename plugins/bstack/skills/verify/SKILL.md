@@ -63,9 +63,9 @@ The builder leaves one tab open on the changed page, shown with `preview_open` o
 
 ### Record it on the PR
 
-Optional proof, never a merge requirement: the status `bstack/browser`. After the push, run the check with `keys: true` and `sweep: false` on the PR's head and on the base. Write each returned JSON unchanged to a file outside the repo, then from the PR's clean checkout: `node "<this skill's folder>/browser-status.mjs" --pr <n> --sha <the commit you measured> --head head.json --base base.json`. Give `--head` and `--base` again for each further file; for `{ here: true }` results, one per width, with `statics: false` except at 375.
+Optional proof, never a merge requirement: the status `bstack/browser`. After the push, run the check with `keys: true` and `sweep: false` on the PR's head and on the base. Write each returned JSON unchanged to a file outside the repo, then from the PR's clean checkout: `node "<this skill's folder>/browser-status.mjs" --pr <n> --sha <the commit you measured> --head head.json --base base.json`. Give `--head` and `--base` again for each further file; for `{ here: true }` results, one per width, with `statics: false` except at 375; all three widths are needed.
 
-It posts success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base does not have, every finding is new. Overflow is compared by size alone, per page and width: a new one narrower than the page's old one is not reported. Inputs without a label and `href="#"` links are compared by what they are and how many there are, not by id. A result it cannot read, another commit or an unclean tree posts nothing (exit 2).
+It posts success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base does not have, every finding is new. Overflow is compared by size alone, per page and width: a new one narrower than the page's old one is not reported. Inputs without a label and `href="#"` links are compared by what they are and how many there are, not by id. A result it cannot read, a page without all three widths, a base from the server under test, another commit or an unclean tree posts nothing (exit 2).
 
 ## Verdict language
 
