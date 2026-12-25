@@ -1,4 +1,4 @@
-(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, statics = true, sweep = true, keys = false } = {}) => {
+(async ({ paths = [location.pathname + location.search], widths = [375, 768, 1280], range = [320, 1600], height = 900, resize, here = false, statics = true, sweep = true, keys = false } = {}) => {
   const IGNORED = '[hidden], [aria-hidden="true"], dialog:not([open]), template';
   const PLACEHOLDER = /\{\{[\s\S]*?\}\}|\{%[\s\S]*?%\}|\$\{[^}]*\}/g;
   const CONTROLS = 'input:not([type="hidden"], [type="submit"], [type="button"], [type="reset"], [type="image"]), select, textarea';
@@ -37,10 +37,23 @@
     return doc.fonts?.ready;
   };
 
+  const statusOf = win => win?.performance?.getEntriesByType('navigation')[0]?.responseStatus;
+  const statusRefusal = (status, path) => {
+    if (!status) return `${path} did not tell its status to the browser; there is no result for it`;
+    if (status >= 400) return `${path} answered ${status} without a page to check`;
+  };
+
   const openHere = async width => {
     await resize(width);
     await freeze(document);
     return { doc: document, size: resize, close() {} };
+  };
+
+  const openAsShown = async path => {
+    const refused = statusRefusal(statusOf(window), path);
+    if (refused) throw new Error(refused);
+    await freeze(document);
+    return { doc: document, close() {} };
   };
 
   const REST_MS = 300;
@@ -62,15 +75,13 @@
   };
 
   const refusal = async (frame, path) => {
-    if (!frame.contentDocument) return `${path} refuses framing (X-Frame-Options or CSP frame-ancestors) or is on another origin; the check loads each page in an iframe`;
+    if (!frame.contentDocument) return `${path} refuses framing (X-Frame-Options or CSP frame-ancestors) or is on another origin; open it in a tab of its own size and check it there with { here: true }`;
     await settle(frame);
     const win = frame.contentWindow;
     const landed = win?.location && new URL(win.location.href);
-    const status = win?.performance?.getEntriesByType('navigation')[0]?.responseStatus;
-    if (!landed) return `${path} cannot be read in the frame; use the headless check`;
-    if (!samePage(landed, new URL(path, location.href))) return `${path} redirected to ${landed.pathname + landed.search}; pass the page it lands on, or run the headless check, which can sign in`;
-    if (!status) return `${path} did not tell its status to the browser; use the headless check`;
-    if (status >= 400) return `${path} answered ${status} without a page to check`;
+    if (!landed) return `${path} cannot be read in the frame; open it in a tab of its own size and check it there with { here: true }`;
+    if (!samePage(landed, new URL(path, location.href))) return `${path} redirected to ${landed.pathname + landed.search}; pass the page it lands on, or sign in first`;
+    return statusRefusal(statusOf(win), path);
   };
 
   const openInFrame = async (path, width) => {
@@ -91,7 +102,10 @@
     return { doc, size: async w => { frame.style.width = `${w}px`; }, close: () => frame.remove() };
   };
 
-  const open = (path, width) => (resize ? openHere(width) : openInFrame(path, width));
+  const open = (path, width) => {
+    if (here) return openAsShown(path);
+    return resize ? openHere(width) : openInFrame(path, width);
+  };
 
   const overflow = doc => {
     const root = doc.documentElement;
@@ -190,6 +204,11 @@
     return [...merged.values()];
   };
 
+  if (here) {
+    paths = [location.pathname + location.search];
+    widths = [innerWidth];
+    sweep = false;
+  }
   const findings = [];
   const report = [];
   for (const path of paths) {
@@ -202,5 +221,5 @@
     }
     if (sweep) report.push(...await breakpoints(path));
   }
-  return { findings, breakpoints: report };
+  return { pages: paths, findings, breakpoints: report };
 })

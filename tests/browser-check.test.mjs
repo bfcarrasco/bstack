@@ -8,7 +8,7 @@ const source = fs.readFileSync(new URL('../plugins/bstack/skills/verify/browser-
 test('browser check is one expression, so an agent can inject the file followed by its arguments', async () => {
   assert.equal(typeof vm.runInNewContext(source), 'function');
   const result = await vm.runInNewContext(`${source.trimEnd()}({ paths: [] })`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { findings: [], breakpoints: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), { pages: [], findings: [], breakpoints: [] });
 });
 
 test('browser check fixtures exist', () => {
@@ -64,3 +64,31 @@ for (const [way, [page, message]] of Object.entries(ways)) {
     await assert.rejects(framed(page)({ paths: ['/page'] }), message);
   });
 }
+
+const shown = status => {
+  const root = { scrollWidth: 500, clientWidth: 375 };
+  const document = {
+    documentElement: root,
+    head: { append() {} },
+    body: { querySelectorAll: () => [] },
+    createElement: () => ({}),
+    querySelectorAll: () => [],
+    createTreeWalker: () => ({ nextNode: () => null }),
+  };
+  const window = { performance: { getEntriesByType: () => [{ responseStatus: status }] } };
+  return vm.runInNewContext(source, { document, window, innerWidth: 375, NodeFilter: {}, location: { pathname: '/orders', search: '?q=1' } });
+};
+
+test('browser check with { here: true } measures the page as it stands, under its own address and width', async () => {
+  const result = await shown(200)({ here: true, paths: ['/claimed'], widths: [1280] });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
+    pages: ['/orders?q=1'],
+    findings: [{ check: 'overflow', path: '/orders?q=1', width: 375, scrollWidth: 500, clientWidth: 375, elements: [] }],
+    breakpoints: [],
+  });
+});
+
+test('browser check with { here: true } rejects an error page and a page without a status', async () => {
+  await assert.rejects(shown(404)({ here: true }), /^Error: \/orders\?q=1 answered 404/);
+  await assert.rejects(shown(0)({ here: true }), /did not tell its status/);
+});

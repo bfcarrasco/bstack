@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { newFindings, recordBrowserCheck } from '../plugins/bstack/skills/verify/browser-status.mjs';
 import { findBrowser } from '../plugins/bstack/skills/verify/find-browser.mjs';
 
+const STATUS = fileURLToPath(new URL('../plugins/bstack/skills/verify/browser-status.mjs', import.meta.url));
 const RUNNER = fileURLToPath(new URL('../plugins/bstack/skills/verify/browser-check-run.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
 const OTHER = 'b'.repeat(40);
@@ -277,6 +278,57 @@ function runnerWith(env, ...args) {
 
 const hasNoBrowser = async () => /^no browser found/.test((await runner('/clean')).stderr);
 const skip = await hasNoBrowser() && 'no browser on this machine; set BROWSER_CHECK_BROWSER to run the browser tests';
+
+function postResults(head, { base, sha = commit, pr = '12' } = {}) {
+  const dir = tempFolder('results-');
+  const save = (name, results) => results.flatMap((result, i) => {
+    const file = path.join(dir, `${name}-${i}.json`);
+    fs.writeFileSync(file, typeof result === 'string' ? result : JSON.stringify(result));
+    return [`--${name}`, file];
+  });
+  fs.rmSync(calls, { force: true });
+  const run = spawnSync(process.execPath, [STATUS, '--pr', pr, '--sha', sha, ...save('head', head), ...save('base', base ?? [])], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  return { ...run, post: fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '' };
+}
+const measured = (pages, ...findings) => ({ pages, findings });
+
+test('#867: measured results post success without new findings and failure with one, and results of several files count together', () => {
+  const old = measured(['/'], found('x'), overflow(375, 500));
+  const same = postResults([old], { base: [old] });
+  assert.equal(same.status, 0, same.stderr);
+  assert.match(same.post, /state=success.*description=1 page checked, 0 new findings: \//);
+  const more = postResults([old, measured(['/orders'], overflow(1280, 1300, '/orders'))], { base: [old] });
+  assert.equal(more.status, 1, more.stderr);
+  assert.match(more.post, /state=failure.*description=2 pages checked, 1 new finding: \/ \/orders/);
+  assert.match(postResults([old]).post, /2 new findings/);
+});
+
+test('#867: a result that is missing, malformed or measured at another commit posts nothing and exits 2', () => {
+  const clean = measured(['/']);
+  for (const [head, options, why] of [
+    [['not json'], {}, /is no result of browser-check\.js/],
+    [['null'], {}, /names no page/],
+    [[''], {}, /is no result/],
+    [[{ findings: [] }], {}, /names no page/],
+    [[measured([])], {}, /names no page/],
+    [[measured(['orders'])], {}, /names no page/],
+    [[{ pages: ['/'] }], {}, /`findings` is missing/],
+    [[measured(['/'], null)], {}, /a finding lacks/],
+    [[measured(['/'], { check: 'href-hash', path: '/' })], {}, /keys: true/],
+    [[measured(['/'], { ...overflow(375, 500), scrollWidth: '500' })], {}, /a finding lacks/],
+    [[measured(['/'], overflow(375, 500, '/other'))], {}, /a finding lacks/],
+    [[clean], { base: ['{}'] }, /names no page/],
+    [[clean], { sha: OTHER }, /not posted: the pages were measured at bbbb/],
+    [[clean], { sha: 'main' }, /usage/],
+    [[clean], { pr: 'abc' }, /usage/],
+    [[], {}, /usage/],
+  ]) {
+    const run = postResults(head, options);
+    assert.equal(run.status, 2, String(why));
+    assert.match(run.stderr, why);
+    assert.equal(run.post, '', String(why));
+  }
+});
 
 test('#578: the runner on a machine without a browser posts failure with no browser found, and exits 2', { skip: process.platform === 'darwin' && 'macOS candidates are fixed /Applications paths' }, async () => {
   const tools = path.join(bin, 'tools');

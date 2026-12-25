@@ -27,30 +27,45 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 
 ## UI changes
 
-When the diff touches HTML, CSS, templates or client JS, run [browser-check-run.mjs](browser-check-run.mjs), next to this skill file: `node "<this skill's folder>/browser-check-run.mjs" <origin> /changed /other` (Node 22; it finds Chrome, Edge or Chromium, also in Playwright's cache, or takes `--browser <exe>`). It loads pages top-level. Behind a login add `--login /login --user <u> --password <p>` or `--cookie <name>=<value>`; seed data via its forms with `curl -F` on localhost. With only browser tools, evaluate [browser-check.js](browser-check.js) then `({ paths: ['/changed'] })` on a same-origin page. It returns JSON:
-- `findings`: overflow per width, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
+When the diff touches HTML, CSS, templates or client JS, check each changed page in T3 Code's built-in browser (the `preview_*` tools; load them with ToolSearch when only their names show). This is a standing request of the owner for every UI change, for builder and judge alike, without a mention of a browser.
+
+### Open the page
+
+1. The app's address is `port` in `.preview/server.json` (`{ url, port, pid }`). Without that file, or as the judge, start the app as under Start safely, on fixture data only.
+2. Open one tab per screen size, a phone at 375x800 and a desktop at 1280x850: `preview_open` with the page's `url`, `open: false`, `reuseExistingTab: false`, `profileId: "incognito"`, then at once `preview_resize` with `mode: "freeform"`. Resize a tab only that once: later resizes can get stuck. Confirm with `preview_evaluate` `innerWidth`; a wrong size means close it and open a new tab. To compare with the base, serve the base commit on another port with the same data and give it tabs of its own. Two ports on one host share cookies: behind a login open them as `head.localhost` and `base.localhost`.
+3. Pass your own `tabId` in every call: other agents and the owner have tabs in the same thread. Never act on or close a tab you did not open.
+4. Behind a login, sign in through the form with `preview_act`, once per tab if the tabs do not share it. After each page load click something before you type, else the first letters are lost. Answer a native dialog with `preview_dialog`.
+
+### Count
+
+Store the check once per origin, in any of its tabs: `preview_evaluate` with `localStorage.bstackCheck = String(<the text of browser-check.js>)`, the file [browser-check.js](browser-check.js). Every tab of that origin then runs it without the text. For each changed page, in the desktop tab: `(0, eval)(localStorage.bstackCheck)({ paths: ['/changed'] }).then(r => JSON.stringify(r))`. It loads the page in frames off screen, so the tab keeps its size. One call may last at most 15 s: give a slow page a call of its own. The result:
+- `pages`: the pages checked.
+- `findings`: overflow at 375, 768 and 1280 px, duplicate ids, inputs without a label, `href="#"`, leftover template placeholders. One the change introduced is a FAIL.
 - `breakpoints`: each grid or flex-wrap switch from 320 to 1600 px with its narrowest column in ch. A report, not a gate.
-- `redirects`: only when a path redirects within its origin: the path, and the page it `landed` on, which is the page checked. A landing page that shows a password field, a redirect to another origin and a redirect loop end with exit 2.
 
-The runner reads each page once it is at rest: no request under way and no timer about to fire, for at most 2 s after it loaded; that wait does not count towards `--timeout`. Content that comes later, over a socket or event stream, from a repeat of an interval, from an animation, or after a click is not checked: show that another way.
+It fails with a message, never with an empty result, on a page that refuses framing, ended on another page, or answered with an error. It reads a frame once the page has been still for 300 ms. For an app that refuses framing (many with a login do), or a page that draws its content later or after a click, use the check in place: open the page in both tabs, and in a third at 768x1000, wait until it shows what it should, and run the check with `{ here: true }` in each. It checks the page as it stands, at that tab's width, and reports no breakpoints.
 
-On a PR add `--pr <n> --base <origin>` after the push: the base commit served on another port, with the same data. The runner then posts the status `bstack/browser` on the head: success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base answers with 404, every finding is new. Sideways overflow is compared by size alone, per page and width: new when the base does not overflow there, or overflows less. So a new overflow narrower than one the page already had is not reported, and an old one that moved further out counts as new. Inputs without a label and `href="#"` links are compared by what they are (tag, type, name, placeholder; a link by its text, title and `aria-label`) and how many there are, not by id. So swapping one for another of the same kind is not reported. It needs a clean tree at the PR's head, else it says why and posts nothing (exit 2).
+### Look
 
-### Look at the page
+The check finds only what can be counted. Take a `preview_snapshot` with `includeImage: true` of each changed page in both tabs, scroll for the rest of a long page, and read `consoleEntries` in the same answer: an error the change introduced is a finding. For failed requests evaluate `JSON.stringify(performance.getEntriesByType('resource').filter(e => e.responseStatus >= 400).map(e => e.name))`; the snapshot may leave `networkEntries` out. Use what changed: click it, fill it in, see the result. Compare with the request and any sketch or picture attached to it, fix what looks worst, and look again: at most two rounds.
 
-The check finds only what can be counted, so look too. `--screenshots` saves a full-page PNG of each page at 375 and 1280 px in a new temp folder and names the files under `screenshots` in the JSON; what a page scrolls inside an element shows only its visible part. Open every one, compare it with the request and any sketch or picture attached to it, fix what looks worst, and look again: at most two rounds. In T3's preview, a `preview_snapshot` of the changed page serves the same end.
+A new page or a redesign: within the same two rounds, a fresh subagent that did not build it critiques the pages once, given only their addresses and the request. A small tweak needs none.
 
-A new page or a redesign: within the same two rounds, a fresh subagent that did not build it critiques the screenshots once, given only them and the request. A small tweak needs none. Remove the folder when done.
+### When the browser does not work
 
-### In T3's preview browser
+- **No `preview_*` tools, or no T3 Code window open**: run the headless [browser-check-run.mjs](browser-check-run.mjs), `node "<this skill's folder>/browser-check-run.mjs" <origin> /changed --screenshots`; it finds an installed Chromium itself, and its usage line names the login options.
+- **Clicks and snapshots time out while opening and evaluating work**: T3's window is hidden and its desktop stops drawing it. On Hyprland the window rule `render_unfocused = true` for class `com.t3tools.T3Code` cures it; tell the owner.
+- **Neither works**: say plainly that no browser check was made and why. The builder writes it in the PR's Verification; the judge answers UNPROVEN for each criterion that needs it. Never call it a pass, and never put reading the code in its place.
 
-A standing request of the owner for every UI change, without a mention of a browser. It applies only where this thread has T3's `preview_*` tools, and never to the judge, who runs the headless check above, as does an agent without those tools or whose preview fails.
+### Finish
 
-1. The app's address is `port` in `.preview/server.json` (`{ url, port, pid }`). Without that file, start the app as under Start safely, on fixture data only; the rules there hold unchanged.
-2. `preview_status` first. Open the tab with `preview_open` and `target: { kind: "environment-port", port, path: "/changed" }`, so it shows the changed page with the change visible. `preview_open` reuses your current tab by default; a tab the owner drives (`control.owner` not `agent`) is not yours: pass `reuseExistingTab: false` to open a new one next to it.
-3. Run the check in that tab: `preview_evaluate` with the text of [browser-check.js](browser-check.js) followed by `({ paths: ['/changed', '/other'] }).then(r => JSON.stringify(r))`, once for the whole list of changed pages. It frames each page off screen, so the tab is not resized: do not resize it. If you did, end with `preview_resize` `{ mode: "fill" }` and read `preview_status`: while the panel is not on screen `fill` may not take effect (the page stays at the old width), and then say so in the answer.
-4. The result is the same JSON as the headless run. On the clean and defect pages in `tests/fixtures/browser-check` both runs give the same findings and breakpoints. The headless run loads each page top-level and signs in with `--login` or `--cookie`, the preview check frames it, so it reads the framed page itself once it has been still for 300 ms: where it landed, and the status of its navigation. A page that refuses framing, that ended on another page (a server redirect, a script, a meta refresh or a client route, to a login or elsewhere), that answers 401, 404 or any other error, or whose status the browser does not tell, fails there with a message, never with an empty result. On such a message the headless run counts.
-5. Leave the tab open on the changed page when you give the answer: the owner reads the result with the page in the panel. Close only extra tabs you opened and never the owner's. The app stays running while the tab shows it: the launcher stops it when the thread settles; one you started yourself, say how to stop it.
+The builder leaves one tab open on the changed page, shown with `preview_open` on its `tabId`, so the owner sees the page with the answer; the app stays running while the tab shows it, and the launcher stops it when the thread settles (one you started yourself: say how to stop it). Close your other tabs with `t3_preview_close`. The judge closes all of its own.
+
+### Record it on the PR
+
+Optional proof, never a merge requirement: the status `bstack/browser`. After the push, run the check with `keys: true` and `sweep: false` on the PR's head and on the base. Write each returned JSON unchanged to a file outside the repo, then from the PR's clean checkout: `node "<this skill's folder>/browser-status.mjs" --pr <n> --sha <the commit you measured> --head head.json --base base.json`. Give `--head` and `--base` again for each further file; for `{ here: true }` results, one per width, with `statics: false` except at 375.
+
+It posts success when no page has a finding the base lacks, else failure. Without `--base`, or on a page the base does not have, every finding is new. Overflow is compared by size alone, per page and width: a new one narrower than the page's old one is not reported. Inputs without a label and `href="#"` links are compared by what they are and how many there are, not by id. A result it cannot read, another commit or an unclean tree posts nothing (exit 2).
 
 ## Verdict language
 
