@@ -5,8 +5,7 @@
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
 //                                    tickets with no parent; plan:* issues are listed under `skipped`
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
-//                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
-//                                    names the lists that came back at their limit, so may miss work; reads only
+//                                    open PRs with their gate state, tickets waiting for a person, and next; reads only
 // Output is JSON on stdout. Exit 1 with a message on stderr when gh fails; board reports a repo it cannot read and goes on.
 import { execFileSync } from 'node:child_process';
 import { byCodePoint } from './transcripts.mjs';
@@ -16,13 +15,12 @@ import { blockingRounds, resultOn } from './lib/verdicts.mjs';
 
 export const LABELS = [
   ['plan:spec', '1d76db', 'Spec: the destination of multi-PR work; its tickets are sub-issues'],
-  ['plan:research', 'c5def5', 'A question to answer, not a build; the queue skips it'],
+  ['plan:research', 'c5def5', 'A question to answer, not a build'],
   ['ready-for-agent', '0e8a16', 'Fully specified: an agent can build it alone'],
   ['ready-for-human', 'fbca04', 'Needs a person: judgement, access or manual testing'],
   ['needs-triage', 'ededed', 'Not yet evaluated'],
   ['bug', 'd73a4a', 'Something is broken'],
-  ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
-  ['overlap-lane', 'bfdadc', 'PR built while a ticket that shares files with it was built on another machine'],
+  ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it'],
   ['enhancement', 'a2eeef', 'New behaviour or improvement'],
   ['fast-lane', '0052cc', 'Merged on green checks, without a verdict'],
   ['fast-lane-judged', 'bfdadc', 'The scheduled batch has judged this fast-lane PR'],
@@ -30,10 +28,6 @@ export const LABELS = [
 ];
 
 const repoArgs = repo => (repo ? ['-R', repo] : []);
-const LIMITS = { issues: 500, PRs: 200, 'ready tickets': 200 };
-const limitArgs = list => ['--limit', String(LIMITS[list])];
-const cutLists = lists => Object.keys(lists).filter(list => lists[list].length >= LIMITS[list]);
-const truncatedField = cut => (cut.length ? { truncated: cut } : {});
 const names = list => (list ?? []).map(x => x.name ?? x.login ?? x);
 
 export function ensureLabels(gh, repo) {
@@ -63,11 +57,7 @@ const brief = i => ({ number: i.number, title: i.title, url: i.url, labels: name
 const hasPlanLabel = i => names(i.labels).some(l => l.startsWith('plan:'));
 const isPlan = i => hasPlanLabel(i) || (i.subIssuesSummary?.total ?? 0) > 0;
 
-export function frontier(gh, { parent, tickets, repo } = {}) {
-  if (tickets) {
-    const issues = tickets.map(t => JSON.parse(gh(['issue', 'view', String(t), '--json', FIELDS, ...(/^https?:/.test(t) ? [] : repoArgs(repo))])));
-    return { parent: null, progress: null, ...sort(issues) };
-  }
+export function frontier(gh, { parent, repo } = {}) {
   if (parent) {
     const p = JSON.parse(gh(['issue', 'view', String(parent), '--json', 'number,title,url,labels,subIssues,subIssuesSummary', ...repoArgs(repo)]));
     const open = (p.subIssues?.nodes ?? []).filter(s => s.state === 'OPEN');
@@ -76,10 +66,10 @@ export function frontier(gh, { parent, tickets, repo } = {}) {
     return { parent: brief(p), progress: p.subIssuesSummary ?? null, ...sort(children) };
   }
   // The queue: build tickets only, no plan:* label and no sub-issues.
-  const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', ...limitArgs('ready tickets'), '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
+  const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', '--limit', '200', '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
   listed.sort((a, b) => byCodePoint(String(a.createdAt), String(b.createdAt)) || a.number - b.number);
   const skipped = listed.filter(isPlan).map(brief);
-  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i))), skipped, ...truncatedField(cutLists({ 'ready tickets': listed })) };
+  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i))), skipped };
 }
 
 function sort(issues) {
@@ -118,11 +108,11 @@ function prRow(gh, repo, pr) {
 }
 
 function repoBoard(gh, repo) {
-  const issues = JSON.parse(gh(['issue', 'list', '--state', 'open', ...limitArgs('issues'), '--json', 'number,title,url,labels,assignees,subIssuesSummary', '-R', repo]));
-  const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', ...limitArgs('PRs'), '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
+  const issues = JSON.parse(gh(['issue', 'list', '--state', 'open', '--limit', '500', '--json', 'number,title,url,labels,assignees,subIssuesSummary', '-R', repo]));
+  const prs = JSON.parse(gh(['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,title,url,isDraft,headRefOid,statusCheckRollup,closingIssuesReferences', '-R', repo]));
   const prsOf = issue => prs.filter(p => (p.closingIssuesReferences ?? []).some(i => i.url === issue.url)).map(p => p.number);
   const work = issues.filter(i => !parentKind(i));
-  const { next, truncated: cutReady = [] } = frontier(gh, { repo });
+  const { next } = frontier(gh, { repo });
   return {
     repo,
     plans: issues.filter(parentKind).map(i => ({ ...row(i), kind: parentKind(i), progress: { completed: i.subIssuesSummary?.completed ?? 0, total: i.subIssuesSummary?.total ?? 0 } })),
@@ -130,7 +120,6 @@ function repoBoard(gh, repo) {
     prs: prs.map(p => prRow(gh, repo, p)),
     readyForHuman: work.filter(i => hasLabel(i, 'ready-for-human')).map(row),
     next: next && row(next),
-    ...truncatedField([...cutLists({ issues, PRs: prs }), ...cutReady]),
   };
 }
 

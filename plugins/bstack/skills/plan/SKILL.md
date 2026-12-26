@@ -44,7 +44,7 @@ GitHub issues in the repo where the work lands, through `gh` (2.94 or newer for 
 
 ## Labels
 
-- `plan:spec`: a spec. `plan:research`: a sub-issue that is a question, not a build; the queue skips it.
+- `plan:spec`: a spec. `plan:research`: a sub-issue that is a question, not a build.
 - `ready-for-agent`: a build ticket an agent can do alone. `ready-for-human`: needs a person (judgement, access, manual testing), and the ticket says why.
 - `bug`, `enhancement`, `needs-triage`, `wontfix`: intake, see `bstack:triage`.
 

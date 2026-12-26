@@ -178,6 +178,9 @@ test('board shows specs and maps with progress, claimed tickets with their PR, P
   assert.deepEqual(r.next, { number: 5, title: 'ticket 5', url: 'https://github.com/o/r/issues/5' });
 });
 
+const openPr = n => ({ number: n, title: `pr ${n}`, url: `https://github.com/o/r/pull/${n}`, isDraft: false, headRefOid: sha('e'), statusCheckRollup: green, closingIssuesReferences: [] });
+const boardOf = ({ issues = [], prs = [] }) => board(boardGh({ 'o/r': { issues, prs, statuses: {} } }).gh, ['o/r']).repos[0];
+
 test('#603: board finds one PR from each ticket it closes', () => {
   const issues = [3, 4, 5].map(n => issue(n, { assignees: ['someone'] }));
   const prs = [{ ...openPr(10), closingIssuesReferences: [3, 4].map(number => ({ number, url: `https://github.com/o/r/issues/${number}` })) }];
@@ -200,29 +203,4 @@ test('board reports a repo it cannot read under its name and still prints the ot
   assert.deepEqual(out.repos[0], { repo: 'o/gone', error: 'GraphQL: Could not resolve to a Repository' });
   assert.equal(out.repos[1].repo, 'o/r');
   assert.equal(out.repos[1].next.number, 5);
-});
-
-const many = (count, make) => Array.from({ length: count }, (_, i) => make(i + 1));
-const openPr = n => ({ number: n, title: `pr ${n}`, url: `https://github.com/o/r/pull/${n}`, isDraft: false, headRefOid: sha('e'), statusCheckRollup: green, closingIssuesReferences: [] });
-const boardOf = ({ issues = [], prs = [] }) => board(boardGh({ 'o/r': { issues, prs, statuses: {} } }).gh, ['o/r']).repos[0];
-
-test('board says the issue list was cut when it comes back at its limit', () => {
-  assert.deepEqual(boardOf({ issues: many(500, n => issue(n)) }).truncated, ['issues']);
-  assert.ok(!('truncated' in boardOf({ issues: many(499, n => issue(n)) })));
-});
-
-test('board says the PR list was cut when it comes back at its limit', () => {
-  assert.deepEqual(boardOf({ prs: many(200, openPr) }).truncated, ['PRs']);
-  assert.ok(!('truncated' in boardOf({ prs: many(199, openPr) })));
-});
-
-test('board says the ready ticket list was cut when it comes back at its limit', () => {
-  const ready = n => issue(n, { labels: ['ready-for-agent'] });
-  assert.deepEqual(boardOf({ issues: many(200, ready) }).truncated, ['ready tickets']);
-  assert.ok(!('truncated' in boardOf({ issues: many(199, ready) })));
-});
-
-test('board names every list that was cut', () => {
-  const issues = many(500, n => issue(n, { labels: ['ready-for-agent'] }));
-  assert.deepEqual(boardOf({ issues, prs: many(200, openPr) }).truncated, ['issues', 'PRs', 'ready tickets']);
 });
