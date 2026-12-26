@@ -84,8 +84,19 @@ test('the run ends for the owner when nothing runs or can start, with what each 
   assert.equal(out.end, 'owner');
   assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [
     ['o/r#1', 'needs a person (ready-for-human)'],
-    ['o/r#2', 'a decision to settle with the owner (plan:grill)'],
+    ['o/r#2', 'not a build ticket (plan:grill)'],
     ['o/r#4', 'blocked by o/r#1, x/y#9 (outside the queue)'],
+  ]);
+});
+
+test('#908: a question in a spec is not started, and the build tickets beside it are', () => {
+  const nodes = [1, 2, 3].map(n => ({ number: n, state: 'OPEN', url: url('o/r', n) }));
+  const spec = { number: 9, url: url('o/r', 9), labels: [{ name: 'plan:spec' }], subIssuesSummary: { total: 3, completed: 0 }, subIssues: { nodes } };
+  const issues = { 'o/r#1': issue('o/r', 1, { labels: ['plan:research'] }), 'o/r#2': issue('o/r', 2, { labels: ['plan:task'] }), 'o/r#3': issue('o/r', 3) };
+  const out = plan(collect(fakeGh(issues, { 'o/r#9': spec }).gh, ['o/r#9']));
+  assert.deepEqual(out.start.map(s => s.ref), ['o/r#3']);
+  assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [
+    ['o/r#1', 'not a build ticket (plan:research)'], ['o/r#2', 'not a build ticket (plan:task)'],
   ]);
 });
 

@@ -9,9 +9,9 @@ Before building, in this order, so two sessions never build one ticket:
 2. **Can it start?** An open blocker, or an assignee (a session is on it now): take the next one; a claim left by a session that died (the user says so, or its last status comment ended the work) may be taken over. `ready-for-human`: say what the user is needed for, take the next one. A `plan:*` label is a decision, not a build: `bstack:plan`. No acceptance criteria you could check: `bstack:triage` first.
 3. **Claim** it: `gh issue edit <n> --add-assignee @me`, before any other work.
 
-Build through the playbook its content calls for. Something else you find becomes a new issue (`needs-triage`, what you saw and where), not part of the diff.
+Build through the playbook its content calls for. Something else you find is not part of the diff; it becomes a new issue (`needs-triage`, what you saw and where) only for a fault in normal use that a user will meet.
 
-**After the merge:** a further ticket of the same lane starts in the worktree land kept: `git switch -c <branch> origin/<base>`. If it was the last open sub-issue of its spec, close the spec, and the request issue in its Sources, as completed with a comment of what landed. Report the next ticket (`tracker.mjs next [<spec>]`).
+**After the merge:** a further ticket of the same lane starts in the worktree land kept: `git switch -c <branch> origin/<base>`. If it was the last open sub-issue of its spec, and the spec has no open question left, close the spec, and the request issue in its Sources, as completed with a comment of what landed. Report the next ticket (`tracker.mjs next [<spec>]`).
 
 **Stopping mid-way:** push the branch and leave one status comment (on the PR if there is one, else on the ticket): how far, the branch, the next step, open questions. Then remove the claim (`--remove-assignee @me`).
 

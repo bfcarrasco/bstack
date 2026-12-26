@@ -4,7 +4,7 @@ Both are temporary: once merged, the code, the tests and the glossary are the tr
 
 ## Spec
 
-One issue labelled `plan:spec`, written from what was settled (in a grilling session or a map), not from a new interview. Terms from `GLOSSARY.md`; respect the ADRs in the area.
+One issue labelled `plan:spec`, written from what was settled, not from a new interview. Terms from `GLOSSARY.md`; respect the ADRs in the area.
 
 ```markdown
 ## Problem
@@ -26,10 +26,10 @@ The boundary the tests drive (HTTP route, CLI, page), the hostile inputs, prior 
 What this work deliberately leaves alone.
 
 ## Sources
-Links to the request issue, the map and the decision tickets, if any.
+Link to the request issue, if any.
 ```
 
-The proving boundary is one of the assumptions the user saw.
+Whoever writes the spec shows the user the proving boundary.
 
 ## Tickets
 
@@ -63,4 +63,4 @@ Name the types, areas and contracts it touches, not paths. Write the acceptance 
 1. Show the breakdown as a numbered list (title, blocked by, what it delivers) and go on: size and order are yours to decide.
 2. Run `tracker.mjs labels`. Create tickets in dependency order as sub-issues (`--parent <spec>`), then wire `--blocked-by` with the real numbers.
 3. Label each `ready-for-agent`, or `ready-for-human` with the reason.
-4. Leave the spec open. The ticket playbook closes it when its last ticket is merged; when a person does the last ticket, whoever records that closes the spec. The request issue it came from closes with it, as completed, with a link to the spec.
+4. Leave the spec open. The ticket playbook closes it when its last ticket is merged and no question in it is open; when a person does the last ticket, whoever records that closes the spec. The request issue it came from closes with it, as completed, with a link to the spec.

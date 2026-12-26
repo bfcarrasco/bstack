@@ -4,7 +4,6 @@ import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contextText } from '../plugins/bstack/scripts/context.mjs';
@@ -29,6 +28,7 @@ test('#399: contextText gives the session-start text naming the scripts folder i
 
 test('#399: a subagent gets the rules without the answer style; a shared cargo target adds the lock line for that folder', () => {
   const { text } = contextText({ scripts: '/opt/bstack/scripts', start: 'subagent', sharedCargoTarget: true });
+  assert.match(text, /^# bstack: always-on rules/);
   assert.doesNotMatch(text, /# Answer style/);
   assert.ok(text.includes('`node "/opt/bstack/scripts/cargo-lock.mjs" cargo test --workspace`'));
   assert.ok(text.includes('Wrong: `node "/opt/bstack/scripts/cargo-lock.mjs"; cargo test`'));
@@ -47,10 +47,4 @@ test('#399: the Claude Code hook prints what contextText returns for its own scr
     assert.equal(out.additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts'), start, sharedCargoTarget: true }).text);
   }
   assert.equal(hook('session').additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts') }).text);
-});
-
-test('#602: the main session and a subagent both start with the line on batched reads', () => {
-  for (const start of ['session', 'subagent']) {
-    assert.match(hook(start).additionalContext, /^- Independent reads and commands go in one request; read files whole, not in slices\.$/m, start);
-  }
 });

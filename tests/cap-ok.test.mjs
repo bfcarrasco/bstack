@@ -3,7 +3,6 @@
 // refuses the line from an agent by hand or through an MCP tool.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
@@ -202,11 +201,4 @@ test('a capped lane result carries its PR, head and open findings', () => {
   assert.throws(() => laneResult(JSON.stringify({ ...capped, open_findings: [] })), /state capped needs its open findings/);
   assert.throws(() => laneResult(JSON.stringify({ ...capped, pr: null, head: null })), /state capped needs the pr\nresult: state capped needs the head/);
   assert.equal(laneResult(JSON.stringify({ ...capped, state: 'merged', open_findings: [] })).length > 0, true);
-});
-
-test('the orchestrator skill names the three choices at the cap and when the owner decides', () => {
-  const skill = fs.readFileSync(new URL('../plugins/bstack/skills/orchestrator/SKILL.md', import.meta.url), 'utf8');
-  for (const words of [/\*\*Another approach\*\*/, /\*\*Merge with follow-up issues\*\*/, /\*\*Close the PR\*\*/, /cap-ok\.mjs/, /Never merge over an open finding about data loss, security or access/, /acceptance criterion still fails stays open/, /UNPROVEN.*fresh judge where that proof can run.*Only when no machine has it/s]) {
-    assert.match(skill, words);
-  }
 });

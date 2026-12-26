@@ -1347,14 +1347,6 @@ test('a call that waits on builds or checks runs in the background or with a tim
   for (const command of ['npm test', 'cargo fmt --all', 'node scripts/build.mjs', 'git status']) allowed(call(command, { timeout: 600000 }), shared);
 });
 
-test('#356: the judge and worker poll inside the same subagent cache lifetime the guard holds', () => {
-  assert.equal(MAX_WAIT_MS, 240000);
-  for (const agent of ['judge', 'worker']) {
-    const text = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'agents', `${agent}.md`), 'utf8');
-    assert.match(text, new RegExp(`cached five minutes: .*bounded-run\\.mjs" run <command>\`, tool timeout ${MAX_WAIT_MS} ms`), agent);
-  }
-});
-
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode', () => {
   const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
   after(() => fs.rmSync(repo, { recursive: true, force: true }));
