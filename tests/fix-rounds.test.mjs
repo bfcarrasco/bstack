@@ -6,7 +6,7 @@ import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { commentBody, orchestratorOkBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { postedFindings } from '../plugins/bstack/scripts/lib/rounds.mjs';
-import { FINDING as F1, WITHDRAWN, commentAt, freshBase, isStatusRead, reportWith, resultStatuses } from './github-statuses.mjs';
+import { FINDING as F1, WITHDRAWN, commentAt, freshBase, gateAnswer, isStatusRead, reportWith, resultStatuses } from './github-statuses.mjs';
 
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -43,7 +43,7 @@ function github({ comments, changed = [], commits = [OLD, HEAD], unread = null }
   return { posted, deps: freshBase({ gh, git: NOT_FOUND, readFile: () => null }) };
 }
 const start = opts => guardDecide({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github(opts).deps);
-const merge = opts => guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github(opts).deps);
+const merge = opts => gateAnswer(github(opts).deps);
 
 const FAILED_HEADS = ['1', '2', '3'].map(c => c.repeat(40));
 const THREE_FAILS = FAILED_HEADS.map((sha, i) => report('FAIL', [F1], sha, day(10 + i)));
@@ -62,7 +62,7 @@ test('#901: a third FAIL that stands on the head stops as capped, with the choic
   assert.match(merge(world([])) ?? '', /verdict for aaaaaaa is FAIL, and 3 rounds found blocking findings: stop and report.*state capped.*one more round, a smaller change, or closing the PR/s);
   for (const [by, body] of [['owner', ownerOkBody(HEAD, 'yes')], ['orchestrator', orchestratorOkBody(HEAD, ['checked'])]]) {
     const g = github(world([{ body, createdAt: day(21) }]));
-    assert.equal(guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, g.deps), null, by);
+    assert.equal(gateAnswer(g.deps), null, by);
     assert.deepEqual(g.posted, [`${by}-ok judge=FAIL tier=1 blocking=1 pr=5`]);
   }
 });
@@ -90,7 +90,7 @@ test('PR 923 F3: a ruling by number counts also in an UNPROVEN, so the gate and 
 
 test('#901: after three FAILs the owner OK on a fix no judge has seen still merges it', () => {
   const g = github({ comments: [...THREE_FAILS, { body: ownerOkBody(HEAD, 'yes'), createdAt: day(20) }], changed: FAILED_HEADS });
-  assert.equal(guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, g.deps), null);
+  assert.equal(gateAnswer(g.deps), null);
   assert.deepEqual(g.posted, ['owner-ok pr=5']);
 });
 

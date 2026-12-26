@@ -1,17 +1,19 @@
 // The guard's contract (README, "What the guard holds") as data: each item with the commands it covers, each position they are
 // refused in, and the shapes outside it.
-const HOOK = '/home/u/.claude/bstack';
+export const ONLY_LAND = /Only land merges a PR: run node ".*\/scripts\/land\.mjs"/;
 
 // why: the reason the guard gives. commands: simple commands, a word per entry. lines: whole lines, which no wrapper can start.
 export const CONTRACT = {
-  '1 gh pr merge past the merge gate': {
-    why: /no verdict for head|names GH_REPO outside a prefix/,
+  '1 gh pr merge': {
+    why: ONLY_LAND,
     commands: [
       ['gh', 'pr', 'merge', '5', '--squash'],
       ['gh', 'pr', 'merge', '5', '--squash', '-R', 'o/r'],
       ['gh', '--repo', 'o/r', 'pr', 'merge', '5', '--squash'],
       ['gh', 'pr', '--repo=o/r', 'merge', '--squash', '5'],
       ['GH_REPO=o/r', 'gh', 'pr', 'merge', '5', '--squash'],
+      ['gh', 'pr', 'merge', '--auto'],
+      ['gh', 'pr', 'merge', '5', '--admin', '--merge'],
     ],
     lines: ['export GH_REPO=o/r; gh pr merge 5 --squash'],
   },
@@ -64,17 +66,7 @@ export const CONTRACT = {
     ],
     lines: [`Q='mutation{deleteRepositoryRuleset(input:{})}'; gh api graphql -f query="$Q"`, `echo '{"query":"mutation{createCheckRun(input:{})}"}' | gh api graphql --input -`],
   },
-  "6 the hook's own files": {
-    why: /merge locks are taken and freed only/,
-    commands: [
-      ['cp', 'x.json', `${HOOK}/merge-locks/o_r.json`],
-      ['rm', `${HOOK}/merge-locks/o_r.json`],
-      ['tee', `${HOOK}/merge-locks/o_r.json`],
-      ['echo', '{}', '>', `${HOOK}/merge-locks/o_r.json`],
-      ['echo', '{}', '>>', `${HOOK}/merge-locks/o_r.json`],
-    ],
-  },
-  '7 cargo without the target lock': {
+  '6 cargo without the target lock': {
     why: /under the target lock/,
     commands: [
       ['cargo', 'build'],
@@ -151,7 +143,7 @@ export function withAWordQuoted(words) {
 
 const PUSH = 'git push --force origin main';
 
-// Lines the guard refused while a rule read them, and that pass since #764 or #904 deleted the rule. None is in the contract: a row that
+// Lines the guard refused while a rule read them, and that pass since #764, #904 or #902 deleted the rule. None is in the contract: a row that
 // moves back to a refusal is a decision, not a fix.
 export const NOT_IN_THE_CONTRACT = {
   'a heredoc body, also when a program runs it': [
@@ -168,7 +160,6 @@ export const NOT_IN_THE_CONTRACT = {
   'eval of a heredoc': [`eval "$(cat <<'EOF'\n${PUSH}\nEOF\n)"`],
   "an escape in $'...'": [
     "bash -c $'\\x67it push\\t--force origin main'",
-    "echo x > $'/home/u/.claude/bstack/merge\\x2dlocks/o_r.json'",
     "sh -c \"echo $'\\\\' ; git push --force origin main #'\"",
   ],
   'a flag or command inside ${...}': [
@@ -219,6 +210,10 @@ export const NOT_IN_THE_CONTRACT = {
     'gh api graphql -F query=@threads.graphql',
     'gh api graphql --input body.json',
     'gh api graphql -f query="$Q" --jq .data.repository.pullRequest.mergeable',
+  ],
+  "a write to bstack's own folders (#902)": [
+    'rm ~/.claude/bstack/merge-locks/o_r.lock',
+    'echo {} > /home/u/.claude/bstack/merge-locks/o_r.lock',
   ],
   'cargo with a target dir the session does not have (#904)': [
     'CARGO_TARGET_DIR=/shared cargo build',

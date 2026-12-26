@@ -1,11 +1,7 @@
 #!/usr/bin/env node
-// PreToolUse guard for Bash, file writes, subagents and MCP tools; it refuses the PowerShell tool. It blocks what a rule
-// in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes,
-// merges of a head that lacks a change of its base that matters for it, a second merge in a repo while one runs,
-// merges without green CI and a judge verdict for the head SHA (or one carried across
-// merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses, cargo builds into a shared target dir
-// without the target lock.
+// PreToolUse guard for Bash, subagents and MCP tools; it refuses the PowerShell tool. It blocks what a rule
+// in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, merges outside land.mjs,
+// hand-written statuses, cargo builds into a shared target dir without the target lock.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
 // MODEL_TABLE is refused with that model.
@@ -15,34 +11,28 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UNRESOLVED, parseGit, readCommands } from './lib/shell.mjs';
 import { prRefs } from './lib/verdicts.mjs';
-import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { ciState, mergeCheck, mergeGate, prRisk } from './lib/merge-gate.mjs';
+import { prRisk } from './lib/merge-gate.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
-const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less', 'head', 'tail', 'wc']);
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
-const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
 const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: once no lane runs on this machine, set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json, and say so. A new session then has the tool.';
 
 // --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
-// { kind: 'shell', command, dialect: 'posix', cwd, call } | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, call }.
-// call is the id the agent's hook gets again when this call is over, which then
-// frees the merge lock (merge-ended.mjs). A request it cannot read is denied: it is an adapter's mistake, and
-// allowing it would switch the guard off unseen.
+// { kind: 'shell', command, dialect: 'posix', cwd } | { kind: 'mcp', tool, input }. A request it cannot read is denied: it is an
+// adapter's mistake, and allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
   const { kind } = request ?? {};
-  if (kind === 'mcp') return verdictOf(mcpRule(request, deps));
-  if (kind === 'write') return verdictOf(writeRule(request.path));
+  if (kind === 'mcp') return verdictOf(mcpRule(request));
   if (kind === 'shell' && (request.dialect ?? 'posix') === 'posix') return verdictOf(shellRule(request, deps));
-  return verdictOf(`bstack guard.check cannot read this request: kind must be shell, write or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
+  return verdictOf(`bstack guard.check cannot read this request: kind must be shell or mcp, and the shell dialect posix (got kind ${JSON.stringify(kind)}, dialect ${JSON.stringify(request?.dialect)}).`);
 }
 
 // --- Claude Code adapter: its PreToolUse payload to the guard's rules, and the reason back -----------
@@ -51,12 +41,11 @@ export function decide(input, deps) {
   const given = input.tool_input ?? {};
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
-  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, call: input.tool_use_id }, deps));
+  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given }, deps));
   if (STARTS_SUBAGENT.has(tool)) return modelRule(given, cwd || process.cwd(), deps);
-  if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (tool === 'PowerShell') return USE_BASH;
   if (tool !== 'Bash') return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, call: input.tool_use_id }, deps));
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd }, deps));
 }
 
 // A judge names the table's model, and no other effort than the table's: without one the agent file gives
@@ -74,34 +63,15 @@ function modelRule({ subagent_type: type, prompt, model, effort }, cwd, deps) {
   return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.${choice}`;
 }
 
-// A line that does not run keeps no merge lock: a refusal or a crash gives back each one its merges took.
-function shellRule(request, deps) {
-  const taken = [];
-  const take = (repo, ...merge) => {
-    const lock = deps.mergeLock.take(repo, ...merge);
-    if (lock.held) taken.push([repo, lock.held]);
-    return lock;
-  };
-  let runs = false;
-  try {
-    const reason = lineRule(request, { ...deps, mergeLock: { ...deps.mergeLock, take } });
-    runs = !reason;
-    return reason;
-  } finally {
-    if (!runs) for (const [repo, held] of taken) deps.mergeLock.release(repo, held);
-  }
-}
-
-function lineRule({ command, cwd: start, call }, deps) {
+function shellRule({ command, cwd: start }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
-  const { commands: read, detaches, unreadable } = readCommands(line);
-  // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
-  const hostDeps = { ...deps, host, call: detaches ? undefined : call };
+  const { commands: read, unreadable } = readCommands(line);
+  const hostDeps = { ...deps, host };
   const commands = located(read, cwd, host);
   for (const [i, c] of commands.entries()) {
-    const reason = pendingRule(c, commands) ?? cargoLockRule(c, hostDeps, commands.slice(0, i)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = cargoLockRule(c, hostDeps, commands.slice(0, i)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, line) : null);
     if (reason) return reason;
   }
   return unreadable ? UNREADABLE : null;
@@ -262,32 +232,6 @@ function cargoLockRule(c, { host }, lineBefore) {
   return `${asOne}CARGO_TARGET_DIR is set for this session, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is: ${lock} cargo ${c.source}`;
 }
 
-// --- the hook's own files -----------------------------------------------------------------------
-const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
-const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
-const HOOK_PATHS = [[MERGE_LOCK_NAME, MERGE_LOCKS]];
-const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
-
-const WRITES_FILE_OF = />/;
-const NULL_DEVICE = /^(\/dev\/null|nul)$/i;
-const takesNamesFromElsewhere = d => !READ_ONLY.has(d.cmd) && d.cmd !== 'ls' && (d.piped || [d.program, ...d.args].some(a => UNRESOLVED.test(a)));
-
-// An ls may name a guarded folder only when no other command of the line can take the names it prints as paths.
-function pendingRule(c, commands) {
-  const redirects = c.redirects.filter(({ op }) => WRITES_FILE_OF.test(op)).map(({ target }) => target.text);
-  const listsOnly = c.cmd === 'ls' && redirects.every(t => NULL_DEVICE.test(t)) && !commands.some(takesNamesFromElsewhere);
-  const readOnly = READ_ONLY.has(c.cmd) || listsOnly;
-  const paths = [c.program, ...(readOnly ? [] : pathArgs(c)), ...redirects];
-  return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
-}
-
-const MESSAGE_OPTS = new Set(['-m', '--message', '-b', '--body', '-t', '--title']);
-
-function pathArgs({ cmd, args }) {
-  if (cmd !== 'git' && cmd !== 'gh') return args;
-  return args.filter((a, i) => !MESSAGE_OPTS.has(args[i - 1]) && !/^--(message|body|title)=/.test(a));
-}
-
 // The places of the group and the action of a gh command. After an unknown flag the next word can be its value,
 // so from there on the words the rules below look for are found wherever they stand.
 const GH_GATED_GROUPS = ['pr', 'api', 'copilot'];
@@ -369,15 +313,17 @@ function pushRule(rest, repo, deps) {
 }
 
 // --- gh -------------------------------------------------------------------------------------------
+const LAND = path.join(path.dirname(fileURLToPath(import.meta.url)), 'land.mjs').replace(/\\/g, '/');
+const ONLY_LAND = `Only land merges a PR: run node "${LAND}" on its branch and do what its next says.`;
 const GH_COPILOT = 'gh copilot starts an agent that can run gh pr merge or git push outside this hook, so the guard cannot gate what it does. Run the gh or git command yourself.';
 
-function ghRule(c, cwd, deps, line) {
+function ghRule(c, line) {
   const at = parseGh(c.args);
   const [group, action] = at.map(i => c.args[i]);
   if (group === 'copilot') return GH_COPILOT;
-  const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
-  if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
-  if (group === 'api') return apiRule(without(1), without(1, (_, i) => c.expands.has(i)), line);
+  if (group === 'pr' && action === 'merge') return ONLY_LAND;
+  const withoutGroup = words => words.filter((_, i) => i !== at[0]);
+  if (group === 'api') return apiRule(withoutGroup(c.args), withoutGroup(c.args.map((_, i) => c.expands.has(i))), line);
   return null;
 }
 
@@ -427,7 +373,7 @@ const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
 const NAMES_A_MERGE = /merge(?![a-z])/i;
 const GRAPHQL_REFUSALS = [
-  [/mergePullRequest|mergeBranch|enqueuePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
+  [/mergePullRequest|mergeBranch|enqueuePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, `Merging or moving refs through GraphQL skips the bstack gate. ${ONLY_LAND}`],
   [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
@@ -447,7 +393,7 @@ function apiRule(args, filled, line) {
   if (!writes) return null;
   const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));
   if (gate && !onlyGet(methods)) return gate[1];
-  if (/\/pulls\/[^/]+\/merge\b|\/merges\b/.test(endpoint)) return 'Merging through gh api skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
+  if (/\/pulls\/[^/]+\/merge\b|\/merges\b/.test(endpoint)) return `Merging through gh api skips the bstack gate. ${ONLY_LAND}`;
   if (/git\/refs\/heads\/(main|master)\b/.test(endpoint)) return 'Moving the default branch through gh api is blocked. Land changes through a PR.';
   if (/\/contents\//.test(endpoint) && !args.some(a => /^branch=(?!main$|master$)/.test(a))) {
     return 'Writing files through the contents API commits straight to the default branch. Commit on a branch and open a PR.';
@@ -455,48 +401,19 @@ function apiRule(args, filled, line) {
   return null;
 }
 
-export { ciState };
-
-// --- MCP and file writes ----------------------------------------------------------------------------
-const T3_MERGE_TOOL = 'mcp__t3-code__pull_request_merge';
-const T3_MERGE_FORM = 'Call pull_request_merge with number, repository: "owner/repo", method: "squash" and expectedHeadSha: the full SHA of the PR\'s head.';
-const T3_MERGE_INPUT = [
-  [({ auto }) => !auto, 'auto is blocked: it would merge later without the verdict check. Leave auto out and merge once CI and the verdict are in.'],
-  [({ stack }) => !stack, 'stack is blocked: it merges PRs the gate did not check. Leave stack out and merge one PR at a time.'],
-  [({ url, host }) => url === undefined && (host === undefined || host === 'github.com'), 'url, and a host other than github.com, are blocked: they can name another PR than the one the gate reads. Leave url out, and send host: "github.com" if T3 Code asks for a host.'],
-  [({ method }) => method === 'squash', 'Squash merge only: send method: "squash".'],
-  [({ number }) => Number.isInteger(number) && number > 0, 'number is missing or no PR number, so the gate cannot tell which PR merges.'],
-  [({ repository }) => typeof repository === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repository), 'repository is missing or not owner/repo, so the gate cannot tell which PR merges.'],
-  [({ expectedHeadSha }) => typeof expectedHeadSha === 'string' && /^[0-9a-f]{40}$/.test(expectedHeadSha), 'expectedHeadSha is missing or no full commit SHA, so the merge is not tied to the head the gate checks.'],
-];
-
-function t3MergeRule({ input, cwd, call }, deps) {
-  const refused = T3_MERGE_INPUT.find(([holds]) => !holds(input))?.[1];
-  if (refused) return `${refused} ${T3_MERGE_FORM}`;
-  const { number: pr, repository: repo, expectedHeadSha: expectedHead } = input;
-  return mergeCheck({ pr, repo, expectedHead, cwd: cwd || process.cwd() }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
-}
-
-function mcpRule(request, deps) {
+// --- MCP ----------------------------------------------------------------------------
+function mcpRule(request) {
   const tool = String(request.tool ?? '');
   const input = request.input ?? {};
   if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
-  if (tool === T3_MERGE_TOOL) return t3MergeRule({ ...request, input }, deps);
-  if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
+  if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return ONLY_LAND;
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {
     return 'Writing to the default branch through an MCP tool is blocked. Commit on a branch and open a PR.';
   }
   return null;
 }
 
-function writeRule(target) {
-  const file = String(target ?? '');
-  return HOOK_PATHS.find(([name]) => name.test(file))?.[1] ?? null;
-}
-
 // --- wiring -----------------------------------------------------------------------------------------
-// hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and
-// one post at 30 + 60 s each.
 export function retryOnTimeout(run, timeouts = [30000, 60000]) {
   return (cwd, args, input) => {
     try {
@@ -519,7 +436,6 @@ export const agentDeps = run => ({ ...realDeps, gh: (cwd, args) => run(cwd, args
 export const realDeps = {
   git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
   gh,
-  mergeLock: mergeLock(),
   postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
 };
 

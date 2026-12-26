@@ -36,8 +36,8 @@ export async function patiently(read, from, { now, pause }) {
   }
 }
 
-// The merge gate as the guard asks it for a hand-written merge of this head: why it refuses, or the lock it
-// took for the merge. `busy` is the merge that holds the repo; `posted` is when the gate last posted a commit status; `warning`, a post that failed and stops nothing.
+// The merge gate for this head: why it refuses, or the lock it took for the merge. `busy` is the merge that holds the repo; `posted` is
+// when the gate last posted a commit status; `warning`, a post that failed and stops nothing.
 export function askGate({ repo, pr, head }, { gate, now }) {
   let lock = {};
   let posted = null;
@@ -61,7 +61,7 @@ export async function askGateInTurn(at, deps) {
   }
 }
 
-// Null, or why GitHub refused. Without an answer the merge may still happen, so the lock then stays until its PR has ended.
+// Null, or why GitHub refused. The lock is free afterwards, also when GitHub does not answer.
 export function squash({ repo, pr, head }, held, { gh, gate, now, hold }, posted = null) {
   const merge = () => {
     try { gh(['pr', 'merge', String(pr), '-R', repo, '--squash', '--match-head-commit', head]); } catch (e) {
@@ -70,11 +70,10 @@ export function squash({ repo, pr, head }, held, { gh, gate, now, hold }, posted
     }
     return null;
   };
-  let refused = merge();
-  if (UNCOUNTED_STATUS.test(refused ?? '') && posted !== null && now() - posted <= STATUS_COUNTED_MS) {
+  try {
+    const refused = merge();
+    if (!UNCOUNTED_STATUS.test(refused ?? '') || posted === null || now() - posted > STATUS_COUNTED_MS) return refused;
     hold(RECOUNT_MS);
-    refused = merge();
-  }
-  gate.mergeLock.release(repo, held);
-  return refused;
+    return merge();
+  } finally { gate.mergeLock.release(repo, held); }
 }

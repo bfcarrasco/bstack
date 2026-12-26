@@ -30,6 +30,7 @@ import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.
 import { leftoverFolders } from './lib/leftover-folders.mjs';
 import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
 import { ciState, commentText, diffReader, judgedResults, openFail, whyLooser } from './lib/merge-gate.mjs';
+import { mergeLock } from './lib/merge-lock.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, newestOn, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, unprovenText } from './lib/verdicts.mjs';
@@ -654,7 +655,7 @@ export function realDeps() {
     gh: capture('gh', 60 * 1000, {}),
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),
-    gate: { ...guardDeps, host: { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() } },
+    gate: { ...guardDeps, mergeLock: mergeLock() },
     folder, stopPreview, leftovers: leftoverFolders(),
     machine: createHash('sha256').update(os.hostname()).digest('hex').slice(0, 8),
     runs: { start, stateOf, running: runningNow }, env: process.env, now: () => Date.now(), pause: sleep,

@@ -90,11 +90,11 @@ function parseArgs([action, ...rest]) {
   throw new Refusal(USAGE);
 }
 
-// The guard's hook sees only this script, so the command inside is put through the guard here. Its merge gate needs the
-// asking session, which only the hook knows: a gh command stays a call of its own.
+// The guard's hook sees only this script, so the command inside is put through the guard here. A gh
+// command stays a call of its own.
 export function refusalOf(command, cwd, deps = realDeps) {
   const line = command.map(quoted).join(' ');
-  if (readCommands(line).commands.some(c => c.cmd === 'gh')) return 'gh runs in a call of its own, where the merge gate sees it, not through bounded-run.';
+  if (readCommands(line).commands.some(c => c.cmd === 'gh')) return 'gh runs in a call of its own, where the guard sees it, not through bounded-run.';
   return guardCheck({ kind: 'shell', command: line, dialect: 'posix', cwd }, deps).reason ?? null;
 }
 

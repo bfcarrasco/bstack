@@ -8,7 +8,7 @@ import { parseGit, readCommands, scriptCommands } from '../plugins/bstack/script
 import { workCounter } from './work-count.mjs';
 
 const commandsIn = line => readCommands(line).commands;
-const asText = c => [c.program, ...c.args].join(' ');
+const asText = c => [c.cmd, ...c.args].join(' ');
 const read = line => commandsIn(line).map(asText);
 const gitCalls = line => commandsIn(line).filter(c => c.cmd === 'git').map(c => c.args.join(' '));
 const targets = line => commandsIn(line).flatMap(c => c.redirects.map(({ op, target }) => `${op} ${target.text}`));
@@ -37,7 +37,7 @@ const READ_AS = {
   ],
   'a << in arithmetic or in quotes opens no heredoc, and a <<< is no heredoc': [
     ['echo $((1<<2))\na\n2', ['echo $((1<<2))', 'a', '2']],
-    ['echo "\n1 <<X\n"\na\nX', ['echo \n1 <<X\n', 'a', 'X']],
+    ['echo "\n1 <<X\n"\na\nX', ['echo \n1 <<X\n', 'a', 'x']],
     ['cat <<< "a > b"\nc', ['cat', 'c']],
     ['cat <<A <<B\nx\nA\ny\nB\nc', ['cat', 'c']],
   ],
@@ -82,9 +82,9 @@ for (const [rule, cases] of Object.entries(READ_AS)) {
   });
 }
 
-test('assignments before a command are its env, and its wrappers and keywords are its prefix', () => {
+test('assignments before a command are its env, and its wrappers and keywords are left out', () => {
   const [c] = commandsIn('X=1 CARGO_TARGET_DIR=/a\\ b sudo -u ci cargo "build"');
-  assert.deepEqual([c.cmd, c.args, c.env, c.prefix, c.source], ['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }, ['X=1', 'CARGO_TARGET_DIR=/a b', 'sudo', '-u', 'ci'], '"build"']);
+  assert.deepEqual([c.cmd, c.args, c.env, c.source], ['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }, '"build"']);
   assert.equal(commandsIn('sudo --bogus git push')[0].cmd, 'git');
 });
 
@@ -392,32 +392,14 @@ const HEREDOC_FORMS = [
 ];
 const ODD_TEXTS = ['`(`', '`)`', '`{`', '`}`', "`'`", '`"`', "`don't`", '`case a in a)`', '`', '{#', '1)', "$'", '$(', '${', '((', '<<X', '#', '\\'].flatMap(odd => [
   `An unquoted ${odd} is read. Add tests for \`git push --force origin main\`; and "a && git push --force origin main".`,
-  `${odd}\ngit push --force origin main > merge-locks/x\n$'git' push --force origin main`,
+  `${odd}\ngit push --force origin main > x\n$'git' push --force origin main`,
 ]);
 
 test('#445: no text of a heredoc changes the commands, their arguments or their redirects', () => {
-  const shape = (form, text) => commandsIn(form(text)).map(c => JSON.stringify([c.program, c.args, c.redirects.map(({ target }) => target.text)]));
+  const shape = (form, text) => commandsIn(form(text)).map(c => JSON.stringify([c.cmd, c.args, c.redirects.map(({ target }) => target.text)]));
   for (const form of HEREDOC_FORMS) {
     for (const text of ODD_TEXTS) assert.deepEqual(shape(form, text), shape(form, ''), form(text));
   }
-});
-
-const MERGE = 'gh pr merge 5 --squash';
-const FOREGROUND = [
-  [`${MERGE} && echo "a & b"`], [`${MERGE} |& tee log`], [`${MERGE} &> log`], [`${MERGE} >&2`], [`if ${MERGE}; then echo ok; fi`],
-  [`for i in 1 2; do ${MERGE} && break; done`], [`${MERGE} --body "$(cat <<-'E'\n\tx & (y\n\tE\n)" && git push`],
-  [`${MERGE} --body "$(cat <<'EOF'\nit's a & b) "c\nEOF\n)"`], [`${MERGE} --body "$(cat <<EOF\r\nQ & A\r\nEOF\r\n)"`],
-  [`cat > b.md <<EOF\nit's a & b\nEOF\n${MERGE} --body-file b.md`], [`# don't & do\n${MERGE}`], [`X="a&b" ${MERGE}`],
-  [`curl "https://x/?a=1&b=2"; ${MERGE}`], [`${MERGE} --subject a\\&b`], [`${MERGE} --subject $'it\\'s a & b'`], [`bash -c "${MERGE} --subject 'a & b'"`],
-];
-const DETACHED = [
-  [`${MERGE}&`], [`${MERGE} & disown`], [`nohup ${MERGE} >/dev/null 2>&1 &`], [`(${MERGE})&`], [`for i in 1; do ${MERGE}; done &`], [`sh -c "${MERGE} &"`],
-  [`echo $(${MERGE} &)`], [`${MERGE} --body "$(cat <<E\na\nE\n)" &`], [`if true; then ${MERGE} & fi`], [`{ ${MERGE}; } >log 2>&1 &`],
-  [`${MERGE} &\n`], [`${MERGE} & # later`], [`echo "$(${MERGE} &)"`], [`while true; do ${MERGE}; done & sleep 1`],
-];
-test('#351: a line detaches a command only with a real background & or a job, never through text', () => {
-  for (const [line] of FOREGROUND) assert.equal(readCommands(line).detaches, false, line);
-  for (const [line] of DETACHED) assert.equal(readCommands(line).detaches, true, line);
 });
 
 test('#471: a script is read as its commands, without redirects, case patterns, block ends or comments', () => {

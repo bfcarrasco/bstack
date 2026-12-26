@@ -1,6 +1,6 @@
 // A fake GitHub with one open PR that is ready for the fast lane unless told otherwise: green checks,
 // a fresh base and no judge result. It keeps the PR's labels and what is written.
-import { decide } from '../plugins/bstack/scripts/guard.mjs';
+import { mergeCheck } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -63,4 +63,4 @@ export function laneGithub({
   return { deps, state };
 }
 
-export const mergeByShell = ({ deps }) => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 -R o/r --squash --delete-branch' }, cwd: '/repo' }, deps);
+export const mergeAnswer = ({ deps }) => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, deps);

@@ -1,10 +1,9 @@
-// The merge gate: gh pr merge passes only for a head that has the changes of its base branch that matter for it, one merge at a
+// The merge gate: land merges only a head that has the changes of its base branch that matter for it, one merge at a
 // time per repo, with green CI and a verdict for the head SHA, or one carried across merge-ins of the base branch that left the
 // PR diff unchanged; at tier 2 the judge must have judged it at tier 2. A PR below tier 2 in an internal repo needs no verdict
 // when risk-tier.mjs says it takes the fast lane: a scheduled batch judges it after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT } from './shell.mjs';
 import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, newestOn, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, readFindings, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, prMergeInChain, sameChange, whyMergeBase } from './carry.mjs';
@@ -18,82 +17,26 @@ const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '.
 export const FAST_LANE = 'fast-lane';
 export const FAST_LANE_JUDGED = 'fast-lane-judged';
 
-const MERGE_VALUE_OPTS = new Set(['--repo', '--body', '--body-file', '--subject', '--match-head-commit', '--author-email']);
-const MERGE_SHORT_VALUES = new Set(['R', 'b', 'F', 't', 'A']);
-const SQUASH_FLAG = /^(?:-s|--squash)(?:=|$)/;
-const SQUASH_ON = /^(?:-s|--squash)(?:=(?:1|t|T|true|TRUE|True))?$/;
-const GH_REPO_NAME = /GH_REPO/gi;
-const SHELL_QUOTING = /[\\'"`^]/g;
-const GH_REPO_OFF_COMMAND = 'This line names GH_REPO outside a prefix on gh pr merge, and the guard does not follow shell variables, so it cannot tell which repository gh merges in. Write the repository out on the merge command: gh pr merge <n> -R owner/repo --squash --delete-branch.';
-
-function mergeArgs(args) {
-  const flags = [];
-  let selector = null;
-  let repo = null;
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (MERGE_VALUE_OPTS.has(a)) { if (a === '--repo') repo = args[i + 1]; i++; continue; }
-    if (a.startsWith('--repo=')) { repo = a.slice(7); continue; }
-    if (/^-[^-]/.test(a)) {
-      const end = [...a].findIndex((ch, j) => j > 0 && (ch === '=' || MERGE_SHORT_VALUES.has(ch)));
-      const letters = [...a.slice(1, end < 0 ? a.length : end)].map(ch => `-${ch}`);
-      if (a[end] === '=') { flags.push(...letters.slice(0, -1), `${letters.at(-1)}${a.slice(end)}`); continue; }
-      flags.push(...letters);
-      if (end < 0) continue;
-      const value = end + 1 < a.length ? a.slice(end + 1).replace(/^=/, '') : args[++i];
-      if (a[end] === 'R') repo = value;
-      continue;
-    }
-    if (a.startsWith('-')) flags.push(a); else selector ??= a;
-  }
-  return { flags, selector, repo };
-}
-
-const isGhRepo = (name, host) => (host.platform === 'win32' ? name.toUpperCase() : name) === 'GH_REPO';
-
-function prefixGhRepos({ prefix }, host) {
-  const sets = prefix.map(w => ASSIGNMENT.exec(w));
-  if (!sets.every((set, i) => set || prefix[i] === 'env')) return [];
-  return sets.filter(set => set && isGhRepo(set[1], host)).map(set => set[2]);
-}
-
-function hookGhRepo(host) {
-  return Object.entries(host.env ?? {}).find(([name]) => isGhRepo(name, host))?.[1] || null;
-}
-
-export function mergeGate(args, cwd, deps, c, line) {
-  const { flags, selector, repo: flagRepo } = mergeArgs(args);
-  if (flags.includes('--auto')) return 'Auto-merge is blocked: it would merge later without the verdict check. Wait for CI and the verdict, then gh pr merge <n> --squash --delete-branch.';
-  if (flags.includes('--admin')) return '--admin bypasses the repo rules. Merge normally once CI and the verdict are in.';
-  if (!SQUASH_ON.test(flags.filter(f => SQUASH_FLAG.test(f)).at(-1) ?? '')) return 'Squash merge only: gh pr merge <n> --squash --delete-branch.';
-  const prefixRepos = prefixGhRepos(c, deps.host);
-  if (!flagRepo && (line.replace(SHELL_QUOTING, '').match(GH_REPO_NAME)?.length ?? 0) > prefixRepos.length) return GH_REPO_OFF_COMMAND;
-  const repo = flagRepo || (prefixRepos.length ? prefixRepos.at(-1) || null : hookGhRepo(deps.host));
-  if (repo && /[$%`()]/.test(repo)) return `The guard cannot see what ${flagRepo ? repo : `GH_REPO=${repo}`} holds, so it cannot read the verdict from that repository. Write the repository out: gh pr merge <n> -R owner/repo --squash --delete-branch.`;
-  return mergeCheck({ pr: selector, repo, cwd }, deps);
-}
-
-// Whether the PR (a number, URL or branch; the branch checked out in cwd when absent) may merge now. A
-// pass holds the repo's merge lock for the merge that follows. expectedHead: the head the merge is tied to, when the caller names one.
-export function mergeCheck({ pr: selector, repo, expectedHead, cwd }, deps) {
-  const target = [...(selector ? [String(selector)] : []), ...(repo ? ['-R', repo] : [])];
+// Whether PR number `number` may merge now. A pass holds the repo's merge lock for the merge that follows. expectedHead: the head the
+// merge is tied to, when the caller names one.
+export function mergeCheck({ pr: number, repo, expectedHead, cwd }, deps) {
   let pr;
   try {
-    pr = JSON.parse(deps.gh(cwd, ['pr', 'view', ...target, '--json', 'number,url,headRefOid,baseRefName,state,statusCheckRollup,comments']));
+    pr = JSON.parse(deps.gh(cwd, ['pr', 'view', String(number), '-R', repo, '--json', 'number,url,headRefOid,baseRefName,state,statusCheckRollup,comments']));
   } catch (e) {
     return `bstack could not read the PR to check the merge gate (${String(e.message ?? e).split('\n')[0]}). Fix that and retry; the gate fails closed.`;
   }
-  if (expectedHead && expectedHead !== pr.headRefOid) return `The head of ${pr.url} is ${pr.headRefOid}, not the expected ${expectedHead}, so this merge is for a head the gate did not read. If that head is the one you mean to merge, send expectedHeadSha: "${pr.headRefOid}".`;
+  if (expectedHead && expectedHead !== pr.headRefOid) return `The head of ${pr.url} is ${pr.headRefOid}, not the expected ${expectedHead}, so this merge is for a head the gate did not read. Run land again: it goes on from there.`;
   if (pr.state && pr.state !== 'OPEN') return null;
   const lockRepo = repoOfUrl(pr.url);
-  if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. Merge with the PR URL or -R owner/repo; the gate fails closed.`;
+  if (!lockRepo) return `bstack could not tell the repository of ${pr.url}, so it cannot hold the merge lock. The gate fails closed.`;
   try {
     pr.account = postingAccount(args => deps.gh(cwd, args));
     pr.comments = commentsBy(pr.account, pr.comments);
   }
   catch (e) { return `No verdict or OK comment on ${pr.url} counts: bstack could not check it, because the account gh is logged in as could not be read (${firstLine(e)}). Retry the merge once gh auth status is fine; the gate fails closed.`; }
   let lock;
-  try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid, call: deps.call }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
+  try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
   catch (e) { return `bstack could not take the merge lock of ${lockRepo} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
   if (lock.busy) return mergeBusy(lockRepo, lock.busy);
   let passed = false;
@@ -175,12 +118,12 @@ function gate(pr, repo, cwd, deps) {
   if (failed && !capped) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and it stays open until a commit changes the PR diff or a later judge passes it and names each of its findings. Fix it, push, and run bstack:judge again; or dispute the finding in the PR text, with proof, and run bstack:judge again on this head.`;
   if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${from} is UNPROVEN. Report this to the owner, and ask the builder for no fix.${failed ? ` The FAIL for ${failed.sha.slice(0, 7)} is also still open: name its findings.` : ''} Owner: ${unprovenText(verdict.result.missing)}`;
   if (failed && okAtCap) return allow(okAtCap);
-  if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and ${rounds} rounds found blocking findings: stop and report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${refusedOk} Going on is a choice: one more round, a smaller change, or closing the PR. The guard merges ${short} as it is only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
+  if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and ${rounds} rounds found blocking findings: stop and report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${refusedOk} Going on is a choice: one more round, a smaller change, or closing the PR. Land merges ${short} as it is only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
   if (risk.tier === 2 && verdict.result.tier !== 2) return `Tier 2${why}: the verdict for ${from} did not judge it at tier 2. Run bstack:judge on ${pr.url} again.`;
   let looser;
   try { looser = whyLooser(plan, pr, verdict.from, { extraPaths, diffAt }); }
   catch (e) { return `bstack could not read what the judges said about whether ${pr.url} loosens a check (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-  if (looser && !ownerOk) return `${looser} The guard merges ${short} only after the owner's OK. ${RECORD_OK}`;
+  if (looser && !ownerOk) return `${looser} Land merges ${short} only after the owner's OK. ${RECORD_OK}`;
   return allow();
 }
 

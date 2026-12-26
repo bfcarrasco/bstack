@@ -5,9 +5,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
-import { freshBase } from './github-statuses.mjs';
-const decide = (input, d) => guardDecide(input, freshBase(d));
+import { gateAnswer } from './github-statuses.mjs';
 import { commentBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { FINDING, WITHDRAWN, commentAt, reportWith, statusLines, statusOf } from './github-statuses.mjs';
@@ -86,7 +84,7 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
   return { deps, calls };
 }
 
-const merge = (g, command = 'gh pr merge 5 --squash') => decide({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo' }, g.deps);
+const merge = (g, at) => gateAnswer(g.deps, at);
 const internal = { 'o/r': { exposure: 'internal\n' } };
 const mergeIn = (opts, command) => {
   const [external, inInternal] = [{}, internal].map(policy => merge(github({ policy, ...opts }), command));
@@ -277,10 +275,10 @@ test('the exposure comes from the repo the merge names, not the checkout', () =>
   const pr = { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0' };
   const comments = [judge(HEAD, 2, { tier: 1 })];
   const other = github({ diff: OUTBOUND_DIFF, policy: internal, pr, comments });
-  assert.match(merge(other, 'gh pr merge 7 -R x/y --squash') ?? '', NOT_TIER_2);
+  assert.match(merge(other, { pr: 7, repo: 'x/y' }) ?? '', NOT_TIER_2);
   assert.ok(other.calls.some(a => a.at(-1) === 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0'), JSON.stringify(other.calls));
   assert.ok(!other.calls.some(a => String(a.at(-1)).startsWith('repos/o/r/')), JSON.stringify(other.calls));
-  assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), 'gh pr merge 7 -R x/y --squash'), null);
+  assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), { pr: 7, repo: 'x/y' }), null);
 });
 
 test('exposureOf reads exactly one internal line, everything else is external', () => {
