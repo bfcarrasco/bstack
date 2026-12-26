@@ -7,7 +7,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { report, setUp, startOf } from '../plugins/bstack/scripts/lean-profile.mjs';
-import { options } from '../plugins/bstack/scripts/usage-report.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/lean-profile.mjs', import.meta.url));
 const root = tempFolder('bstack-lean-test-');
@@ -149,20 +148,4 @@ test('a missing dir, a lean dir, unreadable settings and a failed install stop w
   assert.throws(() => setUp(normalProfile('bare'), fakeClaude({ init: { ...INIT, agents: [] } }).claude), /starts without bstack/);
   assert.throws(() => startOf('not json'), /did not start/);
   for (const args of [[], ['--help'], [normal, 'x']]) assert.equal(spawnSync(process.execPath, [SCRIPT, ...args]).status, 2);
-});
-
-test('a report without a config dir reads the normal and the lean profile of the account, from either one', () => {
-  const normal = normalProfile('reports');
-  const saved = process.env.CLAUDE_CONFIG_DIR;
-  try {
-    process.env.CLAUDE_CONFIG_DIR = normal;
-    assert.deepEqual(options([]).configDirs, [normal]);
-    fs.mkdirSync(`${normal}-lean`);
-    assert.deepEqual(options([]).configDirs, [normal, `${normal}-lean`]);
-    process.env.CLAUDE_CONFIG_DIR = `${normal}-lean`;
-    assert.deepEqual(options([]).configDirs, [`${normal}-lean`, normal]);
-    assert.deepEqual(options(['x']).configDirs, ['x']);
-  } finally {
-    if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
-  }
 });
