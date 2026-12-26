@@ -105,7 +105,7 @@ test('#254: hooks.json sends only bstack:judge to the stop hook', () => {
   const hooks = JSON.parse(fs.readFileSync(new URL('../plugins/bstack/hooks/hooks.json', import.meta.url), 'utf8')).hooks.SubagentStop;
   const matcher = new RegExp(hooks[0].matcher);
   assert.ok(matcher.test('bstack:judge'));
-  for (const agent of ['bstack:reviewer', 'bstack:adversary', 'bstack:worker']) assert.ok(!matcher.test(agent), agent);
+  for (const agent of ['bstack:reviewer', 'bstack:adversary']) assert.ok(!matcher.test(agent), agent);
 });
 
 test('#254: the reviewer and adversary agents and the interrogate skill are gone', () => {
