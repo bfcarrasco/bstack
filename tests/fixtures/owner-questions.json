@@ -1,0 +1,122 @@
+[
+  {
+    "source": "https://github.com/bfcarrasco/bstack/issues/708#issuecomment-7965748534",
+    "recorded": "Owner question: may PR #818 be merged? It changes the ship playbook, so it needs the owner's OK. It is judged PASS and green at aab0141. After it, bstack no longer decides by itself whether main or the change broke a failed check, so a main branch that is really broken is not named automatically: the builder reruns the check and, if it fails again in code the change does not touch, runs it on main in a separate folder. In return, a test that fails by chance no longer stops every lane as a \"broken base\", and the builder's folder no longer switches to other code during the checks.\n\nRecommended: yes, merge it. A revert undoes it.",
+    "refusedFor": [
+      "a commit id",
+      "an issue number"
+    ],
+    "rewritten": {
+      "situation": "Når en test fejler ved et tilfælde, stopper alt andet arbejde i dag. Vi kan lade hver opgave selv tjekke, om fejlen er dens egen.",
+      "options": [
+        {
+          "choice": "Skift",
+          "means": "mindre ventetid, men en ægte fejl i fælles kode opdages senere"
+        },
+        {
+          "choice": "Behold",
+          "means": "tilfældige fejl stopper fortsat alle"
+        }
+      ],
+      "pick": "Skift",
+      "why": "Det kan altid fortrydes."
+    }
+  },
+  {
+    "source": "https://github.com/bfcarrasco/bstack/issues/643#issuecomment-7889845953",
+    "recorded": "Owner question: PR #668 is at the cap with one blocking finding (F7, tracked as #673): query-builder truncate such as `knex('orders').truncate()`, and a few rare dynamic SQL strings, used to be risk tier 2 and are tier 1 on this head. Everything else in the ticket is proven, and the PR widens coverage elsewhere (TRUNCATE in any case, ALTER TABLE ... DROP). Merge as is and fix F7 in #673, or allow a fourth round?\n\nRecommended: merge as is, then build #673 next. To merge, comment the OK line for head ce57654b376b4e6b76a149f21d49ccfe82eb77c2 on PR #668.",
+    "refusedFor": [
+      "a commit id",
+      "inline code",
+      "an issue number",
+      "bstack's own term"
+    ],
+    "rewritten": {
+      "situation": "The check that warns before a change deletes customer data now catches more, but misses a few rare cases it used to catch.",
+      "options": [
+        {
+          "choice": "Use it now",
+          "means": "better cover today, and the rare cases follow next"
+        },
+        {
+          "choice": "Wait",
+          "means": "the old check stays until every case is caught"
+        }
+      ],
+      "pick": "Use it now",
+      "why": "The rare cases have not come up in real work."
+    }
+  },
+  {
+    "source": "https://github.com/bfcarrasco/bstack/issues/534#issuecomment-7774090603",
+    "recorded": "Owner question: the fast lane will trust the browser check's status. Should the files that produce it (browser-check-run.mjs, browser-check.js, browser-status.mjs) be added to .github/risk-paths.txt, so a change to them always gets the strict review?\n\nRecommended: yes, in a PR of its own before this ticket merges. The guard asks for the owner's OK line on that PR, because it changes a policy file.",
+    "refusedFor": [
+      "a file path",
+      "bstack's own term"
+    ],
+    "rewritten": {
+      "situation": "Nogle ændringer af udseendet kan snart gå igennem uden kontrol på forhånd, fordi et automatisk tjek godkender dem.",
+      "options": [
+        {
+          "choice": "Beskyt tjekket",
+          "means": "ændringer af selve tjekket bliver altid gennemgået først"
+        },
+        {
+          "choice": "Lad være",
+          "means": "det går hurtigere, men en fejl i tjekket kan slippe igennem"
+        }
+      ],
+      "pick": "Beskyt tjekket",
+      "why": "Alt andet hviler på det."
+    }
+  },
+  {
+    "source": "https://github.com/bfcarrasco/bstack/issues/537#issuecomment-7772273102",
+    "recorded": "Owner question: PR 546 is built and green. Its last criterion is a real run on both machines and one with the second machine off. (1) May a thread with full access register one private throwaway repo as a T3 project on both machines? (2) Will the owner switch the second machine off once, when no lanes run there, and on again after the run?\n\nRecommended: yes to both, in one sitting, after the other lanes are done.",
+    "refusedFor": [
+      "an issue number"
+    ],
+    "rewritten": {
+      "situation": "We need to see that work goes on when your second computer is off. Only you can switch it off.",
+      "options": [
+        {
+          "choice": "Do the test",
+          "means": "you turn it off once, when we say it is idle, and on again after"
+        },
+        {
+          "choice": "Skip it",
+          "means": "we learn how it behaves the first time it fails"
+        }
+      ],
+      "pick": "Do the test",
+      "why": "It takes you a few minutes."
+    }
+  },
+  {
+    "source": "https://github.com/bfcarrasco/bstack/issues/532#issuecomment-7772540544",
+    "recorded": "Owner question: PR 543 stopped after three rounds. The parser keeps missing ways markup can run code, and the replay shows the lane would rarely open: 2 of 370 merged PRs were presentation only. By file names alone, over 591 merged PRs in six web app repos: 5 touch only stylesheets and images, 13 more also templates, 117 more also client scripts (tests and docs allowed beside them). Should the fast lane cover presentation only, all UI files, or be dropped?\n\nRecommended: all UI files (stylesheets, templates, client scripts and their tests) at tier 0 or 1 in an internal repo, decided by path and tier without a markup parser. The judge after the merge stays, and unjudged merges are named before a deploy. The counts are an upper limit: tier 2 is not subtracted.",
+    "refusedFor": [
+      "an issue number",
+      "bstack's own term"
+    ],
+    "rewritten": {
+      "situation": "Små ændringer af udseendet venter i dag på en gennemgang. Hvor mange skal gå direkte igennem og ses efter bagefter?",
+      "options": [
+        {
+          "choice": "Kun farver og billeder",
+          "means": "sikrest, men næsten intet går hurtigere"
+        },
+        {
+          "choice": "Alt på siden",
+          "means": "meget går hurtigere, men en fejl kan nå længere"
+        },
+        {
+          "choice": "Ingen",
+          "means": "alt venter som nu"
+        }
+      ],
+      "pick": "Alt på siden",
+      "why": "Fejl bliver stadig fundet før udgivelse."
+    }
+  }
+]
