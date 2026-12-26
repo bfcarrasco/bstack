@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import * as verdict from '../plugins/bstack/scripts/verdict.mjs';
+import { HANDBACK_RETRIES, deliver, handbackCheck as check } from '../plugins/bstack/scripts/verdict.mjs';
 
 const SHA = 'c'.repeat(40);
 const PR7 = 'https://github.com/o/r/pull/7';
@@ -40,17 +40,21 @@ const preToolUse = (main, message, agent_type = 'bstack:judge') => ({
   tool_name: 'SubagentHandback', tool_input: { message },
 });
 
-function github() {
+// GitHub with PR 7 open; it keeps the comments, so a verdict on the PR is seen again.
+function github({ commentFails = null } = {}) {
   const posted = [];
-  const gh = (_cwd, args) => {
+  const comments = [];
+  const gh = (_cwd, args, input) => {
     posted.push(args);
-    return args[1] === 'view' ? JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, comments: [] }) : '';
+    if (args[1] === 'comment') { if (commentFails) throw commentFails; comments.push({ body: input }); }
+    return args[1] === 'view' ? JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, comments }) : '';
   };
-  return { gh, posted };
+  return { gh, posted, comments };
 }
 
-const stop = (agent, gh) => verdict.deliver({ agent_type: 'bstack:judge', cwd: '/repo', stop_hook_active: false, agent_transcript_path: agent },
-  { gh, save: () => assert.fail('nothing should be saved') });
+const NO_NAMES = { patterns: [], invalid: [] };
+const handbackCheck = (input, gh = github().gh) => check(input, gh, NO_NAMES);
+const stop = (agent, gh) => deliver({ agent_type: 'bstack:judge', cwd: '/repo', stop_hook_active: false, agent_transcript_path: agent }, { gh, names: NO_NAMES });
 
 const statusOf = posted => posted.find(a => a[0] === 'api' && a[1].includes('/statuses/'))?.find(a => a.startsWith('description='));
 
@@ -60,13 +64,13 @@ test('#282 PR 273: a finding with a field the installed hook does not know is po
   const { gh, posted } = github();
   assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
   assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, text)), null, 'the hand-back goes through');
+  assert.equal(handbackCheck(preToolUse(s.main, text)), null, 'the hand-back goes through');
 });
 
 test('#282 PR 277: a note with id N1 is sent back with the problem and the schema, and the restated report posts', () => {
   const bad = report([{ ...NOTE, id: 'N1' }]);
   const s = session([prompt, handback(bad)]);
-  const first = verdict.handbackCheck(preToolUse(s.main, bad));
+  const first = handbackCheck(preToolUse(s.main, bad));
   assert.equal(first.hookSpecificOutput.permissionDecision, 'deny');
   const reason = first.hookSpecificOutput.permissionDecisionReason;
   assert.match(reason, /finding 1: id must be F followed by a number/);
@@ -75,7 +79,7 @@ test('#282 PR 277: a note with id N1 is sent back with the problem and the schem
 
   const good = report([NOTE]);
   s.write([prompt, handback(bad), refused(reason), handback(good)]);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the restated hand-back goes through');
+  assert.equal(handbackCheck(preToolUse(s.main, good)), null, 'the restated hand-back goes through');
   s.write([prompt, handback(bad), refused(reason), handback(good), delivered]);
   const { gh, posted } = github();
   assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
@@ -85,7 +89,7 @@ test('#282 PR 277: a note with id N1 is sent back with the problem and the schem
 test('#295 PR 290: a blocks no finding with base pass and head fail is sent back naming it and the rule, not posted as a silent FAIL', () => {
   const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
   const s = session([prompt, handback(bad)]);
-  const first = verdict.handbackCheck(preToolUse(s.main, bad));
+  const first = handbackCheck(preToolUse(s.main, bad));
   assert.equal(first?.hookSpecificOutput.permissionDecision, 'deny');
   const reason = first.hookSpecificOutput.permissionDecisionReason;
   assert.match(reason, /F1 says blocks no, but base pass and head fail is a regression, which blocks without a reason/);
@@ -93,17 +97,17 @@ test('#295 PR 290: a blocks no finding with base pass and head fail is sent back
 
   const good = `Works.\n\n${block([{ ...NOTE, base: 'pass', head: 'fail', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
   s.write([prompt, handback(bad), refused(reason), handback(good)]);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, good)), null, 'the agreeing report goes through');
+  assert.equal(handbackCheck(preToolUse(s.main, good)), null, 'the agreeing report goes through');
   const reasoned = report([{ ...NOTE, base: 'pass', head: 'fail', reason: 'Only a contrived input.' }]);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, reasoned)), null, 'a reason lets the note through');
+  assert.equal(handbackCheck(preToolUse(s.main, reasoned)), null, 'a reason lets the note through');
 });
 
 test('#295: a result line the findings block contradicts is sent back, both ways', () => {
   const s = session([prompt]);
   const criterion = { ...NOTE, blocks: 'criterion', criterion: '"Test: it restates"' };
-  const passed = verdict.handbackCheck(preToolUse(s.main, report([criterion])));
+  const passed = handbackCheck(preToolUse(s.main, report([criterion])));
   assert.match(passed.hookSpecificOutput.permissionDecisionReason, /The result line says PASS\+NOTES, but the findings block makes it FAIL blocking=1/);
-  const failed = verdict.handbackCheck(preToolUse(s.main, `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`));
+  const failed = handbackCheck(preToolUse(s.main, `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`));
   assert.match(failed.hookSpecificOutput.permissionDecisionReason, /The result line says FAIL, but the findings block makes it PASS\+NOTES/);
 });
 
@@ -112,10 +116,10 @@ test('#295: after two refusals a disagreeing report goes through, saying what th
   const s = session([prompt]);
   const reasons = [];
   for (let i = 0; i < 2; i++) {
-    reasons.push(verdict.handbackCheck(preToolUse(s.main, bad)).hookSpecificOutput.permissionDecisionReason);
+    reasons.push(handbackCheck(preToolUse(s.main, bad)).hookSpecificOutput.permissionDecisionReason);
     s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)])]);
   }
-  const last = verdict.handbackCheck(preToolUse(s.main, bad));
+  const last = handbackCheck(preToolUse(s.main, bad));
   assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
   assert.match(last.hookSpecificOutput.updatedInput.message, /bstack: the hook posts FAIL blocking=1 for PR 7 in o\/r, not the result line above\. F1 says blocks no/);
   s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)]), handback(bad), delivered]);
@@ -126,7 +130,7 @@ test('#295: after two refusals a disagreeing report goes through, saying what th
 
 test('#282: a hand-back with no result line is sent back with the line to end on', () => {
   const s = session([prompt]);
-  const out = verdict.handbackCheck(preToolUse(s.main, 'Looks fine.'));
+  const out = handbackCheck(preToolUse(s.main, 'Looks fine.'));
   assert.equal(out.hookSpecificOutput.permissionDecision, 'deny');
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /has no result line/);
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /bstack-judge: <PASS\|PASS\+NOTES\|FAIL\|UNPROVEN> pr=<number> sha=/);
@@ -137,12 +141,12 @@ test('#282: after two refused hand-backs the third goes through and tells the ca
   const s = session([prompt]);
   const reasons = [];
   for (let i = 0; i < 2; i++) {
-    const out = verdict.handbackCheck(preToolUse(s.main, bad));
+    const out = handbackCheck(preToolUse(s.main, bad));
     assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', `refusal ${i + 1}`);
     reasons.push(out.hookSpecificOutput.permissionDecisionReason);
     s.write([prompt, ...reasons.flatMap(r => [handback(bad), refused(r)])]);
   }
-  const last = verdict.handbackCheck(preToolUse(s.main, bad));
+  const last = handbackCheck(preToolUse(s.main, bad));
   assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
   const message = last.hookSpecificOutput.updatedInput.message;
   assert.ok(message.startsWith(bad), 'the report is kept');
@@ -150,22 +154,22 @@ test('#282: after two refused hand-backs the third goes through and tells the ca
 });
 
 test('#282: without a readable transcript the hand-back is not refused, so it cannot loop, and says why nothing posts', () => {
-  const out = verdict.handbackCheck({ ...preToolUse(path.join(os.tmpdir(), 'no-such-session.jsonl'), 'Looks fine.') });
+  const out = handbackCheck({ ...preToolUse(path.join(os.tmpdir(), 'no-such-session.jsonl'), 'Looks fine.') });
   assert.equal(out.hookSpecificOutput.permissionDecision, 'allow');
   assert.match(out.hookSpecificOutput.updatedInput.message, /nothing was posted for its PR\. The bstack:judge report has no result line\./);
 });
 
 test('#282: other agents and other tools are left alone, and a valid report passes', () => {
   const s = session([prompt]);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, 'hello', 'bstack:worker')), null);
-  assert.equal(verdict.handbackCheck({ ...preToolUse(s.main, 'hello'), tool_name: 'Bash' }), null);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE]))), null);
+  assert.equal(handbackCheck(preToolUse(s.main, 'hello', 'bstack:worker')), null);
+  assert.equal(handbackCheck({ ...preToolUse(s.main, 'hello'), tool_name: 'Bash' }), null);
+  assert.equal(handbackCheck(preToolUse(s.main, report([NOTE]))), null);
 });
 
 test('#282: a report written before a short hand-back passes, as the stop hook posts it', () => {
   const said = { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: report([NOTE]) }] } };
   const s = session([prompt, said]);
-  assert.equal(verdict.handbackCheck(preToolUse(s.main, 'See the report above.')), null);
+  assert.equal(handbackCheck(preToolUse(s.main, 'See the report above.')), null);
   s.write([prompt, said, handback('See the report above.'), delivered]);
   const { gh, posted } = github();
   assert.deepEqual(stop(s.agent, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
@@ -215,13 +219,13 @@ const commitsUnreadable = (_cwd, args) => { if (args[0] === 'api') throw ghFaili
 function refusedTwiceThenAllowed(gh, text) {
   const s = session([prompt]);
   const reasons = [];
-  for (let i = 0; i < verdict.HANDBACK_RETRIES; i++) {
-    const out = verdict.handbackCheck(preToolUse(s.main, text), gh);
+  for (let i = 0; i < HANDBACK_RETRIES; i++) {
+    const out = handbackCheck(preToolUse(s.main, text), gh);
     assert.equal(out?.hookSpecificOutput.permissionDecision, 'deny', `refusal ${i + 1}`);
     reasons.push(out.hookSpecificOutput.permissionDecisionReason);
     s.write([prompt, ...reasons.flatMap(r => [handback(text), refused(r)])]);
   }
-  const last = verdict.handbackCheck(preToolUse(s.main, text), gh);
+  const last = handbackCheck(preToolUse(s.main, text), gh);
   assert.equal(last.hookSpecificOutput.permissionDecision, 'allow');
   return { reason: reasons[0], message: last.hookSpecificOutput.updatedInput.message };
 }
@@ -255,20 +259,31 @@ test('#288: the hand-back hook asks GitHub for the PR head', () => {
   assert.match(JSON.parse(run.stdout).hookSpecificOutput.permissionDecisionReason, /head changed while the judge ran/);
 });
 
-test('#288: a head moved only by a merge-in of the base, an unchanged head, or a GitHub that does not answer lets the hand-back through', () => {
+test('#288: a head moved only by a merge-in of the base, and an unchanged head, let the hand-back through', () => {
   const s = session([prompt]);
   const mergedIn = (_cwd, args) => (args[0] === 'api' ? `${SHA} ${'e'.repeat(40)}\n${PUSHED} ${SHA} ${'1'.repeat(40)}` : prAt(PUSHED));
-  const timedOut = () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); };
-  for (const gh of [mergedIn, () => prAt(SHA), timedOut]) {
-    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null);
-  }
+  for (const gh of [mergedIn, () => prAt(SHA)]) assert.equal(handbackCheck(preToolUse(s.main, report([NOTE])), gh), null);
 });
 
-test('#288: a moved head whose commits GitHub does not answer for lets the hand-back through, as SubagentStop retries it', () => {
+test('#900: the hand-back posts the verdict, and the stop hook does not post it again', () => {
+  const text = report([NOTE]);
+  const s = session([prompt, handback(text)]);
+  const { gh, posted, comments } = github();
+  assert.equal(handbackCheck(preToolUse(s.main, text), gh), null);
+  assert.equal(statusOf(posted), 'description=PASS+NOTES pr=7');
+  s.write([prompt, handback(text), delivered]);
+  assert.equal(stop(s.agent, gh), null);
+  assert.equal(comments.length, 1);
+});
+
+test('#900: a verdict GitHub does not take is told in the hand-back the session reads, not refused', () => {
   const s = session([prompt]);
-  const failures = [Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }), ghFailing('HTTP 502: Bad Gateway')];
-  for (const failure of failures) {
-    const gh = (_cwd, args) => { if (args[0] === 'api') throw failure; return prAt(PUSHED); };
-    assert.equal(verdict.handbackCheck(preToolUse(s.main, report([NOTE])), gh), null, failure.message);
+  const timedOut = Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
+  const down = () => { throw timedOut; };
+  const commitsDown = (_cwd, args) => { if (args[0] === 'api') throw timedOut; return prAt(PUSHED); };
+  for (const [gh, why] of [[down, 'PR 7 in o/r. GitHub did not answer.'], [commitsDown, 'PR 7 in o/r. GitHub did not answer.'], [github({ commentFails: ghFailing('GraphQL: Body is too long (addComment)') }).gh, `${PR7}. GitHub refused the comment (GraphQL: Body is too long (addComment)).`]]) {
+    const { permissionDecision, updatedInput } = handbackCheck(preToolUse(s.main, report([NOTE])), gh).hookSpecificOutput;
+    assert.equal(permissionDecision, 'allow');
+    assert.equal(updatedInput.message, `${report([NOTE])}\n\nbstack: nothing was posted for ${why} Run a fresh bstack:judge agent for it.`);
   }
 });

@@ -1,5 +1,4 @@
-// #252: one judge breaks the change and proves each criterion. Its result is one status that the merge
-// gate reads as both the verdict and the interrogate result, and the guard picks its model, and the
+// #252: one judge breaks the change and proves each criterion. Its result is one status, and the guard picks its model, and the
 // builder's, from one table when the agent starts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,7 +9,7 @@ import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody, kindOf, latestFor, ownerOkBody, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, isJudge, ownerOkBody, resultOn, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { MODEL_TABLE } from '../plugins/bstack/scripts/lib/models.mjs';
 import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -31,9 +30,7 @@ const REGRESSION = { id: 'F1', title: 'Empty cart crashes checkout', reproductio
 const CRITERION = { id: 'F2', title: 'Export has no header row', reproduction: 'curl localhost/export', base: 'not run', head: 'fail', blocks: 'criterion', criterion: '"The export starts with a header row"' };
 const NOTE = { id: 'F3', title: 'Slow on huge input', reproduction: 'bench.sh', base: 'fail', head: 'fail', blocks: 'no' };
 
-const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z', tier = 2 } = {}) => ({ body: commentBody('judge', { tier, ...result }, sha, 'report'), createdAt: at });
-const verdict = (result, sha = SHA, at = '2026-11-22T09:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
-const interrogate = (blocking, sha = SHA, at = '2026-11-22T09:30:00Z') => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at });
+const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z', tier = 2 } = {}) => ({ body: commentBody({ tier, ...result }, sha, 'report'), createdAt: at });
 const userOk = () => ({ body: ownerOkBody(SHA, 'yes'), createdAt: '2026-11-22T12:00:00Z' });
 
 // The stop hook on a judge's last message; returns the posted status fields.
@@ -41,16 +38,14 @@ function stop(text) {
   const calls = [];
   const gh = (_cwd, args) => { calls.push(args); return args[1] === 'view' ? JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, comments: [] }) : ''; };
   const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: text },
-    { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+    { gh, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
   const status = calls.find(a => a[0] === 'api' && /\/statuses\//.test(a[1]));
   const field = name => status?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   return { out, context: field('context'), state: field('state'), description: field('description'), comment: calls.find(a => a[1] === 'comment') };
 }
 
-test('a bstack:judge report is read as its own kind and posted as the bstack/judge status', () => {
-  assert.equal(kindOf('bstack:judge'), 'judge');
-  assert.equal(kindOf('judge'), 'judge');
-  assert.equal(kindOf('bstack:judges'), null);
+test('a bstack:judge report is posted as the bstack/judge status', () => {
+  assert.deepEqual(['bstack:judge', 'judge', 'bstack:judges'].map(isJudge), [true, true, false]);
   const pass = stop(`All criteria proven.\n\n${block([NOTE])}\n${judgeLine('PASS')}`);
   assert.deepEqual([pass.context, pass.state, pass.description], ['bstack/judge', 'success', 'PASS pr=5']);
   assert.ok(pass.comment, 'the report is also a PR comment');
@@ -69,7 +64,7 @@ test('#881: the hook records whether a policy change loosens a check, only on su
       return d.gh(cwd, args);
     };
     const report = `Judged.\n\n${block({ findings: [], ...(loosens ? { loosens } : {}) })}\n${judgeLine('PASS')}`;
-    const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: report }, { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+    const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: report }, { gh, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
     return { out, comment: sent[0], description: sent[1] };
   };
   const no = post({ answer: 'no', why: 'It adds a path to the list.' });
@@ -89,9 +84,10 @@ test('#881: the hook records whether a policy change loosens a check, only on su
 test('#881: the answer survives the status round trip beside every other part', () => {
   for (const result of [{ result: 'PASS+NOTES' }, { result: 'FAIL', blocking: 2 }, { result: 'UNPROVEN', missing: 'a phone' }]) {
     const said = { ...result, tier: 2, loosens: 'no' };
-    const description = statusArgs(PR5, SHA, 'judge', said).find(a => a.startsWith('description=')).slice('description='.length);
-    const records = statusRecords([{ sha: SHA, context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }], PR5);
-    assert.deepEqual(latestFor('judge', records, SHA), said);
+    const description = statusArgs(PR5, SHA, said).find(a => a.startsWith('description=')).slice('description='.length);
+    const records = statusResults([{ sha: SHA, context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }], PR5);
+    const { sha, at, ...read } = resultOn(records, SHA);
+    assert.deepEqual(read, said);
   }
 });
 
@@ -102,7 +98,7 @@ test('a judge report with missing posts UNPROVEN, whatever its result line claim
   }
   assert.deepEqual(stop(`Also broken.\n\n${block({ findings: [REGRESSION], missing: 'a simulator' })}\n${judgeLine('UNPROVEN')}`).description, 'FAIL blocking=1 pr=5');
   assert.equal(stop(`${block([])}\n${judgeLine('UNPROVEN')}`).out.decision, 'block', 'UNPROVEN without missing is sent back');
-  assert.equal(statusArgs(PR5, SHA, 'judge', { result: 'UNPROVEN', missing: 'x' }).find(a => a.startsWith('state=')), 'state=failure');
+  assert.equal(statusArgs(PR5, SHA, { result: 'UNPROVEN', missing: 'x' }).find(a => a.startsWith('state=')), 'state=failure');
 });
 
 test('#254: hooks.json sends only bstack:judge to the stop hook', () => {
@@ -126,7 +122,7 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
     const end = String(args.at(-1));
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
     if (args[0] === 'issue' && args[1] === 'view') { const issue = issues[args[2]]; if (!issue) throw NOT_FOUND(); return JSON.stringify(issue); }
-    if (isStatusRead(args)) return resultStatuses(comments, PR5);
+    if (isStatusRead(args)) return resultStatuses(comments, PR5, args);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     const policy = value => { if (typeof value === 'function') throw value(); return value; };
     if (/\/contents\/\.github\/risk-paths\.txt/.test(end)) return policy(riskPaths);
@@ -138,24 +134,23 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
   };
   const d = {
     git: () => { throw new Error('no git'); }, gh, readFile: () => null,
-    pending: { list: () => [], remove: () => {} },
-    postComment: () => assert.fail('unexpected comment'), postStatus: () => assert.fail('unexpected status'),
+    postComment: () => assert.fail('unexpected comment'),
   };
   return { d, calls };
 }
 const merge = opts => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github(opts).d);
 
-test('a judge PASS on the head satisfies the verdict on tier 1 and both requirements on tier 2', () => {
+test('a judge PASS on the head satisfies the gate on tier 1 and tier 2', () => {
   assert.equal(merge({ comments: [judged({ result: 'PASS' })] }), null);
   assert.equal(merge({ comments: [judged({ result: 'PASS+NOTES' })] }), null);
-  assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null, 'tier 2, flow once');
-  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [judged({ result: 'PASS' })] }), null, 'tier 2, risk path rounds');
+  assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null, 'tier 2');
+  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: [judged({ result: 'PASS' })] }), null, 'tier 2, risk path');
   assert.match(merge({ diff: DATA_DIFF }) ?? '', /no verdict for head aaaaaaa.*bstack:judge/s);
   assert.equal(merge({ diff: DOCS_DIFF }), null, 'tier 0 needs no judge');
 });
 
 test('a judge FAIL blocks the merge and counts as a blocking round', () => {
-  assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/);
+  assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /verdict for aaaaaaa is FAIL/);
   assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
   const rounds = ['1', '2', '3'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const fixed = [...rounds, judged({ result: 'PASS' })];
@@ -172,30 +167,19 @@ test('a judge UNPROVEN blocks until the owner OK, which then covers the whole ti
 });
 
 test('#254: the gate names only the judge when a result is missing', () => {
-  for (const opts of [{}, { diff: DATA_DIFF }, { diff: DATA_DIFF, comments: [verdict('PASS')] }]) {
+  for (const opts of [{}, { diff: DATA_DIFF }, { diff: DATA_DIFF, comments: [judged({ result: 'PASS' }, { tier: 1 })] }]) {
     const reason = merge(opts) ?? '';
     assert.match(reason, /bstack:judge/, JSON.stringify(opts));
-    assert.doesNotMatch(reason, /reviewer|adversary|interrogate/i, JSON.stringify(opts));
+    assert.doesNotMatch(reason, /reviewer|adversary/i, JSON.stringify(opts));
   }
 });
-
-test('old reviewer verdicts and adversary results still satisfy the gate on their own, and a later judge PASS does not clear a FAIL on the same head', () => {
-  assert.equal(merge({ comments: [verdict('PASS')] }), null);
-  assert.equal(merge({ diff: DATA_DIFF, comments: [verdict('PASS'), interrogate(0)] }), null);
-  assert.match(merge({ diff: DATA_DIFF, comments: [verdict('PASS')] }) ?? '', /run bstack:judge on head aaaaaaa/);
-  assert.match(merge({ comments: [verdict('FAIL'), judged({ result: 'PASS' })] }) ?? '', /reviewer verdict FAIL on head aaaaaaa.*new head/s);
-  assert.match(merge({ comments: [judged({ result: 'PASS' }, { at: '2026-11-22T08:00:00Z' }), verdict('FAIL')] }) ?? '', /FAIL/);
-  assert.deepEqual(latestFor('verdict', resultRecords([judged({ result: 'FAIL', blocking: 1 })]), SHA), { result: 'FAIL', by: 'judge' });
-});
-
-const resultRecords = comments => statusRecords(resultStatuses(comments, PR5).split('\n').filter(Boolean).map(l => JSON.parse(l)), PR5);
 
 test('a judge is not started twice on a judged head', () => {
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
   assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
   assert.match(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
   assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
-  assert.equal(start('bstack:judge', [verdict('PASS'), interrogate(0)]), null);
+  assert.equal(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 }, { sha: OLD })]), null);
   assert.equal(start('bstack:judge', [judged({ result: 'PASS' }, { sha: OLD })]), null);
 });
 
@@ -372,34 +356,6 @@ test('#333: a repeated flag exits 2 and the message names the flag, whatever its
   }
 });
 
-test('PR 267 F1: a blocking result on a head closes the gate for that head, whatever result comes after it', () => {
-  const blocked = [verdict('PASS'), interrogate(2)];
-  for (const opts of [{ diff: DATA_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }]) {
-    assert.match(merge({ ...opts, comments: blocked }) ?? '', /blocking/);
-    const after = merge({ ...opts, comments: [...blocked, judged({ result: 'PASS' })] }) ?? '';
-    assert.match(after, /interrogate result confirmed=2 blocking=2 on head aaaaaaa.*new head/s, JSON.stringify(opts));
-  }
-  assert.match(merge({ comments: [judged({ result: 'FAIL', blocking: 1 }, { at: '2026-11-22T08:00:00Z' }), verdict('PASS')] }) ?? '', /judge verdict FAIL on head aaaaaaa/);
-  assert.equal(merge({ comments: [verdict('FAIL', OLD), judged({ result: 'PASS' })] }), null, 'a blocking result on an older head does not close the new head');
-});
-
-test('PR 267 F1: no judge is started on a head that already has a blocking result, old reviewer and adversary results included', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
-  for (const type of ['bstack:judge']) {
-    for (const blocked of [[verdict('PASS'), interrogate(2)], [verdict('FAIL')]]) {
-      assert.match(start(type, blocked) ?? '', /for head aaaaaaa, a blocking result.*push the fix/s, `${type} ${JSON.stringify(blocked.map(c => c.body.split('\n')[1]))}`);
-    }
-  }
-  assert.equal(start('bstack:judge', [verdict('FAIL', OLD), interrogate(2, OLD)]), null);
-});
-
-test('PR 267 F2: the owner OK on a judge UNPROVEN does not merge past a blocking result on the same head', () => {
-  const comments = [verdict('PASS'), interrogate(2), judged({ result: 'UNPROVEN', missing: 'a phone' }), userOk()];
-  for (const opts of [{ diff: DATA_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }]) {
-    assert.match(merge({ ...opts, comments }) ?? '', /interrogate result confirmed=2 blocking=2 on head aaaaaaa/, JSON.stringify(opts));
-  }
-});
-
 test('PR 267 F3: a judge on a tier 0 PR starts on the smaller model, and the gate still asks no verdict', () => {
   assert.equal(startJudge({ diff: DOCS_DIFF }, 'PR 5 in o/r', 'opus'), 'sonnet');
   assert.equal(merge({ diff: DOCS_DIFF }), null);
@@ -413,25 +369,14 @@ test('PR 267: the guard reads GitHub with a short timeout before an agent starts
   assert.ok(seen.length > 0 && seen.every(t => t <= 10000), JSON.stringify(seen));
 });
 
-test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the owner like the old agents, and the OK reopens it', () => {
-  const at = i => `2026-11-1${i}T10:00:00Z`;
-  const judgeFail = (c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: at(i) });
-  const advBlock = (c, i) => interrogate(1, c.repeat(40), at(i));
-  const histories = {
-    'judge only': [judgeFail('1', 0), judgeFail('2', 1), judged({ result: 'FAIL', blocking: 1 })],
-    'adversary, then judge on the head': [advBlock('1', 0), advBlock('2', 1), judged({ result: 'FAIL', blocking: 1 })],
-    'judge, then adversary on the head': [judgeFail('1', 0), judgeFail('2', 1), verdict('PASS'), interrogate(1)],
-  };
-  for (const [name, comments] of Object.entries(histories)) {
-    for (const opts of [{ diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
-      assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*land\.mjs --owner-said/s, name);
-      assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null, `${name} with the owner OK`);
-    }
+test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the owner, and the OK reopens it', () => {
+  const failed = judged({ result: 'FAIL', blocking: 1 });
+  const comments = [...['1', '2'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` })), failed];
+  for (const opts of [{ diff: CODE_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
+    assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*land\.mjs --owner-said/s);
+    assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null);
+    assert.match(merge({ ...opts, comments: comments.slice(1) }) ?? '', /verdict for aaaaaaa is FAIL/, 'below the cap it asks for a fix');
   }
-  assert.match(merge({ diff: CODE_DIFF, comments: histories['judge only'] }) ?? '', /3 rounds found blocking findings: stop and report to the user/, '#253 on tier 1 too');
-  const reviewerFail = [advBlock('1', 0), advBlock('2', 1), interrogate(1), verdict('FAIL', SHA, '2026-11-22T11:00:00Z')];
-  assert.match(merge({ diff: DATA_DIFF, comments: reviewerFail }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'a reviewer FAIL is unchanged');
-  assert.match(merge({ diff: DATA_DIFF, comments: [judgeFail('1', 0), judged({ result: 'FAIL', blocking: 1 })] }) ?? '', /latest verdict for aaaaaaa is FAIL/, 'below the cap a judge FAIL asks for a fix');
 });
 
 test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
@@ -441,18 +386,6 @@ test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the t
   }
   assert.deepEqual(calls, []);
   assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d), 'sonnet');
-});
-
-test('PR 267 round 5 F1: only a judge that ran on a tier 2 change counts as the interrogate result', () => {
-  const commits = [OLD, SHA];
-  const tier1Pass = judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z', tier: 1 });
-  assert.match(merge({ diff: DATA_DIFF, commits, comments: [tier1Pass, verdict('PASS')] }) ?? '', /run bstack:judge on head aaaaaaa/);
-  assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' }, { tier: 1 })] }) ?? '', /run bstack:judge on head aaaaaaa/);
-  const untiered = { body: commentBody('judge', { result: 'PASS' }, SHA, 'report'), createdAt: '2026-11-22T10:00:00Z' };
-  assert.match(merge({ diff: DATA_DIFF, comments: [untiered] }) ?? '', /run bstack:judge on head/, 'a judge status without a tier is no interrogate result');
-  assert.equal(merge({ diff: DATA_DIFF, commits, comments: [judged({ result: 'PASS' }, { sha: OLD, at: '2026-11-20T10:00:00Z' }), verdict('PASS')] }), null, 'a tier 2 judge PASS on an earlier commit still counts');
-  assert.equal(merge({ diff: DATA_DIFF, comments: [judged({ result: 'PASS' })] }), null);
-  assert.equal(merge({ comments: [judged({ result: 'PASS' }, { tier: 1 })] }), null, 'a tier 1 judge is the verdict');
 });
 
 test('PR 267 round 5 F1: the stop hook records the tier of the judged change in the judge status', () => {
@@ -468,7 +401,7 @@ test('PR 267 round 5 F1: the stop hook records the tier of the judged change in 
       return '';
     };
     deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: `Fine.\n\n${block([])}\n${judgeLine('PASS')}` },
-      { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+      { gh, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
     return calls.find(a => a[0] === 'api' && a[1].includes('/statuses/'))?.find(a => a.startsWith('description='));
   };
   assert.equal(judgeHook(DATA_DIFF), 'description=PASS tier=2 pr=5');

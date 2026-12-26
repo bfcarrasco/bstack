@@ -147,50 +147,13 @@ test('#534: a judge that was started has its say', () => {
   needsVerdict({ comments: [judge('UNPROVEN')] }, /verdict for aaaaaaa is UNPROVEN/);
   needsVerdict({ comments: [judge('FAIL', EARLIER)] }, /no verdict for head aaaaaaa.*FAIL/);
   needsVerdict({ comments: [judge('UNPROVEN', EARLIER)] }, /no verdict for head aaaaaaa.*UNPROVEN/);
-  needsVerdict({ comments: [judge('FAIL'), judge('PASS', EARLIER)], statuses: [] }, /no verdict for head aaaaaaa.*FAIL/);
+  needsVerdict({ comments: [judge('FAIL'), judge('PASS', EARLIER)], statuses: [] }, /verdict for aaaaaaa is FAIL/);
 });
 
 test('#534: an earlier PASS that does not carry to the head does not stop the lane', () => {
   const github = laneGithub({ comments: [judge('PASS', EARLIER)] });
   assert.equal(mergeByShell(github), null);
   assert.deepEqual(github.state.labels, ['fast-lane']);
-});
-
-test('#534: a verdict bstack dropped because GitHub cuts off the commit list keeps the normal gate, on this merge and the next', () => {
-  const entry = { kind: 'judge', sha: EARLIER, head: EARLIER, body: judge('FAIL', EARLIER).body, at: '2026-12-16T10:00:00Z' };
-  const entries = [{ file: 'f', entry }];
-  const many = Array.from({ length: 250 }, (_, i) => String(i).padStart(40, '0'));
-  const comments = [];
-  const github = laneGithub({ commits: many, comments, pending: { list: () => [...entries], remove: () => entries.pop() } });
-  github.deps.postComment = (_cwd, _url, body) => comments.push({ body, author: { login: 'poster' } });
-  for (let i = 0; i < 2; i++) assert.match(mergeByShell(github) ?? 'merged', /no verdict for head aaaaaaa/);
-  assert.equal(comments.length, 1);
-  assert.deepEqual(github.state.labels, []);
-});
-
-test('#534: a saved verdict that is not a PASS keeps the normal gate on every try, whatever GitHub refuses', () => {
-  const refuse = () => { throw new Error('gh: Resource not accessible (HTTP 403)'); };
-  const many = Array.from({ length: 250 }, (_, i) => String(i).padStart(40, '0'));
-  for (const result of ['FAIL', 'UNPROVEN']) {
-    for (const [name, sha, options, posts] of [
-      ['another diff', EARLIER, {}, {}],
-      ['commit list cut off, note refused', EARLIER, { commits: many }, { postComment: refuse }],
-      ['status and comment refused', HEAD, {}, { postComment: refuse, postStatus: refuse }],
-    ]) {
-      const entries = [{ file: 'f', entry: { kind: 'judge', sha, head: sha, body: judge(result, sha).body, at: '2026-12-16T10:00:00Z' } }];
-      const github = laneGithub({ ...options, pending: { list: () => [...entries], remove: () => entries.pop() } });
-      Object.assign(github.deps, posts);
-      for (let i = 0; i < 3; i++) assert.match(mergeByShell(github) ?? 'merged', /no verdict for head aaaaaaa|the result is lost: run a fresh bstack:judge/, name);
-      assert.deepEqual(github.state.writes, [], name);
-    }
-  }
-});
-
-test('#534: a saved FAIL for an older head goes once the head has a verdict of its own', () => {
-  const entries = [{ file: 'f', entry: { kind: 'judge', sha: EARLIER, head: EARLIER, body: judge('FAIL', EARLIER).body, at: '2026-12-16T10:00:00Z' } }];
-  const github = laneGithub({ comments: [judge('PASS')], pending: { list: () => [...entries], remove: () => entries.pop() } });
-  assert.equal(mergeByShell(github), null);
-  assert.deepEqual([entries, github.state.labels], [[], []]);
 });
 
 test('#534: a label that cannot be set or cannot be seen stops the merge', () => {
@@ -211,19 +174,6 @@ test('#534: a PR already marked as judged loses that mark, or the batch would sk
 
 test('#534: a status GitHub refuses stops the merge', () => {
   assert.match(mergeByShell(laneGithub({ onStatus: down })), /could not post.*bstack\/judge/);
-});
-
-test('#534: a PR that merges through the normal gate does not carry the label', () => {
-  const judged = laneGithub({ comments: [judge('PASS')], labels: ['ui', 'fast-lane'], rollup: [GREEN] });
-  assert.equal(mergeByShell(judged), null);
-  assert.deepEqual(judged.state, { ...judged.state, labels: ['ui'], writes: ['unlabel fast-lane'] });
-  const docs = laneGithub({ diff: added('docs/a.md', 'x'), labels: ['fast-lane'] });
-  assert.equal(mergeByShell(docs), null);
-  assert.deepEqual(docs.state.labels, []);
-  const gone = laneGithub({ comments: [judge('PASS')], labels: ['fast-lane'], onUnlabel: () => { throw new Error('gh: Label does not exist (HTTP 404)'); } });
-  assert.equal(mergeByShell(gone), null);
-  const stuck = laneGithub({ comments: [judge('PASS')], labels: ['fast-lane'], onUnlabel: down });
-  assert.match(mergeByShell(stuck), /could not remove the label fast-lane/);
 });
 
 test('#534: nothing reads the status the lane posts as a judge result', () => {

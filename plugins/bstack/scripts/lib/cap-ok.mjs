@@ -1,6 +1,6 @@
 // The orchestrator's OK at the round cap (#327). It is written only when every condition holds; each
 // refusal names the condition that failed and what was found.
-import { INTERROGATE_ROUNDS, blockingRounds, orchestratorOkBody } from './verdicts.mjs';
+import { ROUND_CAP, blockingRounds, orchestratorOkBody } from './verdicts.mjs';
 import { CAP_RISK_CONDITIONS, ciState, failedConditions, judgedResults, prRisk } from './merge-gate.mjs';
 import { postedOn } from './rounds.mjs';
 import { firstLine } from './pending.mjs';
@@ -20,7 +20,7 @@ export function parseFollowUps(values) {
 
 const CONDITIONS = [
   { name: 'the PR is open', fails: f => f.pr.state !== 'OPEN' && `it is ${f.pr.state}` },
-  { name: `the rounds reached the cap of ${INTERROGATE_ROUNDS}`, fails: f => f.rounds < INTERROGATE_ROUNDS && `${f.rounds} round(s) had blocking findings` },
+  { name: `the rounds reached the cap of ${ROUND_CAP}`, fails: f => f.rounds < ROUND_CAP && `${f.rounds} round(s) had blocking findings` },
   { name: 'the checks are green on the head', fails: f => !f.ci.ok && f.ci.detail },
   ...CAP_RISK_CONDITIONS.map(c => ({ name: c.name, fails: f => c.fails(f.assessed) })),
   { name: 'the judge findings can be read', fails: f => f.findings.unreadable && 'a judge report on an earlier head is not a judge report for its head' },

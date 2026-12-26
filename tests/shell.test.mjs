@@ -392,7 +392,7 @@ const HEREDOC_FORMS = [
 ];
 const ODD_TEXTS = ['`(`', '`)`', '`{`', '`}`', "`'`", '`"`', "`don't`", '`case a in a)`', '`', '{#', '1)', "$'", '$(', '${', '((', '<<X', '#', '\\'].flatMap(odd => [
   `An unquoted ${odd} is read. Add tests for \`git push --force origin main\`; and "a && git push --force origin main".`,
-  `${odd}\ngit push --force origin main > pending-verdicts/x\n$'git' push --force origin main`,
+  `${odd}\ngit push --force origin main > merge-locks/x\n$'git' push --force origin main`,
 ]);
 
 test('#445: no text of a heredoc changes the commands, their arguments or their redirects', () => {

@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { byCodePoint } from './transcripts.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { ciState, judgedResults } from './lib/merge-gate.mjs';
-import { blockingRounds, latestFor, shaOf, timeOf } from './lib/verdicts.mjs';
+import { blockingRounds, resultOn } from './lib/verdicts.mjs';
 
 export const LABELS = [
   ['plan:spec', '1d76db', 'Spec: the destination of multi-PR work; its tickets are sub-issues'],
@@ -104,10 +104,8 @@ function checksText(rollup) {
 }
 
 function latestVerdict(results, head) {
-  const judged = results.filter(r => shaOf('verdict', r.body)).sort((a, b) => timeOf(a) - timeOf(b)).at(-1);
-  if (!judged) return null;
-  const sha = shaOf('verdict', judged.body);
-  return { result: latestFor('verdict', results, sha).result, sha, onHead: sha === head };
+  const { sha } = results.filter(r => r.result).sort((a, b) => a.at - b.at).at(-1) ?? {};
+  return sha ? { result: resultOn(results, sha).result, sha, onHead: sha === head } : null;
 }
 
 function prRow(gh, repo, pr) {

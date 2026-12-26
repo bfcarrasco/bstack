@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
-import { commentBody, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const TOOL = 'mcp__t3-code__pull_request_merge';
@@ -29,21 +29,18 @@ after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, forc
 const tempDir = () => { const dir = tempFolder('bstack-t3-merge-'); tempDirs.push(dir); return dir; };
 
 // GitHub for repo o/r, where PRs 5 and 7 have the same head: judged PASS, green and fresh unless told otherwise.
-function github({ state = 'OPEN', checks = [GREEN], behind = 0, results = ['PASS'], by = '', dir = tempDir() } = {}) {
+function github({ state = 'OPEN', checks = [GREEN], behind = 0, results = ['PASS'], dir = tempDir() } = {}) {
   const url = n => `https://github.com/o/r/pull/${n}`;
   const statuses = n => results.map((result, i) => {
     const on = i === results.length - 1 ? HEAD : String(4 + i).repeat(40);
-    const status = statusOf({ body: commentBody('judge', { result, blocking: result === 'FAIL' ? 1 : 0, tier: 1 }, on, 'report'), createdAt: `2026-12-10T1${i}:00:00Z` }, url(n));
-    return { ...status, description: status.description + by };
+    return statusOf({ body: commentBody({ result, blocking: result === 'FAIL' ? 1 : 0, tier: 1 }, on, 'report'), createdAt: `2026-12-10T1${i}:00:00Z` }, url(n));
   });
   return {
     mergeLock: mergeLock(dir),
     host: { platform: 'linux', env: {}, tmpdir: () => os.tmpdir() },
     git: () => { throw new Error('no git'); },
-    pending: { list: () => [], remove: () => {} },
     readFile: () => null,
     postComment: () => {},
-    postStatus: () => {},
     gh: (_cwd, args) => {
       if (args[0] === 'pr' && args[1] === 'view') {
         const n = Number(/(\d+)$/.exec(args[2])[1]);
@@ -64,9 +61,6 @@ const input = (changes = {}) => ({ number: 5, repository: 'o/r', method: 'squash
 const viaTool = (deps, changes, tool = TOOL) => decide({ tool_name: tool, tool_input: input(changes), cwd: '/repo', session_id: SESSION, tool_use_id: CALL }, deps);
 const viaShell = (deps, n = 5) => decide({ tool_name: 'Bash', tool_input: { command: `gh pr merge ${n} -R o/r --squash --delete-branch` }, cwd: '/repo', session_id: SESSION, tool_use_id: 'toolu_02' }, deps);
 
-const author = statusArgs('https://github.com/o/r/pull/5', HEAD, 'judge', { result: 'PASS', blocking: 0, tier: 1 }, null, null, '', null, { session: SESSION })
-  .map(a => / by=\S+/.exec(a)?.[0]).find(Boolean);
-
 test('#525: the merge tool gets the answer gh pr merge gets on the same PR', () => {
   const otherMerge = () => {
     const deps = github();
@@ -78,7 +72,6 @@ test('#525: the merge tool gets the answer gh pr merge gets on the same PR', () 
     ['already merged', () => github({ state: 'MERGED' }), null],
     ['no verdict', () => github({ results: [] }), /no verdict for head 2222222/],
     ['a FAIL verdict', () => github({ results: ['FAIL'] }), /is FAIL/],
-    ['its own verdict', () => github({ by: author }), /the session asking to merge/],
     ['red checks', () => github({ checks: [{ ...GREEN, conclusion: 'FAILURE' }] }), /CI is not green/],
     ['no checks', () => github({ checks: [] }), /CI is not green/],
     ['a stale base', () => github({ behind: 2 }), /lacks 2 commits of main/],

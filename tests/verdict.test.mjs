@@ -4,14 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { commentArgs, deliver, handle, readSettled, retrying, transient } from '../plugins/bstack/scripts/verdict.mjs';
-import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
-import { freshBase } from './github-statuses.mjs';
-const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody, kindOf, parseReport, latestFor } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { pendingStore } from '../plugins/bstack/scripts/lib/pending.mjs';
+import { commentResult, isJudge, parseReport } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 const NO_NAMES = { patterns: [], invalid: [] };
 const SHA = 'c'.repeat(40);
+const resultOf = body => { const { sha, at, ...result } = commentResult({ body }); assert.equal(sha, SHA); return result; };
 
 // An agent transcript as Claude Code writes it: one JSON entry per line.
 function transcript(entries) {
@@ -32,8 +29,8 @@ const NONE = findingsBlock([]);
 const REGRESSION = findingsBlock([{ id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' }]);
 
 test('#254: only the bstack judge is handled; the removed reviewer and adversary post nothing', () => {
-  assert.equal(kindOf('bstack:judge'), 'judge');
-  for (const type of ['bstack:reviewer', 'bstack:adversary', 'Explore', 'acme:judge', 'bstack:x:judge']) assert.equal(kindOf(type), null, type);
+  for (const type of ['bstack:judge', 'judge']) assert.equal(isJudge(type), true, type);
+  for (const type of ['bstack:reviewer', 'bstack:adversary', 'Explore', 'acme:judge', 'bstack:x:judge']) assert.equal(isJudge(type), false, type);
   assert.deepEqual(handle({ agent_type: 'Explore', last_assistant_message: 'x' }, gh(SHA)), {});
   assert.deepEqual(handle({ agent_type: 'bstack:reviewer', last_assistant_message: `${NONE}bstack-verdict: PASS pr=7 sha=${SHA}` }, gh(SHA)), {});
   assert.deepEqual(handle({ agent_type: 'bstack:adversary', last_assistant_message: `${NONE}bstack-interrogate: confirmed=0 blocking=0 pr=7 sha=${SHA}` }, gh(SHA)), {});
@@ -43,7 +40,7 @@ test('a report with a matching head is posted with the marker', () => {
   const out = handle({ agent_type: 'bstack:judge', last_assistant_message: `Works.${NONE}bstack-judge: PASS+NOTES pr=7 sha=${SHA}` }, gh(SHA));
   assert.equal(out.post.pr, 'https://github.com/o/r/pull/7');
   assert.ok(out.post.body.startsWith('<!-- bstack-judge v1 -->'));
-  assert.equal(latestFor('judge', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
+  assert.equal(resultOf(out.post.body).result, 'PASS+NOTES');
 });
 
 test('a report handed back through SubagentHandback is posted on the first stop', () => {
@@ -52,7 +49,7 @@ test('a report handed back through SubagentHandback is posted on the first stop'
   const out = handle({ agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
   assert.equal(out.post?.pr, 'https://github.com/o/r/pull/7');
   assert.match(out.post.body, /^Works\.$/m);
-  assert.equal(latestFor('judge', [{ body: out.post.body, createdAt: '2026-11-22T10:00:00Z' }], SHA).result, 'PASS+NOTES');
+  assert.equal(resultOf(out.post.body).result, 'PASS+NOTES');
 });
 
 test('the newest report in the transcript wins', () => {
@@ -64,7 +61,7 @@ test('the newest report in the transcript wins', () => {
   ]);
   const out = handle({ agent_type: 'bstack:judge', agent_transcript_path: file }, gh(SHA));
   assert.match(out.post.body, /^bstack-judge: PASS sha=/m);
-  assert.deepEqual(latestFor('judge', [{ body: out.post.body }], SHA), { result: 'PASS' });
+  assert.deepEqual(resultOf(out.post.body), { result: 'PASS' });
 });
 
 test('a missing line or a moved head sends the agent back once, then warns the user', () => {
@@ -110,7 +107,7 @@ test('a report already on the PR is not posted twice', () => {
   const input = { agent_type: 'bstack:judge', agent_transcript_path: file };
   const first = handle(input, gh(SHA));
   const withComment = () => JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [{ body: first.post.body }] });
-  assert.deepEqual(handle(input, withComment), {});
+  assert.equal(handle(input, withComment).post, undefined);
 });
 
 function recording(head) {
@@ -146,19 +143,8 @@ test('a repo named for another PR number is not used, and no repo keeps the cwd'
   }
 });
 
-test('interrogate reports carry the confirmed count', () => {
-  const r = parseReport('interrogate', `Tried 5 attacks.\nbstack-interrogate: confirmed=2 blocking=1 pr=#7 sha=${SHA}`);
-  assert.deepEqual(r.result, { confirmed: 2, blocking: 1 });
-  assert.equal(r.pr, '7');
-});
-
-test('an interrogate report without a blocking count counts every confirmed finding as blocking', () => {
-  const r = parseReport('interrogate', `bstack-interrogate: confirmed=2 pr=7 sha=${SHA}`);
-  assert.deepEqual(r.result, { confirmed: 2, blocking: 2 });
-});
-
 test('the last verdict line wins and backticks are tolerated', () => {
-  const r = parseReport('judge', `bstack-judge: FAIL pr=7 sha=${'e'.repeat(40)}\nre-checked\n\`bstack-judge: PASS pr=7 sha=${SHA}\``);
+  const r = parseReport(`bstack-judge: FAIL pr=7 sha=${'e'.repeat(40)}\nre-checked\n\`bstack-judge: PASS pr=7 sha=${SHA}\``);
   assert.equal(r.result, 'PASS');
   assert.equal(r.sha, SHA);
 });
@@ -195,7 +181,7 @@ const reviewed = () => ({
 
 test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
-  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
+  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), names: NO_NAMES });
   assert.match(out.systemMessage, /verdict posted/);
   assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
@@ -229,56 +215,6 @@ test('a connection the remote end resets is transient on Windows and POSIX', () 
   }
 });
 
-test('a verdict that cannot be posted is saved by repo, PR and SHA, and the guard posts it at the next merge', () => {
-  const dir = tempFolder('bstack-pending-');
-  const store = pendingStore(dir);
-  const clock = outage(Infinity);
-  const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: store.save });
-  assert.match(out.systemMessage, /saved/);
-  const [saved] = store.list('o/r', '7');
-  assert.equal(saved.entry.sha, SHA);
-
-  const posted = [];
-  const deps = {
-    gh: (_cwd, args) => {
-      if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: [] });
-      if (/^repos\/o\/r\/contents\/\.github\/risk-paths\.txt\?ref=main$/.test(args.at(-1))) throw new Error('gh: Not Found (HTTP 404)');
-      if (args.at(-1) === 'repos/o/r') return 'o/r';
-      if (args[1] === 'diff') return 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
-      if (args[1] === 'graphql') return '';
-      throw new Error(`unexpected gh ${args.join(' ')}`);
-    },
-    postComment: (_cwd, url, body) => posted.push({ url, body }),
-    postStatus: (_cwd, pr, sha, kind, result) => posted.push({ pr, sha, kind, result }),
-    pending: store,
-    readFile: () => null,
-  };
-  assert.equal(decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 7 -R o/r --squash' }, cwd: '/repo' }, deps), null);
-  assert.deepEqual(posted, [{ pr: 'https://github.com/o/r/pull/7', sha: SHA, kind: 'judge', result: { result: 'PASS' } }, { url: 'https://github.com/o/r/pull/7', body: saved.entry.body }]);
-  assert.deepEqual(store.list('o/r', '7'), []);
-});
-
-test('a PR the hook cannot read during an outage is saved under the repo the report names', () => {
-  const saved = [];
-  const clock = outage(Infinity);
-  deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: e => saved.push(e) });
-  assert.equal(saved.length, 1);
-  assert.deepEqual([saved[0].repo, saved[0].pr, saved[0].sha, saved[0].kind], ['o/r', '7', SHA, 'judge']);
-  assert.equal(latestFor('judge', [{ body: saved[0].body }], SHA).result, 'PASS');
-});
-
-test('a saved verdict keeps the time it was judged, so posting it late does not make it newest', () => {
-  const saved = [];
-  const clock = outage(Infinity);
-  deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), save: e => saved.push(e), now: () => '2026-11-22T09:00:00.000Z' });
-  assert.equal(saved[0].at, '2026-11-22T09:00:00.000Z');
-  const laterFail = { body: commentBody('judge', { result: 'FAIL', blocking: 1 }, SHA, 'found a bug'), createdAt: '2026-11-22T10:00:00Z' };
-  const latePosted = { body: saved[0].body, createdAt: '2026-11-22T12:00:00Z' };
-  assert.equal(latestFor('judge', [laterFail, latePosted], SHA).result, 'FAIL');
-  const earlierFail = { body: commentBody('judge', { result: 'FAIL', blocking: 1 }, SHA, 'found a bug'), createdAt: '2026-11-22T08:00:00Z' };
-  assert.equal(latestFor('judge', [earlierFail, latePosted], SHA).result, 'PASS');
-});
-
 const NO_DNS = 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com';
 const GRAPHQL_EOF = 'Post "https://api.github.com/graphql": EOF';
 
@@ -287,27 +223,6 @@ test('DNS and dropped-connection failures from gh are retried', () => {
     let calls = 0;
     const gh = retrying(() => { if (++calls < 3) throw new Error(`Command failed: gh pr view 7\n${message}\n`); return 'ok'; }, { pause: () => {} });
     assert.equal(gh('/repo', ['pr', 'view', '7']), 'ok', message);
-  }
-});
-
-test('a PR read that fails on DNS saves the verdict instead of asking the agent to check the PR number', () => {
-  const saved = [];
-  const out = deliver(reviewed(), { gh: () => { throw new Error(`Command failed: gh pr view 7\n${NO_DNS}\n`); }, save: e => saved.push(e) });
-  assert.equal(saved.length, 1);
-  assert.match(out.systemMessage, /saved/);
-});
-
-test('a comment post that fails in any way after the PR read saves the verdict', () => {
-  for (const message of [NO_DNS, GRAPHQL_EOF, 'GraphQL: Something went wrong while executing your query.']) {
-    const saved = [];
-    const gh = (_cwd, args) => {
-      if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] });
-      throw new Error(`Command failed: gh pr comment\n${message}\n`);
-    };
-    const out = deliver(reviewed(), { gh, save: e => saved.push(e) });
-    assert.equal(saved.length, 1, message);
-    assert.deepEqual([saved[0].repo, saved[0].pr, saved[0].sha], ['o/r', '7', SHA]);
-    assert.match(out.systemMessage, /saved/);
   }
 });
 
@@ -329,25 +244,31 @@ test('#215: the hook posts the comment, then the result as a commit status on th
       calls.push(args);
       return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
     };
-    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, names: NO_NAMES, save: () => assert.fail('nothing should be saved') });
+    const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, names: NO_NAMES });
     assert.match(out.systemMessage, /verdict posted/);
     assert.deepEqual(calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
     assert.deepEqual(calls[4], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
   }
 });
 
-test('#215: a comment post that fails posts no status, and a failed status post saves the verdict too', () => {
-  for (const [failing, expected] of [['comment', ['view', 'graphql', 'diff', 'comment']], [`repos/o/r/statuses/${SHA}`, ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]]]) {
-    const saved = [];
+test('#900: a verdict GitHub does not take is never kept: the session is told what is on the PR and what to do', () => {
+  const NOTHING = 'Run a fresh bstack:judge agent for it.';
+  const cases = [
+    ['view', `Command failed: gh pr view 7\n${NO_DNS}`, /^bstack: nothing was posted for PR 7 in o\/r\. GitHub did not answer\./, NOTHING, ['view']],
+    ['comment', `Command failed: gh pr comment\n${GRAPHQL_EOF}`, /^bstack: nothing was posted for https:\/\/github\.com\/o\/r\/pull\/7\. GitHub did not answer \(/, NOTHING, ['view', 'graphql', 'diff', 'comment']],
+    ['comment', 'Command failed: gh pr comment\nGraphQL: Body is too long (addComment)', /^bstack: nothing was posted for .* GitHub refused the comment \(GraphQL: Body is too long/, NOTHING, ['view', 'graphql', 'diff', 'comment']],
+    [`repos/o/r/statuses/${SHA}`, 'gh: Server Error (HTTP 502)', /^bstack: only the comment was posted for .* GitHub did not answer \(/, `The merge gate does not read it: run a fresh bstack:judge agent for it.`, ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]],
+  ];
+  for (const [failing, error, told, next, expected] of cases) {
     const calls = [];
     const gh = (_cwd, args) => {
       calls.push(args[1]);
-      if (args[1] === 'view') return JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] });
-      if (args[1] === failing) throw new Error('gh: Server Error (HTTP 502)');
-      return '';
+      if (args[1] === failing) throw new Error(error);
+      return args[1] === 'view' ? JSON.stringify({ number: 7, url: 'https://github.com/o/r/pull/7', headRefOid: SHA, comments: [] }) : '';
     };
-    deliver(reviewed(), { gh, names: NO_NAMES, save: e => saved.push(e) });
+    const { systemMessage } = deliver(reviewed(), { gh, names: NO_NAMES });
+    assert.match(systemMessage, told);
+    assert.ok(systemMessage.endsWith(next), systemMessage);
     assert.deepEqual(calls, expected);
-    assert.equal(saved.length, 1);
   }
 });

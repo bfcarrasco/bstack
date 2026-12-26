@@ -31,10 +31,10 @@ import { isMain } from './lib/is-main.mjs';
 import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
 import { leftoverFolders } from './lib/leftover-folders.mjs';
 import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
-import { blockingOnHead, ciState, judgedResults, whyLooser } from './lib/merge-gate.mjs';
+import { ciState, diffReader, judgedResults, openFail, whyLooser } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
-import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, shaOf, unprovenText } from './lib/verdicts.mjs';
+import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, resultOn, unprovenText } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
 
@@ -235,15 +235,17 @@ function verdictOf(ctx, deps) {
   const { gh } = deps;
   const pr = { number: ctx.pr, url: ctx.url, headRefOid: ctx.head };
   const results = judgedResults(pr, ctx.repo, gh);
-  const judged = new Set(results.map(r => shaOf('verdict', r.body)).filter(Boolean));
+  const judged = new Set(results.filter(r => r.result).map(r => r.sha));
   const from = judged.size ? carriedFrom(ctx, sha => judged.has(sha), deps) : null;
-  const latest = from && latestFor('verdict', results, from);
+  const latest = from && resultOn(results, from);
   const passed = /^PASS/.test(latest?.result ?? '');
-  const everBlocked = results.some(r => { const sha = shaOf('verdict', r.body); return sha && !/^PASS/.test(latestFor('verdict', results, sha).result); });
+  const everBlocked = results.some(r => r.result && !/^PASS/.test(r.result));
   if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false };
   const rounds = blockingRounds(results);
-  const capped = rounds >= INTERROGATE_ROUNDS;
-  const looser = passed && whyLooser(ctx.risk, { ...pr, baseRefName: ctx.baseName, results }, from, { gh, repo: ctx.repo, extraPaths: ctx.risk.extraPaths });
+  const capped = rounds >= ROUND_CAP;
+  const diffAt = diffReader({ baseRefName: ctx.baseName }, ctx.repo, gh);
+  if (latest && !capped && openFail({ ...pr, results }, { result: latest, from }, { diffAt, isDocs: tierZeroDocs(ctx.risk.extraPaths) })) return { result: 'FAIL', findings: openFindings(pr, ctx, gh) };
+  const looser = passed && whyLooser(ctx.risk, { ...pr, baseRefName: ctx.baseName, results }, from, { gh, repo: ctx.repo, extraPaths: ctx.risk.extraPaths, diffAt });
   if (capped || latest?.result === 'UNPROVEN' || looser) {
     const comments = ownComments(ctx, gh);
     if (ownerOkFor({ comments, results }, ctx.head, from) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
@@ -253,7 +255,6 @@ function verdictOf(ctx, deps) {
     return { result: latest.result, ...ask('owner-ok', `${looser} Ask the owner once, in plain language, what gets looser and what stays; the judge's comment on the PR says why.`) };
   }
   if (!latest) return { needed: true };
-  if (latest.result === 'FAIL' || blockingOnHead(results, from).length) return { result: 'FAIL', findings: openFindings(pr, ctx, gh) };
   return { needed: false, result: latest.result };
 }
 
@@ -461,8 +462,8 @@ async function freshBase(ctx, opts, deps) {
 async function merge(ctx, opts, deps) {
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   needCleanTree(deps);
-  if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
-  const { reason, busy, held, posted } = await askGateInTurn(ctx, deps);
+  const { reason, busy, held, posted, warning } = await askGateInTurn(ctx, deps);
+  const warned = warning ? { warning } : {};
   if (busy) return { state: 'other-merge-running', next: 'wait', ...inBackground(AGAIN, reason), ...factsOf(ctx) };
   const refused = reason ?? (held ? squash(ctx, held, deps, posted) : null);
   if (refused) {
@@ -470,11 +471,11 @@ async function merge(ctx, opts, deps) {
     if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   }
   const view = await settled(() => viewPr(ctx, deps), ({ state }) => refused || state !== 'OPEN', deps);
-  if (view.state === 'MERGED') return clean(ctx, deps);
+  if (view.state === 'MERGED') return { ...await clean(ctx, deps), ...warned };
   if (view.state === 'CLOSED') throw closedPr(ctx);
   const required = ctx.risk.tier === 0 && !reason && UNCOUNTED_STATUS.test(refused ?? '');
   if (required && checksOf({ ...ctx, required }, view, deps).status === 'running') return { state: 'checks-running', next: 'wait', ...waitCall(ctx), ...factsOf(ctx) };
-  if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...factsOf(ctx) };
+  if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...warned, ...factsOf(ctx) };
   return { state: 'merge-not-seen', next: 'wait', ...inBackground(AGAIN, `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`), ...factsOf(ctx) };
 }
 
@@ -578,8 +579,8 @@ async function ship(opts, deps) {
   return answer.state === READY ? merge(ctx, opts, deps) : answer;
 }
 
-// The states of a head whose checks have ended and that cannot merge: the gate says why too. It also posts a verdict that was
-// saved while GitHub was away, so the head is looked at again when the gate has no objection.
+// The states of a head whose checks have ended and that cannot merge: the gate says why too. The head is
+// looked at again when the gate has no objection.
 const NOT_YET = new Set(['checks-failed', 'checks-green', 'judged-fail']);
 
 async function unmergedView(ctx, deps) {

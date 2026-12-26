@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import * as tool from '../tools/check-public-text.mjs';
 import * as lib from '../plugins/bstack/scripts/lib/private-names.mjs';
-import { PRIVATE_WORD, deliver, handbackCheck, verdictPost } from '../plugins/bstack/scripts/verdict.mjs';
+import { readFindings } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { PRIVATE_WORD, deliver, handbackCheck } from '../plugins/bstack/scripts/verdict.mjs';
 
 const SHA = 'c'.repeat(40);
 const PR = 'https://github.com/o/r/pull/7';
@@ -39,7 +40,7 @@ function github(visibility = 'false') {
 const status = calls => calls.find(a => a[0] === 'api' && String(a[1]).includes('/statuses/'));
 const hits = text => tool.findHits([{ number: 7, kind: 'pr', where: 'comment', text }], tool.parsePatterns(LIST));
 const stop = (text, gh, list = names()) => deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: text },
-  { gh, names: list, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }], save: () => assert.fail('nothing should be saved') });
+  { gh, names: list, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }] });
 
 test('a report naming a private repo, posted on a public repo, has no hit of the list; the hand-back says so', () => {
   const g = github('false');
@@ -62,6 +63,24 @@ test('the verdict line, the blocking labels and each finding\'s id, base, head a
   assert.equal(posted[1].title, `${PRIVATE_WORD} totals drop the last row`);
   assert.equal(posted[0].files[0], 'app/import.mjs');
   assert.match(field(status(g.calls), 'description'), /^FAIL blocking=1 /);
+});
+
+test('#900: a finding that quotes the opening of a findings block is posted, with its names replaced', () => {
+  const g = github('false');
+  const quoting = { ...NOTE, reproduction: 'printf "```json bstack-findings" | node quux/ledger.mjs' };
+  assert.match(stop(report([quoting]), g.gh).systemMessage, /verdict posted on/);
+  const [body] = g.comments;
+  assert.deepEqual(hits(body), []);
+  assert.equal(readFindings(body).findings[0].reproduction, `printf "\`\`\`json bstack-findings" | node ${PRIVATE_WORD}.mjs`);
+});
+
+test('#900: a crash in the hook is told to the session as a verdict that was not posted', () => {
+  const g = github('false');
+  const broken = { get patterns() { throw new Error('list unreadable'); } };
+  const { decision, reason } = stop(report([NOTE]), g.gh, broken);
+  assert.equal(decision, 'block');
+  assert.match(reason, /^bstack: nothing was posted for PR 7 in o\/r\. The verdict hook failed \(list unreadable\)\. Run a fresh bstack:judge agent for it\.\n/);
+  assert.deepEqual(g.comments, []);
 });
 
 test('on a private repo the report is posted as the judge wrote it', () => {
@@ -100,14 +119,6 @@ test('a pattern that is not a valid regex is skipped, the others still apply, an
   const out = stop(report([NOTE]), g.gh, names(`(unclosed\n${LIST}`));
   assert.deepEqual(hits(g.comments[0]), []);
   assert.match(out.systemMessage, /private-name patterns 0 are not valid regular expressions/);
-});
-
-test('the verdict command replaces the names too and says so in its answer', () => {
-  const g = github('false');
-  const out = verdictPost({ report: report([NOTE]), repo: 'o/r', cwd: '/repo', by: null }, { gh: g.gh, names: names(), save: () => assert.fail('saved') });
-  assert.equal(out.posted, PR);
-  assert.match(out.note, /3 hits of the private-name list/);
-  assert.deepEqual(hits(g.comments[0]), []);
 });
 
 test('the judge\'s hand-back on a public repo carries a line saying names will be replaced', () => {

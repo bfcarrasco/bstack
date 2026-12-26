@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
-import { blocks, latestFor, readFindings, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { blocks, commentResult, readFindings, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 const SHA = 'c'.repeat(40);
 const PR7 = 'https://github.com/o/r/pull/7';
@@ -28,7 +28,7 @@ function judge(agent, text, { stopHookActive = false } = {}) {
     return args[1] === 'view' ? JSON.stringify({ number: 7, url: PR7, headRefOid: SHA, comments: [] }) : '';
   };
   const out = deliver({ agent_type: agent, cwd: '/repo', stop_hook_active: stopHookActive, last_assistant_message: text },
-    { gh, save: () => assert.fail('nothing should be saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }] });
+    { gh, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }] });
   const status = calls.find(a => a[0] === 'api' && a[1].includes('/statuses/'));
   const field = name => status?.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
   return { out, calls, state: field('state'), description: field('description') };
@@ -75,7 +75,7 @@ test('a missing block, a block not at the end, or malformed JSON is sent back wi
   assert.match(restated('bstack:judge', report('Works.', '[{"id": "F1",]', judgeLine('PASS'))), /not valid JSON/);
   assert.match(restated('bstack:judge', report('Works.', '42', judgeLine('PASS'))), /an array of findings, or an object with findings and missing/);
   const late = judge('bstack:judge', `Works.\n${judgeLine('FAIL')}`, { stopHookActive: true });
-  assert.match(late.out.systemMessage, /nothing was posted/);
+  assert.match(late.out.reason, /nothing was posted/);
   assert.deepEqual(late.calls, []);
 });
 
@@ -137,13 +137,14 @@ test('UNPROVEN names what was missing in the block; notes keep it UNPROVEN, a co
   const out = handle({ agent_type: 'bstack:judge', last_assistant_message: report('Could not run it.', { findings: [], missing: 'an iPhone simulator (Xcode)' }, judgeLine('UNPROVEN')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
   assert.match(out.post.body, /Owner: the proof could not be run here: an iPhone simulator \(Xcode\); run the judge on a machine that has it, or merge it unproven\?/);
   assert.match(out.post.body, /Nothing is asked of the builder/);
-  assert.deepEqual(latestFor('judge', [{ body: out.post.body }], SHA), { result: 'UNPROVEN', missing: 'an iPhone simulator (Xcode)' });
+  const { result, missing } = commentResult({ body: out.post.body });
+  assert.deepEqual([result, missing], ['UNPROVEN', 'an iPhone simulator (Xcode)']);
 });
 
 test('the whole status description stays within 140 characters, carried or not', () => {
   const missing = 'x'.repeat(300);
   for (const [number, carriedFrom] of [['7', undefined], ['123456', 'd'.repeat(40)]]) {
-    const args = statusArgs(`https://github.com/o/r/pull/${number}`, SHA, 'judge', { result: 'UNPROVEN', missing }, carriedFrom);
+    const args = statusArgs(`https://github.com/o/r/pull/${number}`, SHA, { result: 'UNPROVEN', missing }, { carriedFrom });
     const description = args.find(a => a.startsWith('description=')).slice('description='.length);
     assert.ok(description.length <= 140, `${description.length}: ${description}`);
     assert.match(description, new RegExp(`^UNPROVEN missing=x+${carriedFrom ? ` carried-from=${carriedFrom}` : ''} pr=${number}$`));
@@ -151,9 +152,9 @@ test('the whole status description stays within 140 characters, carried or not',
 });
 
 test('a carried UNPROVEN status is read back as carried, not as an UNPROVEN whose missing text names the commit', () => {
-  const carried = { sha: SHA, context: 'bstack/verdict', description: `UNPROVEN missing=a phone carried-from=${'d'.repeat(40)} pr=7`, targetUrl: PR7, createdAt: '2026-11-22T10:00:00Z' };
-  assert.deepEqual(statusRecords([carried], PR7), []);
-  assert.deepEqual(latestFor('verdict', statusRecords([{ ...carried, description: 'UNPROVEN missing=a phone pr=7' }], PR7), SHA), { result: 'UNPROVEN', missing: 'a phone' });
+  const carried = { sha: SHA, context: 'bstack/judge', description: `UNPROVEN missing=a phone carried-from=${'d'.repeat(40)} pr=7`, targetUrl: PR7, createdAt: '2026-11-22T10:00:00Z' };
+  assert.deepEqual(statusResults([carried], PR7), []);
+  assert.deepEqual(statusResults([{ ...carried, description: 'UNPROVEN missing=a phone pr=7' }], PR7), [{ sha: SHA, at: Date.parse('2026-11-22T10:00:00Z'), result: 'UNPROVEN', missing: 'a phone' }]);
 });
 
 test('the posted comment starts with the blocking ids and keeps the prose and the block, which read back unchanged', () => {

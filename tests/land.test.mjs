@@ -91,7 +91,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const lock = mergeLock(path.join(dir, 'locks'), () => clock);
   const trees = { previews: [] };
   const deps = {
-    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => { if (hub.refusesComments) throw new Error('error connecting to api.github.com'); hub.comments.push({ author: { login: 'me' }, createdAt: new Date(clock).toISOString(), body: text }); }, postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
+    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, readFile: () => null, postComment: (_cwd, _url, text) => { if (hub.refusesComments) throw new Error('error connecting to api.github.com'); hub.comments.push({ author: { login: 'me' }, createdAt: new Date(clock).toISOString(), body: text }); }, postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
     folder: { exists: () => repo.hasTree(), hasFiles: () => true }, leftovers: leftoverFolders(path.join(dir, 'leftovers')),
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => {
@@ -426,7 +426,7 @@ test('#782: an empty commit after a FAIL is a new head land asks a fresh judge f
 test('#614: a FAIL whose report GitHub does not answer for waits for GitHub, never leaves the findings out', async () => {
   const { w } = await opened();
   const finding = { id: 'F1', title: 'Empty cart crashes', reproduction: 'node cart.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
-  w.hub.reports[71] = commentBody('judge', { result: 'FAIL', tier: 1, blocking: 1 }, w.head(), `Broken.\n\n\`\`\`json bstack-findings\n${JSON.stringify([finding])}\n\`\`\``);
+  w.hub.reports[71] = commentBody({ result: 'FAIL', tier: 1, blocking: 1 }, w.head(), `Broken.\n\n\`\`\`json bstack-findings\n${JSON.stringify([finding])}\n\`\`\``);
   w.judge('FAIL tier=1 blocking=1', w.head(), '', 71);
   w.end('success', '1 command passed');
   w.hub.down = /issues\/comments\/71 /;
@@ -808,7 +808,6 @@ test('land refuses what the merge gate refuses, with its reason, and merges noth
     ['no verdict', async () => { const { w } = await opened(); w.end('success', '1 command passed'); return w; }, ['judge', 'checks-green'], /no verdict for head/],
     ['red checks', async () => { const { w } = await opened(); w.judge('PASS tier=1'); w.end('failure', '1 of 1 failed: npm test'); return w; }, ['fix', 'checks-failed'], /CI is not green/],
     ['a FAIL', async () => { const { w } = await opened(); w.judge('FAIL tier=1 blocking=1'); w.end('success', '1 command passed'); return w; }, ['fix', 'judged-fail'], /is FAIL/],
-    ['a verdict of the merging session', async () => { const { w } = await opened(); w.judge('PASS tier=1', w.head(), ' by=claude-code/opus/builder'); w.end('success', '1 command passed'); return w; }, ['fix', 'merge-refused'], /the session asking to merge/],
     ['another merge running', async () => { const w = await ready(); w.lock.take(REPO, other, () => false); const { gh } = w.deps.gate; w.deps.gate.gh = (cwd, args) => (args[2] === other.pr ? '{"state":"OPEN"}' : gh(cwd, args)); return w; }, ['wait', 'other-merge-running'], /holds the merge lock/],
     ['a changed PR diff', async () => { const w = await ready(); w.commit('own change', { 'b.js': 'export const b = 3;\n' }); await w.land(); w.end('success', '1 command passed'); return w; }, ['judge', 'checks-green'], /no verdict for head/],
   ]) {
@@ -977,15 +976,35 @@ test('#898: a judged tier 2 change with a migration merges without a question ab
   assert.deepEqual([answer.next, answer.state, answers(w)], ['done', 'merged', []]);
 });
 
-test('land that cannot name its session leaves the merge to the guard, and wait merges nothing', async () => {
+test('#900: a FAIL behind an UNPROVEN on an empty commit is still a round of fixes, never a question to the owner', async () => {
+  const w = await ready();
+  w.tick(1000);
+  w.judge('FAIL tier=1 blocking=1');
+  w.commit('chore: refute F1', {});
+  await w.land();
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  w.judge('UNPROVEN tier=1 missing=a phone');
+  assert.deepEqual(brief(await w.land()), ['fix', 'judged-fail']);
+});
+
+test('wait merges nothing', async () => {
   const w = await ready();
   assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'ready-to-merge']);
-  w.deps.env = {};
+  assert.equal(w.hub.merges, 0);
+});
+
+test('#900: land merges with a carried verdict whose status GitHub refuses, and says so', async () => {
+  const w = await ready();
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  await w.land();
+  w.see();
+  w.end('success', '1 command passed');
+  const { gh } = w.deps.gate;
+  w.deps.gate.gh = (cwd, args) => { if (args.includes('context=bstack/judge')) throw new Error('gh: Server Error (HTTP 502)'); return gh(cwd, args); };
   const { answer } = await w.land();
-  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['fix', 'session-unknown', 0]);
-  assert.equal(answer.command, `gh pr merge 1 -R o/r --squash --match-head-commit ${w.head()}`);
-  w.merged(1, w.head());
-  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'merged']);
+  assert.deepEqual([answer.next, answer.state], ['done', 'merged']);
+  assert.match(answer.warning, /could not post the bstack\/judge status carried from .*HTTP 502/);
 });
 
 test('clean is for a merged PR', async () => {
