@@ -271,7 +271,7 @@ function verdictOf(ctx, deps) {
   if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false };
   const rounds = blockingRounds(results);
   const capped = rounds >= INTERROGATE_ROUNDS;
-  const looser = passed && whyLooser(ctx.risk, results, from);
+  const looser = passed && whyLooser(ctx.risk, { ...pr, baseRefName: ctx.baseName, results }, from, { gh, repo: ctx.repo, extraPaths: ctx.risk.extraPaths });
   if (capped || latest?.result === 'UNPROVEN' || looser) {
     const comments = ownComments(ctx, gh);
     const okd = carriedFrom(ctx, sha => userOkFor(comments, sha), deps);

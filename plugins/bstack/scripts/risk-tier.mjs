@@ -40,9 +40,10 @@ export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
-// bstack's own files that say which change is a policy change and that ask for, post, read, carry and act on the judge's
-// answer whether it loosens a check (#881). A change to one always counts as looser, whatever the judge says.
-export const DECIDES_LOOSER = ['agents/judge.md', 'scripts/risk-tier.mjs', 'scripts/verdict.mjs', 'scripts/lib/carry.mjs', 'scripts/lib/merge-gate.mjs', 'scripts/lib/verdicts.mjs'].map(p => `plugins/bstack/${p}`);
+// bstack's own files that say which change is a policy change and when a judge is needed, and that ask for, find, post, save,
+// read, carry and act on the judge's answer whether it loosens a check (#881). A change to one always counts as looser, whatever the judge says.
+export const DECIDES_LOOSER = ['agents/judge.md', 'scripts/judge-packet.mjs', 'scripts/risk-tier.mjs', 'scripts/transcripts.mjs', 'scripts/verdict.mjs',
+  'scripts/lib/base-policy.mjs', 'scripts/lib/carry.mjs', 'scripts/lib/merge-gate.mjs', 'scripts/lib/models.mjs', 'scripts/lib/pending.mjs', 'scripts/lib/verdicts.mjs'].map(p => `plugins/bstack/${p}`);
 export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
 export const WEAKENED = 'weakened check: ';

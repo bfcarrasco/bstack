@@ -171,7 +171,7 @@ A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file 
 
 "You" is your OK line as a PR comment. A deploy is always yours.
 
-The judge answers with `"loosens": {"answer": "yes|no", "why": "..."}` in its findings block, and `yes` when in doubt. The hook records the answer in the `bstack/judge` status (`PASS tier=2 loosens=no`) and the reason in the comment. The gate reads only that status, on the commit whose verdict counts for the head, so the answer carries over merges of main with the verdict. When two judges of one commit disagree, or one did not say, it counts as looser. What the builder or the orchestrator writes is not read.
+The judge answers with `"loosens": {"answer": "yes|no", "why": "..."}` in its findings block, and `yes` when in doubt. The hook records the answer in the `bstack/judge` status (`PASS tier=2 loosens=no`) and the reason in the comment. The gate reads only those statuses, so the answer carries over merges of main with the verdict. Every judge of the same PR diff counts, also one whose status a later judge replaced or that judged an earlier commit: when one says `yes`, or does not say, the change counts as looser. Only a commit that changes the PR diff gets a fresh answer. What the builder or the orchestrator writes is not read.
 
 ### Fast lane
 

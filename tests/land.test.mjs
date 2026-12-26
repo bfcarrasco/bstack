@@ -72,6 +72,8 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
       if (field('context') === CHECKS) post(args[1].split('/').at(-1), field('state'), field('description'));
       return '{}';
     }
+    const history = args[1] === '--paginate' && /\/commits\/([0-9a-f]{40})\/statuses/.exec(args[2])?.[1];
+    if (history) return judged.filter(j => j.sha === history).map(j => JSON.stringify(j)).join('\n');
     if (/\/commits\/[0-9a-f]{40}\/statuses/.test(args[1])) return JSON.stringify(hub.statuses[args[1].split('/')[4]] ?? []);
     const endpoint = args.find(a => a.startsWith('repos/')) ?? '';
     if (endpoint === `repos/${REPO}`) return args.includes('.default_branch') ? 'main\n' : REPO;
@@ -480,7 +482,7 @@ test('#881: land merges a policy change the judge calls not looser, and asks the
   assert.deepEqual((({ next, state }) => [next, state])((await judgedAs('PASS tier=2 loosens=no')).answer), ['done', 'merged']);
   const { w, answer } = await judgedAs('PASS tier=2 loosens=yes');
   assert.deepEqual([answer.next, answer.state, w.hub.merges], ['owner', 'owner-ok', 0]);
-  assert.match(answer.question, /the judge says it loosens a check.*plain language/);
+  assert.match(answer.question, /a judge says it loosens a check.*plain language/);
 });
 
 test('a conflict with the base is a fix that names the files, before anything is pushed', async () => {

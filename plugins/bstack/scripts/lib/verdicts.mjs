@@ -389,10 +389,6 @@ export function latestFor(kind, comments, sha) {
   return { ...result, ...(by ? { by } : {}), ...(author ? { author } : {}) };
 }
 
-// What the judges of exactly this head said about whether it loosens a check: 'no' only when all of them did, 'yes' when
-// one did, null when one did not say. A second judge never clears the answer of the first.
-export function loosensOn(results, sha) {
-  const said = (results ?? []).filter(c => shaOf('judge', c.body) === sha).map(c => KINDS.judge.line.exec(String(c.body)).groups.loosens);
-  if (said.includes('yes')) return 'yes';
-  return said.length && said.every(answer => answer === 'no') ? 'no' : null;
-}
+// What each judge result of these commits says about whether the change loosens a check: 'yes', 'no' or undefined for no answer.
+export const loosensAnswers = (results, shas) => (results ?? []).filter(c => shas.includes(shaOf('judge', c.body)))
+  .map(c => KINDS.judge.line.exec(String(c.body)).groups.loosens);
