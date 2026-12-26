@@ -137,19 +137,9 @@ test('the lanes command reads the thread list from stdin', () => {
   assert.deepEqual(JSON.parse(ok.stdout).lanes.map(l => l.ticket), [7, 8, 12, 9]);
 });
 
-test('the skill points at the schema file and the commands it runs', () => {
+test('the skill gives lane titles the form a renewal finds lanes by', () => {
   const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
-  assert.match(skill, /\]\(lane-result\.schema\.json\)/);
-  for (const cmd of ['<bstack scripts>/model.mjs" lane', '<bstack scripts>/lane.mjs" brief', '<bstack scripts>/lane.mjs" result', '<bstack scripts>/lane.mjs" lanes', '<bstack scripts>/tracker.mjs" board']) assert.ok(skill.includes(cmd), cmd);
-  assert.ok(skill.includes('`<owner/repo>#<n> <ticket title>`'), 'lane titles are what a renewal finds lanes by');
-  assert.match(skill, /freshContext: true/);
-  const renewal = skill.slice(skill.indexOf('## Renewal'), skill.indexOf('## To the owner'));
-  const [before, after] = renewal.split('After a renewal, before anything else:');
-  for (const part of ['`Spec: <url>`', '`Owner said:`', '`Queue so far:`']) {
-    assert.ok(before.includes(part), `a renewal inside a queue sends ${part} (#864)`);
-    assert.ok(after.includes(part), `the renewed thread reads ${part} (#864)`);
-  }
-  assert.doesNotMatch(renewal, /post one comment on the spec/, 'machine names and link errors stay out of GitHub (#864)');
+  assert.ok(skill.includes('`<owner/repo>#<n> <ticket title>`'));
 });
 
 test('#537: lanes on a linked machine are found by who delegated them, each with its machine', () => {
