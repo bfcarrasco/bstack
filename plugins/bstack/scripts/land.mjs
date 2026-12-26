@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Takes a committed branch to a pushed PR with its checks running (#595), and a judged, green head to merged, cleaned up and
 // its tickets closed (#596). It says what comes next; run again, it goes on from what GitHub and the worktree show.
-//   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"]
+//   land.mjs [--body <file>] [--title "<title>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"]
 //   land.mjs wait <pr> <head>
 //   land.mjs clean <pr>
 // The PR that is opened needs --body and --title; an open one keeps what is not given. --fast-passed: the builder ran the
@@ -30,7 +30,7 @@ import { FAST_CHECKS_FILE } from './lib/fast-checks.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
 import { leftoverFolders } from './lib/leftover-folders.mjs';
-import { askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
+import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
 import { ciState, diffReader, judgedResults, openFail, whyLooser } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
@@ -41,10 +41,7 @@ import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, ti
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
 const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(SELF), 'checks.mjs').replace(/\\/g, '/');
-const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"] | land.mjs wait <pr> <head> | land.mjs clean <pr>';
-const TITLE_MAX = 72;
-const TITLE = /^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()]+\))?!?: \S.*$/;
-const SECTIONS = ['Request', 'Verification'];
+const USAGE = 'usage: land.mjs [--body <file>] [--title "<title>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"] | land.mjs wait <pr> <head> | land.mjs clean <pr>';
 const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+((?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)\b/gi;
 const RUN_NOTE = /^running on (\S+) as ([0-9a-f]{8})/;
 const FAST_NOTE = ', fast checks passed';
@@ -66,6 +63,8 @@ const fix = (state, more) => { throw new Stop({ state, next: 'fix', ...more }); 
 const runLand = (state, why) => ({ state, next: 'land', command: AGAIN, why });
 const askOwner = (state, question, more) => ({ state, next: 'owner', question, ...more });
 const short = sha => sha.slice(0, 7);
+const WAKE_UP = "In T3 Code, call t3_background_wait with this command's task id before your turn ends, or nothing wakes you when it is over";
+const inBackground = (command, why) => ({ command, background: true, why: why ? `${why.replace(/\.$/, '')}. ${WAKE_UP}` : WAKE_UP });
 const AGAIN = `node "${SELF}"`;
 const OWNER_SAID = `${AGAIN} --owner-said "<the owner's words>"`;
 
@@ -93,7 +92,7 @@ export function parseArgs(argv) {
 
 const linesOf = text => String(text ?? '').split(/\r?\n/);
 
-// The lines of a body outside code fences and HTML comments, with the text a section needs kept beside them.
+// The lines of a body outside code fences and HTML comments.
 function readBody(body) {
   let fence = null;
   return linesOf(String(body ?? '').replace(/<!--[\s\S]*?-->/g, '')).map(text => {
@@ -103,34 +102,6 @@ function readBody(body) {
     else if (mark?.startsWith(fence)) fence = null;
     return { text, fenced };
   });
-}
-
-const BOLD_LEVEL = 7;
-function headingOf({ text, fenced }) {
-  const [, marks, title] = (!fenced && /^(#{1,6})\s+(.+?)[\s#:]*$/.exec(text)) || [];
-  if (marks) return { level: marks.length, name: title, rest: '' };
-  const [, bold, colonIn, colonAfter, rest] = (!fenced && /^\*\*(.+?)(:?)\*\*(:?)(.*)$/.exec(text)) || [];
-  return bold && (colonIn || colonAfter || !rest.trim()) ? { level: BOLD_LEVEL, name: bold, rest: rest.trim() } : null;
-}
-
-export function bodyProblems(body) {
-  const lines = readBody(body);
-  const headings = lines.map(headingOf);
-  return SECTIONS.flatMap(name => {
-    const at = headings.findIndex(h => h?.name.toLowerCase() === name.toLowerCase());
-    if (at < 0) return [`the body has no ${name} section`];
-    const end = headings.findIndex((h, i) => i > at && h && h.level <= headings[at].level);
-    const filled = headings[at].rest || lines.slice(at + 1, end < 0 ? undefined : end).some(({ text }) => text.trim());
-    return filled ? [] : [`the ${name} section of the body is empty`];
-  });
-}
-
-export function titleProblems(title) {
-  if (!title) return ['a new PR needs --title "type(scope): subject"'];
-  return [
-    ...(TITLE.test(title) ? [] : [`the title is no Conventional Commit (type(scope): subject): ${title}`]),
-    ...(title.length > TITLE_MAX ? [`the title has ${title.length} characters, at most ${TITLE_MAX}`] : []),
-  ];
 }
 
 const closedBy = body => readBody(body).filter(line => !line.fenced).flatMap(({ text }) => [...text.replace(/`[^`]*`/g, '').matchAll(CLOSES)].map(m => m[1]));
@@ -161,14 +132,14 @@ function whereAmI({ git }) {
   return { branch, head };
 }
 
-// Two runs in one worktree share its files, so the checks of an earlier head end first.
+// Two runs in one worktree share its files, so the checks of an earlier head end before new ones start.
 function needFreeTree(ctx, deps) {
   const other = checksRunningHere(deps);
-  if (other) throw otherChecks(other, 'checks of an earlier commit still run in this worktree. Nothing was pushed, started or merged: run land again once they have ended', ctx);
+  if (other) throw otherChecks(other, 'the commit is on the PR, and checks of an earlier commit still run in this worktree. Run land again once they have ended: it starts the checks of this one', ctx);
   needCleanTree(deps);
 }
 
-const otherChecks = ({ handle }, why, ctx) => new Stop({ state: 'other-checks-running', next: 'wait', command: `node "${BOUNDED_RUN}" wait ${handle}`, background: true, why, ...factsOf(ctx) });
+const otherChecks = ({ handle }, why, ctx) => new Stop({ state: 'other-checks-running', next: 'wait', ...inBackground(`node "${BOUNDED_RUN}" wait ${handle}`, why), ...factsOf(ctx) });
 
 function needCleanTree({ git }) {
   if (git(['status', '--porcelain']).trim()) refuse('uncommitted or untracked changes: commit them or take them away, the checks post nothing on a changed tree');
@@ -350,12 +321,15 @@ function workflowFailures({ repo }, checks, { gh }) {
   });
 }
 
+// A documents-only head needs no checks. Only once GitHub refused its merge for a required workflow (`required`) do workflows count.
 function checksOf(ctx, view, deps) {
-  const own = ctx.checks.own ? ownRun(ctx, deps) : null;
+  const docsOnly = ctx.risk.tier === 0;
+  if (docsOnly && !ctx.required) return { status: 'green' };
+  const own = ctx.checks.own && !docsOnly ? ownRun(ctx, deps) : null;
   const flows = workflowRuns(view);
   const parts = [own, flows].filter(p => p && (p === own || p.status !== 'none'));
   const has = status => parts.some(p => p.status === status);
-  if (!parts.length) return { status: ctx.checks.workflows ? 'running' : 'ungated', unseen: true };
+  if (!parts.length) return ctx.checks.workflows ? { status: 'running', unseen: true } : { status: docsOnly ? 'green' : 'ungated' };
   const status = ['running', 'lost', 'none', 'unposted', 'failed'].find(has) ?? 'green';
   return { status, own, flows, local: own?.status === 'running' && own.local };
 }
@@ -369,14 +343,14 @@ function startChecks(ctx, fastPassed, { gh, machine, runs }) {
 function runFast(commands, deps) {
   for (const command of commands) {
     const { status, output } = deps.run(command);
-    if (status !== 0) fix('fast-checks-failed', { failed: [{ command, lines: decisiveIn(output) }], why: `the fast checks fail on this commit, so nothing was pushed or started. When the base fails them too, its fix comes first, in a PR of its own` });
+    if (status !== 0) fix('fast-checks-failed', { failed: [{ command, lines: decisiveIn(output) }], why: `the fast checks fail on this commit, so its full checks were not started. When the base fails them too, its fix comes first, in a PR of its own` });
   }
 }
 
 const READY = 'ready-to-merge';
 
 // --- the answer -----------------------------------------------------------------------------------------------------
-const waitCall = ({ pr, head }) => ({ command: `node "${SELF}" wait ${pr} ${head}`, background: true });
+const waitCall = ({ pr, head }) => inBackground(`node "${SELF}" wait ${pr} ${head}`);
 
 // Where land decides whether the judge runs beside the checks: why it waits for them, or null when the two run together.
 function judgeAfterChecks(ctx, view, checks) {
@@ -472,7 +446,7 @@ const hasBaseTip = (ctx, { git }) => isAncestor(git, ctx.base, ctx.head);
 async function freshBase(ctx, opts, deps) {
   const { git } = deps;
   if (viewPr(ctx, deps).state === 'MERGED') return clean(ctx, deps);
-  needFreeTree(ctx, deps);
+  needCleanTree(deps);
   const words = ownerWordsOn(ownComments(ctx, deps.gh), ctx.head);
   try { git(['merge', '-q', '--no-edit', ctx.base]); } catch (e) {
     const files = linesOf(attempt(() => git(['diff', '--name-only', '--diff-filter=U']), '')).filter(Boolean);
@@ -487,10 +461,10 @@ async function freshBase(ctx, opts, deps) {
 
 async function merge(ctx, opts, deps) {
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
-  needFreeTree(ctx, deps);
+  needCleanTree(deps);
   const { reason, busy, held, posted, warning } = await askGateInTurn(ctx, deps);
   const warned = warning ? { warning } : {};
-  if (busy) return { state: 'other-merge-running', next: 'wait', command: AGAIN, background: true, why: reason, ...factsOf(ctx) };
+  if (busy) return { state: 'other-merge-running', next: 'wait', ...inBackground(AGAIN, reason), ...factsOf(ctx) };
   const refused = reason ?? (held ? squash(ctx, held, deps, posted) : null);
   if (refused) {
     fetchBase(ctx.baseName, deps);
@@ -499,8 +473,10 @@ async function merge(ctx, opts, deps) {
   const view = await settled(() => viewPr(ctx, deps), ({ state }) => refused || state !== 'OPEN', deps);
   if (view.state === 'MERGED') return { ...await clean(ctx, deps), ...warned };
   if (view.state === 'CLOSED') throw closedPr(ctx);
+  const required = ctx.risk.tier === 0 && !reason && UNCOUNTED_STATUS.test(refused ?? '');
+  if (required && checksOf({ ...ctx, required }, view, deps).status === 'running') return { state: 'checks-running', next: 'wait', ...waitCall(ctx), ...factsOf(ctx) };
   if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...warned, ...factsOf(ctx) };
-  return { state: 'merge-not-seen', next: 'wait', command: AGAIN, background: true, why: `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`, ...factsOf(ctx) };
+  return { state: 'merge-not-seen', next: 'wait', ...inBackground(AGAIN, `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`), ...factsOf(ctx) };
 }
 
 // GitHub closes a ticket a moment after the merge.
@@ -553,7 +529,10 @@ function textFor(opts, before, { readFile }) {
   if (opts.body !== undefined && given === null) refuse(`cannot read the body file ${opts.body}`);
   const title = opts.title ?? before?.title;
   const body = given?.replace(/^\uFEFF/, '') ?? before?.body;
-  const problems = [...titleProblems(title), ...(body === undefined ? ['a new PR needs --body <file>'] : bodyProblems(body))];
+  const problems = [
+    ...(title?.trim() || (before && opts.title === undefined) ? [] : ['a PR needs --title "<title>"']),
+    ...(body?.trim() || (before && opts.body === undefined) ? [] : ['a PR needs --body <file> with a text in it']),
+  ];
   if (problems.length) refuse(...problems);
   return { title, body: withClosesKept(body, before?.body) };
 }
@@ -570,11 +549,11 @@ async function ship(opts, deps) {
   const pushed = remoteHead(ctx, deps) === ctx.head;
   const files = conflicts(ctx, deps);
   if (files) fix('conflict', { ...factsOf(ctx), ...conflictAnswer(ctx.baseName, files) });
-  const toStart = () => ctx.checks.own && ['none', 'lost'].includes(ownRun(ctx, deps).status);
+  const toStart = () => ctx.risk.tier > 0 && ctx.checks.own && ['none', 'lost'].includes(ownRun(ctx, deps).status);
   const needed = before ? verdictOf(ctx, deps).needed : ctx.risk.tier > 0 && !ctx.risk.fastLane;
   if (!pushed || toStart()) {
-    needFreeTree(ctx, deps);
-    if (needed && ctx.checks.fast.length && !ctx.checks.shared) {
+    needCleanTree(deps);
+    if (needed && ctx.checks.fast.length && !ctx.checks.shared && !checksRunningHere(deps)) {
       runFast(ctx.checks.fast, deps);
       needCleanTree(deps);
       ctx.fastPassed = true;
@@ -613,7 +592,7 @@ async function unmergedView(ctx, deps) {
 async function waitFor({ pr, head }, deps) {
   const home = repoHere(deps);
   const seen = await unmergedView({ repo: home.repo, pr, head, url: `https://github.com/${home.repo}/pull/${pr}` }, deps);
-  const ctx = { ...contextOf({ head }, home, seen.baseRefName, deps), pr, url: seen.url };
+  const ctx = { ...contextOf({ head }, home, seen.baseRefName, deps), pr, url: seen.url, required: true };
   const from = deps.now();
   for (;;) {
     const { checks, answer } = await patiently(async () => look(ctx, await unmergedView(ctx, deps), deps), from, deps);

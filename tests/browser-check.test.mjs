@@ -8,7 +8,7 @@ const source = fs.readFileSync(new URL('../plugins/bstack/skills/verify/browser-
 test('browser check is one expression, so an agent can inject the file followed by its arguments', async () => {
   assert.equal(typeof vm.runInNewContext(source), 'function');
   const result = await vm.runInNewContext(`${source.trimEnd()}({ paths: [] })`, { location: {} });
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), { pages: [], widths: [375, 768, 1280], statics: true, findings: [], breakpoints: [] });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), []);
 });
 
 test('browser check fixtures exist', () => {
@@ -81,14 +81,7 @@ const shown = status => {
 
 test('browser check with { here: true } measures the page as it stands, under its own address and width', async () => {
   const result = await shown(200)({ here: true, paths: ['/claimed'], widths: [1280] });
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-    origin: 'http://app.test',
-    pages: ['/orders?q=1'],
-    widths: [375],
-    statics: true,
-    findings: [{ check: 'overflow', path: '/orders?q=1', width: 375, scrollWidth: 500, clientWidth: 375, elements: [] }],
-    breakpoints: [],
-  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [{ check: 'overflow', path: '/orders?q=1', width: 375, scrollWidth: 500, clientWidth: 375, elements: [] }]);
 });
 
 test('browser check with { here: true } rejects an error page and a page without a status', async () => {

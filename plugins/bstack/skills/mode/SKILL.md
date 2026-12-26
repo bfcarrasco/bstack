@@ -13,7 +13,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | How or why does something work; no change | [investigate](playbooks/investigate.md) |
 | Something is broken | [bug-fix](playbooks/bug-fix.md) |
 | New behaviour | [feature](playbooks/feature.md) |
-| A request to change how a page looks, reads or is laid out, or several such tweaks | [ui-session](playbooks/ui-session.md) |
+| A request to change how a page looks, reads or is laid out, or several such tweaks | One branch: make each tweak per `bstack:frontend`, check it per `bstack:verify`, then show, commit and push it; one PR through [ship](playbooks/ship.md) when the owner says ship. What touches stored data, an API or access goes its own way |
 | Same behaviour, better shape | [refactor](playbooks/refactor.md) |
 | It works but is too slow | [Speed work](#speed-work) below |
 | Schema, stored data, or a file or payload format others read | [migration](playbooks/migration.md) |
@@ -34,11 +34,7 @@ Measure first: time the slow path on realistic data, over several runs, and find
 
 ## Risk tier
 
-Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff; it prints the gate steps. Land and the guard recompute it from the PR diff. Treat a change as riskier, never as safer.
-
-- **0** docs only: nothing.
-- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict. In an internal repo with `fastLane: true` the verdict comes after the merge, from the batch.
-- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, and the judge also breaks the change. A repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal` reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
+Land computes it from the diff and does what it asks. Treat a change as riskier, never as safer. Tier 2 is code that writes, deletes or counts data, schema and migrations, external side effects, auth, concurrency and importers: there the judge also breaks the change. In a repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal`, only schema, deletion of data or files, and `risk-paths.txt` reach it.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 
