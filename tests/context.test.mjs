@@ -57,16 +57,16 @@ test('#399 #904: the Claude Code hook prints what contextText returns for its ow
   }
 });
 
-const bashAfterStart = (file, cwd) => spawnSync('bash', ['-c', `. "$1"; ulimit -Sc; ulimit -Hc; echo "$TMPDIR"`, 'bash', file], { cwd, encoding: 'utf8' }).stdout.trim().split('\n');
+const bashAfterStart = (file, cwd) => spawnSync('bash', ['-c', `ulimit -Sc hard; . "$1"; ulimit -Sc; ulimit -Hc; echo "$TMPDIR"`, 'bash', file], { cwd, encoding: 'utf8' }).stdout.trim().split('\n');
 
 test('#910: the session start turns core dumps off for Bash calls inside an agent worktree only, and leaves TMPDIR alone', () => {
   const file = path.join(cache, 'env-file.sh');
   const worktree = path.join(cache, 'repo', '.claude', 'worktrees', 'w1', 'src');
   fs.mkdirSync(worktree, { recursive: true });
   hook('session', { CLAUDE_ENV_FILE: file });
-  const [soft, hard] = spawnSync('bash', ['-c', 'ulimit -Sc; ulimit -Hc'], { encoding: 'utf8' }).stdout.trim().split('\n');
+  const hard = spawnSync('bash', ['-c', 'ulimit -Hc'], { encoding: 'utf8' }).stdout.trim();
   assert.deepEqual(bashAfterStart(file, worktree), ['0', hard, process.env.TMPDIR]);
-  assert.deepEqual(bashAfterStart(file, path.join(cache, 'repo', '.claude', 'worktrees')), [soft, hard, process.env.TMPDIR]);
+  assert.deepEqual(bashAfterStart(file, path.join(cache, 'repo', '.claude', 'worktrees')), [hard, hard, process.env.TMPDIR]);
 });
 
 test('#910: a repeated session start replaces the line, also an older one, and keeps the rest; an unwritable env file does not stop the rules', () => {
