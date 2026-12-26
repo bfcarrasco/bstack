@@ -53,3 +53,7 @@ Delegate when it pays: independent pieces that can run in parallel (a plain suba
 - Fix rounds stay with the builder: fix your own change, continue the subagent that built one (SendMessage), a fresh one only when it is gone.
 - A new ticket gets a fresh subagent when a subagent builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos.
 - Parallel work in one repo uses one worktree per agent.
+
+## A fault in bstack
+
+Report it only when it stopped the task or gave a wrong or silently missing result. A stop you merely disagree with, a new idea or a wish for a looser rule is not a defect. Write `{ "kind", "command", "answer", "why" }` to a JSON file outside the repo (it becomes public: name no repo, product or person), run `node "<bstack scripts>/report-defect.mjs" <file>`, then continue your task. Only the main session files: a subagent gives it to the session that started it. A lane files its own.

@@ -4,9 +4,10 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { LONGEST_WAIT_S, STILL_RUNNING } from '../plugins/bstack/scripts/bounded-run.mjs';
+import { LONGEST_WAIT_S, STILL_RUNNING, cacheRoot } from '../plugins/bstack/scripts/bounded-run.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 import { decisiveLines } from '../plugins/bstack/scripts/lib/decisive.mjs';
 
@@ -283,4 +284,11 @@ test('neither warnings nor a long run of errors push the real failure out', () =
     assert.ok(shown.length <= 80, `${what}: ${shown.length} lines`);
     assert.ok(!shown.some(line => /never constructed|unused variable|too many spaces/.test(line)), `${what}: no warnings\n${shown.join('\n')}`);
   }
+});
+
+test('N5: a relative XDG_CACHE_HOME is ignored', () => {
+  const home = path.join(os.homedir(), '.cache');
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: 'rel/cache' }, 'linux'), home);
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: '' }, 'linux'), home);
+  assert.equal(cacheRoot({ XDG_CACHE_HOME: '/abs/cache' }, 'linux'), '/abs/cache');
 });
