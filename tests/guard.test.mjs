@@ -48,7 +48,7 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments: [], ...pr });
       if (isStatusRead(args)) {
         if (statusReadFails) throw statusReadFails;
-        return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5)].join('\n');
+        return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5, args)].join('\n');
       }
       const history = args[1] === '--paginate' && /^repos\/o\/r\/commits\/([0-9a-f]{40})\/statuses\?/.exec(args[2])?.[1];
       if (history) return statusNodes({ [history]: (statuses?.[history] ?? []).filter(s => s.context === 'bstack/judge') });
@@ -223,6 +223,8 @@ test('tier 1 merge needs a verdict for the head SHA', () => {
   allowed(shell('gh pr merge --squash'), deps({ pr: { comments: [verdict('PASS+NOTES')] } }));
 });
 
+const HISTORY = `.[] | select(.context == "bstack/judge") | {context, description, targetUrl: .target_url, createdAt: .created_at} | tojson`;
+
 test('a merge in another repo reads the PR, diff and verdict from that repo', () => {
   for (const command of ['gh pr merge 7 -R o/r --squash', 'gh pr merge 7 --repo=o/r --squash', 'gh pr merge https://github.com/o/r/pull/7 --squash']) {
     const calls = [];
@@ -230,7 +232,7 @@ test('a merge in another repo reads the PR, diff and verdict from that repo', ()
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
     allowed(shell(command), d);
     const named = args => args.includes('https://github.com/o/r/pull/7') || args.join(' ').includes('-R o/r');
-    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r', 'number=7'], command);
+    assert.deepEqual(calls.map(a => a[0] === 'api' ? a.at(-1) : a[1]), ['view', 'diff', 'repos/o/r/contents/.github/risk-paths.txt?ref=main', 'repos/o/r', 'number=7', HISTORY], command);
     assert.ok(calls.filter(a => a[0] === 'pr').every(named), `${command}: ${JSON.stringify(calls)}`);
   }
 });
@@ -273,7 +275,7 @@ test('a merge in another repo reads risk-paths.txt from that repo\'s base branch
   const base = deps({ riskPaths: 'app/*.py\n', pr: { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0', comments: [verdict('PASS', SHA, undefined, 1)] } });
   const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
   assert.match(decide(shell('gh pr merge 7 -R x/y --squash'), d) ?? '', /^Tier 2 /);
-  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y', 'number=7']);
+  assert.deepEqual(calls.filter(a => a[0] === 'api').map(a => a.at(-1)), ['repos/x/y/contents/.github/risk-paths.txt?ref=release%2F1.0', 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0', 'repos/x/y', 'number=7', HISTORY]);
 });
 
 test('a merge whose repo is a shell variable is refused with the name to write out', () => {
@@ -292,7 +294,7 @@ test('a repo flag before pr merge hits the same merge gate', () => {
     const base = deps({ pr: { number: 7, url: 'https://github.com/o/r/pull/7', comments: [verdict('PASS')] } });
     const d = { ...base, gh: (cwd, args) => { calls.push(args); return base.gh(cwd, args); } };
     allowed(shell(`gh ${repoFlag} pr merge 7 --squash --delete-branch`), d);
-    assert.ok(calls.length > 0 && calls.every(a => a.join(' ').includes('-R o/r') || a.includes('https://github.com/o/r/pull/7') || /^repos\/o\/r(\/|$)/.test(a.at(-1)) || (a.includes('owner=o') && a.includes('name=r'))), `${repoFlag}: ${JSON.stringify(calls)}`);
+    assert.ok(calls.length > 0 && calls.every(a => a.join(' ').includes('-R o/r') || a.includes('https://github.com/o/r/pull/7') || a.some(x => /^repos\/o\/r(\/|$)/.test(x)) || (a.includes('owner=o') && a.includes('name=r'))), `${repoFlag}: ${JSON.stringify(calls)}`);
   }
 });
 
@@ -431,15 +433,21 @@ test('the merge gate reads a prose file that names a weakening at the PR head to
   allowed(shell('gh pr merge 5 --squash'), gate(new Error('HTTP 404'), [verdict('PASS')]).d);
 });
 
-test('after three rounds with blocking findings every head needs an OK for that head, and clean rounds do not count', () => {
+test('#901: after three rounds with blocking findings a PASS on a changed head merges without an OK, and a FAIL needs one for that head', () => {
   const ROUNDS = ['1', '2', '3'].map(c => verdict('FAIL', c.repeat(40)));
-  const merge = comments => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { comments } }));
-  const CAP = /3 rounds.*report to the user.*land\.mjs --owner-said/s;
-  assert.match(merge([...ROUNDS, verdict('PASS')]) ?? '', CAP);
-  assert.match(merge([...ROUNDS, verdict('PASS'), userOk(OLD)]) ?? '', CAP);
-  assert.equal(merge([...ROUNDS, verdict('FAIL'), userOk()]), null);
-  assert.match(merge([...ROUNDS, verdict('PASS'), { ...verdict('PASS', OLD), body: `${verdict('PASS', OLD).body}\n${userOk().body}` }]) ?? '', CAP);
-  assert.equal(merge([...ROUNDS.slice(1), verdict('PASS', SHA, '2026-11-22T11:00:00Z')]), null);
+  const merge = comments => {
+    const d = deps({ diff: DATA_DIFF, pr: { comments } });
+    const gh = d.gh;
+    d.gh = (cwd, args) => (args.some(a => /^repos\/o\/r\/compare\/main\.\.\.[123]/.test(a)) ? CODE_DIFF : gh(cwd, args));
+    return decide(shell('gh pr merge 5 --squash'), d);
+  };
+  const CAP = /3 rounds.*stop and report.*land\.mjs --owner-said/s;
+  assert.equal(merge([...ROUNDS, verdict('PASS')]), null);
+  const failed = [...ROUNDS.slice(1), verdict('FAIL')];
+  assert.match(merge(failed) ?? '', CAP);
+  assert.match(merge([...failed, userOk(OLD)]) ?? '', CAP);
+  assert.match(merge([...failed, { ...verdict('PASS', OLD), body: `${verdict('PASS', OLD).body}\n${userOk().body}` }]) ?? '', CAP);
+  assert.equal(merge([...failed, userOk()]), null);
 });
 
 test('#195: an agent cannot write the commit status or check run the merge gate reads as green CI', () => {
@@ -839,12 +847,6 @@ test('ciState drops a cancelled run only for a strictly newer success of the sam
   assert.equal(ciState([run('test', 'CANCELLED', '2026-11-23T10:00:00Z'), run('test', 'SUCCESS', '2026-11-23T10:01:00Z')]).ok, true);
 });
 
-test('#522: agents cannot write the fix-round text a judge starts with', () => {
-  blocked({ tool_name: 'Write', tool_input: { file_path: path.join(os.homedir(), '.claude', 'bstack', 'judge-briefs', 's1__o_r__5.json'), content: '{}' } });
-  blocked(shell('cp forged.json ~/.claude/bstack/judge-briefs/'));
-  allowed(shell('cat ~/.claude/bstack/judge-briefs/s1__o_r__5.json'));
-});
-
 test('an escaped quote in a POSIX shell opens no quote, so the commands after it are still seen', () => {
   blocked(shell("echo \\'; git push --force origin main"));
   blocked(shell('echo \\"; git push --force origin main'));
@@ -1189,32 +1191,14 @@ function judgedPr(comments, { head = SHA, fail = null, statuses = null } = {}) {
 
 const judged = (result, sha = SHA) => ({ body: commentBody({ tier: 1, result }, sha, 'report'), createdAt: '2026-11-22T10:00:00Z' });
 
-test('#197: a judge is not started on a head that has a judge verdict', () => {
+test('#901: a judge starts whatever results its PR has, and the guard reads no PR for it', () => {
   for (const tool of ['Agent', 'Task']) {
     for (const result of ['PASS', 'PASS+NOTES', 'FAIL']) {
-      const reason = decide(startAgent('bstack:judge', PROMPT, tool), judgedPr([judged(result)]).d) ?? '';
-      assert.match(reason, /PR 5 in o\/r/);
-      assert.ok(reason.includes(`judge verdict ${result} for head aaaaaaa`), reason);
-      assert.match(reason, /new head.*push the fix.*or merge/);
+      const pr = judgedPr([judged(result)]);
+      allowed(startAgent('bstack:judge', PROMPT, tool), pr.d);
+      assert.ok(!pr.calls.some(isStatusRead), JSON.stringify(pr.calls));
     }
   }
-  const named = judgedPr([judged('PASS')]);
-  blocked(startAgent('bstack:judge', 'Judge PR #7 in x/y.'), named.d);
-  assert.deepEqual(named.calls[0], ['pr', 'view', '7', '-R', 'x/y', '--json', 'number,url,headRefOid,baseRefName']);
-  assert.ok(isStatusRead(named.calls[1]) && named.calls[1].includes('owner=x') && named.calls[1].includes('name=y'), JSON.stringify(named.calls[1]));
-  blocked(startAgent('bstack:judge', 'Review https://github.com/o/r/pull/5 (PR 5 in o/r, also o/r#5).'), judgedPr([judged('PASS')]).d);
-});
-
-test('#197: a judge starts on a new head, and on a head with only a quoted report', () => {
-  allowed(startAgent('bstack:judge'), judgedPr([]).d);
-  allowed(startAgent('bstack:judge'), judgedPr([verdict('FAIL', OLD)]).d);
-  allowed(startAgent('bstack:judge'), judgedPr([{ body: `quoted:\n${judged('PASS').body}`, createdAt: '2026-11-22T10:00:00Z' }]).d);
-});
-
-test('#216: a judge is refused on a head with a result status, not on a head with only a result comment', () => {
-  blocked(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/judge', 'PASS tier=1')] }) }).d);
-  blocked(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes({ [SHA]: [status('bstack/verdict', 'FAIL')] }) }).d);
-  allowed(startAgent('bstack:judge'), judgedPr([judged('PASS')], { statuses: '' }).d);
 });
 
 test('#197 #254: starting any other agent, the removed reviewer and adversary included, is never refused and reads no PR', () => {
@@ -1361,7 +1345,7 @@ test('#221: the owner-OK status reads as the judge result it replaced, never as 
   assert.equal(resultOn(judgeView([status('bstack/judge', `owner-ok judge=FAIL blocking=1 carried-from=${OLD}`)]), SHA), null);
 });
 
-test('#221: after three blocking rounds the owner OK writes the passing status, and the rounds count and judge-start rule do not change', () => {
+test('#221: after three blocking rounds the owner OK writes the passing status, and the rounds count does not change', () => {
   const THIRD = 'c'.repeat(40);
   const rounds = { [OLD]: [status('bstack/judge', 'FAIL tier=1 blocking=1')], [THIRD]: [status('bstack/judge', 'FAIL tier=1 blocking=1')] };
   const judged = { ...rounds, [SHA]: [status('bstack/judge', 'FAIL tier=1 blocking=2', { targetUrl: COMMENT77 })] };
@@ -1372,11 +1356,6 @@ test('#221: after three blocking rounds the owner OK writes the passing status, 
   const read = statuses => statusResults(Object.entries(statuses).flatMap(([sha, cs]) => cs.map(c => ({ sha, ...c }))), PR5);
   assert.equal(blockingRounds(read(okd)), 3);
   assert.equal(blockingRounds(read(okd)), blockingRounds(read(judged)));
-  const start = statuses => decide(startAgent('bstack:judge'), judgedPr([], { statuses: statusNodes(statuses) }).d);
-  assert.match(start(okd) ?? '', /had 3 rounds with blocking findings/);
-  assert.equal(start(okd), start(judged));
-  const unproven = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
-  assert.equal(start({ [SHA]: [status('bstack/judge', 'owner-ok judge=UNPROVEN missing=a phone')] }), start(unproven));
   const again = [];
   allowed(MERGE5, deps({ statuses: okd, commentsOnly: true, statusWrites: again, pr: { comments: [userOk()] } }));
   assert.deepEqual(again, []);
@@ -1384,15 +1363,6 @@ test('#221: after three blocking rounds the owner OK writes the passing status, 
 
 test('#221: an agent cannot write the owner-OK status itself', () => {
   assert.match(decide(shell(`gh api repos/o/r/statuses/${SHA} -f state=success -f context=bstack/judge -f "description=owner-ok judge=FAIL tier=1 blocking=2 pr=5"`), deps()) ?? '', /merge gate reads/);
-});
-
-test('#219: a judge may start again on a head whose verdict is UNPROVEN', () => {
-  const statuses = { [SHA]: [status('bstack/judge', 'UNPROVEN missing=a phone')] };
-  const gh = (_cwd, args) => (isStatusRead(args) ? statusNodes(statuses) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  allowed({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh });
-  const passed = { [SHA]: [status('bstack/judge', 'PASS')] };
-  const ghPassed = (_cwd, args) => (isStatusRead(args) ? statusNodes(passed) : JSON.stringify({ number: 5, url: PR5, headRefOid: SHA }));
-  blocked({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'opus', prompt: 'Judge PR 5 in o/r.' }, cwd: '/repo' }, { ...deps(), gh: ghPassed });
 });
 
 test('#215: a status that is not a result or of another context does not open the gate', () => {

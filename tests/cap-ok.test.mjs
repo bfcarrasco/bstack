@@ -36,7 +36,7 @@ const FILED = { 12: issue(12, `Follow-up of ${PR5} F1: empty cart.`), 13: issue(
 const FOLLOW_UPS = ['--follow-up', 'F1=12', '--follow-up', 'F2=#13'];
 const okComment = (sha = SHA) => ({ body: orchestratorOkBody(sha, ['checked']), createdAt: '2026-12-04T10:00:00Z' });
 
-function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', checkout = { branch: 'main', head: 'f'.repeat(40) }, commits = [OLDER, SHA], fails = () => null } = {}) {
+function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = CODE_DIFF, exposure = null, riskPaths = null, issues = FILED, state = 'OPEN', commits = [OLDER, SHA], fails = () => null } = {}) {
   const posted = [];
   const statuses = [];
   const policy = { 'risk-paths.txt': riskPaths, 'bstack-exposure.txt': exposure };
@@ -50,7 +50,7 @@ function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = COD
       return commits.map((sha, i) => `${sha} ${commits[i - 1] ?? '9'.repeat(40)}`).join('\n');
     }
     if (isStatusRead(args)) return resultStatuses(judgements, PR5, args);
-    if (args[0] === 'pr' && args[1] === 'diff') return diff;
+    if ((args[0] === 'pr' && args[1] === 'diff') || /\/compare\/main\.\.\./.test(end)) return diff;
     if (args[0] === 'issue' && args[1] === 'view') return issues[args[2]] ? JSON.stringify(issues[args[2]]) : (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/issues\/comments\/\d+$/.test(args[1])) { const found = judgements.find(c => args[1].endsWith(`/${c.id}`)); return found ? commentRead(found) : ''; }
     if (isAccountRead(args)) return ACCOUNT;
@@ -60,10 +60,7 @@ function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = COD
     if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}`) { statuses.push(args.find(a => a.startsWith('description=')).slice(12), args.find(a => a.startsWith('target_url=')).slice(11)); return '{}'; }
     throw NOT_FOUND();
   };
-  const git = (_cwd, args) => {
-    if (!checkout) throw new Error('not a git repository');
-    return args.includes('--abbrev-ref') ? `${checkout.branch}\n` : `${checkout.head}\n`;
-  };
+  const git = () => { throw new Error('no git'); };
   return {
     gh, git, posted, statuses,
     readFile: () => null,
@@ -86,7 +83,6 @@ test('cap-ok posts the OK for the head when every condition holds', () => {
   assert.equal(tag, '<!-- bstack-orchestrator-ok v1 -->');
   assert.equal(line, `bstack-orchestrator-ok sha=${SHA}`);
   assert.match(deps.posted[0].body, /F1 #12, F2 #13/);
-  assert.equal(capOk({ checkout: null }).code, 0, 'a folder outside any git checkout is not the PR checkout');
 });
 
 test('cap-ok refuses, naming each condition that failed, and posts nothing', () => {
@@ -100,10 +96,7 @@ test('cap-ok refuses, naming each condition that failed, and posts nothing', () 
     [{ riskPaths: 'app/**\n' }, FOLLOW_UPS, /tier 2 in a repo whose exposure is external \(listed in \.github\/risk-paths\.txt/],
     [{}, ['--follow-up', 'F1=12'], /every open blocking finding has a follow-up issue: F2 has none/],
     [{ issues: { ...FILED, 13: issue(13, `Follow-up of ${PR5} F2.`, 'CLOSED') } }, FOLLOW_UPS, /F2 names #13, which is CLOSED/],
-    [{ issues: { ...FILED, 13: issue(13, 'Export header row.') } }, FOLLOW_UPS, /F2 names #13, whose body does not name https:\/\/github\.com\/o\/r\/pull\/5 and F2/],
     [{ issues: { 12: FILED[12] } }, FOLLOW_UPS, /F2 names #13, which could not be read/],
-    [{ checkout: { branch: BRANCH, head: SHA } }, FOLLOW_UPS, /the script is not running in a checkout of the PR's branch: \/orchestrator has fix\/cart checked out/],
-    [{ checkout: { branch: 'HEAD', head: SHA } }, FOLLOW_UPS, /not running in a checkout of the PR's branch: \/orchestrator is at the PR head aaaaaaa/],
   ];
   for (const [opts, args, reason] of cases) {
     const { code, out, deps } = capOk(opts, args);
@@ -111,30 +104,11 @@ test('cap-ok refuses, naming each condition that failed, and posts nothing', () 
     assert.match(out, reason);
     assert.deepEqual(deps.posted, [], `${reason} posts nothing`);
   }
-  assert.equal(refusals({ rollup: RED, diff: POLICY_DIFF, checkout: { branch: BRANCH, head: SHA } }, []).length, 5, 'one line per failed condition');
+  assert.equal(refusals({ rollup: RED, diff: POLICY_DIFF }, []).length, 4, 'one line per failed condition');
 });
 
-test('a follow-up counts only when its body names the PR URL as a whole', () => {
-  const named = body => capOk({ issues: { ...FILED, 13: issue(13, body) } });
-  for (const url of [`${PR5}5`, `${PR5}0/files`]) {
-    const { code, out, deps } = named(`Follow-up of ${url} F2.`);
-    assert.equal(code, 1, url);
-    assert.match(out, /F2 names #13, whose body does not name https:\/\/github\.com\/o\/r\/pull\/5 and F2/);
-    assert.deepEqual(deps.posted, []);
-  }
-  for (const body of [`F2 of ${PR5}`, `F2 of ${PR5}\nmore`, `${PR5} F2`, `F2 (${PR5}).`, `F2, see ${PR5}#issuecomment-77`, `Not ${PR5}5 but ${PR5}: F2`]) {
-    const { code, out } = named(body);
-    assert.equal(code, 0, `${body}: ${out}`);
-  }
-});
-
-test('cap-ok refuses in a checkout at an older commit of the PR and names the commit', () => {
-  const { code, out, deps } = capOk({ checkout: { branch: 'HEAD', head: OLDER } });
-  assert.equal(code, 1, out);
-  assert.match(out, /not running in a checkout of the PR's branch: \/orchestrator is at ccccccc, a commit of the PR/);
-  assert.deepEqual(deps.posted, []);
-  assert.equal(capOk({ checkout: { branch: 'HEAD', head: 'f'.repeat(40) } }).code, 0, 'a checkout at an unrelated commit');
-  assert.throws(() => capOk({ commits: null }), /HTTP 502/, 'unread commits never pass as unrelated');
+test('#901: a follow-up is any open issue of the repo, whatever its text says', () => {
+  assert.equal(capOk({ issues: { 12: issue(12, 'Export.'), 13: issue(13, '') } }).code, 0);
 });
 
 test('#614: cap-ok stops when GitHub does not answer for a judge report, and refuses one GitHub refuses', () => {
@@ -172,7 +146,7 @@ test("the gate lets the head through on the orchestrator's OK at the cap and pos
 });
 
 test("every other head is gated as today: no OK, an OK for another head, a quoted line, before the cap, UNPROVEN", () => {
-  const capMessage = /3 rounds found blocking findings: stop and report to the user.*a lane stops with state capped and its open findings, and asks no one.*orchestrator's OK or the owner's.*land\.mjs --owner-said/s;
+  const capMessage = /verdict for aaaaaaa is FAIL, and 3 rounds found blocking findings: stop and report.*a lane stops with state capped and its open findings, and asks no one.*one more round, a smaller change, or closing the PR.*orchestrator's OK or the owner's.*land\.mjs --owner-said/s;
   assert.match(merge({}).reason ?? '', capMessage);
   assert.match(merge({ comments: [okComment('b'.repeat(40))] }).reason ?? '', capMessage);
   assert.match(merge({ comments: [{ body: `See:\nbstack-orchestrator-ok sha=${SHA}\n`, createdAt: '2026-12-04T10:00:00Z' }] }).reason ?? '', capMessage);

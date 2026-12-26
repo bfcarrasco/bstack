@@ -127,6 +127,7 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
     const policy = value => { if (typeof value === 'function') throw value(); return value; };
     if (/\/contents\/\.github\/risk-paths\.txt/.test(end)) return policy(riskPaths);
     if (/\/contents\/\.github\/bstack-exposure\.txt/.test(end)) return policy(exposure);
+    if (/\/compare\/main\.\.\./.test(end)) return end.endsWith(SHA) ? diff : `${diff}+earlier\n`;
     if (/\/pulls\/5\/commits/.test(args.join(' '))) return commits.map(c => [c, ...(c === SHA ? [OLD] : [])].join(' ')).join('\n');
     if (/^repos\/[\w.-]+\/[\w.-]+$/.test(end)) return 'o/r';
     if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${SHA}` && args.includes('state=success') && args.includes('context=bstack/judge')) return '{}';
@@ -154,7 +155,7 @@ test('a judge FAIL blocks the merge and counts as a blocking round', () => {
   assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
   const rounds = ['1', '2', '3'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const fixed = [...rounds, judged({ result: 'PASS' })];
-  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 rounds.*report to the user.*land\.mjs --owner-said/s);
+  assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }), null, 'a PASS merges after three blocking rounds');
   assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed.slice(1) }), null, 'two blocking rounds and a clean head merge');
 });
 
@@ -174,13 +175,9 @@ test('#254: the gate names only the judge when a result is missing', () => {
   }
 });
 
-test('a judge is not started twice on a judged head', () => {
-  const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
-  assert.match(start('bstack:judge', [judged({ result: 'PASS' })]) ?? '', /already has the judge verdict PASS for head aaaaaaa/);
-  assert.match(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 })]) ?? '', /judge verdict FAIL for head aaaaaaa, a blocking result/);
-  assert.equal(start('bstack:judge', [judged({ result: 'UNPROVEN', missing: 'x' })]), null);
-  assert.equal(start('bstack:judge', [judged({ result: 'FAIL', blocking: 1 }, { sha: OLD })]), null);
-  assert.equal(start('bstack:judge', [judged({ result: 'PASS' }, { sha: OLD })]), null);
+test('#901: a judge starts on a head that has a verdict, whichever it is', () => {
+  const start = comments => decide({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }).d);
+  for (const result of [{ result: 'PASS' }, { result: 'FAIL', blocking: 1 }, { result: 'UNPROVEN', missing: 'x' }]) assert.equal(start([judged(result)]), null, result.result);
 });
 
 // The model a refused start asks for, or null when the call starts as it is.
@@ -373,7 +370,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
   const failed = judged({ result: 'FAIL', blocking: 1 });
   const comments = [...['1', '2'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` })), failed];
   for (const opts of [{ diff: CODE_DIFF }, { diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
-    assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*land\.mjs --owner-said/s);
+    assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report.*land\.mjs --owner-said/s);
     assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null);
     assert.match(merge({ ...opts, comments: comments.slice(1) }) ?? '', /verdict for aaaaaaa is FAIL/, 'below the cap it asks for a fix');
   }

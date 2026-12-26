@@ -115,12 +115,13 @@ export function computeResult(report) {
   return report.result === 'UNPROVEN' ? { ask: 'missing' } : posted({ result: report.result });
 }
 
-// Where a judge's own report disagrees with the result computeResult posts: a `no` label on a
-// regression, or a result line other than the posted one. Returns { posted, problems }.
+// Where a judge's own report disagrees with the result computeResult posts: a `no` label on a regression, or a result line that
+// says pass, fail or unproven where the block says another of them. Returns { posted, problems }.
 export function disagreements(report, judged) {
   const posted = resultText(judged.result);
   const labels = judged.raised.map(id => `${id} says blocks no, but base pass and head fail is a regression, which blocks without a reason: set blocks to regression, correct base or head, or give the reason your instructions allow.`);
-  const line = judged.result.result === report.result ? []
+  const kind = result => result.replace('+NOTES', '');
+  const line = kind(judged.result.result) === kind(report.result) ? []
     : [`The result line says ${report.result}, but the findings block makes it ${posted}: make the line and the block agree.`];
   return { posted, problems: [...labels, ...line] };
 }
@@ -139,56 +140,9 @@ export function resultText({ result: said, missing, blocking, tier, loosens }, r
 // GitHub refuses a status description over 140 characters; the missing text gives way.
 const STATUS_DESCRIPTION = 140;
 
-// GitHub refuses a comment over 65536 characters; the result lines and the hook's notes fit in the rest.
-const REPORT_LIMIT = 60000;
-const BLOCK_LIMIT = REPORT_LIMIT - 2000;
-const FIELD_LIMIT = 200;
-
-const fence = value => `\`\`\`${FINDINGS_TAG}\n${JSON.stringify(value)}\n\`\`\``;
-const shortened = f => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === 'string' ? v.trim().slice(0, FIELD_LIMIT) : Array.isArray(v) ? v.slice(0, 10) : v]));
-
-// A findings block too large for a comment keeps what the next fix round reads: the findings that
-// block, then their fields and the missing text cut short, then as many of them as fit. Returns
-// { block, note }, or null for a block too large to keep that cannot be read, which is cut as prose.
-function fitBlock(tail) {
-  if (tail.length <= BLOCK_LIMIT) return { block: tail, note: '' };
-  const read = readFindings(tail);
-  if (read.error) return null;
-  const wrapWith = missing => list => fence(missing ? { findings: list, missing } : list);
-  const whole = wrapWith(read.missing);
-  const cut = wrapWith(read.missing && oneLine(read.missing, FIELD_LIMIT));
-  const blocking = read.findings.filter(blocks);
-  const tries = [[read.findings, whole], [blocking, whole], [blocking.map(shortened), cut]];
-  const step = tries.findIndex(([list, wrap]) => wrap(list).length <= BLOCK_LIMIT);
-  if (step === 0) return { block: whole(read.findings), note: '' };
-  const [fitting, wrap] = tries.at(step);
-  let list = fitting;
-  while (list.length && wrap(list).length > BLOCK_LIMIT) list = list.slice(0, -1);
-  const parts = [
-    ...(blocking.length < read.findings.length ? [`${read.findings.length - blocking.length} non-blocking findings left out`] : []),
-    ...(step !== 1 ? [`long fields cut to ${FIELD_LIMIT} characters`] : []),
-    ...(list.length < blocking.length ? [`${blocking.length - list.length} blocking findings left out`] : []),
-  ];
-  return { block: wrap(list), note: `[Findings block shortened to fit a GitHub comment: ${parts.join(', ')}.]` };
-}
-
-// A long report loses the middle of its prose; the findings block after it is kept whole while it fits.
-function fitReport(report) {
-  const text = String(report ?? '');
-  if (text.length <= REPORT_LIMIT) return text;
-  const fenced = [...text.matchAll(FINDINGS_FENCE)].at(-1)?.index ?? text.length;
-  const fitted = fitBlock(text.slice(fenced));
-  const at = fitted ? fenced : text.length;
-  const { block, note } = fitted ?? { block: '', note: '' };
-  const tail = note ? `\n\n${note}\n\n${block}` : block;
-  const prose = text.slice(0, at);
-  const room = Math.max(0, REPORT_LIMIT - tail.length - 40);
-  if (prose.length <= room) return `${prose}${tail}`;
-  const marker = `\n\n[${prose.length - room} characters cut]\n\n`;
-  return `${prose.slice(0, Math.ceil(room / 2))}${marker}${prose.slice(prose.length - Math.floor(room / 2))}${tail}`;
-}
-
-export const commentBody = (result, sha, report) => `${TAG}\nbstack-judge: ${resultText(result)} sha=${sha}\n\n${fitReport(report)}\n`;
+export const commentBody = (result, sha, report) => `${TAG}\nbstack-judge: ${resultText(result)} sha=${sha}\n\n${report}\n`;
+// GitHub refuses a longer comment.
+export const COMMENT_LIMIT = 65536;
 
 // Each result is also a commit status on the judged head, beside bstack/checks.
 export const JUDGE_CONTEXT = 'bstack/judge';
@@ -278,9 +232,14 @@ export function commentResult({ body, createdAt }) {
   return parts ? { sha: parts.sha, at: timeOf(createdAt), ...resultOf(parts) } : null;
 }
 
-// The result that counts for one commit: the newest, but an UNPROVEN never hides a FAIL before it.
+const resultsOn = (results, sha) => (results ?? []).filter(r => r.sha === sha).sort((a, b) => a.at - b.at);
+
+// The newest result for one commit. A FAIL before it can still be open: openFail in merge-gate.mjs says.
+export const newestOn = (results, sha) => resultsOn(results, sha).at(-1) ?? null;
+
+// The result to show for one commit: the newest, but an UNPROVEN never hides a FAIL before it.
 export function resultOn(results, sha) {
-  const mine = (results ?? []).filter(r => r.sha === sha).sort((a, b) => a.at - b.at);
+  const mine = resultsOn(results, sha);
   const newest = mine.at(-1) ?? null;
   const decided = newest?.result === 'UNPROVEN' ? mine.findLast(r => r.result !== 'UNPROVEN') : null;
   return decided?.result === 'FAIL' ? decided : newest;
@@ -305,11 +264,11 @@ export const ownerOkBody = (sha, words) => okBody('owner', sha, words.trim().spl
 // The owner's words recorded for exactly this head, or null.
 export const ownerWordsOn = (comments, sha) => okComments('owner', comments, sha).at(-1)?.body.trim().split(/\r?\n/).slice(3).map(line => line.replace(/^> ?/, '')).join('\n') ?? null;
 
-// Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it. A verdict other than
+// Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it, failed: the FAIL that is
+// open on its PR diff. One of them other than
 // PASS that came after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
-export function ownerOkFor({ comments, results }, head, from) {
-  const verdict = from && resultOn(results, from);
-  const seenFrom = verdict && !/^PASS/.test(verdict.result) ? verdict.at : 0;
+export function ownerOkFor({ comments, results }, head, from, failed = null) {
+  const seenFrom = Math.max(0, ...[failed, from && newestOn(results, from)].filter(r => r && !/^PASS/.test(r.result)).map(r => r.at));
   const taken = results.some(r => r.okOn === head && r.at >= seenFrom);
   return okComments('owner', comments, head).some(c => taken || timeOf(c.createdAt) >= seenFrom);
 }

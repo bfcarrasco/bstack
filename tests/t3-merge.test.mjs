@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { ACCOUNT, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
+import { ACCOUNT, isAccountRead, isBaseRead, isStatusRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const TOOL = 'mcp__t3-code__pull_request_merge';
 const HEAD = '2'.repeat(40);
@@ -48,10 +48,12 @@ function github({ state = 'OPEN', checks = [GREEN], behind = 0, results = ['PASS
       }
       if (args[0] === 'pr' && args[1] === 'diff') return DIFF;
       if (isAccountRead(args)) return ACCOUNT;
+      if (isBaseRead(args)) return JSON.stringify({ ahead: behind, paths: behind ? ['src/assets.rs'] : [] });
+      if (args[1] === '--paginate' && isStatusRead(args)) return statusLines([5, 7].flatMap(statuses).filter(s => args[2].includes(s.sha)));
       if (args[0] === 'api' && args[1] === 'graphql') return statusLines(statuses(args.find(a => a.startsWith('number=')).slice(7)));
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       if (endpoint === 'repos/o/r') return 'o/r';
-      if (/\/compare\/main\.\.\.[0-9a-f]{40}$/.test(endpoint)) return args.includes('--jq') ? `${behind}\t${'f'.repeat(40)}\n` : DIFF;
+      if (/\/compare\/main\.\.\.[0-9a-f]{40}$/.test(endpoint)) return DIFF;
       throw new Error(`gh: Not Found (HTTP 404): ${args.join(' ')}`);
     },
   };
@@ -75,7 +77,7 @@ test('#525: the merge tool gets the answer gh pr merge gets on the same PR', () 
     ['red checks', () => github({ checks: [{ ...GREEN, conclusion: 'FAILURE' }] }), /CI is not green/],
     ['no checks', () => github({ checks: [] }), /CI is not green/],
     ['a stale base', () => github({ behind: 2 }), /lacks 2 commits of main/],
-    ['three blocking rounds', () => github({ results: ['FAIL', 'FAIL', 'FAIL'] }), /^3 rounds found blocking findings/],
+    ['three blocking rounds', () => github({ results: ['FAIL', 'FAIL', 'FAIL'] }), /3 rounds found blocking findings/],
     ['another merge running', otherMerge, /holds the merge lock/],
   ]) {
     const answer = viaTool(world());

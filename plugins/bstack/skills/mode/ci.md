@@ -3,7 +3,6 @@
 For writing or changing workflows and `.github/bstack-checks.txt`. Removing a check, or moving it to where it gates nothing, is a weakened check and the user's call.
 
 - What gates a PR runs on the builder's machine: the checks file holds one command per line (format, lint, types, tests); land runs them and the merge gate reads the result.
-- The fast tier, `.github/bstack-checks-fast.txt`, holds the build or typecheck plus lint (for Rust: `cargo check --workspace --all-targets --locked` and clippy). After a full run it is enough for a head that only adds merges of the base with the PR diff unchanged. Without it the full list runs.
 - Commands are plain program invocations that work in every shell sessions use, take minutes at most and need no secret. `BSTACK_PR_TITLE`, `BSTACK_BASE_SHA` and `BSTACK_HEAD_SHA` are set for a PR, unset on the nightly run.
 - Workflows run on a schedule, not on `pull_request` or `push`: nightly on the default branch from the [template](nightly.yml), which skips when the branch has not moved, runs the same commands, then what needs a clean machine or changes with time, and opens an issue naming the failed step.
 - A check that needs a platform no session has may stay on `pull_request`, with a `concurrency` group that cancels in progress, `timeout-minutes` and cached installs.

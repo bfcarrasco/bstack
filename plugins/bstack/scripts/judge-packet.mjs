@@ -7,16 +7,17 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { isMain } from './lib/is-main.mjs';
-import { ciState } from './lib/merge-gate.mjs';
+import { sameChange } from './lib/carry.mjs';
+import { ciState, diffReader } from './lib/merge-gate.mjs';
 import { firstLine, transient } from './lib/pending.mjs';
 import { postedFindings, postedReports } from './lib/rounds.mjs';
-import { commentsBy, postingAccount, readFindings } from './lib/verdicts.mjs';
-import { DIFF_PREFIXES, WEAKENED, gatePlan, parseDiff, riskTier } from './risk-tier.mjs';
+import { readFindings } from './lib/verdicts.mjs';
+import { DIFF_PREFIXES, WEAKENED, gatePlan, parseDiff, riskTier, tierZeroDocs } from './risk-tier.mjs';
 
 // An agent's shell tool shows an answer of up to 30,000 characters and only the start of a longer one.
 export const MAX_PACKET_CHARS = 28000;
 const CALL_TIMEOUT_MS = 60 * 1000;
-const PR_FIELDS = 'number,url,title,state,headRefName,headRefOid,baseRefName,baseRefOid,body,changedFiles,closingIssuesReferences,statusCheckRollup,comments';
+const PR_FIELDS = 'number,url,title,state,headRefName,headRefOid,baseRefName,baseRefOid,body,changedFiles,closingIssuesReferences,statusCheckRollup';
 const ISSUE_FIELDS = 'number,url,title,state,body,comments';
 const FILE_LINES = '.[] | {path: .filename, from: .previous_filename, status, additions, deletions} | tojson';
 const DIFF_TOO_LARGE = /HTTP 406/;
@@ -85,25 +86,31 @@ function changesSafetyChecks(diff) {
   return policyChange || alwaysLooser;
 }
 
-function roundLines(reports, head) {
-  const { last, open, next, unreadable } = postedFindings(reports, head);
-  if (!last) return ['none: no earlier head was judged'];
-  const isOpen = new Set(open.map(f => f.id));
-  const earlier = reports.filter(r => r.sha !== head).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
-  const newest = new Map(earlier.flatMap(({ sha, body }) => (readFindings(body).findings ?? []).map(f => [f.id, { open: isOpen.has(f.id), reportedOn: short(sha), ...f }])));
-  return [
-    `last judged head ${last}; number new findings from F${next}`,
-    ...(unreadable ? ['a report of an earlier head could not be read: judge the whole PR fresh'] : []),
-    ...[...newest.values()].map(f => JSON.stringify(f)),
-  ];
+// What the PR's own diff changed since the last judged head: a merge of the base branch is no change of the PR.
+function changedSince(last, head, diffAt, diff) {
+  if (last === head) return 'changed in the PR since then: nothing, it is the same head';
+  try {
+    const { changed, binary } = sameChange(diffAt(last), diff, tierZeroDocs([]));
+    const files = [...new Set([...changed, ...binary])];
+    return `changed in the PR since then: ${files.length ? `${files.join(', ')} (git diff ${last} ${head} -- <file>)` : 'nothing'}`;
+  } catch (e) {
+    if (transient(e)) throw e;
+    return `what the PR changed since then could not be read (${firstLine(e)}): judge the whole PR fresh`;
+  }
 }
 
-// A builder's evidence that a finding is wrong: a PR comment that starts `Refutes F<n>`, from the posting account only.
-const REFUTES = /^Refutes F\d+\b/;
-function refutations(comments, gh) {
-  const found = (comments ?? []).filter(c => REFUTES.test(c.body));
-  const ours = found.length ? commentsBy(postingAccount(gh), found) : [];
-  return ours.map(c => `--- ${c.createdAt}:\n${c.body}`);
+function roundLines(reports, head, diffAt, diff) {
+  const { last, open, next, unreadable } = postedFindings(reports);
+  if (!last) return ['none: no head was judged before'];
+  const isOpen = new Set(open.map(f => f.id));
+  const inOrder = [...reports].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const newest = new Map(inOrder.flatMap(({ sha, body }) => (readFindings(body).findings ?? []).map(f => [f.id, { open: isOpen.has(f.id), reportedOn: short(sha), ...f }])));
+  return [
+    `last judged head ${last}; run every finding with "open":true again and report it under its id; number new findings from F${next}`,
+    changedSince(last, head, diffAt, diff),
+    ...(unreadable ? ['an earlier report could not be read: judge the whole PR fresh'] : []),
+    ...[...newest.values()].map(f => JSON.stringify(f)),
+  ];
 }
 
 const block = ({ title, text }) => `===== ${title}\n${text.trimEnd()}\n`;
@@ -155,6 +162,7 @@ export function packet({ number, repo, cwd }, deps) {
   const files = jsonLines(gh(['api', '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`, '--jq', FILE_LINES]));
   const issues = pr.closingIssuesReferences.map(issue => readIssue(issue, gh));
   const reports = postedReports(pr, repo, gh);
+  const rounds = roundLines(reports, head, diffReader(pr, repo, gh), diff);
   const { headRefOid: now } = JSON.parse(gh(['pr', 'view', number, '-R', repo, '--json', 'headRefOid']));
   if (now !== head) throw headMoved(head, now);
 
@@ -177,8 +185,7 @@ export function packet({ number, repo, cwd }, deps) {
     { title: 'Checks on the head', text: listed(checkLines(pr.statusCheckRollup)) },
     { title: 'Weakened checks', text: listed(weakenedChecks(diff, p => git(['show', `${head}:${p}`]))) },
     ...(changesSafetyChecks(diff) ? [{ title: 'Does it loosen a check?', text: LOOSENS_QUESTION }] : []),
-    { title: 'Findings of earlier rounds', text: listed(roundLines(reports, head)) },
-    { title: 'Refuted by the builder', text: listed(refutations(pr.comments, gh)) },
+    { title: 'Findings of earlier rounds', text: listed(rounds) },
     { title: `Changed files (${files.length})`, text: listed(fileLines(pr, files, diff, git)) },
     { title: DIFF, text: diff || '(empty)' },
   ];

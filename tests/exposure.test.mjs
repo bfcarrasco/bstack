@@ -10,7 +10,7 @@ import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
-import { statusLines, statusOf } from './github-statuses.mjs';
+import { FINDING, WITHDRAWN, commentAt, reportWith, statusLines, statusOf } from './github-statuses.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -30,7 +30,9 @@ const RISK_PATHS_CHANGED = fileDiff('.github/risk-paths.txt', 'docs/**') + DATA_
 
 const at = minute => `2026-11-25T10:${String(minute).padStart(2, '0')}:00Z`;
 const OWN = { viewerDidAuthor: true };
-const judge = (sha, minute, result) => ({ body: commentBody({ result: 'PASS', tier: 2, ...result }, sha, 'report'), createdAt: at(minute), ...OWN });
+let ids = 100;
+const judge = (sha, minute, { findings = [], ...result } = {}) => ({ id: ids++, body: commentBody({ result: 'PASS', tier: 2, ...result }, sha, reportWith(result.result === 'FAIL' ? [FINDING] : findings)), createdAt: at(minute), ...OWN });
+const RULED = { findings: [WITHDRAWN] };
 const FAIL = { result: 'FAIL', blocking: 1 };
 const UNPROVEN = { result: 'UNPROVEN', missing: 'a phone' };
 const userOk = (sha, minute) => ({ body: ownerOkBody(sha, 'yes'), createdAt: at(minute), ...OWN });
@@ -56,6 +58,8 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
       if (/\/statuses\/[0-9a-f]{40}$/.test(args[1])) return '{}';
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments, ...pr });
       if (args[1] === 'diff') return diff;
+      const comment = commentAt([...comments, ...statuses], args);
+      if (comment) return comment;
       if (args[1] === 'graphql') return [newestStatuses(statuses, pr.url ?? 'https://github.com/o/r/pull/5'), statusLines(raw)].join('\n');
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       const read = POLICY.exec(endpoint);
@@ -89,7 +93,7 @@ const mergeIn = (opts, command) => {
   assert.equal(inInternal?.replace(/ It does not take the fast lane: tier 2: .*?(?= Run the bstack:judge)/, '') ?? null, external);
   return external;
 };
-const NOT_TIER_2 = /Tier 2.*the verdict for aaaaaaa did not judge it at tier 2.*run bstack:judge/;
+const NOT_TIER_2 = /Tier 2.*the verdict for aaaaaaa did not judge it at tier 2.*Run bstack:judge/;
 const OPEN_FAIL = sha => new RegExp(`The verdict for ${sha.slice(0, 7)} is FAIL, and it stays open`);
 
 test('tier 2 merges with a result for the head that judged it at tier 2, and with no other', () => {
@@ -99,7 +103,7 @@ test('tier 2 merges with a result for the head that judged it at tier 2, and wit
   for (const tier of [1, undefined]) assert.match(mergeIn({ comments: [judge(HEAD, 1, { tier })] }) ?? '', NOT_TIER_2, String(tier));
 });
 
-test('#900: a FAIL on the same PR diff stays open after an UNPROVEN, whatever the owner said, until a later judge passes it', () => {
+test('#900: a FAIL on the same PR diff stays open after an UNPROVEN, whatever the owner said, until a later judge passes it and names its finding', () => {
   const mergedMain = [FIRST, EARLIER, [HEAD, EARLIER, MAIN_TIP]];
   const cases = { 'on the same commit': [HEAD], 'after a merge of main': [EARLIER, mergedMain], 'after an empty commit': [EARLIER] };
   for (const [name, [failed, commits]] of Object.entries(cases)) {
@@ -107,7 +111,8 @@ test('#900: a FAIL on the same PR diff stays open after an UNPROVEN, whatever th
       const gate = (...later) => merge(github({ diff, ...(commits ? { commits } : {}), comments: [judge(failed, 1, FAIL), judge(HEAD, 2, UNPROVEN), ...later] }));
       assert.match(gate() ?? '', OPEN_FAIL(failed), name);
       assert.match(gate(userOk(HEAD, 3)) ?? '', OPEN_FAIL(failed), `${name}, with the owner's yes`);
-      assert.equal(gate(judge(HEAD, 3)), null, `${name}, then a PASS`);
+      assert.match(gate(judge(HEAD, 3)) ?? '', OPEN_FAIL(failed), `${name}, then a PASS that names no finding`);
+      assert.equal(gate(judge(HEAD, 3, RULED)), null, `${name}, then a PASS that names it`);
     }
   }
   const changed = { [EARLIER]: CODE_DIFF };
@@ -234,7 +239,7 @@ test('#881: a later no never erases the yes or the silence of an earlier judge o
     const fixed = github({ diff: EXPOSURE_ON_HEAD, diffs: { [EARLIER]: RISK_PATHS_CHANGED }, comments: [judge(EARLIER, 1, { loosens }), later] });
     assert.equal(merge(fixed), null, 'a commit that changes the PR diff gets a fresh answer');
   }
-  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, failHistory: true, comments: [later] })) ?? '', /could not read what the judges said.*fails closed/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, failHistory: true, comments: [later] })) ?? '', /could not read the verdict statuses.*fails closed/);
 });
 
 test('#881: the answer of an earlier head does not count after a commit of the PR itself', () => {

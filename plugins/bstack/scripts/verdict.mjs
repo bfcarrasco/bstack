@@ -7,9 +7,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BLOCKS_VALUES, FINDINGS_TAG, OUTCOME_VALUES, commentBody, computeResult, disagreements, isJudge, unprovenText, parseReport, prRefs, readFindings, reasonedNote, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, COMMENT_LIMIT, OUTCOME_VALUES, commentBody, computeResult, disagreements, isJudge, unprovenText, parseReport, prRefs, readFindings, reasonedNote, statusArgs } from './lib/verdicts.mjs';
 import { isHandback, reportTexts } from './transcripts.mjs';
-import { postedOn, repeatNote } from './lib/rounds.mjs';
 import { firstLine, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
@@ -275,14 +274,14 @@ function readVerdict({ agentType, texts: written, prompt = '', cwd, names = NO_N
   const { report, judged, ...privacy } = publicView(read, shownRepo, names, cwd, gh);
   const note = privacyNote(privacy, shownRepo);
   const { findings = [], loosens } = readFindings(report.body);
-  const open = openPosted(pr, repo, report.sha, args => gh(cwd, args));
   const plan = planOf(pr, repo, cwd, gh);
-  let text = [loosensNote(plan, loosens), hookNote(judged, pr.headRefOid), reasonNote(findings), repeatNote(findings, open), report.body].filter(Boolean).join('\n\n');
+  let text = [loosensNote(plan, loosens), hookNote(judged, pr.headRefOid), reasonNote(findings), report.body].filter(Boolean).join('\n\n');
   if (pr.headRefOid !== report.sha) {
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
   const result = { ...judged.result, ...(plan.tier === undefined ? {} : { tier: plan.tier }), ...(loosens && (plan.policyChange || plan.alwaysLooser) ? { loosens: loosens.answer } : {}) };
   const body = commentBody(result, report.sha, text);
+  if (body.length > COMMENT_LIMIT) return { sendBack: [`The report makes a comment of ${body.length} characters, and GitHub takes ${COMMENT_LIMIT}.`, 'Shorten it, keep every blocking finding, and end with the block and the result line again.'] };
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return { disagree, note };
   return { post: { pr: pr.url, repo, body, sha: report.sha, head: pr.headRefOid, result }, disagree, note };
 }
@@ -319,15 +318,6 @@ function judgedPr(report, repo, cwd, gh) {
     return { unread: transient(e), lost: [pr.url, `${moved}, and bstack could not read its commits (${String(e.message ?? e).split('\n')[0]}) to check that only merges of the base branch followed.`, recheck] };
   }
   return chain.includes(report.sha) ? { pr } : { lost: [pr.url, `${moved}.`, recheck] };
-}
-
-// Findings earlier judges posted and that are still open; none when GitHub cannot say.
-function openPosted(pr, repo, sha, gh) {
-  try {
-    return postedOn(pr, repo ?? repoOfUrl(pr.url), gh, sha).open;
-  } catch {
-    return [];
-  }
 }
 
 // The risk tier of the judged PR, recorded with its result, and whether the PR changes the safety checks. Nothing when it

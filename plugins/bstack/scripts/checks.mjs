@@ -1,26 +1,21 @@
 #!/usr/bin/env node
 // Runs the commands in .github/bstack-checks.txt from the repo
 // root and, when the tree is the clean, pushed head of an open PR, posts the result as the commit status
-// `bstack/checks` that the merge gate reads. On a head whose only commits since a full run are merges of
-// the base branch that leave the PR diff unchanged, it runs .github/bstack-checks-fast.txt instead, when
-// the repo has one, unless --full. When the PR still shows an older head, it reads the PR again for a while and
-// exits 2 if the head it checked never shows. Usage: checks.mjs [--pr <n>] [-R owner/repo] [--full]
+// `bstack/checks` that the merge gate reads. When the PR still shows an older head, it reads the PR again for a while and
+// exits 2 if the head it checked never shows. Usage: checks.mjs [--pr <n>] [-R owner/repo]
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoOfUrl } from './lib/pending.mjs';
-import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { CHECKS_CONTEXT, ghFirstLine as firstLine, headState, postBlocker } from './lib/checks-context.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { FAST_CHECKS_FILE, fastDescription, fullCheckBasis, fullRunUrl } from './lib/fast-checks.mjs';
-import { RISK_PATHS, tierZeroDocs } from './risk-tier.mjs';
 
 export const CHECKS_FILE = '.github/bstack-checks.txt';
 export const CONTEXT = CHECKS_CONTEXT;
 const DESCRIPTION_MAX = 140;
 const PR_VARS = ['BSTACK_PR', 'BSTACK_PR_TITLE', 'BSTACK_HEAD_SHA', 'BSTACK_BASE_SHA'];
-const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo] [--full]';
+const USAGE = 'usage: checks.mjs [--pr <number>] [-R owner/repo]';
 const HEAD_READS = 10;
 const HEAD_READ_GAP_MS = 3000;
 
@@ -37,11 +32,10 @@ const CARGO_LOCK = fileURLToPath(new URL('./cargo-lock.mjs', import.meta.url)).r
 export const underTargetLock = command => /^cargo\s/.test(command) ? `"${process.execPath}" "${CARGO_LOCK}" ${command}` : command;
 
 function parseArgs(argv) {
-  const opts = { pr: null, repo: null, full: false };
+  const opts = { pr: null, repo: null };
   const used = new Set();
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
-    if (flag === '--full') { opts.full = true; i--; continue; }
     if (used.has(flag)) throw new Error(`${flag} is repeated\n${USAGE}`);
     used.add(flag);
     if (flag === '--pr' && /^\d+$/.test(value ?? '')) opts.pr = value;
@@ -66,12 +60,8 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
   let root;
   try { root = git(['rev-parse', '--show-toplevel']).trim(); } catch (err) { log(`not a git repository: ${firstLine(err)}`); return 2; }
 
-  const listed = file => commandsOf(readFile(path.join(root, file)));
   let commands = [];
-  let fastCommands = [];
-  for (const [file, set] of [[CHECKS_FILE, list => { commands = list; }], [FAST_CHECKS_FILE, list => { fastCommands = list; }]]) {
-    try { set(listed(file)); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${file}: ${firstLine(err)}`); return 2; } }
-  }
+  try { commands = commandsOf(readFile(path.join(root, CHECKS_FILE))); } catch (err) { if (err?.code !== 'ENOENT') { log(`cannot read ${CHECKS_FILE}: ${firstLine(err)}`); return 2; } }
   const snapshot = () => headState(opts, { git, gh });
 
   const mergeBase = pr => { try { return git(['merge-base', 'HEAD', pr.baseRefOid || `origin/${pr.baseRefName}`]).trim(); } catch { return null; } };
@@ -91,9 +81,6 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
     if (base) childEnv.BSTACK_BASE_SHA = base;
   }
 
-  const fastOn = fastCommands.length && !opts.full && !postBlocker(before) ? fastBasis(before.pr, gh, log) : null;
-  if (fastOn) commands = fastCommands;
-
   const results = [];
   for (const command of commands) {
     log(`$ ${command}`);
@@ -102,7 +89,7 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
     results.push({ command, status });
   }
   const passed = results.every(r => r.status === 0);
-  const description = fastOn ? fastDescription(fastOn, describe(results)).slice(0, DESCRIPTION_MAX) : describe(results);
+  const description = describe(results);
   log(`${CONTEXT}: ${description}`);
 
   let after = snapshot();
@@ -124,27 +111,13 @@ export function checks(argv, { git, gh, run, readFile, env, log, sleep = pause }
   const state = passed ? 'success' : 'failure';
   const repo = repoOfUrl(after.pr.url);
   try {
-    gh(['api', `repos/${repo}/statuses/${after.head}`, '-f', `state=${state}`, '-f', `context=${CONTEXT}`, '-f', `description=${description}`, ...(fastOn ? ['-f', `target_url=${fullRunUrl(repo, fastOn)}`] : [])]);
+    gh(['api', `repos/${repo}/statuses/${after.head}`, '-f', `state=${state}`, '-f', `context=${CONTEXT}`, '-f', `description=${description}`]);
   } catch (err) {
     log(`could not post ${CONTEXT} on ${after.head}: ${String(err?.stderr || err?.message || err).trim()}`);
     return 2;
   }
   log(`posted: ${state} on ${repo}#${after.pr.number} at ${after.head}`);
   return passed ? 0 : 1;
-}
-
-// The commit of the full run a fast run on the PR head builds on, or null: then the full list runs.
-function fastBasis(pr, gh, log) {
-  const repo = repoOfUrl(pr.url);
-  try {
-    const isDocs = tierZeroDocs(policyLines(readBasePolicy(gh, repo, pr.baseRefName, RISK_PATHS)));
-    const basis = fullCheckBasis(args => gh(['api', ...args]), repo, pr, isDocs);
-    if (basis.from) { log(`fast tier: only merges of ${pr.baseRefName} since the full run on ${short(basis.from)}, and the PR diff is the same, so ${FAST_CHECKS_FILE} runs`); return basis.from; }
-    log(`full list: ${basis.refused}`);
-  } catch (err) {
-    log(`full list: bstack could not check for an earlier full run (${firstLine(err)})`);
-  }
-  return null;
 }
 
 export function realDeps() {

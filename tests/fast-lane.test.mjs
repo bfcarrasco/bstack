@@ -6,7 +6,6 @@ import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { fastLane, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
-import { BASE_TIP } from './github-statuses.mjs';
 import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeByShell, notFound } from './fast-lane-github.mjs';
 
 const MERGES = {
@@ -135,11 +134,11 @@ test('#534: a PR into another branch than the default one is the normal gate, be
   needsVerdict({ base: 'release' }, /no verdict for head aaaaaaa.*the batch.*main/);
 });
 
-test('#534: the lane stops a PR without green checks or a fresh base, and names it', () => {
+test('#534: the lane stops a PR without green checks or a change of the base it needs, and names it', () => {
   needsVerdict({ rollup: [] }, /CI is not green on aaaaaaa: no checks ran/);
   needsVerdict({ rollup: [{ __typename: 'StatusContext', context: 'bstack/browser', state: 'SUCCESS' }] }, /CI is not green on aaaaaaa: no checks ran/);
   needsVerdict({ rollup: [{ ...GREEN, conclusion: 'FAILURE' }] }, /CI is not green on aaaaaaa: failed: check/);
-  needsVerdict({ behind: 2 }, new RegExp(`lacks 2 commits of main \\(tip ${BASE_TIP.slice(0, 7)}\\)`));
+  needsVerdict({ behind: 2, baseFiles: ['app/static/app.css'] }, /lacks 2 commits of main.*it changed app\/static\/app\.css, which the PR also changes/);
 });
 
 test('#534: a judge that was started has its say', () => {

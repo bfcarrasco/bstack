@@ -34,6 +34,13 @@ export function realRepo(dir) {
     detach: ref => git(['checkout', '-q', '--detach', ref]),
     reset: sha => git(['reset', '-q', '--hard', sha]),
     merge: branch => { git(['merge', '-q', '--no-edit', branch]); return git(['rev-parse', 'HEAD']).trim(); },
+    squash: head => {
+      git(['fetch', '-q', 'origin']);
+      const tree = git(['merge-tree', '--write-tree', 'origin/main', head]).trim();
+      const sha = git(['commit-tree', tree, '-p', 'origin/main', '-m', 'squash']).trim();
+      git(['push', '-q', 'origin', `${sha}:refs/heads/main`]);
+      return sha;
+    },
     leave: file => fs.writeFileSync(path.join(cwd, file), 'x'),
   };
 }
@@ -64,10 +71,15 @@ export function memoryRepo() {
   const blob = text => (text === undefined ? '0000000' : sha1(text).slice(0, 7));
   const lines = (text, sign) => (text ?? '').split('\n').slice(0, -1).map(line => `${sign}${line}`);
 
-  function diff(range) {
+  function sidesOf(range) {
     const [base, head] = range.split('...').map(resolve);
     const [before, after] = [treeOf(mergeBase(base, head)), treeOf(head)];
-    return changed(before, after).map(file => {
+    return { before, after, files: changed(before, after) };
+  }
+
+  function diff(range) {
+    const { before, after, files } = sidesOf(range);
+    return files.map(file => {
       const [a, b] = [before[file], after[file]];
       const mode = a === undefined ? ['new file mode 100644'] : b === undefined ? ['deleted file mode 100644'] : [];
       const index = `index ${blob(a)}..${blob(b)}${mode.length ? '' : ' 100644'}`;
@@ -90,7 +102,7 @@ export function memoryRepo() {
     status: () => at.left,
     'ls-tree': args => Object.keys(treeOf(resolve(args[args.indexOf('--') - 1]))).filter(file => args.slice(args.indexOf('--') + 1).some(p => file === p || file.startsWith(`${p}/`))).join('\n'),
     show: ([spec]) => { const [ref, file] = [spec.slice(0, spec.indexOf(':')), spec.slice(spec.indexOf(':') + 1)]; const text = treeOf(resolve(ref))[file]; if (text === undefined) throw failed(`fatal: path '${file}' does not exist`); return text; },
-    diff: args => (args.includes('--name-only') ? at.conflicts.join('\n') : diff(args.at(-1))),
+    diff: args => (args.includes('--diff-filter=U') ? at.conflicts.join('\n') : args.includes('--name-only') ? sidesOf(args.at(-1)).files.join('\0') : diff(args.at(-1))),
     merge: args => {
       if (args[0] === '--abort') { at.conflicts = []; return ''; }
       if (args.includes('--ff-only')) {

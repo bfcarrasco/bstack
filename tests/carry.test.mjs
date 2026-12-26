@@ -41,7 +41,7 @@ const okFor = head => ({ body: ownerOkBody(head, 'yes'), createdAt: '2026-11-25T
 const POLICY_READ = /\/contents\/\.github\/(risk-paths\.txt|bstack-exposure\.txt)\?ref=/;
 const notFound = endpoint => { throw new Error(`gh: Not Found (HTTP 404): ${endpoint}`); };
 const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
-const STATUS_READ = /^api graphql /;
+const STATUS_READ = /^api graphql |^api --paginate repos\/o\/r\/commits\/[0-9a-f]{40}\/statuses/;
 const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
 
 function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, timeoutAt = null, unreadAt = null, statusFails = false, base = 'main', onCommits = {} }) {
@@ -204,12 +204,12 @@ test('#102: at the cap, an OK does not merge past a verdict whose head cannot be
   const comments = [verdict('FAIL'), verdict('FAIL', sha('a')), verdict('FAIL', sha('b')), { body: ownerOkBody(MERGE, 'yes'), createdAt: '2026-11-25T12:00:00Z' }];
   const opts = { diffs: onBothHeads(diffOf(codeFile(CODE), README)), files: README_MOVED_INTO_BLOCK, comments };
   assert.equal(merge(fakeGitHub(opts)), null);
-  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', /no verdict counts for head 5555555\. The verdict on 2222222, .* does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\); a retry may be enough\. Retry the merge; the gate fails closed\./);
+  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', /no verdict for head 5555555\. The verdict on 2222222, .* does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\); a retry may be enough\./);
 });
 
 // #507: the setup of the issue, a FAIL on the judged head after two earlier rounds, and the owner's OK on a merge of main.
 const CAPPED_FAIL = [verdict('FAIL'), verdict('FAIL', sha('a')), verdict('FAIL', sha('b')), { body: ownerOkBody(MERGE, 'yes'), createdAt: '2026-11-25T12:00:00Z' }];
-const RETRY = /no verdict counts for head 5555555\. The verdict on .*2222222.* does not carry to 5555555: bstack could not check it \(gh: Gateway Timeout \(HTTP 504\)\); a retry may be enough\. Retry the merge; the gate fails closed\./;
+const RETRY = /no verdict for head 5555555\. The verdict on .*2222222.* does not carry to 5555555: bstack could not check it \(gh: Gateway Timeout \(HTTP 504\)\); a retry may be enough\./;
 
 test('#507: at the cap, a commits or compare read answering HTTP 504 refuses the merge with a retry, not the OK', () => {
   const opts = { diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: CAPPED_FAIL };
@@ -233,7 +233,7 @@ test('#507: at the cap, a failed read does not skip the owner OK an UNPROVEN nee
 test('#507: at the cap, a commit list GitHub cuts off at 250 refuses the merge, names the limit and says no retry helps', () => {
   const many = Array.from({ length: 250 }, (_, i) => commit(i.toString(16).padStart(40, 'f'), BASE_OLD));
   const reason = merge(fakeGitHub({ commits: [...many, ...MERGED_ONCE], diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: CAPPED_FAIL })) ?? '';
-  assert.match(reason, /bstack could not check it \(the PR has 253 commits, and GitHub lists at most 250\); no retry helps\. No OK lets it through .*state capped/);
+  assert.match(reason, /bstack could not check it \(the PR has 253 commits, and GitHub lists at most 250\); no retry helps\. Run the bstack:judge agent/);
 });
 
 test('red CI blocks a merge that would otherwise carry', () => {
@@ -242,10 +242,11 @@ test('red CI blocks a merge that would otherwise carry', () => {
   assert.equal(github.posted.length, 0);
 });
 
-test('at tier 2, main changing a code file the PR also changes means a new verdict', () => {
+test('#901: at tier 2, a verdict also carries when main changed a code file the PR changes and the PR diff stayed the same', () => {
   const overlapping = diffOf(codeFile(DATA, { pre: '5555555', at: 40, added: DELETE }), changelog('- fix: older'));
   const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: overlapping }, comments: [verdict('PASS')] });
-  assert.match(merge(github) ?? '', /does not carry to 5555555: main changed app\/db\.py, which this tier 2 PR also changes\./);
+  assert.equal(merge(github), null);
+  carriedTo(MERGE, github);
 });
 
 test('at tier 1, main changing the same code file outside the PR hunks still carries', () => {
@@ -292,7 +293,6 @@ test('mergeInChain follows only first parents of merges whose second parent is o
 test('sameChange compares code strictly and docs by their changed lines', () => {
   const same = sameChange(JUDGED_CODE, MERGED_CODE, docs);
   assert.equal(same.same, true);
-  assert.deepEqual(same.overlap, [CODE]);
   assert.equal(sameChange(JUDGED_CODE, JUDGED_CODE, docs).fingerprint, same.fingerprint);
   const reworded = diffOf(codeFile(CODE), changelog('- fix: older').replace('+- feat: carry verdicts', '+- feat: carry results'));
   assert.deepEqual(sameChange(JUDGED_CODE, reworded, docs).changed, ['CHANGELOG.md']);
@@ -313,15 +313,12 @@ test('sameChange counts a line ending changed to CRLF as a change', () => {
   assert.deepEqual(sameChange(JUDGED_CODE, crlf, docs).changed, [CODE]);
 });
 
-test('a docs-named file listed in .github/risk-paths.txt compares strictly and counts as overlap at tier 2', () => {
+test('a docs-named file listed in .github/risk-paths.txt compares strictly', () => {
   const allowlist = (pre, neighbour) => ['diff --git a/security/admin-allowlist.txt b/security/admin-allowlist.txt', `index ${pre}..4444444 100644`,
     '--- a/security/admin-allowlist.txt', '+++ b/security/admin-allowlist.txt', '@@ -1,1 +1,2 @@', '+alice@example.com', ` ${neighbour}`].join('\n');
   const judged = diffOf(codeFile(CODE), allowlist('3333333', 'deny-all'));
   const moved = diffOf(codeFile(CODE), allowlist('7777777', 'allow-all'));
   assert.deepEqual(sameChange(judged, moved, tierZeroDocs(['security/*.txt'])).changed, ['security/admin-allowlist.txt']);
-  const sameLines = diffOf(codeFile(CODE), allowlist('7777777', 'deny-all'));
-  const github = fakeGitHub({ diffs: { [JUDGED]: judged, [MERGE]: sameLines }, comments: [verdict('PASS')], basePolicy: 'security/*.txt\n' });
-  assert.match(merge(github) ?? '', /does not carry to 5555555: main changed security\/admin-allowlist\.txt, which this tier 2 PR also changes\./);
 });
 
 const NONE = '\n```json bstack-findings\n[]\n```\n';
@@ -375,13 +372,13 @@ test('#221: a verdict the hook posted after a merge-in is carried to the new hea
 });
 
 test('PR 200 findings 1 and 4: a .txt file and a file renamed from code to a docs path compare strictly in the carry check', () => {
-  const txt = pre => ['diff --git a/requirements/prod.txt b/requirements/prod.txt', `index ${pre}..4444444 100644`, '--- a/requirements/prod.txt', '+++ b/requirements/prod.txt', '@@ -1,3 +1,4 @@', ' a', '+django==3.0', ' b'].join('\n');
-  const pins = sameChange(diffOf(txt('3333333')), diffOf(txt('7777777')), docs);
-  assert.deepEqual(pins.overlap, ['requirements/prod.txt']);
+  const txt = (pre, context) => ['diff --git a/requirements/prod.txt b/requirements/prod.txt', `index ${pre}..4444444 100644`, '--- a/requirements/prod.txt', '+++ b/requirements/prod.txt', '@@ -1,3 +1,4 @@', ` ${context}`, '+django==3.0', ' b'].join('\n');
+  const pins = sameChange(diffOf(txt('3333333', 'a')), diffOf(txt('7777777', 'changed on main')), docs);
+  assert.deepEqual(pins.changed, ['requirements/prod.txt']);
   const moved = (pre, context) => ['diff --git a/app/pay.py b/docs/pay.md', 'similarity index 90%', 'rename from app/pay.py', 'rename to docs/pay.md', `index ${pre}..4444444 100644`, '--- a/app/pay.py', '+++ b/docs/pay.md', '@@ -1,3 +1,4 @@', ` ${context}`, '+x = 1', ' b'].join('\n');
   const renamedCode = sameChange(diffOf(moved('3333333', 'a')), diffOf(moved('7777777', 'changed on main')), docs);
   assert.equal(renamedCode.same, false);
-  assert.deepEqual(renamedCode.overlap, ['docs/pay.md']);
+  assert.deepEqual(renamedCode.changed, ['docs/pay.md']);
 });
 
 test('#215: a verdict status on the judged head carries across a merge of main and is posted on the new head', () => {
@@ -399,7 +396,7 @@ test('#215: a carried status never outranks a newer result on the commit it was 
 });
 
 // PR 267 round 3: a blocking result stays open on every head that carries the same PR diff.
-const startOn = (type, github) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github.deps);
+const startOn = (type, github) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'opus', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github.deps);
 
 test('PR 280 F1: an owner OK on a carried UNPROVEN keeps the newest bstack/judge a success on every retry', () => {
   const newest = statuses => [...new Map(statuses.map(s => [s.context, s])).values()];
@@ -414,12 +411,9 @@ test('PR 280 F1: an owner OK on a carried UNPROVEN keeps the newest bstack/judge
   }
 });
 
-test('PR 267 B1: no judge starts on a merge of main that carries a blocking result, and a fix commit reopens the start', () => {
-  const comments = [verdict('FAIL')];
-  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments });
-  assert.match(startOn('bstack:judge', github) ?? '', /judge verdict FAIL for 2222222, a blocking result/);
-  const fixed = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(MERGE, JUDGED)];
-  assert.equal(startOn('bstack:judge', fakeGitHub({ commits: fixed, diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_CODE }, comments })), null);
+test('#901: a judge starts on a merge of main that carries a FAIL', () => {
+  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_DATA, [MERGE]: MERGED_DATA }, comments: [verdict('FAIL')] });
+  assert.equal(startOn('bstack:judge', github), null);
 });
 
 const atCap = [sha('a'), sha('b'), JUDGED].map((at, i) => judgedAt({ result: 'FAIL', blocking: 1, tier: 1 }, at, `2026-11-25T12:3${i}:00Z`));
@@ -428,11 +422,6 @@ test('#898: at the cap, an owner answer counts for the head it names only', () =
   const at = head => merge(fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(head)] }));
   assert.match(at(JUDGED) ?? '', /3 rounds found blocking findings.*land\.mjs --owner-said/s);
   assert.equal(at(MERGE), null);
-});
-
-test('#645: at the cap, a fourth judge round stays refused, also with the owner OK on the head', () => {
-  const github = fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [...atCap, okFor(JUDGED), okFor(MERGE)] });
-  assert.match(startOn('bstack:judge', github) ?? '', /had 3 rounds with blocking findings, so bstack:judge is not started on it/);
 });
 
 test('#645 F1: an owner OK covers the UNPROVEN it saw, not one judged after it', () => {

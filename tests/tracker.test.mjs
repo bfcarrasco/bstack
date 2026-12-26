@@ -122,6 +122,8 @@ function boardGh(repos) {
   const gh = args => {
     calls.push(args);
     const field = key => args.find(a => a.startsWith(`${key}=`))?.slice(key.length + 1);
+    const history = /^repos\/(.+)\/commits\/([0-9a-f]{40})\/statuses/.exec(args[2] ?? '');
+    if (history) return Object.values(repos[history[1]].statuses).flat().filter(s => s.sha === history[2]).map(s => JSON.stringify(s)).join('\n');
     const repo = args.includes('-R') ? args[args.indexOf('-R') + 1] : `${field('owner')}/${field('name')}`;
     const data = repos[repo];
     if (typeof data === 'string') throw Object.assign(new Error('gh failed'), { stderr: data });
@@ -189,7 +191,7 @@ test('board prints numbers, titles, states and links only, and writes nothing', 
   assert.ok(!out.includes('someone'), 'no assignee names');
   const boardReads = calls.filter(c => c[1] === 'list' && !c.includes('--label'));
   assert.ok(boardReads.every(c => !/body|comments|files/.test(c[c.indexOf('--json') + 1])), 'the board asks for no bodies, comments or diffs');
-  assert.ok(calls.every(c => c[1] === 'list' || c[1] === 'graphql'), 'only reads');
+  assert.ok(calls.every(c => c[1] === 'list' || c[1] === 'graphql' || (c[1] === '--paginate' && !c.includes('-X') && !c.includes('-f'))), 'only reads');
 });
 
 test('board reports a repo it cannot read under its name and still prints the others', () => {

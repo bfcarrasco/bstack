@@ -17,7 +17,7 @@ const answer = value => (typeof value === 'function' ? value() : value);
 
 export function laneGithub({
   diff = CSS_DIFF, exposure = 'internal\n', riskPaths = notFound, rollup = [GREEN], behind = 0, base = 'main', defaultBranch = 'main',
-  comments = [], statuses = comments, labels = [], onLabel, onUnlabel, onStatus, readFile = notFound, commits = [EARLIER, HEAD],
+  comments = [], statuses = comments, labels = [], onLabel, onUnlabel, onStatus, readFile = notFound, baseFiles = [], commits = [EARLIER, HEAD],
 } = {}) {
   const state = { labels: [...labels], writes: [], policyRefs: [] };
   const named = () => JSON.stringify(state.labels);
@@ -26,7 +26,7 @@ export function laneGithub({
     if (args[0] === 'pr' && args[1] === 'diff') return answer(diff);
     if (isAccountRead(args)) return ACCOUNT;
     if (isStatusRead(args)) return resultStatuses(statuses, URL_5, args);
-    if (isBaseRead(args)) return `${behind}\t${'f'.repeat(40)}\n`;
+    if (isBaseRead(args)) return JSON.stringify({ ahead: behind, paths: baseFiles });
     const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
     const policy = /^repos\/o\/r\/contents\/(\.github\/[\w.-]+)\?ref=(.+)$/.exec(endpoint);
     if (policy && policy[2] !== HEAD) {
