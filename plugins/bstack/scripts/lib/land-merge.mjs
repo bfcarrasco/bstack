@@ -10,7 +10,7 @@ const LOCK_POLL_MS = 5 * 1000;
 const LOCK_WAIT_MS = 60 * 1000;
 const NO_NETWORK = /Could not resolve host|unable to access(?!.*returned error: 4)|Could not read from remote repository|Connection (?:closed|timed out)|early EOF|remote end hung up/i;
 // GitHub can refuse a merge for a status the gate posted moments before, until it has counted that status (#519).
-const UNCOUNTED_STATUS = /base branch policy prohibits the merge/i;
+export const UNCOUNTED_STATUS = /base branch policy prohibits the merge/i;
 const STATUS_COUNTED_MS = 10 * 1000;
 const RECOUNT_MS = 5 * 1000;
 const STATUS_POST = /^repos\/[^/]+\/[^/]+\/statuses\//;

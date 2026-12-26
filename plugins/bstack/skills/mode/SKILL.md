@@ -34,11 +34,7 @@ Measure first: time the slow path on realistic data, over several runs, and find
 
 ## Risk tier
 
-Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the first diff; it prints the gate steps. Land and the guard recompute it from the PR diff. Treat a change as riskier, never as safer.
-
-- **0** docs only: nothing.
-- **1** code, config, CI, agent instructions, weakened checks: checks, your own full diff read, and a `bstack:judge` verdict. In an internal repo with `fastLane: true` the verdict comes after the merge, from the batch.
-- **2** code that writes, deletes or counts data; schema and migrations; external side effects (POST, mail, publishing, webhooks, n8n); auth; concurrency; importers: tier 1, and the judge also breaks the change. A repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal` reaches it only through schema, deletion of data or files, and `risk-paths.txt`.
+Land computes it from the diff and does what it asks. Treat a change as riskier, never as safer. Tier 2 is code that writes, deletes or counts data, schema and migrations, external side effects, auth, concurrency and importers: there the judge also breaks the change. In a repo whose base branch has `.github/bstack-exposure.txt` saying exactly `internal`, only schema, deletion of data or files, and `risk-paths.txt` reach it.
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 
