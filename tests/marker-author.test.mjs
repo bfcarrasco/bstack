@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide as guardDecide, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
-import { commentBody, orchestratorOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, orchestratorOkBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { BASE_TIP, FREE_LOCK, commentRead, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const HEAD = 'a'.repeat(40);
@@ -21,7 +21,7 @@ let ids = 70;
 const judged = (result, { sha = HEAD, login = OWN, kind = 'judge', at = '2026-12-01T10:00:00Z' } = {}) =>
   ({ id: ids++, author: { login }, createdAt: at, body: commentBody(kind, result, sha, report(result.blocking ? [F1] : [])) });
 const comment = (login, body) => ({ author: login && { login }, body, createdAt: '2026-12-05T10:00:00Z' });
-const userOk = login => comment(login, `bstack-user-ok sha=${HEAD}`);
+const userOk = login => comment(login, ownerOkBody(HEAD, 'yes'));
 const orchestratorOk = login => comment(login, orchestratorOkBody(HEAD, ['checked']));
 
 const PASS = { result: 'PASS', tier: 1 };
@@ -53,7 +53,7 @@ function github({ statused = [], comments = [], account = OWN, diff = DIFF } = {
 
 const merge = opts => guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 -R o/r --squash --delete-branch' }, cwd: '/repo' }, github(opts));
 
-test("#109: the owner's OK line counts from the posting account, whatever the case GitHub writes its login in, and from no other", () => {
+test("#109: the owner's OK counts from the posting account, whatever the case GitHub writes its login in, and from no other", () => {
   const unproven = login => merge({ statused: [judged(UNPROVEN)], comments: [userOk(login)] });
   assert.equal(unproven(OWN), null);
   assert.equal(unproven('Poster'), null);

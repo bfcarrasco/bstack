@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import { decide, guardCheck } from '../plugins/bstack/scripts/guard.mjs';
-import { commentBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, ownerOkBody, sessionKey, statusArgs } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, FREE_LOCK, isAccountRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const HEAD = '2'.repeat(40);
@@ -43,7 +43,7 @@ function github(by, env = {}, { result = { result: 'PASS', blocking: 0, tier: 1 
     postComment: () => {},
     postStatus: () => {},
     gh: (_cwd, args) => {
-      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: comments.map(body => ({ author: { login: ACCOUNT }, body })) });
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: comments.map(body => ({ author: { login: ACCOUNT }, createdAt: '2026-12-10T11:00:00Z', body })) });
       if (args[0] === 'pr' && args[1] === 'diff') return DIFF;
       if (isAccountRead(args)) return ACCOUNT;
       if (args[0] === 'api' && args[1] === `repos/o/r/statuses/${HEAD}`) return keepNewestPerContext(statuses, args);
@@ -95,7 +95,7 @@ test('#417: the merge gate names the bstack:judge agent for a missing verdict', 
   assert.match(ask(unjudged).reason, /Run the bstack:judge agent on https:\/\/github\.com\/o\/r\/pull\/5; its hook posts the verdict\.$/);
 });
 
-const OWNER_OK = `bstack-user-ok sha=${HEAD}`;
+const OWNER_OK = ownerOkBody(HEAD, 'yes');
 const OK_CASES = [
   ['an UNPROVEN verdict', { result: { result: 'UNPROVEN', blocking: 0, tier: 1, missing: 'a phone' } }],
   ['a FAIL at the round cap', { result: FAILED, earlier: ['3'.repeat(40), '4'.repeat(40)] }],
@@ -104,7 +104,7 @@ for (const [what, judged] of OK_CASES) {
   test(`#416: the owner's OK merges ${what} of another session, but not one the merging session posted itself`, () => {
     const gate = (session, comments) => ask(github(`claude-code/claude-opus-5-5/${session}`, {}, { ...judged, comments }), BUILDER);
     assert.deepEqual(gate(JUDGE, [OWNER_OK]), { decision: 'allow' });
-    assert.match(gate(JUDGE, []).reason, /bstack-user-ok sha=/, 'without the OK the gate asks for it');
+    assert.match(gate(JUDGE, []).reason, /land\.mjs --owner-said/, 'without the OK the gate asks for it');
     const denied = gate(BUILDER, [OWNER_OK]);
     assert.equal(denied.decision, 'deny');
     assert.match(denied.reason, SELF);

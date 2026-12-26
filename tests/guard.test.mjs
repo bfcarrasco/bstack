@@ -12,7 +12,7 @@ import { freshBase } from './github-statuses.mjs';
 import { BLOCKS, CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
 import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { blockingRounds, commentBody, latestFor, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { blockingRounds, commentBody, latestFor, ownerOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
 import { deliver as deliverVerdict } from '../plugins/bstack/scripts/verdict.mjs';
 
@@ -25,7 +25,7 @@ const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/ap
 
 const verdict = (result, sha = SHA, at = '2026-11-22T10:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
 const interrogate = (confirmed, blocking = confirmed, sha = SHA) => ({ body: commentBody('interrogate', { confirmed, blocking }, sha, 'report'), createdAt: '2026-11-22T11:00:00Z' });
-const userOk = (sha = SHA) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: '2026-11-22T12:00:00Z' });
+const userOk = (sha = SHA) => ({ body: ownerOkBody(sha, 'yes, merge it'), createdAt: '2026-11-22T12:00:00Z' });
 const legacyInterrogate = n => ({ body: `<!-- bstack-interrogate v1 -->\nbstack-interrogate: confirmed=${n} sha=${SHA}\n\nreport\n`, createdAt: '2026-11-22T11:00:00Z' });
 
 const BASE_RISK_PATHS = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/risk-paths\.txt\?ref=(.+)$/;
@@ -115,10 +115,8 @@ test('push detection survives nesting', () => {
 });
 
 test('a wrapper with flags does not hide the command, and an unknown wrapper flag refuses the line', () => {
-  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
   for (const wrapper of ['env -C /repo', 'env --chdir=/repo', 'env -u FOO', 'env -i', '/usr/bin/env -u FOO', 'sudo -u x', 'sudo -E -u x', 'sudo -uroot', 'sudo -nu x --', 'time -p', 'nohup', 'exec -a name', 'command -p', '< in.txt', '2>/dev/null']) {
     blocked(shell(`${wrapper} git push origin main`), deps());
-    blocked(shell(`${wrapper} gh pr comment 5 --body-file v.md`), userOk);
     allowed(shell(`${wrapper} git push origin feat/x`));
   }
   blocked(shell('env -S "git push origin main"'));
@@ -151,7 +149,6 @@ test('commands inside a double-quoted $( ) or bash backtick substitution are che
   blocked(shell('echo "`git push origin main`"'));
   blocked(shell('echo "$(echo "$(git push origin main)")"'));
   blocked(shell('echo "$(gh pr merge 5 --squash --admin)"'));
-  blocked(shell(`cat "$(gh pr comment 5 --body 'bstack-user-ok sha=${SHA}')"`));
   allowed(shell("echo '$(git push origin main)'"));
   allowed(shell('echo "\\$(git push origin main)"'));
   allowed(shell('git commit -m "$(git log -1 --format=%s)"'));
@@ -476,14 +473,14 @@ test('blocking findings after three interrogate rounds send the agent to the use
 test('after three blocking rounds every head needs the user OK for that head', () => {
   const ROUNDS = ['1', '2', '3'].map(c => interrogate(1, 1, c.repeat(40)));
   const merge = comments => decide(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, pr: { comments: [verdict('PASS'), ...ROUNDS, ...comments] } }));
-  const CAP = /3 rounds.*report to the user.*bstack-user-ok sha=a{40}/s;
+  const CAP = /3 rounds.*report to the user.*land\.mjs --owner-said/s;
   assert.match(merge([]) ?? '', CAP);
   assert.match(merge([interrogate(0)]) ?? '', CAP);
   assert.match(merge([interrogate(2, 0)]) ?? '', CAP);
   assert.match(merge([interrogate(0), userOk(OLD)]) ?? '', CAP);
   assert.equal(merge([userOk()]), null);
   assert.equal(merge([interrogate(1), userOk()]), null);
-  assert.match(merge([interrogate(0), { ...interrogate(0, 0, OLD), body: `${interrogate(0, 0, OLD).body}\nbstack-user-ok sha=${SHA}\n` }]) ?? '', CAP);
+  assert.match(merge([interrogate(0), { ...interrogate(0, 0, OLD), body: `${interrogate(0, 0, OLD).body}\n${userOk().body}` }]) ?? '', CAP);
 });
 
 test('clean interrogate rounds do not count toward the cap', () => {
@@ -775,32 +772,17 @@ test('#216: a verdict line in a command, a body file or a written file is not re
   allowed({ tool_name: 'Write', tool_input: { file_path: '/tmp/v.md', content: `bstack-verdict: PASS sha=${SHA}` } });
   allowed({ tool_name: 'Edit', tool_input: { file_path: '/tmp/v.md', old_string: 'x', new_string: `bstack-interrogate: confirmed=0 sha=${SHA}` } });
 });
-test('the user OK line cannot be posted through gh by an agent; files may hold it', () => {
-  const OK = `bstack-user-ok sha=${SHA}`;
-  blocked(shell(`gh pr comment 5 --body "${OK}"`));
-  blocked(shell(`gh pr review 5 -c -b "${OK}"`));
-  blocked(shell(`gh issue comment 5 --body "${OK}"`));
-  blocked(shell(`gh api repos/o/r/issues/5/comments -f body="${OK}"`));
-  blocked(shell('gh pr comment 5 --body-file ok.md'), deps({ files: { 'ok.md': OK } }));
-  blocked(shell('gh api repos/o/r/issues/5/comments -F body=@ok.md'), deps({ files: { 'ok.md': OK } }));
-  allowed(shell('gh pr comment 5 --body-file ok.md'), deps({ files: { 'ok.md': 'just a note' } }));
-  allowed(shell('gh pr comment 5 --body-file missing.md'));
-  allowed(shell('gh pr comment 5 -F - < ok.md'), deps({ files: { 'ok.md': OK } }));
-  allowed(shell(`echo "${OK}" > ok.md`));
-  allowed({ tool_name: 'Write', tool_input: { file_path: '/tmp/ok.md', content: OK } });
-  allowed(shell('gh pr view 5 --json comments | grep bstack-user-ok'));
-  allowed(shell(`gh api repos/o/r/issues/5/comments --jq '.[] | select(.body | contains("bstack-user-ok"))'`));
-});
-test('a user-OK marker split by quotes is still a marker', () => {
-  blocked(shell(`gh pr comment 5 --body 'bstack-us''er-ok sha=${SHA}'`));
-  blocked(shell(`gh pr comment 5 --body "bstack-user""-ok sha=${SHA}"`));
-});
 test('a backslash at the end of a line or comment does not hide the next command', () => {
   blocked(shell('echo hi # note \\\ngit push --force origin feat/x'));
   blocked(shell('# note \\\ngit push --force origin feat/x'));
   blocked(shell('echo hi #\\\ngh pr merge 5 --admin'));
   blocked(shell('echo hi \\\r\ngit push --force origin feat/x'));
   blocked(shell('echo hi \\\r\ngh pr merge 5 --admin'));
+});
+
+test('#895: a comment is posted whatever markers the line or its body holds', () => {
+  const files = { 'note.md': 'The old marker was bstack-user-ok.' };
+  for (const line of ['gh issue comment 5 --body-file note.md; grep -rn bstack-user-ok docs', 'grep -rn bstack-owner-ok docs && gh pr comment 5 --body "found it"', 'gh api repos/o/r/issues/5/comments -F body=@note.md']) allowed(shell(line), deps({ files }));
 });
 
 test('#112: a gh api method inside a short-flag cluster counts as the method', () => {
@@ -824,11 +806,6 @@ const BASH_TEMP_RAT = path.join(os.tmpdir(), 'rat');
 
 function onMainAt(dir) {
   return { ...deps(), git: (cwd, args) => (args.join(' ') === 'rev-parse --abbrev-ref HEAD' ? (cwd === dir ? 'main' : 'feat/x') : '') };
-}
-
-function userOkIn(dir) {
-  const file = `${dir.replace(/\\/g, '/')}/v.md`;
-  return { ...deps(), readFile: f => (f.replace(/\\/g, '/') === file ? `bstack-user-ok sha=${SHA}` : 'just a note') };
 }
 
 function pushedAt(dir) {
@@ -864,14 +841,11 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
         const at = command => ({ tool_name: tool, tool_input: { command }, cwd });
         const on = d => onHost(host, d);
         const dir = resolvedOnMain(host, cwd, p, tool);
-        const file = resolvedOnMain(host, cwd, `${p}/v.md`, tool);
         assert.ok(decide(at(`git -C '${p}' push`), on(onMainAt(dir))), `push ${label}`);
         assert.equal(decide(at(`git -C '${p}' push`), on(onMainAt(`${dir}-other`))), null, `push elsewhere ${label}`);
         assert.ok(decide(at(`git -C '${p}' rebase origin/main`), on(pushedAt(dir))), `rebase ${label}`);
-        const verdictAt = { ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) };
-        assert.ok(decide(at(`gh pr comment 5 --body-file '${p}/v.md'`), on(verdictAt)), `body-file ${label}`);
-        assert.ok(decide(at(`cd '${p}'; gh pr comment 5 --body-file v.md`), on(userOkIn(dir))), `cd ${label}`);
-        const afterUnknown = decide(at(`cd $X; cd '${p}'; gh pr comment 5 --body-file v.md`), on(userOkIn(dir)));
+        assert.ok(decide(at(`cd '${p}'; git push`), on(onMainAt(dir))), `cd ${label}`);
+        const afterUnknown = decide(at(`cd $X; cd '${p}'; git push`), on(onMainAt(dir)));
         const absolute = host.platform === 'win32' ? FULLY_ABSOLUTE.test(p) && (tool === 'Bash' || !/^\/(?!\/)/.test(p)) : p.startsWith('/');
         assert.equal(Boolean(afterUnknown), absolute, `cd after unknown ${label}`);
       });
@@ -882,42 +856,22 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
 test('Bash keeps the Git Bash meaning of /c/... and /tmp; a cd to $TEMP or $TMP is unknown', () => {
   blocked(bashAt('git -C /c/proj push'), onMainAt('C:\\proj'));
   allowed(bashAt('git -C /c/proj push'), onMainAt('C:\\c\\proj'));
-  assert.ok(decide(bashAt('cd /tmp/rat; gh pr comment 5 --body-file v.md'), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))));
-  for (const command of ['cd $TMP/rat; gh pr comment 5 --body-file v.md', 'pushd ${TEMP}/rat; gh pr comment 5 --body-file v.md']) {
-    assert.equal(decide(bashAt(command), onHost(GIT_BASH_HOST, userOkIn('C:\\Temp\\rat'))), null, command);
+  assert.ok(decide(bashAt('cd /tmp/rat; git push'), onHost(GIT_BASH_HOST, onMainAt('C:\\Temp\\rat'))));
+  for (const command of ['cd $TMP/rat; git push', 'pushd ${TEMP}/rat; git push']) {
+    assert.equal(decide(bashAt(command), onHost(GIT_BASH_HOST, onMainAt('C:\\Temp\\rat'))), null, command);
   }
-  const verdictAt = file => ({ ...deps(), readFile: f => (f === file ? `bstack-user-ok sha=${SHA}` : null) });
-  blocked(bashAt('gh pr comment 5 --body-file /c/x/v.md'), verdictAt('C:\\x\\v.md'));
   blocked(bashAt("bash -c 'git -C /c/proj push'"), onMainAt('C:\\proj'));
 });
 
-test('a body file given as a Git Bash /tmp path is read from the temp dir', () => {
-  const bodyAt = (file, text) => onHost(GIT_BASH_HOST, { ...deps(), readFile: f => (f === file ? text : null) });
-  blocked(bashAt('gh pr comment 5 --body-file /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-user-ok sha=${SHA}`));
-  blocked(bashAt('gh pr comment 5 -F /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', `bstack-user-ok sha=${SHA}`));
-  allowed(bashAt('gh pr comment 5 --body-file /tmp/b/v.md'), bodyAt('C:\\Temp\\b\\v.md', 'just a note'));
-});
-
-test('glued and = forms of a body file are read', () => {
-  const files = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}`, 'ok.md': 'just a note' } });
-  for (const command of ['gh pr comment 5 -Fv.md', 'gh pr comment 5 -F=v.md', 'gh pr review 5 -cF v.md', 'gh pr comment 5 --body-file=v.md', 'gh issue create -t x -F v.md',
-    'gh api repos/o/r/issues/5/comments --field=body=@v.md', 'gh api repos/o/r/issues/5/comments -Fbody=@v.md', 'gh api repos/o/r/issues/5/comments -F=body=@v.md',
-    'gh api repos/o/r/issues/5/comments -iFbody=@v.md', 'gh api repos/o/r/issues/5/comments -iF body=@v.md', 'gh api repos/o/r/issues/5/comments --input v.md']) {
-    blocked(shell(command), files);
-    allowed(shell(command.replace('v.md', 'ok.md')), files);
+test('a cd before a redirect or an escaped & still moves the cwd', () => {
+  const mainIn = dir => onHost(LINUX_HOST, onMainAt(dir));
+  for (const command of ['(cd /clean; git push)', 'cd /clean && git push &', '{ cd /clean; }; git push',
+    'cd /clean <&0; git push', 'cd /clean 0<&-; git push', 'cd /clean <&0 && git push',
+    'cd /clean && echo a\\&b && git push', 'cd /clean >|/dev/null && git push', 'cd /clean >| /dev/null; git push',
+    'cd /clean >&2; git push', 'cd /clean &>/dev/null; git push', 'cd /clean; echo x\\\\& git push']) {
+    assert.ok(decide(shell(command), mainIn('/clean')), command);
   }
-  allowed(shell('gh api repos/o/r/issues/5/comments -f body=hello'));
-  blocked(shell(`gh api repos/o/r/issues/5/comments -fbody="bstack-user-ok sha=${SHA}"`));
-});
-test('a cd before a redirect or an escaped & still moves the cwd for the body file', () => {
-  const verdictIn = dir => onHost(LINUX_HOST, { ...deps(), readFile: f => (f === `${dir}/vx.md` ? `bstack-user-ok sha=${SHA}` : 'just a note') });
-  for (const command of ['(cd /clean; gh pr comment 5 --body-file vx.md)', 'cd /clean && gh pr comment 5 --body-file vx.md &', '{ cd /clean; }; gh pr comment 5 --body-file vx.md',
-    'cd /clean <&0; gh pr comment 5 --body-file vx.md', 'cd /clean 0<&-; gh pr comment 5 --body-file vx.md', 'cd /clean <&0 && gh pr comment 5 --body-file vx.md',
-    'cd /clean && echo a\\&b && gh pr comment 5 --body-file vx.md', 'cd /clean >|/dev/null && gh pr comment 5 --body-file vx.md', 'cd /clean >| /dev/null; gh pr comment 5 --body-file vx.md',
-    'cd /clean >&2; gh pr comment 5 --body-file vx.md', 'cd /clean &>/dev/null; gh pr comment 5 --body-file vx.md', 'cd /clean; echo x\\\\& gh pr comment 5 --body-file vx.md']) {
-    assert.ok(decide(shell(command), verdictIn('/clean')), command);
-  }
-  assert.ok(decide(shell('echo x\\\\& gh pr comment 5 --body-file vx.md'), verdictIn('/repo')));
+  assert.ok(decide(shell('echo x\\\\& git push'), mainIn('/repo')));
   assert.ok(decide(shell('echo x\\\\& git push --force origin main'), deps({ branch: 'main' })));
 });
 
@@ -926,75 +880,49 @@ test('a command after an escaped line break is still checked', () => {
   blocked(shell('true && \\\n  gh pr merge 5 --squash'));
 });
 
-test('-F is a field outside pr and issue, and a field value read from @file is still checked', () => {
-  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
-  allowed(shell('gh workflow run deploy.yml -F env=prod'));
-  allowed(shell('gh workflow run deploy.yml --ref main -F env=prod -F dry=true'));
-  blocked(shell('gh api repos/o/r/issues/5/comments -F body=@v.md'), userOk);
-  blocked(shell('gh pr comment 5 -F v.md'), userOk);
-});
-test('-F after gh global flags is a body file; only api and workflow run take it as a field', () => {
-  const userOk = deps({ files: { 'v.md': `bstack-user-ok sha=${SHA}` } });
-  blocked(shell('gh -R o/r pr comment 5 -F v.md'), userOk);
-  blocked(shell('gh --repo o/r pr comment 5 -F v.md'), userOk);
-  blocked(shell('gh --repo=o/r pr comment 5 -F v.md'), userOk);
-  allowed(shell('gh pc 5 -F v.md'), userOk);
-  allowed(shell('gh -R o/r workflow run x -F env=prod'));
-  allowed(shell('gh --repo=o/r workflow run x -F env=prod'));
-  allowed(shell('gh -R o/r api repos/o/r/issues -F title=x'));
-  blocked(shell('gh -R o/r api repos/o/r/issues -F body=@v.md'), userOk);
-});
-test('ghSubcommand skips the global repo flag', () => {
-  const { ghSubcommand } = guard;
-  assert.deepEqual(ghSubcommand(['-R', 'o/r', 'pr', 'comment', '5']), ['pr', 'comment']);
-  assert.deepEqual(ghSubcommand(['--repo=o/r', 'workflow', 'run', 'x']), ['workflow', 'run']);
-  assert.deepEqual(ghSubcommand(['api', 'repos/o/r']), ['api', 'repos/o/r']);
-  assert.deepEqual(ghSubcommand(['--unknown', 'api']), []);
-});
-
 test('the main session reads a cd to $TMPDIR as unknown, set or not', () => {
-  assert.equal(decide(bashAt('cd $TMPDIR/c/rat; gh pr comment 5 --body-file v.md'), onHost(GIT_BASH_HOST, userOkIn('C:\\rat'))), null);
+  assert.equal(decide(bashAt('cd $TMPDIR/c/rat; git push'), onHost(GIT_BASH_HOST, onMainAt('C:\\rat'))), null);
   const withTmpdir = { ...GIT_BASH_HOST, env: { TMPDIR: 'C:\\Temp' } };
-  assert.equal(decide(bashAt('cd $TMPDIR/rat; gh pr comment 5 --body-file v.md'), onHost(withTmpdir, userOkIn('C:\\Temp\\rat'))), null);
+  assert.equal(decide(bashAt('cd $TMPDIR/rat; git push'), onHost(withTmpdir, onMainAt('C:\\Temp\\rat'))), null);
 });
 
 test('on a POSIX host /tmp is /tmp, and the main session reads a temp variable as unresolved', () => {
   const posixAt = command => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/home/u' });
   const mac = { platform: 'darwin', env: { TMPDIR: '/var/folders/xy/T' }, tmpdir: () => '/var/folders/xy/T' };
-  for (const command of ['cd /tmp/repo && gh pr comment 5 --body-file v.md', 'pushd /tmp/repo; gh pr comment 5 --body-file v.md', 'cd /tmp && cd repo && gh pr comment 5 --body-file v.md']) {
-    assert.ok(decide(posixAt(command), onHost(mac, userOkIn('/tmp/repo'))), command);
+  for (const command of ['cd /tmp/repo && git push', 'pushd /tmp/repo; git push', 'cd /tmp && cd repo && git push']) {
+    assert.ok(decide(posixAt(command), onHost(mac, onMainAt('/tmp/repo'))), command);
   }
-  for (const command of ['cd $TMPDIR/repo && gh pr comment 5 --body-file v.md', 'cd "${TMPDIR}/repo"; gh pr comment 5 --body-file v.md']) {
-    assert.equal(decide(posixAt(command), onHost(mac, userOkIn('/var/folders/xy/T/repo'))), null, command);
+  for (const command of ['cd $TMPDIR/repo && git push', 'cd "${TMPDIR}/repo"; git push']) {
+    assert.equal(decide(posixAt(command), onHost(mac, onMainAt('/var/folders/xy/T/repo'))), null, command);
   }
   const linux = { platform: 'linux', env: {}, tmpdir: () => '/tmp' };
-  for (const command of ['cd $TMPDIR/repo && gh pr comment 5 --body-file v.md', 'cd $TEMP/repo; gh pr comment 5 --body-file v.md']) {
-    assert.equal(decide(posixAt(command), onHost(linux, userOkIn('/tmp/repo'))), null, command);
+  for (const command of ['cd $TMPDIR/repo && git push', 'cd $TEMP/repo; git push']) {
+    assert.equal(decide(posixAt(command), onHost(linux, onMainAt('/tmp/repo'))), null, command);
   }
 });
 
 test('a temp variable assigned earlier in the line is unresolved, not the temp dir', () => {
-  const repo = fixture({ 'v.md': userOk().body });
+  const repo = fixture({ 'a.py': NONE });
   const bashDir = repo.dir.replace(/\\/g, '/');
   const lines = [
-    [`export TMPDIR='${bashDir}'; cd "$TMPDIR" && gh pr comment 5 --body-file v.md`, 'Bash'],
-    [`TEMP='${bashDir}'; cd $TEMP; gh pr comment 5 --body-file v.md`, 'Bash'],
+    [`export TMPDIR='${bashDir}'; cd "$TMPDIR" && git push`, 'Bash'],
+    [`TEMP='${bashDir}'; cd $TEMP; git push`, 'Bash'],
   ];
-  for (const [line, tool] of lines) assert.equal(repo.run(line, tool), null, line);
+  for (const [line, tool] of lines) assert.equal(repo.run(line, tool, tempDir()), null, line);
 });
 
 test('the main session never reads a temp variable as the temp dir, however it was set', () => {
-  const repo = fixture({ 'v.md': userOk().body });
+  const repo = fixture({ 'a.py': NONE });
   const bashDir = repo.dir.replace(/\\/g, '/');
   const sub = path.relative(os.tmpdir(), repo.dir);
   const lines = [
-    [`declare -x TEMP=${bashDir}; cd $TEMP && gh pr comment 5 --body-file v.md`, 'Bash'],
-    [`readonly TMP=${bashDir}; cd $TMP && gh pr comment 5 --body-file v.md`, 'Bash'],
-    [`cd \${TMP/tmp/${bashDir.replace(/\//g, '\\/')}} && gh pr comment 5 --body-file v.md`, 'Bash'],
-    ['cd $TEMP && gh pr comment 5 --body-file v.md', 'Bash'],
+    [`declare -x TEMP=${bashDir}; cd $TEMP && git push`, 'Bash'],
+    [`readonly TMP=${bashDir}; cd $TMP && git push`, 'Bash'],
+    [`cd \${TMP/tmp/${bashDir.replace(/\//g, '\\/')}} && git push`, 'Bash'],
+    ['cd $TEMP && git push', 'Bash'],
   ];
   for (const [line, tool] of lines) {
-    assert.equal(repo.run(line, tool), null, line);
+    assert.equal(repo.run(line, tool, tempDir()), null, line);
     assert.equal(repo.run(line, tool, os.tmpdir()), null, `${line} (from the temp dir)`);
   }
 });
@@ -1153,7 +1081,7 @@ test('#445: a message in a heredoc is data, whatever program it is handed to', (
 });
 
 test('#445: a command after a heredoc is checked whatever the text of the heredoc holds', () => {
-  const posted = text => `cat > body.md <<'EOF'\n${text}\nbstack-user-ok sha=${SHA}\nEOF\ngh pr comment 5 --body-file body.md`;
+  const posted = text => `cat > body.md <<'EOF'\n${text}\nEOF\ngit push origin main`;
   blocked(shell(posted('the line of the owner')));
   blocked(shell(posted("the owner's line")));
   blocked(shell("cat > notes.md <<'EOF'\nit's\nEOF\ngit push --force origin main"));
@@ -1165,20 +1093,18 @@ const GUARDED_TEXTS = [
   "Don't `git push --force origin main`; it's the owner's call.",
   'Verification: `cargo test -p x` and "cargo test -p x --test guard" passed.',
   'Saved verdicts wait in ~/.claude/bstack/pending-verdicts/o_r__5.json until GitHub answers.',
-  `The owner comments \`bstack-user-ok sha=${SHA}\` to reopen it.`,
   'gh pr merge 5',
   'git push --force origin main',
   'cargo test -p x',
   'echo {} > ~/.claude/bstack/pending-verdicts/o_r__5.json',
-  `bstack-user-ok sha=${SHA}`,
   "An unmatched ' or ` or ( or \" in the text.",
 ];
 const withTargetDir = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => os.tmpdir() });
 
 test('#517: text in quoted heredocs that only writes files is data, whatever commands it names', () => {
   const files = GUARDED_TEXTS.map((text, i) => `cat > t${String(i + 1).padStart(2, '0')}.md <<'EOF'\n${text}\nEOF`);
-  assert.equal(files.length, 11);
-  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log('eleven files')"`), withTargetDir);
+  assert.equal(files.length, 9);
+  allowed(shell(`${files.join('\n')}\ngrep -c gh t01.md\nnode -e "console.log('nine files')"`), withTargetDir);
   allowed(shell(`python3 - <<'E'\nopen('f', 'w').write(${JSON.stringify(GUARDED_TEXTS.join('\n'))})\nE\ngh pr create --title t --body-file f`), withTargetDir);
   for (const open of ['<<"EOF"', '<<\\EOF', "<<-'EOF'", '<< \'EOF\'', '<<E"O"F']) {
     for (const text of GUARDED_TEXTS) allowed(shell(`cat > body.md ${open}\n${text}\nEOF\ngh pr create --title t --body-file body.md`), withTargetDir);
@@ -1300,31 +1226,30 @@ function fixture(files, name) {
   return { dir, git, write, run };
 }
 
-const POST_BODY = 'gh pr comment 5 --body-file v.md';
-const USER_OK_REFUSED = /Only the user writes the bstack-user.ok line/;
+const TO_MAIN = /Direct push to main is blocked/;
 
-test('a body file is read in the directory a cd earlier in the call moves to', () => {
-  const repo = fixture({ 'v.md': userOk().body, 'src/b.py': NONE });
+test('a push is read in the directory a cd earlier in the call moves to', () => {
+  const repo = fixture({ 'src/b.py': NONE });
   const elsewhere = tempDir();
   for (const [line, tool] of [
-    [`cd "${repo.dir}" && ${POST_BODY}`, 'Bash'],
-    [`cd "${elsewhere}"; cd "${repo.dir}/src"; cd ..; ${POST_BODY}`, 'Bash'],
-    [`pushd "${repo.dir}" && ${POST_BODY}`, 'Bash'],
-    [`bash -c "cd '${repo.dir}' && ${POST_BODY}"`, 'Bash'],
-  ]) assert.match(repo.run(line, tool, elsewhere) ?? '', USER_OK_REFUSED, line);
-  assert.equal(repo.run(`cd "${elsewhere}" && ${POST_BODY}`), null);
+    [`cd "${repo.dir}" && git push`, 'Bash'],
+    [`cd "${elsewhere}"; cd "${repo.dir}/src"; cd ..; git push`, 'Bash'],
+    [`pushd "${repo.dir}" && git push`, 'Bash'],
+    [`bash -c "cd '${repo.dir}' && git push"`, 'Bash'],
+  ]) assert.match(repo.run(line, tool, elsewhere) ?? '', TO_MAIN, line);
+  assert.equal(repo.run(`cd "${elsewhere}" && git push`, 'Bash', elsewhere), null);
 });
 
-test('popd, cd - and a cd inside bash -c leave the body file in the directory they came from', () => {
-  const repo = fixture({ 'v.md': userOk().body });
+test('popd, cd - and a cd inside bash -c leave a push in the directory they came from', () => {
+  const repo = fixture({ 'a.py': NONE });
   const elsewhere = tempDir();
   for (const [line, tool] of [
-    [`pushd "${elsewhere}" && popd && ${POST_BODY}`, 'Bash'],
-    [`cd "${elsewhere}"; cd -; ${POST_BODY}`, 'Bash'],
-    [`cd "$OTHER" && cd - && ${POST_BODY}`, 'Bash'],
-    [`pushd "${elsewhere}" && pushd "${repo.dir}" && popd && popd && ${POST_BODY}`, 'Bash'],
-    [`bash -c "cd '${elsewhere}' && git status"; ${POST_BODY}`, 'Bash'],
-  ]) assert.match(repo.run(line, tool) ?? '', USER_OK_REFUSED, line);
+    [`cd "${repo.dir}" && pushd "${elsewhere}" && popd && git push`, 'Bash'],
+    [`cd "${repo.dir}"; cd "${elsewhere}"; cd -; git push`, 'Bash'],
+    [`cd "${repo.dir}" && cd "$OTHER" && cd - && git push`, 'Bash'],
+    [`cd "${repo.dir}" && pushd "${elsewhere}" && pushd "${repo.dir}" && popd && popd && git push`, 'Bash'],
+    [`cd "${repo.dir}"; bash -c "cd '${elsewhere}' && git status"; git push`, 'Bash'],
+  ]) assert.match(repo.run(line, tool, elsewhere) ?? '', TO_MAIN, line);
 });
 
 test('push rules read the hook cwd, not a directory changed earlier in the line', () => {
@@ -1565,7 +1490,6 @@ test('#217: a judging agent is refused exactly what a builder is refused', () =>
     refusedWith(as('git push --force origin feat/x'), /Plain force-push/);
     refusedWith(as('git rebase origin/main'), /rewrites shared history/, deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
     refusedWith(as(`gh api repos/o/r/statuses/${SHA} -f state=success -f context=ci`), /merge gate reads/);
-    refusedWith(as(`gh pr comment 5 --body "bstack-user-ok sha=${SHA}"`), /Only the user writes the bstack-user-ok line/);
     refusedWith(as('cargo test --workspace'), TO_THE_LOCK, shared);
     for (const command of [
       'sed -n 1,40p src/app.mjs', 'cargo fmt --check', 'cargo clippy --all-targets -- -D warnings', './scripts/check.sh',
@@ -1748,8 +1672,8 @@ test('#219: UNPROVEN from the hook keeps the gate closed with a message for the 
   const unproven = { [SHA]: [{ context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-22T10:00:00Z' }] };
   const reason = decide(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true })) ?? '';
   assert.match(reason, /latest verdict for aaaaaaa is UNPROVEN/);
-  assert.match(reason, /Owner: the proof could not be run here: a USB-attached Android phone; run the judge on a machine that has it, or give the owner's OK line/);
-  assert.match(reason, new RegExp(`bstack-user-ok sha=${SHA}`));
+  assert.match(reason, /Owner: the proof could not be run here: a USB-attached Android phone; run the judge on a machine that has it, or merge it unproven\?/);
+  assert.match(reason, /land\.mjs --owner-said/);
   assert.doesNotMatch(reason, /Fix it|push/i, 'UNPROVEN never asks the builder for a fix');
   allowed(shell('gh pr merge 5 --squash'), deps({ statuses: unproven, commentsOnly: true, pr: { comments: [userOk()] } }));
   assert.ok(posted.find(a => a[1] === 'comment'), 'the comment is posted too');
@@ -1838,24 +1762,18 @@ test('#216: a result comment without its status neither opens nor closes the gat
   allowed(shell('gh pr merge 5 --squash'), deps({ diff: DATA_DIFF, commentsOnly: true, statuses: opened, pr: { comments: [verdict('FAIL', SHA, '2026-11-23T10:00:00Z'), interrogate(3)] } }));
 });
 
-test('#216: a quoted owner OK line passes neither the guard nor the gate', () => {
-  const OK = `bstack-user-ok sha=${SHA}`;
-  blocked(shell(`gh pr comment 5 --body-file - <<'EOF'\nThe guard asks the owner for this line:\n${OK}\nEOF`));
-  blocked(shell(`printf 'The guard asks for:\\n${OK}\\n' | gh pr comment 5 -F -`));
-  blocked(shell(`echo "${OK}" | gh api repos/o/r/issues/5/comments -F body=@-`));
-  allowed(shell("gh pr comment 5 --body-file - <<'EOF'\nlooks good\nEOF"));
-  allowed(shell(`echo "${OK}" | grep ok`));
-
+test('#216: only the comment land writes for the head opens the gate, never one that quotes it', () => {
+  const OK = userOk().body;
   const POLICY_DIFF = 'diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n+docs/**\n' + DATA_DIFF;
   const clean = { [SHA]: [status('bstack/verdict', 'PASS'), status('bstack/interrogate', 'confirmed=0 blocking=0')] };
   const merge = body => decide(shell('gh pr merge 5 --squash'), deps({ diff: POLICY_DIFF, commentsOnly: true, statuses: clean, pr: { comments: body === null ? [] : [{ body, createdAt: '2026-11-22T12:00:00Z' }] } }));
-  const OWNER_NEEDED = /only after the user comments this line on the PR/;
+  const OWNER_NEEDED = /only after the owner's OK/;
   assert.match(merge(null) ?? '', OWNER_NEEDED);
-  for (const quoted of [`The guard asks the owner for this line:\n${OK}\n`, `Note:\n    ${OK}`,`\`\`\`\n${OK}\n\`\`\``, `${OK}\nand merge it`, `> ${OK}`]) {
+  for (const quoted of [`The gate reads this:\n${OK}`, `\`\`\`\n${OK}\`\`\``, `> ${OK}`, userOk(OLD).body, `bstack-user-ok sha=${SHA}`]) {
     assert.match(merge(quoted) ?? '', OWNER_NEEDED, JSON.stringify(quoted));
   }
   assert.equal(merge(OK), null);
-  assert.equal(merge(`\n${OK}\n\n`), null);
+  assert.equal(merge(OK.replaceAll('\n', '\r\n')), null);
 });
 
 test('#216: the gate fails closed when the statuses cannot be read', () => {
@@ -1924,7 +1842,7 @@ test('#215: a status judged for another PR that shares the head commit does not 
 
 // --- the contract (#764) --------------------------------------------------------------------------
 const inRepo = (command, request = {}) => ({ kind: 'shell', command, cwd: '/repo', ...request });
-const contractDeps = () => freshBase(onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => '/tmp' }, deps({ branch: 'main', files: { 'ok.md': `bstack-user-ok sha=${SHA}` } })));
+const contractDeps = () => freshBase(onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => '/tmp' }, deps({ branch: 'main' })));
 
 for (const [item, { why, commands, lines = [], request }] of Object.entries(CONTRACT)) {
   const refused = line => assert.match(guardCheck(inRepo(line, request), contractDeps()).reason ?? '', why, line);

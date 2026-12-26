@@ -695,7 +695,7 @@ export const tierZeroDocs = extraPaths => {
 
 export const exposureOf = text => (policyLines(text).join('\n') === 'internal' ? 'internal' : 'external');
 
-const OWNER_OK = 'the owner comments bstack-user-ok sha=<head>';
+const OWNER_OK = 'the owner\'s OK, recorded with land.mjs --owner-said "<their words>"';
 const OWNER_OK_IF_LOOSER = `${OWNER_OK}, unless the judge says the change loosens no check`;
 const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {

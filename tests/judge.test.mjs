@@ -10,7 +10,7 @@ import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody, kindOf, latestFor, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, kindOf, latestFor, ownerOkBody, statusArgs, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { MODEL_TABLE } from '../plugins/bstack/scripts/lib/models.mjs';
 import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -34,7 +34,7 @@ const NOTE = { id: 'F3', title: 'Slow on huge input', reproduction: 'bench.sh', 
 const judged = (result, { sha = SHA, at = '2026-11-22T10:00:00Z', tier = 2 } = {}) => ({ body: commentBody('judge', { tier, ...result }, sha, 'report'), createdAt: at });
 const verdict = (result, sha = SHA, at = '2026-11-22T09:00:00Z') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at });
 const interrogate = (blocking, sha = SHA, at = '2026-11-22T09:30:00Z') => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at });
-const userOk = () => ({ body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-22T12:00:00Z' });
+const userOk = () => ({ body: ownerOkBody(SHA, 'yes'), createdAt: '2026-11-22T12:00:00Z' });
 
 // The stop hook on a judge's last message; returns the posted status fields.
 function stop(text) {
@@ -159,7 +159,7 @@ test('a judge FAIL blocks the merge and counts as a blocking round', () => {
   assert.match(merge({ diff: DATA_DIFF, comments: [judged({ result: 'FAIL', blocking: 2 })] }) ?? '', /FAIL/);
   const rounds = ['1', '2', '3'].map((c, i) => judged({ result: 'FAIL', blocking: 1 }, { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const fixed = [...rounds, judged({ result: 'PASS' })];
-  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 rounds.*report to the user.*bstack-user-ok sha=a{40}/s);
+  assert.match(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed }) ?? '', /3 rounds.*report to the user.*land\.mjs --owner-said/s);
   assert.equal(merge({ diff: CODE_DIFF, riskPaths: 'app/**\n', comments: fixed.slice(1) }), null, 'two blocking rounds and a clean head merge');
 });
 
@@ -424,7 +424,7 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
   };
   for (const [name, comments] of Object.entries(histories)) {
     for (const opts of [{ diff: CODE_DIFF, riskPaths: 'app/**\n' }, { diff: DATA_DIFF }]) {
-      assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*bstack-user-ok sha=a{40}/s, name);
+      assert.match(merge({ ...opts, comments }) ?? '', /3 rounds found blocking findings: stop and report to the user.*land\.mjs --owner-said/s, name);
       assert.equal(merge({ ...opts, comments: [...comments, userOk()] }), null, `${name} with the owner OK`);
     }
   }

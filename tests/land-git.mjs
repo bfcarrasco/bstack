@@ -117,6 +117,7 @@ export function memoryRepo() {
     },
     'update-ref': ([, ref, was]) => { const name = ref.replace('refs/heads/', ''); if (heads[name] !== was) throw failed('cannot lock ref'); delete heads[name]; return ''; },
     config: () => '',
+    reset: args => { move(args.at(-1)); return ''; },
     'merge-tree': args => { const { files, tree } = merged(...args.slice(-2).map(resolve)); if (files.length) throw Object.assign(failed(''), { status: 1, stdout: `${'0'.repeat(40)}\n${files.join('\n')}\n` }); return treeId(tree); },
     'merge-base': ([, older, newer]) => { if (!past(resolve(newer)).has(resolve(older))) throw Object.assign(failed(''), { status: 1 }); return ''; },
     'ls-remote': ([, ref]) => { const sha = origin[ref.replace('refs/heads/', '')]; return sha ? `${sha}\t${ref}\n` : ''; },

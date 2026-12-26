@@ -12,7 +12,7 @@ import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide, judgeBrief, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { briefStore, newFindings, outsideFindings, postedFindings, prDiffChanges, repeatNote, roundBrief } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -125,12 +125,12 @@ test('a finding with the id or reproduction of an open posted one is not counted
 test('after three rounds with a blocking finding the guard refuses a fourth judge and the gate asks the owner', () => {
   const rounds = ['1', '2', '3'].map((c, i) => judgedWith([F1], { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
   const start = (type, comments) => decide({ tool_name: 'Agent', tool_input: { subagent_type: type, model: 'sonnet', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, github({ comments }));
-  assert.match(start('bstack:judge', rounds) ?? '', /3 rounds with blocking findings.*not started.*owner.*bstack-user-ok sha=a{40}/s);
+  assert.match(start('bstack:judge', rounds) ?? '', /3 rounds with blocking findings.*not started.*owner.*land\.mjs --owner-said/s);
   assert.equal(start('bstack:judge', rounds.slice(1)), null, 'two blocking rounds leave room for a third');
   const merge = comments => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github({ comments }));
   const tier1 = [...rounds, judgedWith([], { sha: SHA, result: 'PASS', at: '2026-11-22T10:00:00Z' })];
-  assert.match(merge(tier1) ?? '', /3 rounds found blocking findings.*bstack-user-ok sha=a{40}/s, 'a tier 1 PR asks the owner too');
-  assert.equal(merge([...tier1, { body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-23T10:00:00Z' }]), null);
+  assert.match(merge(tier1) ?? '', /3 rounds found blocking findings.*land\.mjs --owner-said/s, 'a tier 1 PR asks the owner too');
+  assert.equal(merge([...tier1, { body: ownerOkBody(SHA, 'yes'), createdAt: '2026-11-23T10:00:00Z' }]), null);
 });
 
 test('round 2 F1: two open findings that share a reproduction both reach the next judge', () => {
@@ -238,12 +238,12 @@ function hookComment(comments, findings, fails = () => null) {
 }
 
 const capped = ['1', '2', '3'].map((c, i) => judgedWith([F1], { sha: c.repeat(40), at: `2026-11-1${i}T10:00:00Z` }));
-const ownerOk = { body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-11-23T10:00:00Z' };
+const ownerOk = { body: ownerOkBody(SHA, 'yes'), createdAt: '2026-11-23T10:00:00Z' };
 
 test('round 3 F1: at the cap, a fix head the guard keeps the judge off merges on the owner OK alone', () => {
   const deps = comments => github({ comments });
   const merge = (comments, d = deps(comments)) => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, d);
-  assert.match(merge(capped) ?? '', /3 rounds found blocking findings.*bstack-user-ok sha=a{40}/s);
+  assert.match(merge(capped) ?? '', /3 rounds found blocking findings.*land\.mjs --owner-said/s);
   const okd = deps([...capped, ownerOk]);
   assert.equal(merge(null, okd), null);
   assert.deepEqual(okd.calls.filter(a => a[1] === `repos/o/r/statuses/${SHA}`).map(a => a.find(x => x.startsWith('description='))), ['description=owner-ok pr=5']);

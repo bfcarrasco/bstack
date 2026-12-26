@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, loosensAnswers, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkShas } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, RECORD_OK, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, loosensAnswers, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -189,16 +189,14 @@ function gate(pr, repo, cwd, deps) {
   if (masked) return masked;
   const judged = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure });
   const verdict = judged('verdict');
-  let ownerOkd;
-  const ownerOk = () => (ownerOkd ??= judged.carriedFrom(userOkShas(pr.comments), "owner's OK"));
-  const ownerSaw = ({ from }) => Boolean(ownerOk().from) && !(ownerOk().merges ?? []).includes(from);
-  const allow = (results, by = ownerOk().from ? 'owner' : null) => postCarried(pr, risk, results, cwd, deps) ?? postOk(pr, verdict, by, cwd, deps);
+  const ownerOk = ownerOkFor(pr, sha, verdict.from);
+  const allow = (results, by = ownerOk ? 'owner' : null) => postCarried(pr, risk, results, cwd, deps) ?? postOk(pr, verdict, by, cwd, deps);
   const atCap = () => {
-    const by = ownerOk().from ? 'owner' : orchestratorOkFor(pr.comments, sha) ? 'orchestrator' : null;
+    const by = ownerOk ? 'owner' : orchestratorOkFor(pr.comments, sha) ? 'orchestrator' : null;
     const refused = by === 'orchestrator' ? failedConditions(CAP_RISK_CONDITIONS, assessed) : [];
     if (by && !refused.length) return allow(verdict.result ? [verdict] : [], by);
-    const notHeld = `${ownerOk().note ?? ''}${refused.length ? ` The orchestrator's OK on ${short} does not hold: ${refused.join('; ')}.` : ''}`;
-    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${notHeld} The guard merges ${short} only after the orchestrator's OK, or after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+    const notHeld = refused.length ? ` The orchestrator's OK on ${short} does not hold: ${refused.join('; ')}.` : '';
+    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${notHeld} The guard merges ${short} only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
   };
   const unreadAtCap = () => `${rounds} rounds found blocking findings, and no verdict counts for head ${short}.${verdict.note} ${verdict.unread.cutOff
     ? 'No OK lets it through while bstack cannot tell which verdict carries: stop and report to the user; a lane stops with state capped and its open findings, and asks no one.'
@@ -212,7 +210,7 @@ function gate(pr, repo, cwd, deps) {
   const self = selfJudged(verdict, deps.asking ?? [], pr.url);
   if (self) return self;
   if (verdict.result.result === 'FAIL' && !(capped && verdict.result.by === 'judge')) return `The latest verdict for ${verdict.from.slice(0, 7)} is FAIL. Fix it, push, and run bstack:judge again.`;
-  if (verdict.result.result === 'UNPROVEN' && !ownerSaw(verdict)) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN.${ownerOk().from ? ` The owner's OK on ${ownerOk().from.slice(0, 7)} came before this verdict.` : ownerOk().note ?? ''} Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing, sha)}`;
+  if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${verdict.from.slice(0, 7)} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing)}`;
   if (capped) return atCap();
   if (risk.tier === 2) {
     if (verdict.result.result === 'UNPROVEN' && verdict.result.by === 'judge') {
@@ -220,12 +218,12 @@ function gate(pr, repo, cwd, deps) {
     }
     if (plan.flow === 'once') return interrogatedOnce(pr, verdict, why, { cwd, deps, repo: prRepo }) ?? allow([verdict]);
     const inter = judged('interrogate');
-    if (!inter.result) return `Tier 2${why}: run bstack:judge on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
+    if (!inter.result) return `Tier 2${why}: run bstack:judge on head ${short} before merging.${inter.note ?? ''}`;
     if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, push, and run bstack:judge on the new head.`;
     let looser;
     try { looser = whyLooser(plan, pr, verdict.from, { gh: args => deps.gh(cwd, args), repo: prRepo, extraPaths }); }
     catch (e) { return `bstack could not read what the judges said about whether ${pr.url} loosens a check (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-    if (looser && !ownerOk().from) return `${looser}${ownerOk().note ?? ''} The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+    if (looser && !ownerOk) return `${looser} The guard merges ${short} only after the owner's OK. ${RECORD_OK}`;
     return allow([verdict, inter]);
   }
   return allow([verdict]);
@@ -396,7 +394,7 @@ function interrogatedOnce(pr, verdict, why, { cwd, deps, repo }) {
   const fixed = c => inPr.has(judgedOn(c)) && !chain.includes(judgedOn(c)) && verdictAt > timeOf(c);
   const open = results.filter(c => blockingOf(c) && !(cleanOnHeadAt > timeOf(c)) && !fixed(c)).sort((a, b) => timeOf(b) - timeOf(a))[0];
   if (open) return `Interrogate found ${blockingOf(open)} blocking finding(s) on ${judgedOn(open).slice(0, 7)}. Fix each as a failing test that now passes, push, and run bstack:judge on the new head.`;
-  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge on head ${head.slice(0, 7)} before merging, and get the user's OK if a revert cannot undo it.`;
+  if (!results.some(c => inPr.has(judgedOn(c)))) return `Tier 2${why}: run bstack:judge on head ${head.slice(0, 7)} before merging.`;
   return null;
 }
 
@@ -492,13 +490,12 @@ export function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure }) {
     }
   };
 
-  const judged = kind => {
+  return kind => {
     const own = latestFor(kind, pr.results, head);
     if (own) return { result: own, from: head };
     const carried = carriedFrom(new Set(pr.results.map(c => shaOf(kind, c.body)).filter(s => s && s !== head)), kind);
     return carried.from ? { result: latestFor(kind, pr.results, carried.from), kind, ...carried } : { result: null, ...carried };
   };
-  return Object.assign(judged, { carriedFrom });
 }
 
 function carriedComment(pr, risk, carried) {
