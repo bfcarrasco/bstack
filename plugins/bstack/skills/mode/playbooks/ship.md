@@ -8,15 +8,11 @@ Read your own diff in full (`git diff origin/HEAD...`): remove debug output, dea
 
 Title: `type(scope): subject`, imperative; it becomes the squash commit.
 
-Body, empty sections dropped:
+The body has two parts:
 - **Request**: the user's ask, verbatim, or for a ticket its link, its acceptance criteria and `Closes #<issue>`. The judge judges against this.
-- **Why**: the problem in the user's terms.
-- **What changed**: behaviour, not a file list.
-- **Scope**: what is deliberately not done.
-- **Tradeoffs** and **Blast radius**: who reads this (other apps, n8n, stored data).
-- **Verification**: commands and the decisive output lines. Long evidence goes in a comment.
+- **Proof**: commands and the decisive output lines. Long evidence goes in a comment.
 
-A PR in the fast lane (`risk-tier.mjs` says `fastLane: true`) needs only **Request** and **Verification**. The batch judges it against that Request after the merge.
+A third part only for a trade-off, a criterion not met or narrowed, a loosened check, or another system that reads the change (other apps, n8n, stored data). The judge may block when that is left out.
 
 One term per thing, no sentence that fits any project, numbers true on the landing commit. No AI attribution.
 
