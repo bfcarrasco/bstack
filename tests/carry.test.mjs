@@ -685,3 +685,10 @@ test('#645 F1: an owner OK covers the UNPROVEN it saw, not one judged after it',
   assert.equal(run([]), null);
   assert.match(run([unproven('a car', MERGE, '2026-11-25T14:00:00Z')]) ?? '', /latest verdict for 5555555 is UNPROVEN\..*a car.*land\.mjs --owner-said/s);
 });
+
+test('PR 914 F1: at the cap, an owner OK does not cover a FAIL judged after it', () => {
+  const fail = (sha, when) => judgedAt({ result: 'FAIL', tier: 1, blocking: 1 }, sha, when);
+  const run = when => merge(fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [fail('8'.repeat(40), '2026-11-25T08:00:00Z'), fail('9'.repeat(40), '2026-11-25T09:00:00Z'), fail(MERGE, when), okFor(MERGE)] }));
+  assert.equal(run('2026-11-25T10:00:00Z'), null);
+  assert.match(run('2026-11-25T14:00:00Z') ?? '', /3 rounds found blocking findings.*land\.mjs --owner-said/s);
+});

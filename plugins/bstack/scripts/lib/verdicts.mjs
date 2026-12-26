@@ -359,12 +359,13 @@ export const ownerOkBody = (sha, words) => okBody('owner', sha, words.trim().spl
 // The owner's words recorded for exactly this head, or null.
 export const ownerWordsOn = (comments, sha) => okComments('owner', comments, sha).at(-1)?.body.trim().split(/\r?\n/).slice(3).map(line => line.replace(/^> ?/, '')).join('\n') ?? null;
 
-// Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it. An UNPROVEN that came
-// after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
+// Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it. A verdict other than
+// PASS that came after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
 export function ownerOkFor({ comments, results }, head, from) {
-  const unseen = from && latestFor('verdict', results, from)?.result === 'UNPROVEN' && !results.some(r => r.okOn === head);
-  const since = unseen ? Math.max(...results.filter(r => shaOf('verdict', r.body) === from).map(timeOf)) : 0;
-  return okComments('owner', comments, head).some(c => timeOf(c) >= since);
+  const verdict = from && latestFor('verdict', results, from);
+  const judgedAt = verdict && !/^PASS/.test(verdict.result) ? Math.max(...results.filter(r => shaOf('verdict', r.body) === from).map(timeOf)) : 0;
+  const taken = results.some(r => r.okOn === head && timeOf(r) >= judgedAt);
+  return okComments('owner', comments, head).some(c => taken || timeOf(c) >= judgedAt);
 }
 
 export const RECORD_OK = 'A yes in the chat is enough: land.mjs --owner-said "<the owner\'s words>" records it on the PR and goes on.';

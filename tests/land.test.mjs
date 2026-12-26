@@ -498,6 +498,28 @@ test('#645 F1: the owner\'s answer covers the UNPROVEN it saw, not a fresh UNPRO
   assert.match(answer.question, /a car/);
 });
 
+test('PR 914 F1: the owner\'s yes to a loosened check does not cover a judge FAIL that came after it', async () => {
+  const shared = (first, last) => `${[first, ...Array.from({ length: 12 }, (_, i) => `export const s${i} = ${i};`), last].join('\n')}\n`;
+  const { w } = await opened({ real: true, base: { 'shared.js': shared('// base', '// base') }, files: { '.github/risk-paths.txt': 'a.js\n', 'shared.js': shared('// base', '// pr') } });
+  for (const n of [1, 2]) {
+    w.judge('FAIL tier=2 loosens=yes blocking=1');
+    w.commit(`fix ${n}`, { 'b.js': `export const b = ${n + 5};\n` });
+    await w.land();
+  }
+  w.tick(1000);
+  w.judge('PASS tier=2 loosens=yes');
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['owner', 'owner-ok']);
+  w.baseMoves({ 'shared.js': shared('// moved', '// base') });
+  assert.equal((await w.land('--owner-said', YES)).answer.state, 'checks-running');
+  assert.equal(answers(w).length, 2);
+  w.see();
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  w.judge('FAIL tier=2 loosens=yes blocking=1');
+  assert.deepEqual([...brief(await w.land()), w.hub.merges], ['owner', 'capped', 0]);
+});
+
 test('a change of the risk policy needs the owner after its verdict', async () => {
   const { w, first } = await opened({ files: { '.github/risk-paths.txt': 'a.js\n' } });
   assert.deepEqual([first.answer.next, first.answer.tier], ['judge', 2]);
