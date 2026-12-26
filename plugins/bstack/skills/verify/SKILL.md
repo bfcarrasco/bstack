@@ -18,7 +18,7 @@ description: Run the app and prove behaviour on the real surface. Start it safel
 
 - HTTP apps: list the routes (FastAPI's `/openapi.json`, or the router in source).
 - UI: the browser check ([UI changes](#ui-changes)); else fetch the page and its APIs.
-- CLI and jobs: run them with fixture input, a long one through `<bstack scripts>/bounded-run.mjs run`.
+- CLI and jobs: run them with fixture input.
 - MCP endpoints: list the tools and call the read-only ones.
 
 ## Prove
