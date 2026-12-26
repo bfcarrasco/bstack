@@ -2,8 +2,7 @@
 // Files a defect in bstack itself as an issue in the public bstack repo, from whatever repo the agent works in:
 //   report-defect.mjs <report.json> [--dry-run]     the file holds {"kind", "command", "answer", "why"}
 // A file, not stdin or flags: the guard reads a command line, and a report quotes the commands it stops.
-// Kinds are those of `harness_problems` in lane-result.schema.json. Paths, repo names and private names are
-// replaced by <x>; with no private name list, or a private name left after that, nothing is sent. The same
+// Paths, repo names and private names are replaced by <x>; with no private name list, or a private name left after that, nothing is sent. The same
 // defect again becomes a comment on its open issue, found by the marker on the first line of the body.
 // `--dry-run` reads GitHub but writes nothing. Prints the URL; exits 1 with "not filed" and why.
 import { execFileSync } from 'node:child_process';
@@ -13,11 +12,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from './lib/is-main.mjs';
-import { SCHEMA } from './lane.mjs';
 import { UNKNOWN_VERSION, pluginVersionOf } from './transcripts.mjs';
 
 const DEFAULT_REPO = 'bfcarrasco/bstack';
-export const KINDS = SCHEMA.properties.harness_problems.items.properties.kind.enum;
+export const KINDS = ['script_failed', 'rule_in_the_way', 'tool_failed_silently', 'other'];
 const FIELDS = {
   kind: 'Kind',
   command: 'Command',

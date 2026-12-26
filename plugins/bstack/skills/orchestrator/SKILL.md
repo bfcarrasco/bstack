@@ -77,11 +77,10 @@ A lane on another machine is read, answered and settled with that machine's `env
   - **The owner's**: collect it; the other lanes go on.
 - `batch` in a result: the PR and state of each ticket; `released` means the queue offers it again.
 - `capped`: see [At the cap](#at-the-cap).
-- `harness_problems` (where bstack itself got in the lane's way): pass them on as the lane wrote them in the report under that lane's ticket. A lane files none, so you do: one `report-defect.mjs` run per problem that is a defect by the session rules, with the lane's `kind`, the script, rule or tool it names as `command`, and its `detail` as `answer` and, where it says so, `why` (else "The lane did not say."). Put the URL beside the problem in the report. When filing fails, put the script's message there; it stops no lane.
 - A judge verdict UNPROVEN (the lane reports what proof could not run where it is): the gate stays shut. Start a fresh judge where that proof can run, as a lane on a machine that has it (`t3_environment_links`), with the goal "Run bstack:judge on PR <n> in <owner/repo>" and done when its verdict for the head is posted. Only when no machine has it is it the owner's: the OK line the gate names.
 - A lane that failed on the account limit (its result starts with `Claude API rate limit reached`): start the lane again through `place.mjs pick` in a new round, whose `quota` reads that account as `rejected` until its reset. Its brief adds the constraint "Continue from the pushed branch <branch> and its PR; do not start over", with the branch from `gh pr list -R <repo> --search "Closes #<n> in:body" --json number,headRefName` or the ticket's status comment. No pushed branch: start from the default branch.
 
-Ask owner questions at the end of the turn, one that several tickets share only once. Put each, in the owner's language, through `node "<bstack scripts>/owner-question.mjs"` with `{ "situation", "options": [{ "choice", "means" }], "pick", "why" }` on stdin: show the owner what it prints, unchanged; when it refuses, rewrite the question for each reason it names. Technical detail stays on the issue. Before asking, record each on every issue it concerns, so a renewal does not ask it again: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`. One that must wait its turn starts `Waiting question:` instead; once the owner has answered, ask it as `Owner question:`. The answer goes to each lane that asked and as a comment on each of those issues; then remove the label.
+Ask owner questions at the end of the turn, one that several tickets share only once. Put each, in the owner's language, through `node "<bstack scripts>/owner-question.mjs"` with the question as JSON on stdin (`< /dev/null` prints the form): show the owner what it prints, unchanged; when it refuses, rewrite the question for each reason it names. Technical detail stays on the issue. Before asking, record each on every issue it concerns, so a renewal does not ask it again: one comment (`Owner question:` the question, `Recommended:` your answer) and the label `ready-for-human`. One that must wait its turn starts `Waiting question:` instead; once the owner has answered, ask it as `Owner question:`. The answer goes to each lane that asked and as a comment on each of those issues; then remove the label.
 
 ## At the cap
 
@@ -99,7 +98,7 @@ Renew after every finished goal (its report is sent), in the queue of a spec at 
 A renewal inside a queue of a spec, also after a compaction, adds to its message what neither GitHub nor the thread list holds. It goes in the message only, never in a comment: it can name machines, network addresses and private repos.
 - `Spec: <url>`
 - `Owner said:` every instruction of the owner for this run that still holds, in the owner's words: tickets or specs beside this one, tickets to hold back, pins, `--builders`, constraints for the lanes. An OK for a hard stop of the session rules is not one of them: it needs the owner's own message.
-- `Queue so far:` per lane finished in this run, what the report needs: the ticket, the state, the PR, its harness problems with their URLs, the decisions the owner may disagree with, and what was left undone; then the `skipped` lines.
+- `Queue so far:` per lane finished in this run, what the report needs: the ticket, the state, the PR, the decisions the owner may disagree with, and what was left undone; then the `skipped` lines.
 
 Both lists take over what the last renewal message had.
 
@@ -118,4 +117,4 @@ After a renewal, before anything else:
 
 The owner gets two kinds of message only: owner questions, and one report when the goal is done. A turn with neither ends with `—` only: no progress, no running lanes, no plans.
 
-In the default answer style. The report: per lane, the ticket, the state and the PR, as links, its harness problems, and what was left undone; then the `skipped` line of each machine the run went on without, and each ticket on a machine that is off; last the "Decided for you" lines, from the lanes' `decisions` and your own.
+In the default answer style. The report: per lane, the ticket, the state and the PR, as links, and what was left undone, with a tool problem only when it caused that; then the `skipped` line of each machine the run went on without, and each ticket on a machine that is off; last the "Decided for you" lines, from the lanes' `decisions` and your own.

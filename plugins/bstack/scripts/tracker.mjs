@@ -3,15 +3,12 @@
 //   labels [-R owner/repo]           create the bstack labels a repo lacks; never edits or deletes one
 //   next [<parent>] [-R owner/repo]  the frontier: open tickets with no open blocker and no assignee,
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
-//                                    tickets with no parent (specs and maps skipped); `Proof surface:` commands not on PATH make one unprovable;
-//                                    only single command-shaped words there count, prose is ignored
+//                                    tickets with no parent (specs and maps skipped)
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
 //                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
 //                                    names the lists that came back at their limit, so may miss work; reads only
 // Output is JSON on stdout. Exit 1 with a message on stderr when gh fails; board reports a repo it cannot read and goes on.
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import path from 'node:path';
 import { byCodePoint } from './transcripts.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { ciState, judgedResults } from './lib/merge-gate.mjs';
@@ -55,7 +52,7 @@ export function ensureLabels(gh, repo) {
   return { created, existing: LABELS.length - created.length };
 }
 
-const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary,body';
+const FIELDS = 'number,title,url,state,labels,assignees,blockedBy,subIssuesSummary';
 
 const openBlockers = issue => (issue.blockedBy?.nodes ?? issue.blockedBy ?? []).filter(b => (b.state ?? 'OPEN') === 'OPEN');
 const blockerRefs = issue => openBlockers(issue).map(b => b.url ?? b.number);
@@ -70,38 +67,30 @@ function classify(issue) {
 const brief = i => ({ number: i.number, title: i.title, url: i.url, labels: names(i.labels) });
 const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIssuesSummary?.total ?? 0) > 0;
 
-const EXTS = process.platform === 'win32' ? (process.env.PATHEXT ?? '.EXE').split(';') : [''];
-const onPath = cmd => (process.env.PATH ?? '').split(path.delimiter).some(dir => dir && EXTS.some(ext => existsSync(path.join(dir, cmd + ext))));
-export const missingTools = (body, has = onPath) => proofSurface(body).filter(c => !has(c));
-const COMMAND_WORD = /^`?([A-Za-z0-9][\w.+-]*)`?$/;
-const proofSurface = body => (/^[-> \t]*Proof surface:(.*)$/im.exec(body ?? '')?.[1] ?? '').replace(/\([^)]*\)/g, '').split(',').map(c => COMMAND_WORD.exec(c.trim())?.[1]).filter(Boolean);
-
-export function frontier(gh, { parent, tickets, repo, has = onPath } = {}) {
+export function frontier(gh, { parent, tickets, repo } = {}) {
   if (tickets) {
     const issues = tickets.map(t => JSON.parse(gh(['issue', 'view', String(t), '--json', FIELDS, ...(/^https?:/.test(t) ? [] : repoArgs(repo))])));
-    return { parent: null, progress: null, ...sort(issues, has) };
+    return { parent: null, progress: null, ...sort(issues) };
   }
   if (parent) {
     const p = JSON.parse(gh(['issue', 'view', String(parent), '--json', 'number,title,url,labels,subIssues,subIssuesSummary', ...repoArgs(repo)]));
     const open = (p.subIssues?.nodes ?? []).filter(s => s.state === 'OPEN');
     // A sub-issue can live in another repo, so each child is read by its URL.
     const children = open.map(s => JSON.parse(gh(['issue', 'view', s.url ?? String(s.number), '--json', FIELDS, ...(s.url ? [] : repoArgs(repo))])));
-    return { parent: brief(p), progress: p.subIssuesSummary ?? null, ...sort(children, has) };
+    return { parent: brief(p), progress: p.subIssuesSummary ?? null, ...sort(children) };
   }
   // The queue: build tickets only. Specs and maps (plan:* labels, or issues with sub-issues) are parents, not work.
   const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', ...limitArgs('ready tickets'), '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
   listed.sort((a, b) => byCodePoint(String(a.createdAt), String(b.createdAt)) || a.number - b.number);
   const skipped = listed.filter(isPlan).map(brief);
-  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i)), has), skipped, ...truncatedField(cutLists({ 'ready tickets': listed })) };
+  return { parent: null, progress: null, ...sort(listed.filter(i => !isPlan(i))), skipped, ...truncatedField(cutLists({ 'ready tickets': listed })) };
 }
 
-function sort(issues, has) {
-  const out = { ready: [], blocked: [], claimed: [], unprovable: [] };
+function sort(issues) {
+  const out = { ready: [], blocked: [], claimed: [] };
   for (const i of issues) {
     const kind = classify(i);
-    const missing = kind === 'ready' ? missingTools(i.body, has) : [];
-    if (missing.length) out.unprovable.push({ ...brief(i), reason: `missing on PATH: ${missing.join(', ')}` });
-    else if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
+    if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
     else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
     else if (kind !== 'closed') out[kind].push(brief(i));
   }

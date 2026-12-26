@@ -19,10 +19,10 @@ State the size and reason in one line. In doubt, the smaller plan; move up when 
 
 Interview in rounds:
 - A round opens with your assumptions, a short list the user can correct, your own decisions among them.
-- Then at most three questions, numbered: those the session rules (Autonomy) send to the owner and whose prerequisites are settled. The rest wait for a later round. Put each, in the user's language, through `node "<bstack scripts>/owner-question.mjs"` with `{ "situation", "options": [{ "choice", "means" }], "pick", "why" }` on stdin, and show what it prints, unchanged; when it refuses, rewrite the question for each reason it names.
+- Then at most three questions, numbered: those the session rules (Autonomy) send to the owner and whose prerequisites are settled. The rest wait for a later round. Put each, in the user's language, through `node "<bstack scripts>/owner-question.mjs"` with the question as JSON on stdin (`< /dev/null` prints the form), and show what it prints, unchanged; when it refuses, rewrite the question for each reason it names.
 - Facts are yours to find (code, tracker, docs, a read-only subagent).
 - Test the picture with concrete scenarios and edge cases, and check what the user says against the code. Name contradictions.
-- Done when nothing is silently assumed and no question is open. Then write it down. Planning and building are separate sessions.
+- Done when nothing is silently assumed and no question is open. Then write it down.
 
 ## Shared language
 
@@ -51,4 +51,4 @@ GitHub issues in the repo where the work lands, through `gh` (2.94 or newer for 
 
 ## After the plan
 
-Building is `bstack:mode` on a ticket, one PR each. Planning never merges code.
+When the user asked for the result, go on to building: `bstack:mode` on each ticket, one PR each. When they asked for a plan, or this session is itself a lane, stop at the tickets.
