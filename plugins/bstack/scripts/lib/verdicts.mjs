@@ -343,26 +343,35 @@ const blockedHead = c => {
 
 export const blockingRounds = comments => new Set((comments ?? []).map(blockedHead).filter(Boolean)).size;
 
-// The user writes `bstack-user-ok sha=<head>` on GitHub as the whole comment; the guard refuses the
-// line from agents, and a comment that quotes it among other text never counts.
-const USER_OK = /^bstack-user-ok sha=([0-9a-f]{40})$/i;
+// An OK on one head is a comment that opens with its tag and its line: the owner's answer, which land writes as a quote, or the
+// orchestrator's at the round cap (#327), which the cap-ok script writes with the conditions it checked.
+const okOpening = (by, sha) => [`<!-- bstack-${by}-ok v1 -->`, `bstack-${by}-ok sha=${sha}`];
+const okComments = (by, comments, sha) => (comments ?? []).filter(c => {
+  const lines = String(c.body ?? '').split(/\r?\n/);
+  return okOpening(by, sha).every((line, i) => lines[i] === line);
+});
+const okBody = (by, sha, lines) => `${[...okOpening(by, sha), '', ...lines].join('\n')}\n`;
+
+export const orchestratorOkBody = (sha, evidence) => okBody('orchestrator', sha, evidence);
+export const orchestratorOkFor = (comments, sha) => okComments('orchestrator', comments, sha).length > 0;
+
+export const ownerOkBody = (sha, words) => okBody('owner', sha, words.trim().split(/\r?\n/).map(line => `> ${line}`));
+// The owner's words recorded for exactly this head, or null.
+export const ownerWordsOn = (comments, sha) => okComments('owner', comments, sha).at(-1)?.body.trim().split(/\r?\n/).slice(3).map(line => line.replace(/^> ?/, '')).join('\n') ?? null;
+
+// Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it. A verdict other than
+// PASS that came after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
+export function ownerOkFor({ comments, results }, head, from) {
+  const verdict = from && latestFor('verdict', results, from);
+  const judgedAt = verdict && !/^PASS/.test(verdict.result) ? Math.max(...results.filter(r => shaOf('verdict', r.body) === from).map(timeOf)) : 0;
+  const taken = results.some(r => r.okOn === head && timeOf(r) >= judgedAt);
+  return okComments('owner', comments, head).some(c => taken || timeOf(c) >= judgedAt);
+}
+
+export const RECORD_OK = 'A yes in the chat is enough: land.mjs --owner-said "<the owner\'s words>" records it on the PR and goes on.';
 
 // UNPROVEN is for the owner: the builder has nothing to fix.
-export const unprovenText = (missing, sha) => `the proof could not be run here: ${missing}; run the judge on a machine that has it, or give the owner's OK line as the whole PR comment: bstack-user-ok sha=${sha}`;
-
-export const userOkShas = comments => new Set((comments ?? []).map(c => USER_OK.exec(String(c.body ?? '').trim())?.[1].toLowerCase()).filter(Boolean));
-export const userOkFor = (comments, sha) => userOkShas(comments).has(sha);
-
-// The orchestrator's OK at the round cap (#327): a comment only the cap-ok script writes, opening with
-// its tag and this line, then the conditions it checked. The guard refuses the marker from agents.
-export const ORCHESTRATOR_OK_TAG = '<!-- bstack-orchestrator-ok v1 -->';
-export const ORCHESTRATOR_OK_MARKER = /bstack-orchestrator-ok/i;
-const ORCHESTRATOR_OK = /^bstack-orchestrator-ok sha=([0-9a-f]{40})$/;
-export const orchestratorOkBody = (sha, evidence) => `${ORCHESTRATOR_OK_TAG}\nbstack-orchestrator-ok sha=${sha}\n\n${evidence.join('\n')}\n`;
-export const orchestratorOkFor = (comments, sha) => (comments ?? []).some(c => {
-  const [tag, line] = String(c.body ?? '').split(/\r?\n/);
-  return tag === ORCHESTRATOR_OK_TAG && ORCHESTRATOR_OK.exec(line ?? '')?.[1] === sha;
-});
+export const unprovenText = missing => `the proof could not be run here: ${missing}; run the judge on a machine that has it, or merge it unproven? ${RECORD_OK}`;
 
 // Anyone who can comment on a PR can write a marker, so one counts only from the account bstack itself
 // posts with (docs/adr/0001). Throws when GitHub does not name that account.

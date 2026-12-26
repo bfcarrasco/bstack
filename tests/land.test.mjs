@@ -91,7 +91,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const lock = mergeLock(path.join(dir, 'locks'), () => clock);
   const trees = { previews: [] };
   const deps = {
-    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => hub.comments.push({ author: { login: 'me' }, body: text }), postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
+    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, pending: { list: () => [], remove: () => {} }, readFile: () => null, postComment: (_cwd, _url, text) => { if (hub.refusesComments) throw new Error('error connecting to api.github.com'); hub.comments.push({ author: { login: 'me' }, createdAt: new Date(clock).toISOString(), body: text }); }, postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
     folder: { exists: () => repo.hasTree(), hasFiles: () => true }, leftovers: leftoverFolders(path.join(dir, 'leftovers')),
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => {
@@ -387,8 +387,7 @@ test('a FAIL waits for the checks and is then one round of fixes; UNPROVEN and t
   for (const sha of ['1', '2', '3'].map(n => n.repeat(40))) w.judge('FAIL tier=1 blocking=1', sha);
   w.commit('fixed', { 'b.js': 'export const b = 3;\n' });
   assert.deepEqual((({ next, state }) => [next, state])((await w.land()).answer), ['owner', 'capped']);
-  w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
-  assert.equal((await w.land()).answer.next, 'wait');
+  assert.equal((await w.land('--owner-said', 'yes')).answer.next, 'wait');
 });
 
 test('#782: an empty commit after a FAIL is a new head land asks a fresh judge for, not a fix', async () => {
@@ -415,51 +414,110 @@ test('#614: a FAIL whose report GitHub does not answer for waits for GitHub, nev
   assert.deepEqual([fix.next, fix.state, fix.findings.map(f => f.id)], ['fix', 'judged-fail', ['F1']]);
 });
 
-test('#645: the owner\'s OK at the cap carries over a merge of main that keeps the PR diff, never over a change of the PR\'s files', async () => {
-  const capped = async () => {
-    const { w } = await opened();
-    for (const sha of ['1', '2', '3'].map(n => n.repeat(40))) w.judge('FAIL tier=1 blocking=1', sha);
-    w.commit('fixed', { 'b.js': 'export const b = 3;\n' });
-    w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
-    assert.equal((await w.land()).answer.next, 'wait');
-    w.end('success', '1 command passed');
-    return w;
-  };
-  const w = await capped();
-  const okd = w.head();
-  w.baseMoves({ 'z.js': 'const z = 1;\n' });
-  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
-  w.see();
-  assert.notEqual(w.head(), okd);
+const YES = 'Ja, merge den.\nOgså selvom noget står åbent.';
+const answers = w => w.hub.comments.map(c => c.body).filter(body => body.startsWith('<!-- bstack-owner-ok'));
+const cappedAt = async () => {
+  const { w } = await opened();
   w.end('success', '1 command passed');
-  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  for (const sha of ['1', '2', '3'].map(n => n.repeat(40))) w.judge('FAIL tier=1 blocking=1', sha);
+  w.commit('fixed', { 'b.js': 'export const b = 3;\n' });
+  assert.deepEqual(brief(await w.land()), ['owner', 'capped']);
+  w.end('success', '1 command passed');
+  return w;
+};
 
-  const changed = await capped();
-  changed.commit('own change', { 'b.js': 'export const b = 4;\n' });
-  const { answer } = await changed.land();
-  assert.deepEqual([answer.next, answer.state, changed.hub.merges], ['owner', 'capped', 0]);
-  assert.match(answer.question, new RegExp(`bstack-user-ok sha=${changed.head()}`));
+test('#898: one land command records the owner\'s words on the head land asked about, and merges it', async () => {
+  const w = await cappedAt();
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['owner', 'capped', 0]);
+  assert.match(answer.command, /land\.mjs" --owner-said "<the owner's words>"$/);
+  assert.doesNotMatch(`${answer.question} ${answer.why}`, /[0-9a-f]{40}/);
+  const head = w.head();
+  assert.deepEqual(brief(await w.land('--owner-said', YES)), ['done', 'merged']);
+  assert.deepEqual(answers(w), [`<!-- bstack-owner-ok v1 -->\nbstack-owner-ok sha=${head}\n\n> Ja, merge den.\n> Også selvom noget står åbent.\n`]);
 });
 
-test('#645 F1: land counts a carried owner OK for the UNPROVEN it saw, not for a fresh UNPROVEN after it', async () => {
+test('#898: a merge of main that land makes gets the owner\'s answer again, a change of the PR needs a new one', async () => {
+  const w = await cappedAt();
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  assert.deepEqual(brief(await w.land('--owner-said', YES)), ['wait', 'checks-running']);
+  const asked = w.head();
+  w.see();
+  assert.notEqual(w.head(), asked);
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  const [first, second] = answers(w);
+  assert.equal(second, first.replace(asked, w.head()));
+
+  const changed = await cappedAt();
+  changed.hub.refuses = 'GraphQL: something (mergePullRequest)';
+  assert.deepEqual(brief(await changed.land('--owner-said', YES)), ['fix', 'merge-failed']);
+  changed.hub.refuses = null;
+  changed.commit('own change', { 'b.js': 'export const b = 4;\n' });
+  assert.deepEqual([...brief(await changed.land('--owner-said', YES)), changed.hub.merges, answers(changed).length], ['owner', 'capped', 0, 1], 'an answer does not count for a version nobody asked about');
+});
+
+test('#898: when the answer cannot be written on the merge of main, the next run makes both', async () => {
+  const w = await cappedAt();
+  w.hub.refuses = 'GraphQL: something (mergePullRequest)';
+  await w.land('--owner-said', YES);
+  w.hub.refuses = null;
+  w.baseMoves({ 'z.js': 'const z = 1;\n' });
+  w.hub.refusesComments = true;
+  assert.deepEqual(brief(await w.land()), ['wait', 'github-unreachable']);
+  assert.equal(w.repo.git(['rev-parse', 'HEAD']).trim(), w.head());
+  w.hub.refusesComments = false;
+  assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+  assert.equal(answers(w).length, 2);
+});
+
+test('#898: an answer land did not ask for is not written', async () => {
+  const { w } = await opened();
+  assert.equal((await w.land('--owner-said', YES)).answer.next, 'judge');
+  assert.deepEqual(answers(w), []);
+  assert.deepEqual((await w.land('--owner-said', ' ')).answer.problems, ['--owner-said is empty: give the owner\'s own words']);
+});
+
+test('#645 F1: the owner\'s answer covers the UNPROVEN it saw, not a fresh UNPROVEN after it', async () => {
   const okd = async () => {
     const { w } = await opened();
     w.judge('UNPROVEN tier=1 missing=a phone');
-    w.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${w.head()}` });
     w.end('success', '1 command passed');
     w.baseMoves({ 'z.js': 'const z = 1;\n' });
-    assert.deepEqual(brief(await w.land()), ['wait', 'checks-running']);
+    assert.deepEqual(brief(await w.land('--owner-said', YES)), ['wait', 'checks-running']);
     w.see();
     w.end('success', '1 command passed');
     return w;
   };
-  const seen = await okd();
-  assert.deepEqual(brief(await seen.land()), ['done', 'merged']);
+  assert.deepEqual(brief(await (await okd()).land()), ['done', 'merged']);
   const fresh = await okd();
+  fresh.tick(1000);
   fresh.judge('UNPROVEN tier=1 missing=a car');
   const { answer } = await fresh.land();
   assert.deepEqual([answer.next, answer.state, fresh.hub.merges], ['owner', 'unproven', 0]);
-  assert.match(answer.question, /a car.*bstack-user-ok sha=/);
+  assert.match(answer.question, /a car/);
+});
+
+test('PR 914 F1: the owner\'s yes to a loosened check does not cover a judge FAIL that came after it', async () => {
+  const shared = (first, last) => `${[first, ...Array.from({ length: 12 }, (_, i) => `export const s${i} = ${i};`), last].join('\n')}\n`;
+  const { w } = await opened({ real: true, base: { 'shared.js': shared('// base', '// base') }, files: { '.github/risk-paths.txt': 'a.js\n', 'shared.js': shared('// base', '// pr') } });
+  for (const n of [1, 2]) {
+    w.judge('FAIL tier=2 loosens=yes blocking=1');
+    w.commit(`fix ${n}`, { 'b.js': `export const b = ${n + 5};\n` });
+    await w.land();
+  }
+  w.tick(1000);
+  w.judge('PASS tier=2 loosens=yes');
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['owner', 'owner-ok']);
+  w.baseMoves({ 'shared.js': shared('// moved', '// base') });
+  assert.equal((await w.land('--owner-said', YES)).answer.state, 'checks-running');
+  assert.equal(answers(w).length, 2);
+  w.see();
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  w.judge('FAIL tier=2 loosens=yes blocking=1');
+  assert.deepEqual([...brief(await w.land()), w.hub.merges], ['owner', 'capped', 0]);
 });
 
 test('a change of the risk policy needs the owner after its verdict', async () => {
@@ -469,7 +527,7 @@ test('a change of the risk policy needs the owner after its verdict', async () =
   w.end('success', '1 command passed');
   const { answer } = await w.land();
   assert.deepEqual([answer.next, answer.state], ['owner', 'owner-ok']);
-  assert.match(answer.question, new RegExp(`bstack-user-ok sha=${w.head()}`));
+  assert.deepEqual(brief(await w.land('--owner-said', YES)), ['done', 'merged']);
 });
 
 test('#881: land merges a policy change the judge calls not looser, and asks the owner about any other', async () => {
@@ -477,7 +535,7 @@ test('#881: land merges a policy change the judge calls not looser, and asks the
     const { w } = await opened({ files: { '.github/risk-paths.txt': 'a.js\n' } });
     w.judge(result);
     w.end('success', '1 command passed');
-    return { w, answer: (await w.land('--revert-undoes')).answer };
+    return { w, answer: (await w.land()).answer };
   };
   assert.deepEqual((({ next, state }) => [next, state])((await judgedAs('PASS tier=2 loosens=no')).answer), ['done', 'merged']);
   const { w, answer } = await judgedAs('PASS tier=2 loosens=yes');
@@ -888,35 +946,12 @@ test('#603: every ticket a PR closes is read back, and one GitHub left open is n
   assert.deepEqual([some.state, some.tickets, some.open, some.command], ['ticket-open', ['#5', '#7'], ['#6'], 'gh issue close 6 -R o/r']);
 });
 
-test('a tier 2 change merges on the builder\'s word that a revert undoes it, or the owner\'s OK, also one carried over a fresh base', async () => {
-  const made = async () => {
-    const { w } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } });
-    w.judge('PASS tier=2');
-    w.end('success', '1 command passed');
-    return w;
-  };
-  const w = await made();
+test('#898: a judged tier 2 change with a migration merges without a question about a revert', async () => {
+  const { w } = await opened({ files: { 'migrations/2.sql': 'DROP TABLE old_orders;\n' } });
+  w.judge('PASS tier=2');
+  w.end('success', '1 command passed');
   const { answer } = await w.land();
-  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['owner', 'revert-unknown', 0]);
-  assert.match(answer.question, /code that removes files.*bstack-user-ok sha=/);
-  assert.match(answer.command, /--revert-undoes$/);
-  assert.deepEqual(brief(await w.land('--revert-undoes')), ['done', 'merged']);
-
-  const { first: { answer: running } } = await opened({ files: { 'db.js': 'fs.rmSync(file);\n' } }, '--revert-undoes');
-  assert.match(running.wait.command, /land\.mjs" wait 1 [0-9a-f]{40} --revert-undoes$/);
-  const waited = await made();
-  const { answer: green } = await waited.land('wait', '1', waited.head(), '--revert-undoes');
-  assert.deepEqual([green.next, green.state], ['land', 'ready-to-merge']);
-  assert.match(green.command, /land\.mjs" --revert-undoes$/);
-  assert.deepEqual(brief(await waited.land('--revert-undoes')), ['done', 'merged']);
-
-  const okd = await made();
-  okd.hub.comments.push({ author: { login: 'me' }, body: `bstack-user-ok sha=${okd.head()}` });
-  okd.baseMoves({ 'z.js': 'const z = 1;\n' });
-  assert.deepEqual(brief(await okd.land()), ['wait', 'checks-running']);
-  okd.see();
-  okd.end('success', '1 command passed');
-  assert.deepEqual(brief(await okd.land()), ['done', 'merged']);
+  assert.deepEqual([answer.next, answer.state, answers(w)], ['done', 'merged', []]);
 });
 
 test('land that cannot name its session leaves the merge to the guard, and wait merges nothing', async () => {
@@ -1011,11 +1046,11 @@ test('#852: under another temp dir land still sees the checks it started: none a
 
 test('the script prints one JSON object and exits 2 on arguments it does not know', () => {
   const head = 'a'.repeat(40);
-  for (const args of [['--force'], ['wait', '1', head, '--force'], ['wait', '1', head, '--revert-undoes', '--revert-undoes'], ['wait', '1', head, '--fast-passed']]) {
+  for (const args of [['--force'], ['wait', '1', head, '--force'], ['--revert-undoes'], ['wait', '1', head, '--owner-said', 'yes'], ['wait', '1', head, '--fast-passed']]) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [LAND, ...args], { encoding: 'utf8' });
     assert.equal(status, 2, stderr);
     const answer = JSON.parse(stdout);
     assert.equal(answer.state, 'refused');
-    assert.match(answer.problems[0], /land\.mjs wait <pr> <head> \[--revert-undoes\]/);
+    assert.match(answer.problems[0], /land\.mjs wait <pr> <head> \|/);
   }
 });

@@ -8,7 +8,7 @@ import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
-import { commentBody, latestFor, orchestratorOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, latestFor, orchestratorOkBody, ownerOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -173,7 +173,7 @@ test("the gate lets the head through on the orchestrator's OK at the cap and pos
 });
 
 test("every other head is gated as today: no OK, an OK for another head, a quoted line, before the cap, UNPROVEN", () => {
-  const capMessage = /3 rounds found blocking findings: stop and report to the user.*a lane stops with state capped and its open findings, and asks no one.*orchestrator's OK.*bstack-user-ok sha=a{40}/s;
+  const capMessage = /3 rounds found blocking findings: stop and report to the user.*a lane stops with state capped and its open findings, and asks no one.*orchestrator's OK or the owner's.*land\.mjs --owner-said/s;
   assert.match(merge({}).reason ?? '', capMessage);
   assert.match(merge({ comments: [okComment('b'.repeat(40))] }).reason ?? '', capMessage);
   assert.match(merge({ comments: [{ body: `See:\nbstack-orchestrator-ok sha=${SHA}\n`, createdAt: '2026-12-04T10:00:00Z' }] }).reason ?? '', capMessage);
@@ -184,35 +184,17 @@ test("every other head is gated as today: no OK, an OK for another head, a quote
   assert.match(merge({ rollup: RED, comments: [okComment()] }).reason ?? '', /CI is not green/);
 });
 
-test("the gate checks the OK's diff conditions again, and the owner's line works as today", () => {
+test("the gate checks the OK's diff conditions again, and the owner's OK holds without them", () => {
   assert.match(merge({ diff: POLICY_DIFF, comments: [okComment()] }).reason ?? '', /The orchestrator's OK on aaaaaaa does not hold: the PR changes no policy file/);
   assert.match(merge({ diff: DELETES_DIFF, exposure: 'internal\n', comments: [okComment()] }).reason ?? '', /does not hold: .*SQL that deletes data/);
   assert.match(merge({ riskPaths: 'app/**\n', comments: [okComment()] }).reason ?? '', /does not hold: .*exposure is external/);
   assert.equal(merge({ riskPaths: 'app/**\n', exposure: 'internal\n', comments: [okComment()] }).reason, null);
-  const owner = merge({ diff: POLICY_DIFF, comments: [{ body: `bstack-user-ok sha=${SHA}\n`, createdAt: '2026-12-04T10:00:00Z' }] });
+  const owner = merge({ diff: POLICY_DIFF, comments: [{ body: ownerOkBody(SHA, 'yes'), createdAt: '2026-12-04T10:00:00Z' }] });
   assert.equal(owner.reason, null);
   assert.equal(owner.deps.statuses[0], 'owner-ok judge=FAIL tier=1 blocking=2 pr=5');
 });
 
 const shell = command => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo' });
-const BY_HAND = /Only the orchestrator's cap-ok script writes the bstack-orchestrator-ok line/;
-
-test('the guard refuses the orchestrator OK line written by hand or through an MCP tool', () => {
-  const deps = { ...github(), readFile: f => (f.replace(/\\/g, '/').endsWith('/repo/ok.md') ? `<!-- bstack-orchestrator-ok v1 -->\nbstack-orchestrator-ok sha=${SHA}\n` : null) };
-  for (const line of [
-    `gh pr comment 5 --body "bstack-orchestrator-ok sha=${SHA}"`,
-    'gh pr comment 5 --body-file ok.md',
-    `gh api repos/o/r/issues/5/comments -f body="bstack-orchestrator-ok sha=${SHA}"`,
-    `echo "bstack-orchestrator-ok sha=${SHA}" | gh pr comment 5 -F -`,
-  ]) assert.match(decide(shell(line), deps) ?? '', BY_HAND, line);
-  for (const [tool, input] of [
-    ['mcp__t3-code__pull_request_respond', { pr: 5, body: `<!-- bstack-orchestrator-ok v1 -->\nbstack-orchestrator-ok sha=${SHA}` }],
-    ['mcp__github__add_issue_comment', { owner: 'o', repo: 'r', issue_number: 5, body: `bstack-orchestrator-ok sha=${SHA}` }],
-  ]) assert.match(decide({ tool_name: tool, tool_input: input, cwd: '/repo' }, deps) ?? '', BY_HAND, tool);
-  assert.equal(decide(shell('node plugins/bstack/scripts/cap-ok.mjs 5 -R o/r --follow-up F1=12'), deps), null, 'the script itself runs');
-  assert.equal(decide({ tool_name: 'mcp__github__add_issue_comment', tool_input: { body: 'Follow-up of PR 5 F1' }, cwd: '/repo' }, deps), null);
-});
-
 test('a capped lane result carries its PR, head and open findings', () => {
   const capped = { ticket: 7, pr: 5, state: 'capped', head: SHA, open_findings: [{ id: 'F1', title: 'Empty cart' }], questions: [], decisions: [] };
   assert.equal(laneResult(JSON.stringify(capped)), JSON.stringify(capped));

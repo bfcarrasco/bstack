@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { isStatusRead, statusLines, statusOf } from './github-statuses.mjs';
 
@@ -32,7 +32,7 @@ const at = minute => `2026-11-25T10:${String(minute).padStart(2, '0')}:00Z`;
 const OWN = { viewerDidAuthor: true };
 const verdict = (sha, minute, result = 'PASS') => ({ body: commentBody('verdict', result, sha, 'report'), createdAt: at(minute), ...OWN });
 const interrogate = (sha, minute, blocking = 0) => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at(minute), ...OWN });
-const userOk = (sha, minute) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: at(minute), ...OWN });
+const userOk = (sha, minute) => ({ body: ownerOkBody(sha, 'yes'), createdAt: at(minute), ...OWN });
 
 // GitHub's GraphQL answer has only the newest status per context of a commit; its REST list has them all.
 function newestStatuses(comments, prUrl) {
@@ -234,8 +234,8 @@ test('a PR that changes a policy file keeps rounds until clean and needs the own
     for (const policy of [{}, internal]) {
       const clean = [verdict(HEAD, 1), interrogate(HEAD, 2)];
       assert.match(merge(github({ policy, diff, comments: [interrogate(EARLIER, 1), verdict(HEAD, 2), userOk(HEAD, 3)] })) ?? '', HEAD_INTERROGATE);
-      assert.match(merge(github({ policy, diff, comments: clean })) ?? '', /bstack-user-ok sha=a{40}/);
-      assert.match(merge(github({ policy, diff, comments: [...clean, userOk(EARLIER, 3)] })) ?? '', /bstack-user-ok sha=a{40}/);
+      assert.match(merge(github({ policy, diff, comments: clean })) ?? '', /land\.mjs --owner-said/);
+      assert.match(merge(github({ policy, diff, comments: [...clean, userOk(EARLIER, 3)] })) ?? '', /land\.mjs --owner-said/);
       assert.equal(merge(github({ policy, diff, comments: [...clean, userOk(HEAD, 3)] })), null);
     }
   }
@@ -244,15 +244,15 @@ test('a PR that changes a policy file keeps rounds until clean and needs the own
 // #881: the owner is asked only when a judge of the head says a policy change loosens a check, or does not say.
 const judge = (sha, minute, result) => ({ body: commentBody('judge', { result: 'PASS', tier: 2, ...result }, sha, 'report'), createdAt: at(minute), ...OWN });
 const JUDGE_DIFF = fileDiff('plugins/bstack/agents/judge.md', 'words');
-const NEEDS_OK = /bstack-user-ok sha=a{40}/;
+const NEEDS_OK = /land\.mjs --owner-said/;
 
 test('#881: a policy change every judge of the head calls not looser merges without the owner; any other answer waits for the OK', () => {
   for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
     for (const policy of [{}, internal]) {
       const gate = (...comments) => merge(github({ policy, diff, comments }));
       assert.equal(gate(judge(HEAD, 1, { loosens: 'no' })), null);
-      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' })) ?? '', /a judge says it loosens a check.*bstack-user-ok sha=a{40}/);
-      assert.match(gate(judge(HEAD, 1)) ?? '', /a judge did not say whether it loosens a check.*bstack-user-ok sha=a{40}/);
+      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' })) ?? '', /a judge says it loosens a check.*land\.mjs --owner-said/);
+      assert.match(gate(judge(HEAD, 1)) ?? '', /a judge did not say whether it loosens a check.*land\.mjs --owner-said/);
       assert.match(gate(judge(HEAD, 1, { loosens: 'yes' }), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK, 'a second judge does not clear the first');
       assert.match(gate(judge(HEAD, 1), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK);
       for (const loosens of ['yes', undefined]) assert.equal(gate(judge(HEAD, 1, { loosens }), userOk(HEAD, 2)), null);
@@ -293,14 +293,14 @@ test('#881: nobody but the judge gives the answer, and it lifts nothing else', (
     assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1), words(body)] })) ?? '', NEEDS_OK, body);
   }
   const no = { loosens: 'no' };
-  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'UNPROVEN', missing: 'a phone' })] })) ?? '', /UNPROVEN.*a phone.*bstack-user-ok sha=a{40}/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'UNPROVEN', missing: 'a phone' })] })) ?? '', /UNPROVEN.*a phone.*land\.mjs --owner-said/);
   assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'FAIL', blocking: 1 })] })) ?? '', /is FAIL/);
 });
 
 test('#881: a change to what decides this waits for the owner whatever the judge says', () => {
   const policy = { 'o/r': { riskPaths: 'plugins/bstack/agents/judge.md\n' } };
   for (const loosens of ['no', 'yes', undefined]) {
-    assert.match(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens })] })) ?? '', /always counts as looser.*bstack-user-ok sha=a{40}/);
+    assert.match(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens })] })) ?? '', /always counts as looser.*land\.mjs --owner-said/);
     assert.equal(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens }), userOk(HEAD, 2)] })), null);
   }
 });
@@ -335,10 +335,10 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
     const policy = gatePlan(diff, 2);
     assert.equal(policy.flow, 'rounds');
     assert.equal(policy.policyChange, true);
-    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>, unless the judge says the change loosens no check']);
+    assert.deepEqual(policy.steps, [...listed.steps, 'the owner\'s OK, recorded with land.mjs --owner-said "<their words>", unless the judge says the change loosens no check']);
   }
   const decides = gatePlan(JUDGE_DIFF + EXPOSURE_ON_HEAD, 2);
-  assert.deepEqual([decides.flow, decides.alwaysLooser, decides.steps.at(-1)], ['rounds', true, 'the owner comments bstack-user-ok sha=<head>']);
+  assert.deepEqual([decides.flow, decides.alwaysLooser, decides.steps.at(-1)], ['rounds', true, 'the owner\'s OK, recorded with land.mjs --owner-said "<their words>"']);
   assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, alwaysLooser: false, steps: ['checks green', 'judge verdict for the head'] });
   assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, alwaysLooser: false, steps: [] });
 });

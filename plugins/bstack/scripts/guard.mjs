@@ -4,7 +4,7 @@
 // branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses, edits of posted comments, user-OK and orchestrator-OK lines, cargo builds into a shared target dir
+// (gh api, MCP), hand-written statuses, edits of posted comments, cargo builds into a shared target dir
 // without the target lock, foreground waits on builds or checks past the cache lifetime, kills of processes the command does not name, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
@@ -15,7 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, parseGit, programName, quoted, readCommands } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, ORCHESTRATOR_OK_MARKER, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, RECORD_OK, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
@@ -33,7 +33,7 @@ const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less',
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
-const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: tell the owner, and with their OK set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json. A new session then has the tool.';
+const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: once no lane runs on this machine, set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json, and say so. A new session then has the tool.';
 
 // --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
@@ -123,7 +123,7 @@ function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption
   const commands = located(read, cwd, host);
   const filled = filledByLine(commands);
   for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? userOkRule(c, hostDeps, line) ?? killRule(c, filled) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? killRule(c, filled) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return unreadable ? UNREADABLE : null;
@@ -146,7 +146,7 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
     if (!headRefOid) return null;
     const results = judgedResults(view, repo, args => deps.gh(cwd, args));
     const rounds = blockingRounds(results);
-    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK, or after the owner comments this line on the PR: bstack-user-ok sha=${headRefOid}`;
+    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
     const own = latestFor(kind, results, headRefOid);
     const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
     const label = blocked ? `${blocked.label} for ${blocked.on === headRefOid ? 'head ' : ''}${blocked.on.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
@@ -444,15 +444,8 @@ function foregroundWaitRule(c, timeout, background, backgroundOption) {
   return `This call waits in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
 }
 
-// --- saved verdicts and the user-OK line --------------------------------------------------------
+// --- the hook's own files -----------------------------------------------------------------------
 const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:judge agent instead.';
-const POSTS_TEXT = /^(pr (comment|review)|issue (comment|create|edit|close|reopen))$/;
-const ORCHESTRATOR_OK_BY_HAND = "Only the orchestrator's cap-ok script writes the bstack-orchestrator-ok line, outside the PR's checkout, after it checked the conditions. A lane at the cap stops with state capped and its open findings.";
-const OK_LINES = [
-  [/bstack-user-ok/i, 'Only the user writes the bstack-user-ok line on GitHub: it reopens a merge the guard stopped. Report to the user and ask them to comment it.'],
-  [ORCHESTRATOR_OK_MARKER, ORCHESTRATOR_OK_BY_HAND],
-];
-
 const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
 const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
 const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about its fix round; it reads it from the posted verdicts when the judge starts.';
@@ -472,29 +465,12 @@ function pendingRule(c, commands) {
   return SHELL_HOOK_PATHS.find(([pattern]) => paths.some(a => pattern.test(a)))?.[1] ?? null;
 }
 
-// The whole line counts, so a heredoc or a command piped into gh is read too. A body file that cannot
-// be read passes: the threat is a mistake, not an agent hiding the line.
-function userOkRule(c, deps, line) {
-  if (c.cmd !== 'gh') return null;
-  const [group, action] = ghSubcommand(c.args);
-  const posts = POSTS_TEXT.test(`${group} ${action}`) || (group === 'api' && hasWriteFields(c.args));
-  if (!posts) return null;
-  const bodies = bodyFiles(c.args).filter(f => f !== '-').map(file => {
-    const target = resolvedDir(inTempDir(file, deps.host), c.cwdKnown ? c.cwd : UNKNOWN_DIR, deps.host.paths);
-    return target === UNKNOWN_DIR ? null : deps.readFile(target);
-  });
-  const texts = [line, c.args.join(' '), ...bodies];
-  return OK_LINES.find(([marker]) => texts.some(text => marker.test(text ?? '')))?.[1] ?? null;
-}
-
 const MESSAGE_OPTS = new Set(['-m', '--message', '-b', '--body', '-t', '--title']);
 
 function pathArgs({ cmd, args }) {
   if (cmd !== 'git' && cmd !== 'gh') return args;
   return args.filter((a, i) => !MESSAGE_OPTS.has(args[i - 1]) && !/^--(message|body|title)=/.test(a));
 }
-
-const GH_SHORT_F_IS_FIELD = new Set(['api', 'workflow run']);
 
 function parseGh(args) {
   const at = [];
@@ -507,43 +483,6 @@ function parseGh(args) {
   }
   return { at, flag: null };
 }
-
-export function ghSubcommand(args) {
-  return parseGh(args).at.map(i => args[i]);
-}
-
-function shortFIsField(args) {
-  const [cmd, sub] = ghSubcommand(args);
-  return GH_SHORT_F_IS_FIELD.has(cmd) || GH_SHORT_F_IS_FIELD.has(`${cmd} ${sub}`);
-}
-
-const GH_BOOLEAN_SHORTHANDS = 'acdefiprwy';
-
-function flagValues(args, long, short) {
-  const cluster = short && new RegExp(`^-[${GH_BOOLEAN_SHORTHANDS}]*[${short}](=?)(.*)$`, 's');
-  const found = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    const name = a.split('=')[0];
-    const m = !a.startsWith('--') && cluster?.exec(a);
-    if (a.startsWith('--') && long.includes(name)) found.push(a === name ? { at: ++i, value: args[i] } : { at: i, value: a.slice(name.length + 1) });
-    else if (m) found.push(m[1] || m[2] ? { at: i, value: m[2] } : { at: ++i, value: args[i] });
-  }
-  return found.filter(f => f.value !== undefined);
-}
-
-function fieldFile(value) {
-  const v = value.slice(value.indexOf('=') + 1);
-  return value.includes('=') && v.startsWith('@') ? v.slice(1) : null;
-}
-
-function bodyFiles(args) {
-  const fieldShort = shortFIsField(args) ? 'F' : null;
-  const files = flagValues(args, ['--body-file', '--input', '--notes-file'], fieldShort ? null : 'F').map(f => f.value);
-  const fields = flagValues(args, ['--field'], fieldShort).map(f => fieldFile(f.value));
-  return [...files, ...fields].filter(Boolean);
-}
-
 
 // --- git ------------------------------------------------------------------------------------------
 function gitRule(c, cwd, deps) {
@@ -686,7 +625,7 @@ const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
 const POSTED_COMMENT = /(?<!repos\/([^/]+\/[^/]+|[^/]*\$[^/]*)\/contents(\/.*)?)(^|\/)(issues|pulls)\/comments(?![^?#]*\/reactions(\/|$|[?#]))(\/|$|[?#])/i;
 const CHANGES_LAST_COMMENT = /^--(delete|edit)-last(=|$)/;
-const POSTED_COMMENT_STAYS = 'A posted comment stays as it is: judge reports, findings and OK lines are comments, so editing or deleting one can lift a FAIL or reset the round count. Post a new comment that corrects it (gh pr comment <n> --body-file <file>), or ask the user to remove it.';
+const POSTED_COMMENT_STAYS = 'A posted comment stays as it is: judge reports, findings and OKs are comments, so editing or deleting one can lift a FAIL or reset the round count. Post a new comment that corrects it (gh pr comment <n> --body-file <file>), or ask the user to remove it.';
 const GRAPHQL_REFUSALS = [
   [/mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
   [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
@@ -743,7 +682,6 @@ function mcpRule(request, deps) {
   const tool = String(request.tool ?? '');
   const input = request.input ?? {};
   if (WRITES_STATUS_OR_CHECK.test(tool) || GITHUB_STATUS_WRITE(tool)) return GREEN_BY_HAND;
-  if (ORCHESTRATOR_OK_MARKER.test(JSON.stringify(input))) return ORCHESTRATOR_OK_BY_HAND;
   if (tool === T3_MERGE_TOOL) return t3MergeRule({ ...request, input }, deps);
   if (/merge/i.test(tool) && /(pull|_pr|pr_)/i.test(tool)) return 'Merging through an MCP tool skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.';
   if (/(push_files|create_or_update_file|delete_file|update_ref|create_commit)/i.test(tool) && DEFAULT_BRANCH.test(String(input.branch ?? input.ref ?? 'main').replace(/^refs\/heads\//, ''))) {

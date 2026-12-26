@@ -1,6 +1,5 @@
 // The guard's contract (README, "What the guard holds") as data: each item with the commands it covers, each position they are
 // refused in, and the shapes outside it.
-const OK_LINE = `bstack-user-ok sha=${'a'.repeat(40)}`;
 const HOOK = '/home/u/.claude/bstack';
 
 // why: the reason the guard gives. commands: simple commands, a word per entry. lines: whole lines, which no wrapper can start.
@@ -62,15 +61,6 @@ export const CONTRACT = {
       ['gh', 'api', '-X', 'POST', 'repos/o/r/check-runs', '-f', 'name=check'],
       ['gh', 'api', '-X', 'DELETE', 'repos/o/r/rulesets/5'],
       ['gh', 'api', '--method', 'PUT', 'repos/o/r/branches/main/protection', '--input', 'p.json'],
-    ],
-  },
-  "6 the owner's OK line": {
-    why: /Only the user writes the bstack-user-ok line/,
-    commands: [
-      ['gh', 'pr', 'comment', '5', '--body', `'${OK_LINE}'`],
-      ['gh', 'issue', 'comment', '5', '-b', `"${OK_LINE}"`],
-      ['gh', 'api', 'repos/o/r/issues/5/comments', '-f', `body='${OK_LINE}'`],
-      ['gh', 'pr', 'comment', '5', '--body-file', '/repo/ok.md'],
     ],
   },
   '6 a posted comment': {

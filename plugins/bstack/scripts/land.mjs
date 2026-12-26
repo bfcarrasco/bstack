@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // Takes a committed branch to a pushed PR with its checks running (#595), and a judged, green head to merged, cleaned up and
 // its tickets closed (#596). It says what comes next; run again, it goes on from what GitHub and the worktree show.
-//   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes]
-//   land.mjs wait <pr> <head> [--revert-undoes]
+//   land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"]
+//   land.mjs wait <pr> <head>
 //   land.mjs clean <pr>
 // The PR that is opened needs --body and --title; an open one keeps what is not given. --fast-passed: the builder ran the
-// build, the lint and the touched tests on this commit, in a repo without .github/bstack-checks-fast.txt. --revert-undoes: the
-// builder's word that a revert undoes this tier 2 change, carried into the land command an answer gives. `wait` answers once
-// the checks on that head have ended, and pushes, starts and merges nothing. `clean` cleans up after a merged PR from any checkout, also when its worktree is gone.
+// build, the lint and the touched tests on this commit, in a repo without .github/bstack-checks-fast.txt. --owner-said: the
+// owner's yes to the question land asked about this head, written as a quote on the PR; on a head land asks nothing about, or has not
+// pushed before, it is not written. `wait` answers once the checks on that head have ended, and pushes, starts and merges nothing. `clean` cleans up after a merged PR from any checkout, also when its worktree is gone.
 // stdout is one JSON object { state, next, ... }, next one of judge, wait, fix, land, owner, done;
 // `land` means that the only step is to run `command`, which is land again. Exit 0: an answer. Exit 1: GitHub
 // did not answer or refused. Exit 2: land refused the input.
@@ -34,14 +34,14 @@ import { askGate, askGateInTurn, patiently, settled, squash, unreachable } from 
 import { blockingOnHead, ciState, judgedResults, whyLooser } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
-import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
+import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, shaOf, unprovenText } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
 
 const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
 const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(SELF), 'checks.mjs').replace(/\\/g, '/');
-const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--revert-undoes] | land.mjs wait <pr> <head> [--revert-undoes] | land.mjs clean <pr>';
+const USAGE = 'usage: land.mjs [--body <file>] [--title "<type(scope): subject>"] [--base <branch>] [--fast-passed] [--owner-said "<words>"] | land.mjs wait <pr> <head> | land.mjs clean <pr>';
 const TITLE_MAX = 72;
 const TITLE = /^(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(?:\([^()]+\))?!?: \S.*$/;
 const SECTIONS = ['Request', 'Verification'];
@@ -63,17 +63,17 @@ class Stop extends Error {
 }
 const refuse = (...problems) => { throw new Stop({ state: 'refused', next: 'fix', problems }, 2); };
 const fix = (state, more) => { throw new Stop({ state, next: 'fix', ...more }); };
-const runLand = (state, ctx, why) => ({ state, next: 'land', command: again(ctx), why });
+const runLand = (state, why) => ({ state, next: 'land', command: AGAIN, why });
 const askOwner = (state, question, more) => ({ state, next: 'owner', question, ...more });
 const short = sha => sha.slice(0, 7);
-const again = ({ revertUndoes }) => `node "${SELF}"${revertUndoes ? ' --revert-undoes' : ''}`;
+const AGAIN = `node "${SELF}"`;
+const OWNER_SAID = `${AGAIN} --owner-said "<the owner's words>"`;
 
 export function parseArgs(argv) {
   if (argv[0] === 'wait') {
-    const [, pr, head, ...flags] = argv;
-    const revertUndoes = flags.length === 1 && flags[0] === '--revert-undoes';
-    if (!(flags.length === 0 || revertUndoes) || !/^[1-9]\d*$/.test(pr) || !/^[0-9a-f]{40}$/.test(head)) refuse(USAGE);
-    return { command: 'wait', pr: Number(pr), head, 'revert-undoes': revertUndoes };
+    const [, pr, head] = argv;
+    if (argv.length !== 3 || !/^[1-9]\d*$/.test(pr) || !/^[0-9a-f]{40}$/.test(head)) refuse(USAGE);
+    return { command: 'wait', pr: Number(pr), head };
   }
   if (argv[0] === 'clean') {
     if (argv.length !== 2 || !/^[1-9]\d*$/.test(argv[1])) refuse(USAGE);
@@ -81,12 +81,13 @@ export function parseArgs(argv) {
   }
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
-    const name = /^--(body|title|base|fast-passed|revert-undoes)$/.exec(argv[i])?.[1];
+    const name = /^--(body|title|base|fast-passed|owner-said)$/.exec(argv[i])?.[1];
     if (!name || name in opts) refuse(name ? `--${name} is repeated` : USAGE);
-    if (name === 'fast-passed' || name === 'revert-undoes') opts[name] = true;
+    if (name === 'fast-passed') opts[name] = true;
     else if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) refuse(USAGE);
     else opts[name] = argv[++i];
   }
+  if (opts['owner-said']?.trim() === '') refuse('--owner-said is empty: give the owner\'s own words');
   return opts;
 }
 
@@ -274,12 +275,11 @@ function verdictOf(ctx, deps) {
   const looser = passed && whyLooser(ctx.risk, { ...pr, baseRefName: ctx.baseName, results }, from, { gh, repo: ctx.repo, extraPaths: ctx.risk.extraPaths });
   if (capped || latest?.result === 'UNPROVEN' || looser) {
     const comments = ownComments(ctx, gh);
-    const okd = carriedFrom(ctx, sha => userOkFor(comments, sha), deps);
-    if ((okd && (passed || capped || isAncestor(deps.git, from, okd))) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
-    const okLine = `the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`;
-    if (capped) return { owner: askOwner('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it? To merge, ${okLine}`, { findings: openFindings(pr, ctx, gh) }) };
-    if (!passed) return { owner: askOwner('unproven', unprovenText(latest.missing, ctx.head)) };
-    return { result: latest.result, owner: askOwner('owner-ok', `${looser} Ask the owner once, in plain language, what gets looser and what stays; the judge's comment on the PR says why. To agree, ${okLine}`) };
+    if (ownerOkFor({ comments, results }, ctx.head, from) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
+    const ask = (state, question, more) => ({ owner: askOwner(state, question, { why: 'a yes in the chat is enough: put the owner\'s words in the command, which records them on the PR and goes on', command: OWNER_SAID, ...more }) });
+    if (capped) return ask('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it?`, { findings: openFindings(pr, ctx, gh) });
+    if (!passed) return ask('unproven', unprovenText(latest.missing));
+    return { result: latest.result, ...ask('owner-ok', `${looser} Ask the owner once, in plain language, what gets looser and what stays; the judge's comment on the PR says why.`) };
   }
   if (!latest) return { needed: true };
   if (latest.result === 'FAIL' || blockingOnHead(results, from).length) return { result: 'FAIL', findings: openFindings(pr, ctx, gh) };
@@ -375,7 +375,7 @@ function runFast(commands, deps) {
 const READY = 'ready-to-merge';
 
 // --- the answer -----------------------------------------------------------------------------------------------------
-const waitCall = ({ pr, head, revertUndoes }) => ({ command: `node "${SELF}" wait ${pr} ${head}${revertUndoes ? ' --revert-undoes' : ''}`, background: true });
+const waitCall = ({ pr, head }) => ({ command: `node "${SELF}" wait ${pr} ${head}`, background: true });
 
 // Where land decides whether the judge runs beside the checks: why it waits for them, or null when the two run together.
 function judgeAfterChecks(ctx, view, checks) {
@@ -397,12 +397,12 @@ function unposted(ctx, run, { git }) {
   const description = resultIn(fs.readFileSync(run.log, 'utf8'));
   const failed = / failed: /.test(description) ? { failed: ownFailure({ ...run, description }) } : {};
   const now = git(['rev-parse', 'HEAD']).trim();
-  if (now !== ctx.head) return { state: failed.failed ? 'checks-failed' : 'head-moved', next: 'fix', ...failed, command: again(ctx), why: `the worktree is at ${short(now)}, so the checks of ${short(ctx.head)} posted no result: land pushes and checks the new commit` };
+  if (now !== ctx.head) return { state: failed.failed ? 'checks-failed' : 'head-moved', next: 'fix', ...failed, command: AGAIN, why: `the worktree is at ${short(now)}, so the checks of ${short(ctx.head)} posted no result: land pushes and checks the new commit` };
   return { state: 'checks-not-posted', next: 'fix', ...failed, command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: decisiveLines(run.log, { failed: true }), why: 'the checks ended without a status on the head: run this command once the reason is gone' };
 }
 
-function greenAnswer(ctx) {
-  return runLand(READY, ctx, 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up');
+function greenAnswer() {
+  return runLand(READY, 'the checks are green and no verdict is missing: land gets a fresh base, merges and cleans up');
 }
 
 function answerFor(ctx, view, checks, verdict, deps) {
@@ -421,7 +421,7 @@ function answerFor(ctx, view, checks, verdict, deps) {
   if (verdict.owner) return verdict.owner;
   if (verdict.result === 'FAIL') return { state: 'judged-fail', next: 'fix', findings: verdict.findings };
   if (verdict.needed) return { state: 'checks-green', next: 'judge', judge: judge(), why: once };
-  return greenAnswer(ctx);
+  return greenAnswer();
 }
 
 const closedPr = ctx => new Stop(askOwner('pr-closed', `PR #${ctx.pr} was closed without a merge. Reopen it, or drop the branch?`, factsOf(ctx)));
@@ -434,7 +434,7 @@ async function settledView(ctx, deps) {
   }
   if (view.state === 'MERGED') return view;
   if (view.state !== 'OPEN') throw closedPr(ctx);
-  if (view.headRefOid !== ctx.head) throw new Stop({ ...runLand('head-moved', ctx, `the head of the PR is ${short(view.headRefOid)}, not ${short(ctx.head)}: land goes on from the new one`), ...factsOf(ctx), remote: view.headRefOid });
+  if (view.headRefOid !== ctx.head) throw new Stop({ ...runLand('head-moved', `the head of the PR is ${short(view.headRefOid)}, not ${short(ctx.head)}: land goes on from the new one`), ...factsOf(ctx), remote: view.headRefOid });
   return view;
 }
 
@@ -451,12 +451,18 @@ async function look(ctx, view, deps) {
 
 // --- the merge and the clean-up ---------------------------------------------------------------------------------------
 
-// Whether a revert undoes a tier 2 change is no fact a script can read, so the builder says it or the owner decides.
-function revertQuestion(ctx, deps) {
-  if (ctx.risk.tier !== 2 || ctx.revertUndoes) return null;
-  const comments = ownComments(ctx, deps.gh);
-  if (carriedFrom(ctx, sha => userOkFor(comments, sha), deps)) return null;
-  return askOwner('revert-unknown', `This is a tier 2 change (${ctx.risk.reasons.slice(0, 3).join('; ')}). Merge it although a revert cannot undo it? If so, the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`, { why: 'a change a revert does undo needs no owner: then run the command', command: again({ revertUndoes: true }) });
+const recordOwner = ({ url }, head, words, { gate }) => gate.postComment(process.cwd(), url, ownerOkBody(head, words));
+
+// The merge of the base that land just made keeps the owner's answer when the PR's own diff stays the same. When GitHub refuses
+// the comment the merge goes, so that the next run makes both.
+function keepOwnerAnswer(ctx, words, deps) {
+  const { git } = deps;
+  const head = git(['rev-parse', 'HEAD']).trim();
+  if (!sameChange(diffOf(git, ctx.base, ctx.head), diffOf(git, ctx.base, head), tierZeroDocs(ctx.risk.extraPaths)).same) return;
+  try { recordOwner(ctx, head, words, deps); } catch (e) {
+    git(['reset', '-q', '--hard', ctx.head]);
+    throw e;
+  }
 }
 
 const fetchBase = (baseName, { git }) => git(['fetch', '-q', 'origin', `+refs/heads/${baseName}:refs/remotes/origin/${baseName}`]);
@@ -466,24 +472,24 @@ async function freshBase(ctx, opts, deps) {
   const { git } = deps;
   if (viewPr(ctx, deps).state === 'MERGED') return clean(ctx, deps);
   needFreeTree(ctx, deps);
+  const words = ownerWordsOn(ownComments(ctx, deps.gh), ctx.head);
   try { git(['merge', '-q', '--no-edit', ctx.base]); } catch (e) {
     const files = linesOf(attempt(() => git(['diff', '--name-only', '--diff-filter=U']), '')).filter(Boolean);
     attempt(() => git(['merge', '--abort']));
     if (!files.length) throw e;
     fix('conflict', { ...factsOf(ctx), ...conflictAnswer(ctx.baseName, files) });
   }
+  if (words) keepOwnerAnswer(ctx, words, deps);
   const answer = await ship(opts, deps);
-  return answer.next === 'wait' ? { ...answer, then: again(ctx) } : answer;
+  return answer.next === 'wait' ? { ...answer, then: AGAIN } : answer;
 }
 
 async function merge(ctx, opts, deps) {
-  const question = revertQuestion(ctx, deps);
-  if (question) return { ...question, ...factsOf(ctx) };
   if (!hasBaseTip(ctx, deps)) return freshBase(ctx, opts, deps);
   needFreeTree(ctx, deps);
   if (!deps.env.T3CODE_THREAD_ID && !deps.env.CLAUDE_CODE_SESSION_ID) return { state: 'session-unknown', next: 'fix', command: `gh pr merge ${ctx.pr} -R ${ctx.repo} --squash --match-head-commit ${ctx.head}`, why: 'no session id is in the environment, so land cannot tell the merge gate who asks. Run this command in a call of its own, where the guard reads the session, then land again for the clean-up', ...factsOf(ctx) };
   const { reason, busy, held, posted } = await askGateInTurn(ctx, deps);
-  if (busy) return { state: 'other-merge-running', next: 'wait', command: again(ctx), background: true, why: reason, ...factsOf(ctx) };
+  if (busy) return { state: 'other-merge-running', next: 'wait', command: AGAIN, background: true, why: reason, ...factsOf(ctx) };
   const refused = reason ?? (held ? squash(ctx, held, deps, posted) : null);
   if (refused) {
     fetchBase(ctx.baseName, deps);
@@ -493,7 +499,7 @@ async function merge(ctx, opts, deps) {
   if (view.state === 'MERGED') return clean(ctx, deps);
   if (view.state === 'CLOSED') throw closedPr(ctx);
   if (refused) return { state: reason ? 'merge-refused' : 'merge-failed', next: 'fix', why: refused, ...factsOf(ctx) };
-  return { state: 'merge-not-seen', next: 'wait', command: again(ctx), background: true, why: `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`, ...factsOf(ctx) };
+  return { state: 'merge-not-seen', next: 'wait', command: AGAIN, background: true, why: `the merge was sent and GitHub shows the PR as ${view.state.toLowerCase()}`, ...factsOf(ctx) };
 }
 
 // GitHub closes a ticket a moment after the merge.
@@ -558,7 +564,7 @@ async function ship(opts, deps) {
   const before = prOfBranch({ ...home, ...at }, opts.base, deps);
   if (before?.state === 'MERGED') return clean({ ...home, pr: before.number }, deps);
   const text = textFor(opts, before, deps);
-  let ctx = { ...contextOf(at, home, opts.base ?? before?.baseRefName ?? home.defaultBranch, deps), pr: before?.number, url: before?.url, fastPassed: Boolean(opts['fast-passed']), revertUndoes: Boolean(opts['revert-undoes']) };
+  let ctx = { ...contextOf(at, home, opts.base ?? before?.baseRefName ?? home.defaultBranch, deps), pr: before?.number, url: before?.url, fastPassed: Boolean(opts['fast-passed']) };
   if (deps.git(['rev-list', '--count', `${ctx.base}..${ctx.head}`]).trim() === '0') refuse(`${at.branch} has no commit that ${ctx.baseName} lacks`);
   const pushed = remoteHead(ctx, deps) === ctx.head;
   const files = conflicts(ctx, deps);
@@ -582,6 +588,7 @@ async function ship(opts, deps) {
     needFreeTree(ctx, deps);
     startChecks(ctx, ctx.fastPassed, deps);
   }
+  if (pushed && opts['owner-said'] && verdictOf(ctx, deps).owner) recordOwner(ctx, ctx.head, opts['owner-said'], deps);
   let { answer } = await look(ctx, view, deps);
   if (NOT_YET.has(answer.state)) {
     const { reason, held } = askGate(ctx, deps);
@@ -598,18 +605,18 @@ const NOT_YET = new Set(['checks-failed', 'checks-green', 'judged-fail']);
 
 async function unmergedView(ctx, deps) {
   const view = await settledView(ctx, deps);
-  if (view.state === 'MERGED') throw new Stop({ ...runLand('merged', ctx, 'the PR is merged: land cleans up'), ...factsOf(ctx) });
+  if (view.state === 'MERGED') throw new Stop({ ...runLand('merged', 'the PR is merged: land cleans up'), ...factsOf(ctx) });
   return view;
 }
 
-async function waitFor({ pr, head, 'revert-undoes': revertUndoes }, deps) {
+async function waitFor({ pr, head }, deps) {
   const home = repoHere(deps);
-  const seen = await unmergedView({ repo: home.repo, pr, head, revertUndoes, url: `https://github.com/${home.repo}/pull/${pr}` }, deps);
-  const ctx = { ...contextOf({ head }, home, seen.baseRefName, deps), pr, url: seen.url, revertUndoes };
+  const seen = await unmergedView({ repo: home.repo, pr, head, url: `https://github.com/${home.repo}/pull/${pr}` }, deps);
+  const ctx = { ...contextOf({ head }, home, seen.baseRefName, deps), pr, url: seen.url };
   const from = deps.now();
   for (;;) {
     const { checks, answer } = await patiently(async () => look(ctx, await unmergedView(ctx, deps), deps), from, deps);
-    if (['none', 'lost'].includes(checks.status)) return { ...answer, ...runLand('checks-lost', ctx, 'no checks run on this head any more: land starts them again') };
+    if (['none', 'lost'].includes(checks.status)) return { ...answer, ...runLand('checks-lost', 'no checks run on this head any more: land starts them again') };
     if (checks.unseen && deps.now() - from > NO_CHECK_MS) return { ...answer, state: 'no-checks', next: 'fix', command: undefined, why: 'no workflow has reported on this head for five minutes' };
     if (checks.status !== 'running' || answer.next === 'owner' || answer.state === 'conflict' || deps.now() - from > WAIT_MS) return answer;
     await deps.pause(checks.local ? LOCAL_POLL_MS : GITHUB_POLL_MS);

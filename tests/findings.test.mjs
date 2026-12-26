@@ -135,7 +135,7 @@ test('UNPROVEN names what was missing in the block; notes keep it UNPROVEN, a co
   assert.match(restated('bstack:judge', report('No simulator.', [unrun], judgeLine('UNPROVEN'))), /UNPROVEN needs the object form with missing/);
   assert.match(restated('bstack:judge', report('No simulator.', { findings: [], missing: ' ' }, judgeLine('UNPROVEN'))), /UNPROVEN needs the object form with missing/);
   const out = handle({ agent_type: 'bstack:judge', last_assistant_message: report('Could not run it.', { findings: [], missing: 'an iPhone simulator (Xcode)' }, judgeLine('UNPROVEN')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
-  assert.match(out.post.body, /Owner: the proof could not be run here: an iPhone simulator \(Xcode\); run the judge on a machine that has it, or give the owner's OK line/);
+  assert.match(out.post.body, /Owner: the proof could not be run here: an iPhone simulator \(Xcode\); run the judge on a machine that has it, or merge it unproven\?/);
   assert.match(out.post.body, /Nothing is asked of the builder/);
   assert.deepEqual(latestFor('judge', [{ body: out.post.body }], SHA), { result: 'UNPROVEN', missing: 'an iPhone simulator (Xcode)' });
 });
