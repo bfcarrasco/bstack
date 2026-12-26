@@ -44,7 +44,7 @@ test('labels is idempotent', () => {
   assert.equal(calls.length, 1);
 });
 
-test('next under a parent keeps sub-issue order and skips closed, claimed and blocked tickets, and questions', () => {
+test('next under a parent keeps sub-issue order and skips closed, claimed and blocked tickets', () => {
   const issues = {
     11: issue(11, { assignees: ['me'] }),
     12: issue(12, { blockedBy: [[11, 'OPEN']] }),

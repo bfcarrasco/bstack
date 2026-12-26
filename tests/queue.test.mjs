@@ -547,10 +547,10 @@ test('#603: a repo that is not marked internal starts one ticket, and none of it
   }
 });
 
-test('#603: tickets of two specs, of none, or of a parent that is no spec never share a batch', () => {
+test('#603: tickets of two specs, of none, or of a map never share a batch', () => {
   assert.deepEqual(batches(queueOf([ticketIssue(1), ticketIssue(2, { spec: 91 }), ticketIssue(3)])), [[1, 3]]);
   assert.deepEqual(batches(queueOf([ticketIssue(1, { spec: null }), ticketIssue(2, { spec: null })])), [1]);
-  assert.deepEqual(batches(queueOf(ready(1, 2), { specLabels: ['enhancement'] })), [1]);
+  assert.deepEqual(batches(queueOf(ready(1, 2), { specLabels: ['plan:map'] })), [1]);
 });
 
 test('#603: every pair in a batch shares an area, so tickets apart start in lanes of their own', () => {
