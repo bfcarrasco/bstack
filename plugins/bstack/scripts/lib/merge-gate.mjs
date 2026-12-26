@@ -1,18 +1,17 @@
-// The merge gate: gh pr merge passes only for a head that contains the tip of its base branch, one merge at a time per
-// repo, with green CI and a verdict for the head SHA, or one carried across merge-ins of the base branch that left the PR
-// diff unchanged; at tier 2 the judge must have judged it at tier 2. A PR below tier 2 in an internal repo needs no verdict
+// The merge gate: gh pr merge passes only for a head that has the changes of its base branch that matter for it, one merge at a
+// time per repo, with green CI and a verdict for the head SHA, or one carried across merge-ins of the base branch that left the
+// PR diff unchanged; at tier 2 the judge must have judged it at tier 2. A PR below tier 2 in an internal repo needs no verdict
 // when risk-tier.mjs says it takes the fast lane: a scheduled batch judges it after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT } from './shell.mjs';
-import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, loosensAnswers, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, resultOn, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
-import { firstLine, repoOfUrl } from './pending.mjs';
-import { PLAIN_BRANCH, prMergeInChain, sameChange } from './carry.mjs';
+import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, newestOn, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, readFindings, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
+import { firstLine, repoOfUrl, transient } from './pending.mjs';
+import { PLAIN_BRANCH, prMergeInChain, sameChange, whyMergeBase } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
-import { BROWSER_CONTEXT, CHECKS_CONTEXT } from './checks-context.mjs';
+import { BROWSER_CONTEXT } from './checks-context.mjs';
 import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, fastLane } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
-import { fullCheckBasis, fullRunOf } from './fast-checks.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
 
@@ -96,7 +95,7 @@ export function mergeCheck({ pr: selector, repo, expectedHead, cwd }, deps) {
   let lock;
   try { lock = deps.mergeLock.take(lockRepo, { pr: pr.url, head: pr.headRefOid, call: deps.call }, holder => JSON.parse(deps.gh(cwd, ['pr', 'view', holder.pr, '--json', 'state'])).state !== 'OPEN'); }
   catch (e) { return `bstack could not take the merge lock of ${lockRepo} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-  if (lock.busy) return mergeBusy(lockRepo, lock.busy, pr);
+  if (lock.busy) return mergeBusy(lockRepo, lock.busy);
   let passed = false;
   try {
     const reason = gate(pr, repo, cwd, deps);
@@ -107,98 +106,79 @@ export function mergeCheck({ pr: selector, repo, expectedHead, cwd }, deps) {
   }
 }
 
-const mergeBusy = (repo, holder, pr) => `Another merge in ${repo} holds the merge lock (${holder.pr}, head ${String(holder.head ?? '').slice(0, 7)}): bstack merges one PR at a time per repo. Wait a minute and retry. Once it has merged, ${pr.baseRefName} has a new tip: git fetch origin ${pr.baseRefName}, merge origin/${pr.baseRefName} into the branch, push, let the checks run on the new head, then merge.`;
+const mergeBusy = (repo, holder) => `Another merge in ${repo} holds the merge lock (${holder.pr}, head ${String(holder.head ?? '').slice(0, 7)}): bstack merges one PR at a time per repo. Wait a minute and retry.`;
 
-// A head that lacks a commit of its base branch was checked and judged without it: a merge that GitHub
-// shows as clean can still break the base (#349). Fails closed when GitHub does not answer. Null, or why not.
-function staleBase(pr, repo, cwd, deps) {
+// What the base branch changed since the PR left it. ahead: its commits that the head lacks.
+const BASE_CHANGES = '{ahead: .ahead_by, paths: [.files[] | .filename, (.previous_filename // empty)]} | tojson';
+
+// The checks and the verdict of a head without some change of its base branch can miss what the two break together (#349). Fails
+// closed when GitHub does not answer. Null, or why not.
+function staleBase(pr, own, repo, cwd, deps) {
   const base = pr.baseRefName;
   const short = pr.headRefOid.slice(0, 7);
-  if (!PLAIN_BRANCH.test(base ?? '')) return `The base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is, so bstack cannot check that ${short} contains its tip. The gate fails closed.`;
-  let behind;
-  let tip;
-  try { [behind, tip] = String(deps.gh(cwd, ['api', `repos/${repo}/compare/${base}...${pr.headRefOid}`, '--jq', '[.behind_by, .base_commit.sha] | @tsv'])).trim().split('\t'); }
-  catch (e) { return `bstack could not read whether ${short} contains the tip of ${base} (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-  if (behind === '0') return null;
-  if (!/^\d+$/.test(behind ?? '')) return `bstack could not read whether ${short} contains the tip of ${base} (GitHub answered ${JSON.stringify(behind)}). Retry the merge; the gate fails closed.`;
-  return `Head ${short} lacks ${behind} commit${behind === '1' ? '' : 's'} of ${base} (tip ${String(tip).slice(0, 7)}): its checks and verdict prove the head, not what would land on ${base}. Get a fresh base: git fetch origin ${base}, merge origin/${base} into the branch, push, let the checks run on the new head (node "${CHECKS_SCRIPT}" in a repo with .github/bstack-checks.txt runs only its fast tier when the merge left the PR diff unchanged), then merge again. The verdict carries across that merge-in.`;
-}
-
-// A fast bstack/checks run on the head counts only while it builds on a full run of the same PR diff
-// that only merges of the base branch follow.
-function fastChecksRefused(pr, repo, extraPaths, cwd, deps) {
-  const run = (pr.statusCheckRollup ?? []).find(c => c.context === CHECKS_CONTEXT && c.state === 'SUCCESS' && fullRunOf(c.targetUrl));
-  if (!run) return null;
-  const short = pr.headRefOid.slice(0, 7);
-  let basis;
-  try { basis = fullCheckBasis(args => deps.gh(cwd, ['api', ...args]), repo, pr, tierZeroDocs(extraPaths)); }
-  catch (e) { return `bstack could not check the full run the fast ${CHECKS_CONTEXT} on ${short} builds on (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-  if (basis.refused) return `The ${CHECKS_CONTEXT} on ${short} ran only the fast tier, and it does not stand in for the full list: ${basis.refused}. Run node "${CHECKS_SCRIPT}" --full on the head.`;
-  return null;
+  const unread = why => `bstack could not read what ${base} changed that ${short} lacks (${why}). Retry the merge; the gate fails closed.`;
+  if (!PLAIN_BRANCH.test(base ?? '')) return `The base branch name ${JSON.stringify(base)} cannot go into a GitHub API path as it is, so bstack cannot check what ${short} lacks of it. The gate fails closed.`;
+  let answer;
+  try { answer = JSON.parse(deps.gh(cwd, ['api', `repos/${repo}/compare/${pr.headRefOid}...${base}`, '--jq', BASE_CHANGES])); }
+  catch (e) { return unread(firstLine(e)); }
+  if (answer?.ahead === 0) return null;
+  if (!Number.isInteger(answer?.ahead) || !Array.isArray(answer.paths)) return unread(`GitHub answered ${JSON.stringify(answer)}`);
+  const why = whyMergeBase(own, answer.paths);
+  return why && `Head ${short} lacks ${answer.ahead} commit${answer.ahead === 1 ? '' : 's'} of ${base}, and ${base} has to be merged in first: ${why}. git fetch origin ${base}, merge origin/${base} into the branch, push, let the checks run on the new head (node "${CHECKS_SCRIPT}" in a repo with .github/bstack-checks.txt), then merge again. The verdict carries when the PR diff stays the same.`;
 }
 
 function gate(pr, repo, cwd, deps) {
   const sha = pr.headRefOid;
   const short = sha.slice(0, 7);
-  const stale = staleBase(pr, repoOfUrl(pr.url), cwd, deps);
-  if (stale) return stale;
-
   const assessed = prRisk(pr, repo, cwd, deps);
   if (assessed.refused) return assessed.refused;
-  const { prRepo, extraPaths, exposure, risk, plan } = assessed;
-  const ci = ciState(pr.statusCheckRollup);
+  const { diff, prRepo, extraPaths, exposure, risk, plan } = assessed;
   if (risk.tier === 0) return postDocsOnly(pr, cwd, deps);
+  const stale = staleBase(pr, parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean), prRepo, cwd, deps);
+  if (stale) return stale;
 
+  const ci = ciState(pr.statusCheckRollup);
   if (!ci.ok) return `CI is not green on ${short}: ${ci.detail}. node "${CHECKS_SCRIPT}" posts the status for the pushed head; a workflow is watched with gh pr checks ${pr.url} --watch. Flaky: rerun once. Caused by the change: fix it. Never weaken the check.`;
-  const fastRefused = fastChecksRefused(pr, prRepo, extraPaths, cwd, deps);
-  if (fastRefused) return fastRefused;
   const judgeRow = rowFor('judge', { tier: risk.tier, riskPath: plan.riskPath });
   if (!judgeRow || judgeRow.needed === false) return null;
 
   const why = risk.reasons.length ? ` (${risk.reasons.slice(0, 3).join('; ')})` : '';
   try { pr.results = judgedResults(pr, prRepo, args => deps.gh(cwd, args)); }
   catch (e) { return unreadStatuses(pr, e); }
-  const commented = pr.comments.map(commentResult).filter(Boolean);
+  const commented = pr.comments.flatMap(c => { const result = commentResult(c); return result ? [{ ...result, body: c.body }] : []; });
   const rounds = blockingRounds(pr.results);
   // A FAIL whose status GitHub refused is only in its comment.
   pr.results.unshift(...commented.filter(r => r.result === 'FAIL'));
   const gh = args => deps.gh(cwd, args);
   const diffAt = diffReader(pr, prRepo, gh);
-  const capped = rounds >= ROUND_CAP;
   const verdict = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure, diffAt });
   const from = verdict.from?.slice(0, 7);
-  const ownerOk = ownerOkFor(pr, sha, verdict.from);
+  let failed = null;
+  try { failed = verdict.result && openFail(pr, { diffAt, isDocs: tierZeroDocs(extraPaths), reportOf: r => r.body ?? commentText(prRepo, r.comment, pr.account, gh) }); }
+  catch (e) { return `bstack could not check whether a FAIL on ${pr.url} is still open (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
+  const ownerOk = ownerOkFor(pr, sha, verdict.from, failed);
   const allow = (by = ownerOk ? 'owner' : null) => {
     postCarried(pr, verdict, cwd, deps);
     return postOk(pr, verdict, by, cwd, deps);
   };
-  const atCap = () => {
-    const by = ownerOk ? 'owner' : orchestratorOkFor(pr.comments, sha) ? 'orchestrator' : null;
-    const refused = by === 'orchestrator' ? failedConditions(CAP_RISK_CONDITIONS, assessed) : [];
-    if (by && !refused.length) return allow(by);
-    const notHeld = refused.length ? ` The orchestrator's OK on ${short} does not hold: ${refused.join('; ')}.` : '';
-    return `${rounds} rounds found blocking findings: stop and report to the user what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${notHeld} The guard merges ${short} only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
-  };
-  const unreadAtCap = () => `${rounds} rounds found blocking findings, and no verdict counts for head ${short}.${verdict.note} ${verdict.unread.cutOff
-    ? 'No OK lets it through while bstack cannot tell which verdict carries: stop and report to the user; a lane stops with state capped and its open findings, and asks no one.'
-    : 'Retry the merge; the gate fails closed.'}`;
-  if (capped && !verdict.result) return verdict.unread ? unreadAtCap() : atCap();
+  const capped = rounds >= ROUND_CAP;
+  const orchestrated = capped && !ownerOk && orchestratorOkFor(pr.comments, sha);
+  const notHeld = orchestrated ? failedConditions(CAP_RISK_CONDITIONS, assessed) : [];
+  const okAtCap = capped && ownerOk ? 'owner' : orchestrated && !notHeld.length ? 'orchestrator' : null;
+  const refusedOk = notHeld.length ? ` The orchestrator's OK on ${short} does not hold: ${notHeld.join('; ')}.` : '';
   if (!verdict.result) {
+    if (okAtCap && !verdict.unread) return allow(okAtCap);
     const lane = laneOf(pr, assessed, commented, cwd, deps);
     if (lane.open) return markFastLane(pr, prRepo, cwd, deps);
-    return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
+    return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''}${refusedOk} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   }
-  if (!capped) {
-    let failed;
-    try { failed = openFail(pr, verdict, { diffAt, isDocs: tierZeroDocs(extraPaths) }); }
-    catch (e) { return `bstack could not check whether a FAIL on an earlier commit of ${pr.url} is still open (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-    if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and it stays open until a commit changes the PR diff or a later judge passes it. Fix it, push, and run bstack:judge again.`;
-    if (risk.tier === 2 && verdict.result.tier !== 2) return `Tier 2${why}: the verdict for ${from} did not judge it at tier 2. Push a new head (an empty commit is enough) and run bstack:judge on it.`;
-  }
-  if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${from} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing)}`;
-  if (capped) return atCap();
+  if (failed && !capped) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and it stays open until a commit changes the PR diff or a later judge passes it and names each of its findings. Fix it, push, and run bstack:judge again; or dispute the finding in the PR text, with proof, and run bstack:judge again on this head.`;
+  if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${from} is UNPROVEN. Report this to the owner, and ask the builder for no fix.${failed ? ` The FAIL for ${failed.sha.slice(0, 7)} is also still open: name its findings.` : ''} Owner: ${unprovenText(verdict.result.missing)}`;
+  if (failed && okAtCap) return allow(okAtCap);
+  if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and ${rounds} rounds found blocking findings: stop and report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${refusedOk} Going on is a choice: one more round, a smaller change, or closing the PR. The guard merges ${short} as it is only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
+  if (risk.tier === 2 && verdict.result.tier !== 2) return `Tier 2${why}: the verdict for ${from} did not judge it at tier 2. Run bstack:judge on ${pr.url} again.`;
   let looser;
-  try { looser = whyLooser(plan, pr, verdict.from, { gh, repo: prRepo, extraPaths, diffAt }); }
+  try { looser = whyLooser(plan, pr, verdict.from, { extraPaths, diffAt }); }
   catch (e) { return `bstack could not read what the judges said about whether ${pr.url} loosens a check (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
   if (looser && !ownerOk) return `${looser} The guard merges ${short} only after the owner's OK. ${RECORD_OK}`;
   return allow();
@@ -214,33 +194,54 @@ export function diffReader(pr, repo, gh) {
   };
 }
 
-// The newest FAIL on this PR diff, on whatever commit, that no later PASS on the same diff clears, or null. Throws when
-// GitHub does not answer.
-export function openFail(pr, verdict, { diffAt, isDocs }) {
-  const known = new Set([pr.headRefOid, verdict.from]);
-  const sameDiff = sha => known.has(sha) || !sameChange(diffAt(sha), diffAt(pr.headRefOid), isDocs).changed.length;
-  const newestFirst = pr.results.filter(r => r.result && r.result !== 'UNPROVEN').sort((a, b) => b.at - a.at || (a.result === 'FAIL' ? -1 : 1));
-  const decided = newestFirst.find(r => sameDiff(r.sha));
-  return [decided, verdict.result].find(r => r?.result === 'FAIL') ?? null;
+// The body of a judge's comment, empty when another account wrote it or GitHub refuses it. Throws when GitHub does not answer.
+export function commentText(repo, id, login, gh) {
+  try {
+    const { author, body } = JSON.parse(gh(['api', `repos/${repo}/issues/comments/${id}`, '--jq', '{author: .user.login, body} | tojson']));
+    return isAccount(author, login) ? String(body ?? '') : '';
+  } catch (e) {
+    if (transient(e)) throw e;
+    return '';
+  }
+}
+
+// The newest FAIL on this PR diff, on whatever commit, with a finding that no later judge of the same diff ruled on by its number,
+// or null. reportOf: the text of a result's comment. A FAIL whose findings cannot be read stays open. Throws when GitHub does not answer.
+export function openFail(pr, { diffAt, isDocs, reportOf }) {
+  const head = pr.headRefOid;
+  if (!pr.results.some(r => r.result === 'FAIL')) return null;
+  const sameDiff = r => r.sha === head || !sameChange(diffAt(r.sha), diffAt(head), isDocs).changed.length;
+  const decided = pr.results.filter(r => r.result).sort((a, b) => a.at - b.at || (a.result === 'FAIL') - (b.result === 'FAIL'));
+  const newest = decided.findLast(sameDiff);
+  if (newest?.result === 'FAIL') return newest;
+  let open = [];
+  for (const result of decided.filter(sameDiff)) {
+    if (result.result !== 'FAIL' && !open.length) continue;
+    const findings = (result.body || result.comment ? readFindings(reportOf(result)).findings : null) ?? [];
+    open = open.filter(o => !findings.some(f => f.id === o.id));
+    if (result.result !== 'FAIL') continue;
+    const blocking = findings.filter(blocks);
+    open.push(...(blocking.length ? blocking.map(f => ({ id: f.id, fail: result })) : [{ id: null, fail: result }]));
+  }
+  return open.at(-1)?.fail ?? null;
 }
 
 // Why a change to the safety checks counts as looser, so that the owner has to OK it, or null (#881). plan: gatePlan's. from: the
 // commit whose verdict counts for the head. Every judge of this PR diff has to have said no, on whatever commit: a later judge
 // never clears what an earlier one said, only a commit that changes the PR diff does. Throws when GitHub does not answer.
-export function whyLooser({ policyChange, alwaysLooser }, pr, from, { gh, repo, extraPaths, diffAt }) {
+export function whyLooser({ policyChange, alwaysLooser }, pr, from, { extraPaths, diffAt }) {
   if (alwaysLooser) return 'This PR changes the code or rule that decides who approves a change to the safety checks, which always counts as looser.';
   if (!policyChange) return null;
   const others = [...new Set(pr.results.filter(r => r.result && r.sha !== from).map(r => r.sha))];
   const headDiff = others.length ? diffAt(pr.headRefOid) : null;
   const sameDiff = others.filter(sha => sha === pr.headRefOid || !sameChange(diffAt(sha), headDiff, tierZeroDocs(extraPaths)).changed.length);
   const judged = [from, ...sameDiff];
-  const posted = judged.flatMap(sha => judgeHistory(sha, pr.url, { gh, repo }));
-  const said = loosensAnswers([...pr.results, ...posted], judged);
+  const said = loosensAnswers(pr.results, judged);
   if (loosensAnswers(pr.results, [from]).length && said.every(answer => answer === 'no')) return null;
   return `This PR changes ${RISK_PATHS} or ${EXPOSURE}, and ${said.includes('yes') ? 'a judge says it loosens a check' : 'a judge did not say whether it loosens a check, which counts as looser'}.`;
 }
 
-// Every judge result posted on a commit. judgedResults has only the newest: GitHub's GraphQL answer leaves out the replaced ones.
+// Every judge result posted on a commit: GitHub's GraphQL answer has only the newest.
 const HISTORY_LINES = `.[] | select(.context == "${JUDGE_CONTEXT}") | {context, description, targetUrl: .target_url, createdAt: .created_at} | tojson`;
 const judgeHistory = (sha, prUrl, { gh, repo }) => statusResults(String(gh(['api', '--paginate', `repos/${repo}/commits/${sha}/statuses?per_page=100`, '--jq', HISTORY_LINES]))
   .split(/\r?\n/).filter(Boolean).map(line => ({ ...JSON.parse(line), sha })), prUrl);
@@ -263,7 +264,7 @@ function laneOf(pr, { diff, prRepo, readPolicy, readFile, extraPaths }, commente
   return { open: true };
 }
 
-export const labelOf = r => `judge verdict ${r.result}`;
+const labelOf = r => `judge verdict ${r.result}`;
 
 // The label goes first: the batch finds its PRs by it alone.
 function markFastLane(pr, repo, cwd, deps) {
@@ -327,31 +328,19 @@ const CONTEXTS = 'status{contexts{context description targetUrl createdAt}}';
 const STATUSES_QUERY = `query($owner:String!,$name:String!,$number:Int!,$head:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$name){object(oid:$head){...on Commit{oid ${CONTEXTS}}} pullRequest(number:$number){commits(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{commit{oid ${CONTEXTS}}}}}}}`;
 const STATUS_LINES = '.data.repository | ([.object] + [.pullRequest.commits.nodes[].commit])[] | select(. != null) | .oid as $sha | (.status.contexts // [])[] | {sha: $sha} + . | tojson';
 
-// Judge results of a PR, read from the statuses on every commit of the PR and on its head. A commit whose newest one is
-// UNPROVEN gives its whole history, because that answer hides a FAIL before it. Throws when GitHub does not answer.
+// Judge results of a PR, read from the statuses on every commit of the PR and on its head. Each judged commit
+// gives its whole history, because a later result hides a FAIL before it. Throws when GitHub does not answer.
 export function judgedResults(pr, repo, gh) {
   const [owner, name] = String(repo).split('/');
   const out = gh(['api', 'graphql', '--paginate', '--jq', STATUS_LINES, '-f', `query=${STATUSES_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
     '-f', `head=${pr.headRefOid}`, '-F', `number=${pr.number}`]);
   const lines = new Set(String(out).split(/\r?\n/).filter(Boolean));
   const results = statusResults([...lines].map(line => JSON.parse(line)), pr.url);
-  const unproven = new Set(results.filter(r => r.result === 'UNPROVEN' && !r.old).map(r => r.sha));
-  return [...results, ...[...unproven].flatMap(sha => judgeHistory(sha, pr.url, { gh, repo }))];
+  const judged = new Set(results.filter(r => r.result && !r.old).map(r => r.sha));
+  return [...results, ...[...judged].flatMap(sha => judgeHistory(sha, pr.url, { gh, repo }))];
 }
 
 const unreadStatuses = (pr, e) => `bstack could not read the verdict statuses of ${pr.url} (${String(e.message ?? e).split('\n')[0]}). Retry the merge; the gate fails closed.`;
-
-// The FAIL still open for this head: its own, or one on an earlier commit that the head carries with the same PR diff (only
-// merges of the base branch followed it), as a result, or null. Throws when GitHub does not answer.
-export function openBlocking(pr, { cwd, deps, repo, extraPaths }) {
-  const head = pr.headRefOid;
-  const own = resultOn(pr.results, head);
-  if (own?.result === 'FAIL') return own;
-  if (/^PASS/.test(own?.result) || !pr.results.some(r => r.result === 'FAIL')) return null;
-  const diffAt = diffReader(pr, repo, args => deps.gh(cwd, args));
-  const earlier = prMergeInChain(args => deps.gh(cwd, ['api', ...args]), repo, pr.number, head).slice(1).map(sha => resultOn(pr.results, sha)).find(r => r && r.result !== 'UNPROVEN');
-  return earlier?.result === 'FAIL' && sameChange(diffAt(earlier.sha), diffAt(head), tierZeroDocs(extraPaths)).same ? earlier : null;
-}
 
 // --- results judged on an older head, carried across merge-ins of the base branch -------------------
 const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` and ${paths.length - 3} more` : '');
@@ -360,7 +349,7 @@ const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` 
 function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
   const head = pr.headRefOid;
   const base = pr.baseRefName;
-  const own = resultOn(pr.results, head);
+  const own = newestOn(pr.results, head);
   if (own) return { result: own, from: head };
   const judged = new Set(pr.results.filter(r => r.result).map(r => r.sha));
   if (!judged.size) return { result: null };
@@ -372,8 +361,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
     const readFile = ghFileReader(args => deps.gh(cwd, args), repo, from);
     const onFailedRead = e => { throw e; };
     const tierBefore = riskTier(diffAt(from), { extraPaths, exposure, readFile, onFailedRead }).tier;
-    if (risk.tier > tierBefore) return `the risk tier rose from ${tierBefore} to ${risk.tier}`;
-    return risk.tier === 2 && change.overlap.length ? `${base} changed ${shortList(change.overlap)}, which this tier 2 PR also changes` : null;
+    return risk.tier > tierBefore ? `the risk tier rose from ${tierBefore} to ${risk.tier}` : null;
   };
 
   const named = `The verdict on ${[...judged].map(s => s.slice(0, 7)).join(', ')} does not carry to ${head.slice(0, 7)}`;
@@ -383,7 +371,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
     if (!from) return { result: null, note: ` ${named}: the commits after it are not only merges of ${base}.` };
     const refused = refusedFor(from);
     if (refused) return { result: null, note: ` The verdict on ${from.slice(0, 7)} does not carry to ${head.slice(0, 7)}: ${refused}.` };
-    return { result: resultOn(pr.results, from), from };
+    return { result: newestOn(pr.results, from), from };
   } catch (e) {
     return { result: null, unread: e, note: ` ${named}: bstack could not check it (${firstLine(e)}); ${e.cutOff ? 'no retry helps' : 'a retry may be enough'}.` };
   }

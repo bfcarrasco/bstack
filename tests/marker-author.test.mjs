@@ -2,10 +2,11 @@
 // account gh is logged in as. Anyone who can comment on a PR can write one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide as guardDecide, saveJudgeBrief } from '../plugins/bstack/scripts/guard.mjs';
+import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { postedOn } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { commentBody, orchestratorOkBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { BASE_TIP, FREE_LOCK, commentRead, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { BASE_MERGED, FREE_LOCK, commentRead, isAccountRead, isBaseRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const HEAD = 'a'.repeat(40);
 const PR = 'https://github.com/o/r/pull/5';
@@ -35,7 +36,7 @@ function github({ statused = [], comments = [], account = OWN, diff = DIFF } = {
   const all = [...statused, ...comments];
   const posted = [];
   const gh = (_cwd, args) => {
-    if (isBaseRead(args)) return `0\t${BASE_TIP}\n`;
+    if (isBaseRead(args)) return BASE_MERGED;
     if (isAccountRead(args)) { if (account instanceof Error) throw account; return `${account}\n`; }
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, state: 'OPEN', headRefOid: HEAD, headRefName: 'fix/cart', baseRefName: 'main', statusCheckRollup: GREEN, comments: all });
     if (isStatusRead(args)) return resultStatuses(statused, PR, args);
@@ -91,17 +92,11 @@ test('#109: the merge is refused when the account cannot be read, whatever the P
 });
 
 test('#109: a judge report another account wrote is not read as the findings of its head', () => {
-  const OLD = 'b'.repeat(40);
-  const prompt = opts => {
-    let saved;
-    saveJudgeBrief({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:judge', prompt: 'PR 5 in o/r' }, cwd: '/repo' }, { ...github(opts), briefs: { save: (_session, _pr, text) => { saved = text; } } });
-    return saved;
-  };
-  const own = prompt({ statused: [judged(FAIL, { sha: OLD })] });
-  assert.match(own, /"id":"F1"/);
-  const stranger = prompt({ statused: [judged(FAIL, { sha: OLD, login: STRANGER })] });
-  assert.doesNotMatch(stranger, /Empty cart/);
-  assert.match(stranger, /judge the whole PR fresh/);
+  const asked = ({ gh }) => args => gh('/repo', args);
+  const read = login => postedOn({ number: 5, url: PR, headRefOid: HEAD }, 'o/r', asked(github({ statused: [judged(FAIL, { login })] })));
+  assert.deepEqual(read(OWN).open.map(f => f.id), ['F1']);
+  const stranger = read(STRANGER);
+  assert.deepEqual([stranger.open, stranger.unreadable], [[], true]);
 });
 
 test("#109: cap-ok refuses a judge report another account wrote, and an account it cannot read", () => {

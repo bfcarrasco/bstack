@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The orchestrator's OK at the round cap (#327): checks the conditions for the PR's head and, when all
-// hold, posts the bstack-orchestrator-ok comment the merge gate reads. Run it outside the PR's checkout.
+// hold, posts the bstack-orchestrator-ok comment the merge gate reads.
 //   cap-ok.mjs <pr> -R owner/repo [--follow-up F2=341 ...]
 // Exit 0: posted. Exit 1: refused, one line per failed condition. Exit 2: usage, or GitHub did not answer.
 import { realDeps } from './guard.mjs';

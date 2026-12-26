@@ -13,7 +13,7 @@ export function chainOf(git, base, head) {
 }
 
 // Whether a tip holds nothing the merged head lacks but merges of the base branch as git makes them by itself. Another
-// session can merge a PR while its own lane is getting a fresh base.
+// session can merge a PR while its own lane merges the base branch in.
 export function addsOnlyBase(git, base, merged, tip) {
   const asGitMerges = sha => git(['merge-tree', '--write-tree', '--no-messages', `${sha}^1`, `${sha}^2`]).trim() === git(['rev-parse', `${sha}^{tree}`]).trim();
   try {

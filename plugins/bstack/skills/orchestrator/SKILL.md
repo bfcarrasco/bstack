@@ -85,8 +85,10 @@ Ask owner questions at the end of the turn, one that several tickets share only 
 ## At the cap
 
 A `capped` lane hands over its PR, head and open findings. Choose one:
+- **One more round**: the open findings are few and their fix is clear. Send the lane on to fix them; a fresh judge follows, and its PASS merges without an OK.
+- **A smaller change**: the findings sit in one part that can wait. Send the lane on without that part, which gets its own issue.
 - **Another approach**: the findings show the approach is wrong. Close the PR with a comment naming the open findings, and start a fresh lane on the ticket (`model.mjs lane build <n> --failed <lanes so far>`) with a constraint naming the approach that failed.
-- **Merge with follow-up issues**: the open findings are real but smaller than what the change is worth. File one issue per open finding in the PR's repo, its body naming the PR URL and the finding id. Then, from outside the PR's checkout, run `node "<bstack scripts>/cap-ok.mjs" <pr> -R <owner/repo> --follow-up <id>=<issue> ...`. It posts the orchestrator's OK for the head only when the rounds reached the cap, the checks are green, the PR changes no policy file, a revert undoes it, and every open finding has its issue; otherwise it prints each condition that failed. Then send the lane: run land again.
+- **Merge with follow-up issues**: the open findings are real but smaller than what the change is worth. File one issue per open finding in the PR's repo. Then run `node "<bstack scripts>/cap-ok.mjs" <pr> -R <owner/repo> --follow-up <id>=<issue> ...`. It posts the orchestrator's OK for the head only when the rounds reached the cap, the checks are green, the PR changes no policy file, a revert undoes it, and every open finding has its issue; otherwise it prints each condition that failed. Then send the lane: run land again.
 - **Close the PR**: the change is not worth having.
 
 Never merge over an open finding about data loss, security or access: that goes to the owner, as does a refused OK that another approach cannot fix. A ticket whose acceptance criterion still fails stays open: before the merge, the lane replaces `Closes #<n>` in the PR body with `Part of #<n>` (`gh pr edit`; land puts a lost `Closes` back), and the ticket gets a comment naming the follow-up issues.

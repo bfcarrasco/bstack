@@ -65,11 +65,11 @@ export const CONTRACT = {
     lines: [`Q='mutation{deleteRepositoryRuleset(input:{})}'; gh api graphql -f query="$Q"`, `echo '{"query":"mutation{createCheckRun(input:{})}"}' | gh api graphql --input -`],
   },
   "6 the hook's own files": {
-    why: /merge locks are taken and freed only|Only the bstack guard writes what a judge/,
+    why: /merge locks are taken and freed only/,
     commands: [
       ['cp', 'x.json', `${HOOK}/merge-locks/o_r.json`],
       ['rm', `${HOOK}/merge-locks/o_r.json`],
-      ['tee', `${HOOK}/judge-briefs/s1__o_r__5.json`],
+      ['tee', `${HOOK}/merge-locks/o_r.json`],
       ['echo', '{}', '>', `${HOOK}/merge-locks/o_r.json`],
       ['echo', '{}', '>>', `${HOOK}/merge-locks/o_r.json`],
     ],

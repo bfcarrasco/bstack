@@ -183,7 +183,7 @@ test('a verdict is posted after a 30 s gh outage, with no agent rerun', () => {
   const clock = outage(30000);
   const out = deliver(reviewed(), { gh: retrying(clock.gh, { pause: clock.pause }), names: NO_NAMES });
   assert.match(out.systemMessage, /verdict posted/);
-  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
+  assert.deepEqual(clock.calls.map(a => a[1]), ['view', 'diff', 'comment', 'repos/o/r/statuses/' + SHA]);
 });
 
 test('a refused connection is retried like a timeout', () => {
@@ -246,8 +246,8 @@ test('#215: the hook posts the comment, then the result as a commit status on th
     };
     const out = deliver({ agent_type: agent, cwd: '/repo', last_assistant_message: report, agent_transcript_path: transcript([prompt('PR 7 in o/r.')]) }, { gh, names: NO_NAMES });
     assert.match(out.systemMessage, /verdict posted/);
-    assert.deepEqual(calls.map(a => a[1]), ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
-    assert.deepEqual(calls[4], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
+    assert.deepEqual(calls.map(a => a[1]), ['view', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]);
+    assert.deepEqual(calls[3], ['api', `repos/o/r/statuses/${SHA}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description} pr=7`, '-f', 'target_url=https://github.com/o/r/pull/7']);
   }
 });
 
@@ -255,9 +255,9 @@ test('#900: a verdict GitHub does not take is never kept: the session is told wh
   const NOTHING = 'Run a fresh bstack:judge agent for it.';
   const cases = [
     ['view', `Command failed: gh pr view 7\n${NO_DNS}`, /^bstack: nothing was posted for PR 7 in o\/r\. GitHub did not answer\./, NOTHING, ['view']],
-    ['comment', `Command failed: gh pr comment\n${GRAPHQL_EOF}`, /^bstack: nothing was posted for https:\/\/github\.com\/o\/r\/pull\/7\. GitHub did not answer \(/, NOTHING, ['view', 'graphql', 'diff', 'comment']],
-    ['comment', 'Command failed: gh pr comment\nGraphQL: Body is too long (addComment)', /^bstack: nothing was posted for .* GitHub refused the comment \(GraphQL: Body is too long/, NOTHING, ['view', 'graphql', 'diff', 'comment']],
-    [`repos/o/r/statuses/${SHA}`, 'gh: Server Error (HTTP 502)', /^bstack: only the comment was posted for .* GitHub did not answer \(/, `The merge gate does not read it: run a fresh bstack:judge agent for it.`, ['view', 'graphql', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]],
+    ['comment', `Command failed: gh pr comment\n${GRAPHQL_EOF}`, /^bstack: nothing was posted for https:\/\/github\.com\/o\/r\/pull\/7\. GitHub did not answer \(/, NOTHING, ['view', 'diff', 'comment']],
+    ['comment', 'Command failed: gh pr comment\nGraphQL: Body is too long (addComment)', /^bstack: nothing was posted for .* GitHub refused the comment \(GraphQL: Body is too long/, NOTHING, ['view', 'diff', 'comment']],
+    [`repos/o/r/statuses/${SHA}`, 'gh: Server Error (HTTP 502)', /^bstack: only the comment was posted for .* GitHub did not answer \(/, `The merge gate does not read it: run a fresh bstack:judge agent for it.`, ['view', 'diff', 'comment', `repos/o/r/statuses/${SHA}`]],
   ];
   for (const [failing, error, told, next, expected] of cases) {
     const calls = [];

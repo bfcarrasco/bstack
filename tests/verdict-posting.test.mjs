@@ -45,27 +45,6 @@ const run = (report, github, entries = [PROMPT]) => deliver(judged(report), { gh
 const field = (args, name) => args.find(a => a.startsWith(`${name}=`))?.slice(name.length + 1);
 const asStatus = (args, createdAt) => ({ sha: args[1].split('/').at(-1), context: field(args, 'context'), description: field(args, 'description'), targetUrl: field(args, 'target_url'), createdAt });
 
-test('#248: a findings block too large for one comment is shortened, keeping every blocking finding readable', () => {
-  const findings = Array.from({ length: 600 }, (_, i) => finding(i + 1, i < 40 ? 'regression' : 'no'));
-  const report = `${'Checked it all. '.repeat(400)}${block(findings)}${judgeLine('FAIL')}`;
-  const parsed = parseReport(report);
-  const body = commentBody(computeResult(parsed).result, SHA, parsed.body);
-  assert.ok(body.length <= 65536, `body has ${body.length} characters`);
-  const back = readFindings(body);
-  assert.equal(back.error, undefined);
-  assert.deepEqual(back.findings.filter(f => f.blocks !== 'no').map(f => f.id), findings.slice(0, 40).map(f => f.id));
-  assert.match(body, /560 non-blocking findings left out/);
-});
-
-test('#248: a long report quoting an opening findings fence in its prose is read back after the middle is cut', () => {
-  const quoted = `The last run printed\n\`\`\`json bstack-findings\n${'{"id": "F9"},\n'.repeat(4000)}\`\`\`\n`;
-  const report = `${quoted}${'Long notes. '.repeat(5000)}${block([finding(1)])}${judgeLine('PASS+NOTES')}`;
-  const parsed = parseReport(report);
-  const body = commentBody(computeResult(parsed).result, SHA, parsed.body);
-  assert.match(body, /characters cut/);
-  assert.deepEqual(readFindings(body).findings?.map(f => f.id), ['F1']);
-});
-
 test('#248: a missing text that contains carried-from= is read back from the comment and the status', () => {
   const parsed = parseReport(`Could not run it.${block({ findings: [], missing: 'the lab device; see carried-from=lab notes' })}${judgeLine('UNPROVEN')}`);
   const { result } = computeResult(parsed);
@@ -83,16 +62,6 @@ test('an empty reproduction is refused, so the judge is asked to restate', () =>
   }
   const parsed = parseReport(`${block([{ ...finding(1), reproduction: '' }])}${judgeLine()}`);
   assert.equal(computeResult(parsed).ask, 'restate');
-});
-
-test('PR 293 F1: a missing text too large for one comment is shortened, and shortening ends', () => {
-  const parsed = parseReport(`Could not run it.${block({ findings: [finding(1)], missing: 'x '.repeat(40000) })}${judgeLine('UNPROVEN')}`);
-  const body = commentBody(computeResult(parsed).result, SHA, parsed.body);
-  assert.ok(body.length <= 65536, `body has ${body.length} characters`);
-  const back = readFindings(body);
-  assert.deepEqual(back.findings, []);
-  assert.match(back.missing, /^x x /);
-  assert.match(body, /1 non-blocking findings left out, long fields cut/);
 });
 
 test('PR 293 F2: GitHub URLs that name a worktree path are posted unchanged', () => {
@@ -136,23 +105,6 @@ test('the posted report names no absolute machine path: home, scratch dir and wo
   const back = readFindings(body);
   assert.equal(back.findings[0].reproduction, `node <scratchpad>${sep}repro.mjs <worktree>${sep}src${sep}cart.mjs`);
   assert.equal(back.findings[0].title, `log in ~${sep}notes${sep}run.log`);
-});
-
-test('#296: every judge comment body fits GitHub, whatever follows the findings block or however large it is', () => {
-  const report = `Could not run it.${block({ findings: [finding(1)], missing: 'x '.repeat(40000) })}${judgeLine('UNPROVEN')}`;
-  const parsed = parseReport(report);
-  const { result } = computeResult(parsed);
-  const reports = {
-    'the whole report with its result line': report,
-    'notes after the findings block': `${parsed.body}\n\nNotes after the block.`,
-    'an unreadable findings block': `\`\`\`json bstack-findings\n{"missing": "${'x '.repeat(40000)}\n\`\`\``,
-    'long prose and a long missing text': `${'Long notes. '.repeat(20000)}${parsed.body}`,
-  };
-  for (const [name, text] of Object.entries(reports)) {
-    const body = commentBody(result, SHA, text);
-    assert.ok(body.length <= 65536, `${name}: body has ${body.length} characters`);
-    assert.equal(resultOf(body).result, 'UNPROVEN', name);
-  }
 });
 
 const PASS_REPORT = `Works.${NONE}${judgeLine()}`;

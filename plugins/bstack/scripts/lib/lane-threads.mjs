@@ -20,7 +20,7 @@ export function ticketsIn(ref) {
   return [first, ...more.map(n => `${first.slice(0, first.lastIndexOf('#'))}#${n}`)];
 }
 
-// Lanes that build into one shared target dir (CARGO_TARGET_DIR) wait on one lock and on each other's fresh base, so a
+// Lanes that build into one shared target dir (CARGO_TARGET_DIR) wait on one lock, so a
 // machine takes one of them unless a person or the orchestrator names --builders, which then raises both caps.
 export const BUILDERS = 3;
 export const SHARED_BUILDERS = 1;
