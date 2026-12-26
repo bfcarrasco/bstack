@@ -42,13 +42,15 @@ function printed(question) {
 
 const withText = text => ({ ...DANISH, why: text });
 
-test('a question that fits is printed ready to show, in its own language', () => {
+test('a question that fits is printed ready to show, with nothing in another language', () => {
   assert.equal(printed(DANISH), [
     'Kunder får i dag først besked, når varen er på lager igen.', '',
     '- **Send også før**: flere mails, men færre spørgsmål', '- **Behold**: kunderne må selv spørge', '',
-    '**Anbefalet: Send også før.** Det er det, de oftest ringer om.', '',
+    '**★ Send også før**: Det er det, de oftest ringer om.', '',
   ].join('\n'));
-  assert.match(printed(ENGLISH), /\n\*\*Recommended: Tell them earlier\.\*\* It is what most of them call about\.\n$/);
+  assert.match(printed(ENGLISH), /\n\*\*★ Tell them earlier\*\*: It is what most of them call about\.\n$/);
+  const short = { situation: 'Kunder får besked for sent. Send mail hver dag?', options: [{ choice: 'Ja', means: 'flere mails' }, { choice: 'Nej', means: 'færre mails' }], pick: 'Ja', why: 'Kunderne spørger ofte.' };
+  assert.equal(printed(short), `${short.situation}\n\n- **Ja**: flere mails\n- **Nej**: færre mails\n\n**★ Ja**: ${short.why}\n`);
 });
 
 test('60 printed words pass and 61 do not, and a word with æ, ø or å is one word', () => {
@@ -75,8 +77,8 @@ test('technical detail and bstack terms are refused in every field, with the wor
     'a commit id': ['aab0141', '53BEEF1A2E22B2B6AFB13D7D3E49828D10D89744', 'commit 1234567'],
     'a file path': ['plugins/bstack', 'land.mjs', '/etc/hosts', '~/noter', 'C:\\temp', 'blåbær/grød.txt', '.gitignore'],
     'inline code': ['`x`', 'risk_paths', 'truncate()', '--force'],
-    'an issue number': ['#12', 'PR 818', 'issue 880', 'PR nr. 5', 'GH-7'],
-    "bstack's own term": ['lane', 'Lanes', 'lanen', 'head', "head'et", 'tier', 'verdict', 'gaten', 'round cap', 'OK line', 'OK-linjen'],
+    'an issue number': ['#12', 'PR 818', 'issue 880', 'PR nr. 5', 'GH-7', "PR'en 818", 'issuet 880', 'pr 5'],
+    "bstack's own term": ['lane', 'Lanes', 'lanen', 'head', "head'et", 'tier', 'verdict', 'gaten', 'round cap', 'capped', 'at the cap', 'OK line', 'OK-linjen'],
   };
   for (const [reason, texts] of Object.entries(cases)) {
     for (const text of texts) refused(withText(`Så er ${text} på vej.`), reason, text);
@@ -93,6 +95,7 @@ test('ordinary Danish and English words that look like it pass', () => {
   for (const text of [
     'Åbent 24/7 og/eller på lørdage, f.eks. den 3/12.', 'Det koster 1234567 kr. eller 99 kr./måned.', 'Prisen er 1.250,50 kr. (inkl. moms).',
     'Kunde(r) på kontoret i planet, planlagt og eftertænksomt.', 'The header loads later, overhead and all.', 'Facade, decade and effaced are words.', 'Skriv til kunde.dk.',
+    "Firmaet A/S har 24/7-support, '24/7', for m/k.", 'Det koster 5 kr. pr. 100 kunder.',
   ]) assert.ok(printed(withText(text)), text);
 });
 

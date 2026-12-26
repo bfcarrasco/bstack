@@ -18,13 +18,14 @@ const whole = body => new RegExp(`${START}(?:${body})${END}`, 'giu');
 
 const EXTENSIONS = 'mjs|cjs|jsx?|tsx?|json|jsonl|md|txt|ya?ml|toml|ini|env|lock|log|py|rs|go|rb|php|java|cs|sh|ps1|sql|css|scss|html?|vue|svelte|xml|csv|xlsx?|docx?|pdf|png|jpe?g|svg|zip';
 const SLASHED = /[^\s"“”()]*[/\\][^\s"“”()]*/g;
-const PLAIN_SLASH = /^(?:[\d.,-]+(?:\/[\d.,-]+)+|(?:[\d.,]+|kr\.?|km|€)\/\p{L}+|and\/or|either\/or|og\/eller|enten\/eller|yes\/no|ja\/nej|on\/off)[.,;:!?]*$/iu;
+const PLAIN_SLASH = /^['’‘]?(?:[\d.,-]+(?:\/[\d.,-]+)+(?:-\p{L}+)?|\p{L}\/\p{L}|(?:[\d.,]+|kr\.?|km|€)\/\p{L}+|and\/or|either\/or|og\/eller|enten\/eller|yes\/no|ja\/nej|on\/off)['’‘.,;:!?]*$/iu;
 
 // Danish and English endings; "header" and "later" are ordinary words, so -er needs an apostrophe.
-const ENDING = String.raw`(?:['’]?(?:s|n|r|en|et|ens|ets|ne|rne|ene|erne)|['’]er)?`;
+const ENDING = String.raw`(?:['’]?(?:s|n|r|t|en|et|ens|ets|ne|rne|ene|erne)|['’]er)?`;
+const NUMBER = String.raw`[\s-]*(?:(?:no|nr|number|nummer)\.?\s*)?\d+`;
 const TERMS = [
   'lane', 'head', 'tier', 'verdict', 'gate', 'judge', 'worktree', 'subagent', 'orchestrator',
-  String.raw`rounds?[\s-]*cap`, String.raw`cap\s+of\s+[\p{L}\p{N}]+\s+rounds?`, String.raw`(?:ok|okay)[\s-]*(?:line|linje)`,
+  'capped', String.raw`at\s+the\s+cap`, String.raw`rounds?[\s-]*cap`, String.raw`cap\s+of\s+[\p{L}\p{N}]+\s+rounds?`, String.raw`(?:ok|okay)[\s-]*(?:line|linje)`,
 ];
 
 const found = pattern => text => text.match(pattern) ?? [];
@@ -39,17 +40,12 @@ const TECHNICAL = {
   'inline code': found(/`[^`]*`?|[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+|[\p{L}\p{N}.]+\((?:\)|['"])|(?<!\S)--[a-z][\w-]*/gu),
   'an issue number': text => [
     ...found(/#\s?\d+/g)(text),
-    ...found(whole(String.raw`(?:issues?|prs?|pull requests?|tickets?|gh)[\s-]*(?:(?:no|nr|number|nummer)\.?\s*)?\d+`))(text),
+    ...found(whole(`(?:issue|pr|pull request|ticket|gh)${ENDING}${NUMBER}`))(text),
   ],
   "bstack's own term": found(whole(`(?:${TERMS.join('|')})${ENDING}`)),
 };
 
-const LABELS = { da: 'Anbefalet', en: 'Recommended' };
-const DANISH = whole('og|ikke|det|er|en|et|af|til|den|der|skal|vi|på|så|når');
-const ENGLISH = whole('and|not|the|is|are|a|an|of|to|it|that|be|we|on|so|when');
-
-const count = (text, pattern) => found(pattern)(text).length;
-const words = text => count(text, /[\p{L}\p{N}\p{M}]+(?:(?:['’-]|(?<=\d)[.,:](?=\d))[\p{L}\p{N}\p{M}]+)*/gu);
+const words = text => found(/[\p{L}\p{N}\p{M}]+(?:(?:['’-]|(?<=\d)[.,:](?=\d))[\p{L}\p{N}\p{M}]+)*/gu)(text).length;
 const isObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const tidy = v => (typeof v === 'string' ? v.normalize('NFC').replace(/[\u00AD\u200B-\u200F\u2060\uFEFF]/g, '').replace(/\s+/g, ' ').trim() : '');
 
@@ -59,9 +55,7 @@ const shapeReasons = (value, fields, at = '') => [
 ];
 
 function show({ situation, options, pick, why }) {
-  const texts = [situation, ...options.flatMap(o => [o.choice, o.means]), why].join(' ');
-  const label = LABELS[count(texts, DANISH) > count(texts, ENGLISH) ? 'da' : 'en'];
-  return [situation, '', ...options.map(o => `- **${o.choice}**: ${o.means}`), '', `**${label}: ${pick}.** ${why}`, ''].join('\n');
+  return [situation, '', ...options.map(o => `- **${o.choice}**: ${o.means}`), '', `**★ ${pick}**: ${why}`, ''].join('\n');
 }
 
 export function ownerQuestion(given) {
