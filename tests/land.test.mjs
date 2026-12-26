@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts/bounded-run.mjs';
-import { bodyProblems, land, titleProblems, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
+import { land, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { leftoverFolders } from '../plugins/bstack/scripts/lib/leftover-folders.mjs';
 import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
@@ -137,6 +137,7 @@ test('a committed branch is pushed, gets its PR and its checks, and the judge ca
   assert.equal(answer.next, 'judge');
   assert.equal(answer.state, 'checks-running');
   assert.deepEqual(answer.judge, { agent: 'bstack:judge', prompt: 'PR 1 in o/r', model: 'sonnet' });
+  assert.match(answer.wait.why, /t3_background_wait/);
   assert.match(answer.wait.command, new RegExp(`land\\.mjs" wait 1 ${w.head()}$`));
   assert.deepEqual([answer.pr, answer.head, answer.tier], [1, w.head(), 1]);
 });
@@ -264,15 +265,17 @@ test('a head that moved on the remote is merged by the builder, never pushed ove
   assert.equal(w.hub.pushes, 1);
 });
 
-test('a new commit waits for the checks of the commit before it, then is pushed and checked as a new head of the same PR', async () => {
+test('#905: a new commit is on the PR while the checks of the commit before it still run, and its own checks wait for them', async () => {
   const { w } = await opened();
   w.commit('more', { 'c.js': 'export const c = 3;\n' });
-  const { answer: early } = await w.land();
-  assert.deepEqual([early.next, early.state, w.hub.pushes, w.runs.started.length, w.fast.ran.length], ['wait', 'other-checks-running', 1, 1, 1]);
+  const { answer: early } = await w.land('--title', 'feat: more');
+  assert.deepEqual([early.next, early.state, w.hub.pushes, w.runs.started.length, w.fast.ran.length], ['wait', 'other-checks-running', 2, 1, 1]);
+  assert.deepEqual([w.repo.remote('feat/it'), early.head, w.hub.prs[0].title], [w.head(), w.head(), 'feat: more']);
   assert.match(early.command, new RegExp(`bounded-run\\.mjs" wait ${w.runs.started[0].handle}$`));
+  assert.match(early.why, /t3_background_wait/);
   w.end('failure', null);
   const { answer } = await w.land();
-  assert.deepEqual([answer.next, answer.head, w.hub.prs.length, w.hub.pushes, w.runs.started.length], ['judge', w.head(), 1, 2, 2]);
+  assert.deepEqual([answer.next, answer.head, w.hub.prs.length, w.hub.pushes, w.runs.started.length, w.fast.ran.length], ['judge', w.head(), 1, 2, 2, 2]);
 });
 
 test('failed checks give the failed command and its decisive lines', async () => {
@@ -334,6 +337,7 @@ for (const [why, setUp, reason] of [
     const { answer } = await w.land(...OPEN);
     assert.equal(answer.next, 'wait');
     assert.match(answer.command, /land\.mjs" wait 1 [0-9a-f]{40}$/);
+    assert.match(answer.why, /t3_background_wait/);
     assert.match(answer.judge, reason);
     w.end('success', '1 command passed');
     assert.deepEqual((({ next, state }) => [next, state])((await w.land()).answer), ['judge', 'checks-green']);
@@ -346,12 +350,31 @@ test('--fast-passed is the builder\'s word in a repo without a fast list, and a 
   assert.equal((await w.land()).answer.next, 'judge');
 });
 
-test('a docs-only head and a fast-lane head get no judge call', async () => {
-  const docs = world({ files: { 'README.md': 'Hello\n' } });
-  assert.equal((await docs.land(...OPEN)).answer.next, 'wait');
-  docs.end('success', '1 command passed');
-  assert.deepEqual([(await docs.land()).answer.next, docs.hub.merges, docs.fast.ran.length], ['done', 1, 0]);
+test('#905: one land call takes a documents-only PR to done and starts no checks, also when the base moved', async () => {
+  for (const moved of [false, true]) {
+    const docs = world({ files: { 'README.md': 'Hello\n' } });
+    if (moved) docs.baseMoves({ 'z.js': 'const z = 1;\n' });
+    const { answer } = await docs.land(...OPEN);
+    assert.deepEqual([answer.next, answer.state, docs.hub.merges, docs.runs.started.length, docs.fast.ran.length], ['done', 'merged', 1, 0, 0]);
+  }
+});
 
+test('#905: a documents-only PR whose workflow GitHub requires waits for that workflow, then merges', async () => {
+  const w = world({ base: { '.github/workflows/ci.yml': 'on: pull_request\n' }, files: { 'README.md': 'Hello\n' } });
+  w.hub.refuses = 'X Pull request o/r#1 is not mergeable: the base branch policy prohibits the merge.';
+  const { answer } = await w.land(...OPEN);
+  assert.deepEqual([answer.next, answer.state, w.runs.started.length], ['wait', 'checks-running', 0]);
+  assert.match(answer.command, /land\.mjs" wait 1 [0-9a-f]{40}$/);
+  const run = (status, conclusion) => [{ __typename: 'CheckRun', name: 'check', status, conclusion }];
+  w.hub.rollup = run('IN_PROGRESS', '');
+  w.hub.onPause = () => { w.hub.rollup = run('COMPLETED', 'SUCCESS'); };
+  assert.deepEqual(brief(await w.land('wait', '1', w.head())), ['land', 'ready-to-merge']);
+  assert.deepEqual([...brief(await w.land()), w.hub.merges], ['fix', 'merge-failed', 0]);
+  w.hub.refuses = null;
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
+test('a fast-lane head gets no judge call', async () => {
   const lane = world({ base: { '.github/bstack-exposure.txt': 'internal\n' }, files: { 'app/orders.py': 'x = 1\n' } });
   assert.equal((await lane.land(...OPEN)).answer.next, 'wait');
   lane.end('success', '1 command passed');
@@ -587,9 +610,9 @@ test('wait answers when the checks of its head ended, outlives a GitHub that is 
 });
 
 test('input land refuses exits 2, says all that is missing, and leaves GitHub as it was', async () => {
-  const w = world({ body: 'Just text\n' });
-  const bad = await w.land('--body', 'body.md', '--title', 'Added a thing');
-  assert.deepEqual([bad.code, bad.answer.next, bad.answer.problems.length], [2, 'fix', 3]);
+  const w = world({ body: ' \n' });
+  const bad = await w.land('--body', 'body.md', '--title', ' ');
+  assert.deepEqual([bad.code, bad.answer.next, bad.answer.problems.length], [2, 'fix', 2]);
   assert.match((await w.land()).answer.problems.join('; '), /--title.*--body/);
   assert.match((await w.land('--body', 'gone.md', '--title', 'fix: x')).answer.problems[0], /cannot read the body file gone\.md/);
   const good = world();
@@ -996,15 +1019,16 @@ test('a PR merged while its lane merges the base in is cleaned up, with the merg
   assert.equal((await w.land('clean', '1')).answer.state, 'cleanup-left');
 });
 
-test('the title and the sections of a body', () => {
-  assert.deepEqual(titleProblems('feat(a b)!: x'), []);
-  assert.equal(titleProblems(`feat: ${'x'.repeat(67)}`).length, 1);
-  assert.deepEqual(titleProblems(`feat: ${'x'.repeat(66)}`), []);
-  assert.deepEqual(bodyProblems('**Request**: do it\n\n**Verification**\n- ran it'), []);
-  assert.deepEqual(bodyProblems('**Request**\n**Add** it\n**Verification:** ran it'), []);
-  assert.deepEqual(bodyProblems('## Request\n### The ask\nx\n## Verification\n```\nok\n```'), []);
-  assert.deepEqual(bodyProblems('```\n## Request\nx\n```\n## Verification\n<!-- later -->\n'), ['the body has no Request section', 'the Verification section of the body is empty']);
-  assert.equal(bodyProblems(null).length, 2);
+test('#905: a 90-character title and a two-part text ship as they are', async () => {
+  const title = `Let the owner see ${'x'.repeat(72)}`;
+  const body = 'Add it.\n\nCloses #5\n\nProof: node --test, 1 passed\n';
+  const w = world({ body });
+  assert.equal(title.length, 90);
+  assert.equal((await w.land('--body', 'body.md', '--title', title)).answer.next, 'judge');
+  assert.deepEqual([w.hub.prs[0].title, w.hub.prs[0].body], [title, body]);
+  w.judge('PASS tier=1');
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
 });
 
 test('a Closes line of the PR stays when a new body leaves it out, once', () => {
