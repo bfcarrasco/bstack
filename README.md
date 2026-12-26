@@ -1,193 +1,114 @@
 # bstack
 
-A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook with evidence gates, proves behaviour on the running app, gets an independent verdict bound to the exact head SHA, and can only merge when the checks are green and that verdict exists; in an internal repo a change below tier 2 is judged after its merge. Hooks enforce what prose cannot hold.
+A gated engineering method for [Claude Code](https://code.claude.com), built for working without reading every diff yourself. The agent routes each task to a playbook, proves behaviour on the running app, gets a verdict from a judge that did not write the change, and merges only through one command that checks both. Ideas and bug reports become GitHub issues with acceptance criteria, so work survives between sessions and machines.
 
-Before the build, a planning layer turns ideas and bug reports into GitHub issues with acceptance criteria, so work survives between sessions and machines and an agent can take the next ticket without asking.
-
-It is a distillation of [pstack](https://github.com/cursor/plugins/tree/main/pstack) and of the planning skills in [mattpocock/skills](https://github.com/mattpocock/skills), in its own words, rewritten for Claude Code without the Cursor-only machinery. See [NOTICE](NOTICE).
+It is a distillation of [pstack](https://github.com/cursor/plugins/tree/main/pstack) and of the planning skills in [mattpocock/skills](https://github.com/mattpocock/skills), in its own words. See [NOTICE](NOTICE).
 
 ## Install
 
-In a shell, on each machine:
+You need Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitHub CLI `gh` 2.94 or newer, logged in for your repos. In a shell, on each machine:
 
 ```sh
 claude plugin marketplace add bfcarrasco/bstack
 claude plugin install bstack@bstack
 ```
 
-Then, in a Claude Code session, run `/bstack:setup`, in every Claude config dir you use (`~/.claude` and any other set through `CLAUDE_CONFIG_DIR`). It turns on auto-update for this marketplace (off by default for third-party marketplaces, so an install without it stays on the commit it was installed at), turns off AI attribution, and checks node, git and gh. Updates then arrive on their own after each merge to `main`. The plugin has no `version` on purpose, so installs track commits.
+Then run `/bstack:setup` in a Claude Code session, in every Claude config dir you use (`~/.claude` and any other set through `CLAUDE_CONFIG_DIR`). It turns on auto-update, which is off by default for third-party marketplaces, turns off AI attribution and checks the tools. Updates then arrive after each merge to `main`; the plugin has no `version` on purpose, so installs track commits.
 
-Run in a repo with a web UI, setup also adds [a launcher](plugins/bstack/skills/setup/preview.mjs) and a `t3.json`, and registers its script in [T3 Code](https://t3.codes) on this machine and each linked one whose link gives full access. Every new worktree thread there then starts the app on fixture data, on a port of its own, until the thread settles; an app that needs installed packages has to install them in its start command, and one started with `cargo run` is built under the target lock and runs as a copy. The launcher reads `.claude/launch.json` and writes `.preview/server.json` (`{ url, port, pid }`) when the app answers.
-
-To see whether a machine is current, run `node <plugin dir>/scripts/install-status.mjs <config dir>...`. It prints the installed commit against `main`, whether auto-update is on, and the command that updates a profile that is behind.
-
-Requirements: Node 18+ on `PATH` (the hooks are Node scripts), git, and the GitHub CLI (`gh`) logged in for the repos you work on.
-
-On Windows bstack also needs Claude Code's Bash tool: the guard refuses PowerShell, so a session without Bash has no shell. Install [Git for Windows](https://git-scm.com/downloads/win), which brings Git Bash. If a session still has no Bash tool, Claude Code did not find it: set the path in `settings.json` of each config dir and start a new session.
+On Windows bstack also needs Claude Code's Bash tool, because the guard refuses PowerShell. Install [Git for Windows](https://git-scm.com/downloads/win). If a session still has no Bash tool, set the path in `settings.json` of each config dir and start a new session:
 
 ```json
 { "env": { "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe" } }
 ```
 
-## What you get
+## The parts
 
 | Part | What it does |
 |-|-|
-| Session rules (`rules/`) | Injected at every session and subagent start by a hook, so they hold without anyone loading a skill. |
-| `bstack:mode` | Router: playbook, risk tier and models. Playbooks: investigate, bug-fix, feature, refactor, migration, ticket, ship. |
-| `bstack:plan` | Sizes the work, grills you where intent is unclear, and writes a spec with ticket sub-issues. Keeps `GLOSSARY.md` and ADRs. |
-| `bstack:orchestrator` | One T3 Code thread for all repos: takes a goal, starts one lane (a child thread in its own worktree) per ticket on the model the skill names, answers the lanes' technical questions and asks you only what is yours to decide. See [Orchestrator](#orchestrator). |
-| `bstack:triage` | Sorts incoming issues: checks the claim, finds duplicates and work already done, writes acceptance criteria, labels the state. |
-| `bstack:audit` | Review and clean up a whole repo: map, find, prove, present once, fix through small gated PRs. |
-| `bstack:vibecoding` | Prototype an idea fast when you ask for it: no plan, tests, PR or review before it runs. Then discard it, or harden it into a ticket that ships through the full gate. |
-| `bstack:verify` | Run the app safely on test data and prove behaviour on the real surface. |
-| `bstack:frontend` | UI rules for web apps: container-query-first layout, tokens with Automatic.css 4 names, component boundaries. Ships a starter token sheet. |
-| `bstack:judge` agent | One judge per code PR in its own worktree: breaks the change with reproductions and proves or breaks every acceptance criterion. It runs on Opus for tier 2 and risk paths, on Sonnet otherwise (the table in `scripts/lib/models.mjs`, the decision on #226): the guard refuses a judge call that names another model, or none, and its refusal names the model to call it with. A judge status records the tier it judged (`PASS tier=2`), so the gate knows it broke a tier 2 change, and on a change of the safety checks whether it loosens one. It replaced the reviewer and adversary agents (#254); their old statuses still count. |
-| `bstack:batch-judge` agent | Judges in one batch the PRs labelled `fast-lane` that merged without a verdict, on the default branch, and names the PR that introduced each defect by running its reproduction before and on that PR's merge commit. |
-| `scripts/judge-packet.mjs` | `<n> -R owner/repo` is the judge's first command: it checks out the PR head detached and prints the PR, the changed files, the diff, every issue the PR closes, the checks on the head, the weakened checks and the findings of earlier rounds. What does not fit in one answer goes to a file it names. When the head moves while it reads, or GitHub does not answer, it says so, prints nothing else and exits 1. |
-| `scripts/checks.mjs` | Runs the repo's check commands on the builder's machine and posts the result on the PR head. See [Checks](#checks). |
-| `scripts/land.mjs` | From a committed branch to a merged PR, in as many calls as there are stops. First to a PR with its checks running: `--body <file> --title "<title>"` pushes, opens or updates the PR, computes the tier, starts `checks.mjs` in the background and prints one JSON object whose `next` is `judge` (with the call), `wait` (with the command), `fix`, `land` (run its `command`, which is land again), `owner` or `done`. A documents-only PR starts no checks: the same call merges it, or waits for a workflow only when GitHub requires one. While checks of an earlier commit still run in the worktree, land pushes at once and starts the new checks once those have ended. The judge call comes while the checks run where `judgeAfterChecks` in [`land.mjs`](plugins/bstack/scripts/land.mjs) allows it. `wait <pr> <head>` answers when the checks have ended. It keeps no state: a pending `bstack/checks` on the head names the machine and the run, and a second call goes on from there. On a judged, green head it merges the base in when that [matters for the PR](#checks) and has the new head checked, then merges with squash and the head pinned, only after the [merge gate](#what-the-hooks-enforce) let this head through, reads the merge back, removes the remote branch, the worktree (its preview server stopped first; the one land runs in stays on the base tip for the next branch, named under `kept` with the command that removes it) and the local branch, and reads each ticket the PR closes as closed. A branch with commits the merged head lacks, other than merges of the base as git makes them by itself, and a worktree with changes, stay and are named. Where the gate needs the owner's OK, it answers `owner`; `--owner-said "<the owner's words>"` then writes the owner's yes from the chat as a quote on the PR, for that head, and goes on. When land itself merges the base in and the PR's own diff stays the same, it writes the quote again for the new head; any other change of the PR needs a new answer. `clean <pr>` does the clean-up alone, from any checkout. |
-| `scripts/bounded-run.mjs` | `run <command>` runs a long command and returns within 240 s: the exit code, the time and the decisive lines (failures, errors, the summary) with the path of the full log, or, while it still runs, a handle and the `wait <handle>` command that waits the same way. The command goes on after the call returns. The guard's rules hold for the command inside, and `gh` is refused there. It exits with the command's exit code, 75 while the command runs, 2 when it refuses. `--for <seconds>` returns sooner. |
-| `scripts/fast-lane-batch.mjs` | `waiting` lists the merged PRs labelled `fast-lane` and not `fast-lane-judged`, which is also what a deploy puts live unjudged; `file <report>` turns each blocking finding of the batch judge into one issue with `Introduced-by: #<pr>` and labels the PRs judged, and files nothing twice when run again; `schedule` prints the T3 Code schedule (weekdays at 11:30) that `bstack:setup` creates in a repo marked internal. The `fast-lane-batch` playbook runs it. |
-| `scripts/report-defect.mjs` | `<report.json>` files a defect in bstack itself as an issue here, from any repo. The file holds `kind`, `command`, `answer` and `why`; the script adds the bstack version. It replaces paths, repo names and the names in `~/.config/bstack/private-names.txt`, and sends nothing without that list or with a private name left. `--dry-run` prints the title and body and sends nothing. |
-| `scripts/owner-question.mjs` | Takes an owner question as JSON on stdin (without input it prints the form) and prints it ready to show, the pick marked with ★. It exits 1 with every reason when the question is over 60 words as printed, its pick is no option, or it has a commit id, file name, code, issue number or a word only bstack uses. Web addresses pass. The orchestrator and the planning interview send every owner question through it. |
+| `rules/core.md` | The rules every session and subagent starts with. |
+| `bstack:mode` | Routes a code task to its playbook. |
+| `bstack:plan` | Turns an idea into a spec with tickets. |
+| `bstack:triage` | Turns incoming issues into work an agent can take. |
+| `bstack:orchestrator` | Runs a goal or a spec through several threads in T3 Code, one per ticket. |
+| `bstack:audit` | Reviews and cleans up a whole repo through small PRs. |
+| `bstack:vibecoding` | Tries an idea out fast, to discard or harden afterwards. |
+| `bstack:verify` | Runs the app on test data and proves behaviour there. |
+| `bstack:frontend` | Rules for UI code in web apps. |
+| `bstack:setup` | Sets up a machine, and a repo's app preview or batch schedule. |
+| `bstack:judge` agent | Judges a PR before the merge: tries to break it and proves each acceptance criterion. |
+| `bstack:batch-judge` agent | Judges the PRs that merged without a verdict. |
+| Hooks | Give the rules, run the guard before each command, and post the judge's verdict. |
+
+The commands you may want to run yourself are in `plugins/bstack/scripts/`; the comment at the top of each script says how to use it:
+
+| Script | What it does |
+|-|-|
+| `land.mjs` | Takes a committed branch to a merged PR and says what comes next. |
+| `checks.mjs` | Runs the repo's checks and posts the result on the PR. |
+| `risk-tier.mjs` | Prints the risk tier of a change, with the reasons. |
+| `tracker.mjs` | Lists the next ticket and what is in flight, and creates the labels. |
+| `fast-lane-batch.mjs` | Lists the merged PRs no judge has seen yet, and files what the batch finds. |
+| `install-status.mjs` | Says whether an install is behind `main`, and how to update it. |
+| `report-defect.mjs` | Files a fault in bstack as an issue here, without private names. |
 
 ## From idea to merge
 
-```
-idea or bug report -> bstack:triage or bstack:plan -> tickets (issues) -> ticket playbook -> PR -> checks + judge verdict -> merge -> deploy (your OK)
-change below tier 2 in an internal repo -> PR -> checks -> merge -> batch judge, on weekdays -> deploy (your OK)
-```
+1. **Plan.** A clear change that fits one PR goes straight to a playbook. Anything bigger becomes a spec issue with one ticket per PR, after a few questions to you. Bug reports and requests go through triage.
+2. **Build.** "Take the next ticket" builds the first open ticket that nothing blocks and nobody has claimed. For a whole spec, start a thread in T3 Code with `/bstack:orchestrator kør #318 i owner/repo`.
+3. **Prove.** The PR quotes the ticket's acceptance criteria and shows the proof. The repo's checks run on the builder's machine.
+4. **Judge.** `bstack:judge` judges the PR against those criteria. Findings go back to the builder.
+5. **Merge.** Land merges with squash when the PR has [what it needs](#what-a-merge-needs), and cleans up.
+6. **Deploy.** Always your decision.
 
-- **One PR, clear**: no plan, straight to a playbook.
-- **Several PRs, clear goal**: a grilling session (its assumptions for you to correct, and at most three questions per round), then a spec issue (`plan:spec`) with one sub-issue per PR, ordered with GitHub's native blocking.
-- **Foggy**: the spec issue is opened early with its open questions, and each answer is recorded there. A sub-issue labelled `plan:research` is a question, not a build.
-- **Build**: "take the next ticket" picks the first open, unblocked, unclaimed ticket (`scripts/tracker.mjs next`), builds it as one PR with `Closes #<n>`, and the judge judges it against the ticket's acceptance criteria. Small related tickets may share a PR.
-- Issues are kept by the agent, never by hand. Specs are temporary: once merged, the code and tests are the truth.
-- `scripts/tracker.mjs labels` creates the labels a repo lacks and changes nothing else. It needs `gh` 2.94 or newer.
-- `scripts/tracker.mjs board -R owner/repo [-R owner/repo ...]` rebuilds what is in flight from GitHub alone: open specs and maps with progress, claimed tickets with their PRs, open PRs with checks, latest verdict and blocking rounds, tickets waiting for a person, and `next`. It only reads, and prints no issue bodies, comments or diffs.
+The agent keeps the issues. Specs are temporary: once merged, the code and tests are the truth.
 
-## Orchestrator
+## What a merge needs
 
-Start a new thread in T3 Code, in any project, on your usual model at medium effort, and write `/bstack:orchestrator` followed by the goal, for example `/bstack:orchestrator byg #42 i owner/repo`. Leave the thread open; T3 wakes it when a lane finishes or asks.
+Land computes a risk tier from the diff:
 
-- Each ticket becomes a lane: a child thread started with `delegate_task` in a worktree from the default branch, with a brief that names the ticket, what you fixed for it and the fields of the result. The lane is a full bstack session: it builds, starts its own judge and merges.
-- A lane answers with one JSON object, and an unclear one is asked about. The orchestrator reads no diff, log or transcript.
-- A spec (`/bstack:orchestrator kør #318 i owner/repo`) runs as several lanes at a time. The orchestrator starts each ready ticket that does not obviously touch the same code as a running one, on every linked T3 machine that answers and has the repo: one builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos, and none on an account at its limit (`scripts/place.mjs quota`). It ends when the spec is closed, or lists the tickets that wait for you.
-- It asks you only what the session rules (`rules/core.md`, Autonomy) send to you: at most three questions at a time, each with a recommended answer, while the other lanes go on. The rest it decides and records on the ticket, and its report lists up to five of those decisions. Each question is also a comment on its issue, labelled `ready-for-human`.
-- After each finished goal it restarts itself in the same thread with a fresh context. After a restart or a compaction it rebuilds its picture from `scripts/tracker.mjs board` and the T3 thread list. Running lanes are picked up, and a question already asked is not asked again.
+- **Tier 0**: documents only. It needs nothing. Text that agents follow, such as skills, rules and `CLAUDE.md`, is not a document here.
+- **Tier 1**: other changes. It needs green checks and a verdict for the current version of the PR.
+- **Tier 2**: schema and migrations, deletion of data or files, sign-in and secrets code, the [policy files](#files-a-repo-owner-writes) and the paths `risk-paths.txt` lists, and, unless the repo is internal, SQL that writes data. It needs the same, and the judge must have judged it as tier 2.
 
-## What the hooks enforce
+The verdict follows the PR when only its base branch was merged in and the PR's own change stayed the same. Any other change needs a fresh judge. A FAIL stays open until the change itself changes, or a later judge rules on each finding by number. Main has to be merged in first only when it changed something that can matter for the PR, such as a file both change or a lockfile.
 
-The guard runs before every `Bash` command and every MCP tool call. It fails closed. It reads only bash, so it refuses every `PowerShell` tool call and names the Bash tool; on Windows that is Git Bash (see [Install](#install)).
-
-- No direct push to `main` or `master`, no `--all` or `--mirror` pushes.
-- No `--no-verify`. No plain force-push (only `--force-with-lease`).
-- No merge outside `land.mjs`: `gh pr merge` in any form, `gh api` merge endpoints, GraphQL merge mutations and MCP merge tools, T3 Code's `pull_request_merge` included, are refused with a line that names land. Land's merge gate lets a PR through only when the risk tier, computed by `risk-tier.mjs` from the PR diff, is 0 (docs only: no check on the head is needed), or when:
-  - the checks are green on the head SHA (no checks, or only skipped checks, is not green), and
-  - a judge verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the result described under [risk tiers](#risk-tiers), or the PR takes the [fast lane](#fast-lane).
-- No moving `main` through side doors: `gh api` ref endpoints, the contents API on the default branch, GraphQL ref mutations, MCP push tools.
-- No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
-- A GraphQL query the guard cannot read (from a file, stdin or a variable) is refused only when its line names a merge or one of the mutations above.
-- Verdicts are posted by a hook when the judge agent hands back its report or stops, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, of which the gate reads only a FAIL. When GitHub takes neither, or only the comment, the session that started the judge is told so, and what to do. The owner's OK is the comment `land.mjs --owner-said` writes; it counts for the head it names, never quoted among other text. A marker comment (a judge report, the owner's or the orchestrator's OK) counts only from the account `gh` is logged in as, the one the hook posts with; the gate ignores one by any other author, and refuses the merge when it cannot read that account ([ADR 1](docs/adr/0001-markers-count-only-from-the-posting-account.md)).
-- A FAIL stays open until a commit changes the PR's own diff, or later judges of the same diff rule on each of its blocking findings by number. A builder who disputes a finding says so in the PR text, with proof, and starts a fresh judge on the same head.
-
-A new commit changes the head SHA, so an old verdict no longer counts, with one exception. A verdict judged on an older head carries to the current head when:
-
-- every commit after the judged head is a merge of the base branch,
-- the PR's own diff is the same on both heads (code files line for line, ignoring only index lines and hunk headers; docs files such as `CHANGELOG.md`, unless `.github/risk-paths.txt` lists them, by their added and removed lines), and
-- the checks are green and the risk tier is not higher on the current head.
-
-The owner's OK does not carry: it counts for the head it names, and land writes it again for a merge of the base it makes itself. What it cannot see is a semantic conflict: the base branch changing code the PR depends on in another file. The full checks on the merged head guard against that, and the nightly run when the base was not merged in.
-
-### Required statuses on GitHub
-
-A repo can make GitHub itself refuse a merge without the checks and the judge, with a ruleset that requires the `bstack/judge` status. Every head the gate lets through carries a passing one:
-
-- a judged head: the hook's status;
-- a carried result: the gate writes `bstack/judge` on the current head, with `carried-from=<sha>`; when GitHub refuses that, land says so and merges;
-- a docs-only (tier 0) head: the gate writes `docs only (tier 0), no judge needed`;
-- a head merged on the owner's OK (judge UNPROVEN, or after three blocking rounds): the gate writes `owner-ok judge=<the judge's result>` linked to the judge's comment, once per head. GitHub keeps only the newest status per context, so the gate and the rounds reader read this one back as the judge result it replaced, never as a PASS;
-- a head in the [fast lane](#fast-lane): the gate writes `fast lane, judged after the merge`.
-
-The gate runs from the installed plugin, never from the PR, so a PR cannot change what it posts. Carried, docs-only and fast-lane statuses do not count as a judge result when the gate reads them back.
-
-[`.github/ruleset-main.json`](.github/ruleset-main.json) requires this repo's CI jobs and `bstack/judge` on the default branch. Create it once, from the repo root:
-
-```sh
-gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
-```
-
-Create it only after every machine that merges in the repo runs a plugin version with this gate; an older gate posts no `bstack/judge` for docs-only or owner-ok heads, so GitHub refuses those merges. A head whose only PASS is a legacy `bstack/verdict` from before the judge has no `bstack/judge` either and needs a fresh `bstack:judge`.
-
-Another repo copies the file and lists its own CI job names. The ruleset has no bypass actors: agents use the owner's account, so an admin bypass would let every agent past it. `bstack/judge` has no `integration_id`, since the gate posts it with the user's token, so any token with `statuses: write` can satisfy it on GitHub; the guard and land's merge gate still hold for agents.
-
-### Checks
-
-What gates a PR runs on the builder's machine, once per head, instead of in a workflow run per push.
-
-- `.github/bstack-checks.txt` lists the commands, one per line (format, lint, types, tests). Blank lines and lines that start with `#` are ignored.
-- `node <plugin dir>/scripts/checks.mjs [--pr <n>] [-R owner/repo]` runs every command from the repo root, also after one fails. It exits 0 when all passed, 1 when one failed and 2 when there is no command. For a PR the commands get `BSTACK_PR`, `BSTACK_PR_TITLE`, `BSTACK_HEAD_SHA` and `BSTACK_BASE_SHA`.
-- It posts the commit status `bstack/checks` (`success`, or `failure` naming the first failing command) only when an open PR exists, `HEAD` is that PR's head, and the tree is clean, before and after the commands ran. Otherwise it prints `not posted: <reason>`. The merge gate reads the status like any other check.
-- [`nightly.yml`](plugins/bstack/skills/mode/nightly.yml) is the workflow template a repo copies: once a night on the default branch, skipped when the branch has not moved, it runs the same commands on a clean machine, then what changes with time rather than with the diff (a release build, advisories), and opens an issue when it fails.
-- The base branch has to be merged in first only when it changed a file the PR also changes, a lockfile or a manifest, when both add or change a migration, or when it changed 300 files or more, since GitHub lists no more; never for a documents-only PR. Land merges one PR per repo at a time on a machine. Its lock ends when land's merge has ended or failed, when the PR is no longer open, or after three minutes. The nightly run on the default branch stays the net for what compiles but fails a test.
-- A repo without the checks file is gated by whatever its workflows post. bstack itself keeps its pull-request workflow: the repo is public, and its hooks must start on Windows before they reach every session.
-
-### Risk tiers
-
-- **0**: docs only. Nothing: it merges without a check on its head. Docs are a strict list: a path ending in `.md`, `.rst` or `.adoc`, or a file named exactly `LICENSE`, `NOTICE`, `CHANGELOG` or `README`, with no extension or one of those three or `.txt`. Not docs: anything under `skills/`, `agents/`, `rules/`, `commands/`, `prompts/`, `output-styles/`, `.claude/`, `.cursor/`, `.clinerules/` or `.kiro/steering/`, and agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and their variants such as `CLAUDE.local.md`, `copilot-instructions.md`, `*.instructions.md`, `*.prompt.md`, `*.chatmode.md`, and `CONVENTIONS.md` in capitals). A renamed or copied file is docs only when both its paths are. An entry the diff does not show as plain text is tier 1: a binary file, a file mode other than 100644 (executable, symlink, submodule), an entry without a changed line, or a diff header the parser cannot read. A PR diff that names no file blocks the merge.
-- **1**: code, config, CI, agent instructions, and weakened checks: a skipped or removed test (also one left out by `it.only` or `collect_ignore`), a test that returns early on CI or as flaky, an auth function replaced in a test through `monkeypatch.setattr`, a deleted test file or one renamed to a path or name its runner does not collect, fewer assertions, a new lint or type suppression, a CI step removed, changed, turned off with `if: false` or allowed to fail, a removed line in `.github/bstack-checks.txt`. Green checks and a judge verdict, which in the [fast lane](#fast-lane) comes after the merge. `risk-tier.mjs` prints each weakened check as a reason that starts with `weakened check:`, and the judge fails it unless the PR body says why. A plain document never gives one. These reasons and those about auth or secrets are never cut from the list; the other reasons stop at twelve, those of tier 2 first.
-- **2**: the judge also breaks the change. In every repo:
-  - paths listed in `risk-paths.txt`, and the policy files (`risk-paths.txt`, `bstack-exposure.txt`),
-  - a schema or migration file, and a SQL schema statement,
-  - SQL that deletes data (`DELETE FROM`, `TRUNCATE`, `DROP TABLE`, `DATABASE`, `SCHEMA` or `COLUMN`, `ALTER TABLE ... DROP`) on an added or changed line,
-  - calls that delete: `.delete(` on an HTTP client, session or repository, `.delete()` on a Django queryset, `deleteMany(`, the `DELETE` method, except a page (`.html`, `.jsx`, `.tsx`, or a file under `static/`, `public/` or `templates/`) that uses it without a full web address on the line, such as a delete button,
-  - code that removes files, except under `.claude/`,
-  - sign-in or secrets code: a path where a folder or the file name contains `auth`, `login`, `session`, `permission`, `password`, `secret`, `crypt`, `token` or `credential`, except stylesheets, documents and runnable tests; and any `.env` or `.env.*`.
-
-  In a repo not marked [internal](#exposure), also SQL that writes data. The code rules do not read test files.
-
-Tier 2 needs a result that judged the change at tier 2: a PASS from when the PR was tier 1 does not count, and a changed PR diff gets a fresh judge. At any tier a FAIL stays open until a commit changes the PR's own diff or later judges rule on each of its findings by number; an UNPROVEN that rules on none of them, a merge of the base branch or an empty commit does not close it. After three blocking rounds a head that is still FAIL merges only with the owner's or the orchestrator's OK; a PASS merges whatever the count. A PR that changes a policy file (`risk-paths.txt` or `bstack-exposure.txt`) needs the owner's OK for the head when it loosens a check (see [who approves what](#who-approves-what)).
-
-A repo can raise paths to tier 2 with globs in `.github/risk-paths.txt`. A file renamed out of a listed path is still listed. The guard and `risk-tier.mjs --pr` read it from the PR's base branch through `gh`, never from the checkout; without `--pr`, `risk-tier.mjs` reads it from `--base` (default `origin/HEAD`). A missing file means no extra paths; any other read failure blocks the merge. A PR that changes the file is tier 2.
-
-`risk-tier.mjs` also prints `fastLane`, and in `notFastLane` the first reason when it is false. It is true for a tier 1 change when:
-- the base branch marks the repo internal,
-- no workflow and no line of `.github/bstack-checks.txt` changes,
-- the whole PR removes no more tests than it adds, and no more assertions, and renames no test file out of the suite. A skipped test still counts as a test: that and the other weakened checks are hints to the judge, and
-- the diff shows every file to be a plain file: no executable, symlink or submodule. A file moved without a change is not shown to be one.
+**The fast lane.** In an internal repo a tier 1 PR merges on green checks alone, and a scheduled batch judges it afterwards. That does not hold for a PR that changes a workflow or the list of checks, removes more tests or assertions than it adds, takes a test file out of the suite, holds anything but plain files, goes to another branch than the default one, or already has a judge result other than PASS. Those need a verdict first.
 
 ### Who approves what
 
 | The PR | Who lets it merge |
 |-|-|
-| Docs only (tier 0) | Nobody: it merges as it is. |
-| Code, below tier 2 | Green checks and an independent judge, in the [fast lane](#fast-lane) after the merge. |
+| Tier 0 | Nobody: it merges as it is. |
+| Tier 1 | Green checks and the judge, in the fast lane after the merge. |
 | Tier 2 | Green checks and the judge, who also breaks the change. |
-| Changes a policy file (`risk-paths.txt`, `bstack-exposure.txt`), and the judge says it loosens no check | Green checks and the judge. |
-| Changes a policy file, and the judge says it loosens a check, or does not say | The same, and you. |
-| Changes what decides the two rows above: bstack's own files in `DECIDES_LOOSER` in [`risk-tier.mjs`](plugins/bstack/scripts/risk-tier.mjs) | The same, and you, whatever the judge says. |
+| Changes `risk-paths.txt` or `bstack-exposure.txt`, and every judge of it says it loosens no check | Green checks and the judge. |
+| Changes one of them, and a judge says it loosens a check, or does not say | The same, and you. |
+| Changes one of bstack's own files in `DECIDES_LOOSER` in [`risk-tier.mjs`](plugins/bstack/scripts/risk-tier.mjs) | The same, and you, whatever the judge says. |
 | The judge could not prove it all (UNPROVEN) | You, or a judge on a machine that can. |
 | Three rounds with blocking findings, and the last is still open | You, or the orchestrator when the conditions in [`cap-ok.mjs`](plugins/bstack/scripts/lib/cap-ok.mjs) hold. |
 
-"You" is your yes in the chat, which the agent hands to `land.mjs --owner-said`. A deploy is always yours, and the question before it names the data changes a revert cannot undo.
+"You" is your yes in the chat, which the agent records with `land.mjs --owner-said`. It counts for that version of the PR. A deploy is always yours, and the question before it names the data changes a revert cannot undo.
 
-The judge answers with `"loosens": {"answer": "yes|no", "why": "..."}` in its findings block, and `yes` when in doubt. The hook records the answer in the `bstack/judge` status (`PASS tier=2 loosens=no`) and the reason in the comment. The gate reads only those statuses, so the answer carries over merges of main with the verdict. Every judge of the same PR diff counts, also one whose status a later judge replaced or that judged an earlier commit still on the PR: when one says `yes`, or does not say, the change counts as looser. Only a commit that changes the PR diff gets a fresh answer. What the builder or the orchestrator writes is not read.
+## Files a repo owner writes
 
-### Fast lane
+All are in `.github/`. Land reads the two policy files, `risk-paths.txt` and `bstack-exposure.txt`, from the PR's base branch, so a PR cannot change its own rules.
 
-A PR with `fastLane: true` merges without a verdict, and the scheduled batch judges it afterwards. Land's merge gate computes this from the PR at each merge; nobody asks for it, and no label or text in the PR turns it on. In an external repo no PR takes it.
+- `bstack-checks.txt`: the commands that gate a PR, one per line, such as lint, types and tests. Without it, the repo's workflows are the checks.
+- `risk-paths.txt`: globs for paths that are always tier 2. Add one only for a risk the tiers above miss.
+- `bstack-exposure.txt`: the one word `internal` marks the repo as internal. SQL that writes data is then not tier 2, and the fast lane is open. Without the file, or with any other text, the repo is external.
+- `workflows/nightly.yml`: a copy of [this template](plugins/bstack/skills/mode/nightly.yml). It runs the checks on the default branch each night and opens an issue when they fail.
 
-- What stays: green checks, a merge of the base branch when it [matters for the PR](#checks), squash only, one merge at a time.
-- What closes it: the base branch is not the default branch (the batch lists only that one), a judge result on any commit of the PR that is not a PASS, or anything the gate cannot read. Then the PR needs a verdict as any other, and the refusal names why. A PASS on the head merges the PR through the normal gate.
-- The exposure file and `risk-paths.txt` come from the base branch, and a PR that changes either is tier 2, so it never qualifies.
-- Before the merge the gate puts the label `fast-lane` on the PR. The batch finds it by that label, so the PR does not merge when the label cannot be set. A PR that merges through the normal gate loses the label.
-- Before a deploy, `scripts/fast-lane-batch.mjs waiting -R owner/repo` names the merged PRs the batch has not judged yet.
-- Known limit: a defect the checks miss reaches the default branch before it is judged. A path that must not goes in `.github/risk-paths.txt`.
+## Repo protection
 
-### Exposure
+GitHub itself can refuse a merge without the checks and the judge. [`.github/ruleset-main.json`](.github/ruleset-main.json) requires this repo's CI jobs and the status `bstack/judge` on the default branch. Another repo copies the file and lists its own CI jobs. Create it once, from the repo root:
 
-`.github/bstack-exposure.txt` on the base branch marks a repo as internal: exactly `internal`, else `external`. In an internal repo SQL that writes data is not tier 2, and a PR below tier 2 may take the [fast lane](#fast-lane). The guard reads the file like `risk-paths.txt`, and only for a PR that is tier 2 as external or has no verdict: a missing file is `external`, any other read failure blocks the merge.
+```sh
+gh api -X POST repos/{owner}/{repo}/rulesets --input .github/ruleset-main.json
+```
+
+**Warning:** create it only after every machine that merges in the repo runs a bstack version that posts `bstack/judge` for every PR it lets through. An older one does not, and GitHub then refuses its merges. The ruleset has no bypass, because agents use the owner's account and would get it too.
+
+On a free GitHub plan a private repo cannot have this protection. There the guard and land are the only gate.
 
 ## What the guard holds
 
@@ -214,37 +135,38 @@ It does not look for them in these, so one that slips past there is no defect:
 
 A judge of a guard PR judges against this contract: a bypass outside it is not a blocking finding. `tests/guard-contract.mjs` holds the contract as test rows, with the lines outside it that pass.
 
-## Auditing your repos
+Outside the contract the guard also refuses, as help and not as a promise:
 
-Open one Claude Code session per repo, each in its own worktree, and ask for an audit:
+- every PowerShell call, since it reads only bash,
+- `--no-verify` and `git commit -n`, and deletion of the default branch by a push,
+- `gh copilot`, whose agent runs outside the hook,
+- other ways to merge or to write to the default branch: GraphQL mutations, `gh api` on merges, refs and file contents, and MCP tools,
+- a commit status or check run written through GraphQL or an MCP tool,
+- a judge started on another model than `model.mjs` names.
 
-```
-/bstack:audit
-```
+## Accepted risks
 
-The agent maps the repo, runs the existing checks, proves each finding, presents them once ranked, then adds the checks that already pass and fixes by severity, as small PRs through the merge gate.
-
-## Limits
-
-- The gate stops forgetting, stale verdicts and side doors. It does not stop an agent determined to cheat (for example by recording a yes the owner never gave). On a free GitHub plan, a private repo cannot enforce required status checks server-side, so this is its enforcement layer; a public repo adds them with a [ruleset](#required-statuses-on-github).
-- `risk-tier.mjs` is a heuristic. It errs towards higher tiers. You may treat a change as riskier, never as safer.
-- Weekly quota: the judge runs Opus for tier 2 and risk paths and Sonnet otherwise, only where the tier calls for it.
+- An agent can record a yes you never gave.
+- Two PRs in different files can break main until the nightly run.
+- An agent can delete a judge's report.
+- A wrong stop command can hit another process.
+- In an internal repo a defect can reach main, and be found by the batch judge afterwards.
+- A repo is external unless marked, so an unmarked internal repo gets the stricter rules.
 
 ## Development
 
 ```sh
 node --test "tests/*.test.mjs"
 node tools/check-plugin.mjs
+node tools/hooks-smoke.mjs
 claude plugin validate .
 ```
 
-bstack's own lanes and its full test suite run on Linux only; its CI on Windows runs `node tools/hooks-smoke.mjs` alone. Code that runs in a work repo on Windows stays supported.
-
-Changes go through pull requests like anything else.
+bstack's own lanes and its full test suite run on Linux only; its CI on Windows runs `node tools/hooks-smoke.mjs` alone. Code that runs in a work repo on Windows stays supported. Changes go through pull requests like anything else.
 
 Which defects get fixed:
 - A bstack defect is fixed only when it happened in real use in a work repo (not bstack's own repo or a trial repo), or when it blocks work.
-- A defect that a judge, audit or review of bstack finds with a contrived input is closed `wontfix`, citing the threat model under [What the guard holds](#what-the-guard-holds).
+- A defect that a judge, audit or review of bstack finds with a contrived input is closed `wontfix`, citing [What the guard holds](#what-the-guard-holds).
 - The guard (`guard.mjs`, with its bash reader) and the risk tier (`risk-tier.mjs`) get no new features. A change to them fixes a defect the rules above allow, follows a removal elsewhere, or removes lines.
 
 ## License
