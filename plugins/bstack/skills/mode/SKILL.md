@@ -26,7 +26,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | The scheduled fast-lane batch of a repo | [fast-lane-batch](playbooks/fast-lane-batch.md) |
 | Incoming issues to sort | the `bstack:triage` skill |
 
-When several fit, the riskiest wins. Every route that changes code ends in ship, except a vibe branch the user discards (always for a `plan:prototype` ticket). A change to CI workflows also follows [ci](ci.md).
+When several fit, the riskiest wins. Every route that changes code ends in ship, except a vibe branch the user discards. A change to CI workflows also follows [ci](ci.md).
 
 ## Speed work
 
@@ -42,10 +42,9 @@ Computed, not chosen. Run `node "<bstack scripts>/risk-tier.mjs"` after the firs
 
 A repo can raise paths to tier 2 with globs in the base branch's `.github/risk-paths.txt`. Add one only for a risk the heuristics miss.
 
-## Models and effort
+## Models
 
 Spend weekly quota where risk is.
-- Main session: the user's choice (default Opus). Start at medium, also for tier 2; go to high when the work came back shallow or a lane failed. Low fits work the owner checks at once, such as UI tweaks. Never xhigh or max by default.
 - Worker and judge: name the `model` that `node "<bstack scripts>/model.mjs" judge <pr>|worker <issue> -R owner/repo` prints (`session`: name no model; `none`: the change needs no judge, so start none and run land). The guard refuses a judge on another, and a worker without one the table asks for; a worker may name its own.
 - Mechanical work you delegate (bulk renames): a Haiku subagent is enough.
 - Fable for implementation only when the user names it, or after Opus failed twice on a task.
@@ -56,13 +55,5 @@ Delegate when it pays: independent pieces that can run in parallel (a `bstack:wo
 
 - The judge is never optional, before the merge or, in the fast lane, after it: whoever built a change never judges it.
 - Fix rounds stay with the builder: fix your own change, continue the worker that built one (SendMessage), a fresh one only when it is gone.
-- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos. Elsewhere at most three per machine; `--builders` raises both caps only when you know the lanes do not collide.
+- A new ticket gets a fresh worker when a worker builds it. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos.
 - Parallel work in one repo uses one worktree per agent.
-
-## Gates
-
-Every playbook step names the evidence that opens it. Inconclusive evidence, or evidence from the wrong surface (a unit test where the user hit an HTTP route), keeps the gate closed. A lane that cannot run is a gap to fix, never a pass.
-
-## Principles
-
-Read [principles](principles.md) when a design choice is not obvious.

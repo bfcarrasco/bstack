@@ -28,12 +28,12 @@ const issue = (number, { state = 'OPEN', labels = [], assignees = [], blockedBy 
 });
 
 test('labels creates only the missing ones, case-insensitively, and touches nothing else', () => {
-  const { gh, calls } = fakeGh({ labels: ['bug', 'Enhancement', 'wontfix', 'plan:map', 'custom'] });
+  const { gh, calls } = fakeGh({ labels: ['bug', 'Enhancement', 'wontfix', 'plan:spec', 'custom'] });
   const out = ensureLabels(gh, 'o/r');
   const created = calls.filter(c => c[1] === 'create').map(c => c[2]);
   assert.deepEqual(out.created, created);
   assert.equal(created.length, LABELS.length - 4);
-  assert.ok(!created.includes('bug') && !created.includes('enhancement') && !created.includes('plan:map'));
+  assert.ok(!created.includes('bug') && !created.includes('enhancement') && !created.includes('plan:spec'));
   assert.ok(calls.every(c => c[1] === 'list' || c[1] === 'create'), 'never edits or deletes');
   assert.ok(calls.every(c => c.includes('-R') && c.includes('o/r')));
 });
@@ -44,25 +44,26 @@ test('labels is idempotent', () => {
   assert.equal(calls.length, 1);
 });
 
-test('next under a parent keeps sub-issue order and skips closed, claimed and blocked tickets', () => {
+test('next under a parent keeps sub-issue order and skips closed, claimed and blocked tickets, and questions', () => {
   const issues = {
     11: issue(11, { assignees: ['me'] }),
     12: issue(12, { blockedBy: [[11, 'OPEN']] }),
-    13: issue(13, { blockedBy: [[10, 'CLOSED']], labels: ['plan:grill'] }),
+    13: issue(13, { blockedBy: [[10, 'CLOSED']], labels: ['plan:research'] }),
     14: issue(14),
+    15: issue(15, { labels: ['plan:grill'] }),
   };
   const parent = {
-    number: 9, title: 'map', url: 'u', labels: [{ name: 'plan:map' }], subIssuesSummary: { total: 5, completed: 1 },
-    subIssues: { nodes: [10, 11, 12, 13, 14].map(n => ({ number: n, state: n === 10 ? 'CLOSED' : 'OPEN', url: `https://github.com/o/r/issues/${n}` })) },
+    number: 9, title: 'spec', url: 'u', labels: [{ name: 'plan:spec' }], subIssuesSummary: { total: 6, completed: 1 },
+    subIssues: { nodes: [10, 11, 12, 13, 14, 15].map(n => ({ number: n, state: n === 10 ? 'CLOSED' : 'OPEN', url: `https://github.com/o/r/issues/${n}` })) },
   };
   const { gh, calls } = fakeGh({ issues, parent });
   const out = frontier(gh, { parent: '9' });
-  assert.equal(out.next.number, 13);
-  assert.deepEqual(out.next.labels, ['plan:grill']);
-  assert.deepEqual(out.ready.map(i => i.number), [13, 14]);
+  assert.equal(out.next.number, 14);
+  assert.deepEqual(out.ready.map(i => i.number), [14]);
+  assert.deepEqual(out.skipped.map(i => i.number), [13, 15], 'a question is not a build');
   assert.deepEqual(out.blocked.map(i => i.number), [12]);
   assert.deepEqual(out.claimed, [{ number: 11, title: 'ticket 11', url: 'https://github.com/o/r/issues/11', labels: [], assignees: ['me'] }]);
-  assert.deepEqual(out.progress, { total: 5, completed: 1 });
+  assert.deepEqual(out.progress, { total: 6, completed: 1 });
   assert.ok(!calls.some(c => String(c[2]).endsWith('/10')), 'closed children are not fetched');
   assert.ok(calls.filter(c => c[1] === 'view' && c[2] !== '9').every(c => c[2].startsWith('https://') && !c.includes('-R')), 'children are read by URL, so another repo works');
 });
@@ -162,7 +163,7 @@ test('board shows specs and maps with progress, claimed tickets with their PR, P
   const [r] = board(gh, ['o/r']).repos;
   assert.equal(r.repo, 'o/r');
   assert.deepEqual(r.plans.map(p => [p.number, p.kind, p.progress]), [[1, 'spec', { completed: 2, total: 5 }], [6, 'map', { completed: 0, total: 0 }]]);
-  assert.deepEqual(r.claimed.map(c => [c.number, c.prs]), [[2, []], [3, [10]]], 'a decision ticket is work, not a parent');
+  assert.deepEqual(r.claimed.map(c => [c.number, c.prs]), [[2, []], [3, [10]]], 'a question is work, not a parent');
   assert.deepEqual(r.prs[0], {
     number: 10, title: 'pr 10', url: 'https://github.com/o/r/pull/10', draft: false, head: sha('b'), checks: 'green',
     verdict: { result: 'PASS', sha: sha('b'), onHead: true }, blockingRounds: 1, closes: ['https://github.com/o/r/issues/3'],

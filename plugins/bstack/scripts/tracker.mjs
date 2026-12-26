@@ -3,7 +3,7 @@
 //   labels [-R owner/repo]           create the bstack labels a repo lacks; never edits or deletes one
 //   next [<parent>] [-R owner/repo]  the frontier: open tickets with no open blocker and no assignee,
 //                                    in the parent's sub-issue order, or the oldest ready-for-agent build
-//                                    tickets with no parent (specs and maps skipped)
+//                                    tickets with no parent; plan:* issues are listed under `skipped`
 //   board [-R owner/repo ...]        what is in flight per repo: open specs and maps, claimed tickets with their PRs,
 //                                    open PRs with their gate state, tickets waiting for a person, and next; `truncated`
 //                                    names the lists that came back at their limit, so may miss work; reads only
@@ -15,16 +15,11 @@ import { ciState, judgedResults } from './lib/merge-gate.mjs';
 import { blockingRounds, latestFor, shaOf, timeOf } from './lib/verdicts.mjs';
 
 export const LABELS = [
-  ['plan:map', '5319e7', 'Map of decisions for work too big or foggy for one session'],
   ['plan:spec', '1d76db', 'Spec: the destination of multi-PR work; its tickets are sub-issues'],
-  ['plan:research', 'c5def5', 'Decision ticket: find a fact a decision waits on (agent alone)'],
-  ['plan:prototype', 'c5def5', 'Decision ticket: a throwaway artifact to react to (with the user)'],
-  ['plan:grill', 'c5def5', 'Decision ticket: settle it in conversation with the user'],
-  ['plan:task', 'c5def5', 'Decision ticket: work that must happen before a decision can be made'],
+  ['plan:research', 'c5def5', 'A question to answer, not a build; the queue skips it'],
   ['ready-for-agent', '0e8a16', 'Fully specified: an agent can build it alone'],
   ['ready-for-human', 'fbca04', 'Needs a person: judgement, access or manual testing'],
   ['needs-triage', 'ededed', 'Not yet evaluated'],
-  ['needs-info', 'd876e3', 'Waiting for the reporter'],
   ['bug', 'd73a4a', 'Something is broken'],
   ['broken-base', 'b60205', 'The base branch fails a check: the one fix for it, which lanes wait for'],
   ['overlap-lane', 'bfdadc', 'PR built while a ticket that shares files with it was built on another machine'],
@@ -65,7 +60,8 @@ function classify(issue) {
 }
 
 const brief = i => ({ number: i.number, title: i.title, url: i.url, labels: names(i.labels) });
-const isPlan = i => names(i.labels).some(l => l.startsWith('plan:')) || (i.subIssuesSummary?.total ?? 0) > 0;
+const hasPlanLabel = i => names(i.labels).some(l => l.startsWith('plan:'));
+const isPlan = i => hasPlanLabel(i) || (i.subIssuesSummary?.total ?? 0) > 0;
 
 export function frontier(gh, { parent, tickets, repo } = {}) {
   if (tickets) {
@@ -79,7 +75,7 @@ export function frontier(gh, { parent, tickets, repo } = {}) {
     const children = open.map(s => JSON.parse(gh(['issue', 'view', s.url ?? String(s.number), '--json', FIELDS, ...(s.url ? [] : repoArgs(repo))])));
     return { parent: brief(p), progress: p.subIssuesSummary ?? null, ...sort(children) };
   }
-  // The queue: build tickets only. Specs and maps (plan:* labels, or issues with sub-issues) are parents, not work.
+  // The queue: build tickets only, no plan:* label and no sub-issues.
   const listed = JSON.parse(gh(['issue', 'list', '--state', 'open', '--label', 'ready-for-agent', '--search', 'sort:created-asc', ...limitArgs('ready tickets'), '--json', `${FIELDS},createdAt`, ...repoArgs(repo)]));
   listed.sort((a, b) => byCodePoint(String(a.createdAt), String(b.createdAt)) || a.number - b.number);
   const skipped = listed.filter(isPlan).map(brief);
@@ -87,12 +83,12 @@ export function frontier(gh, { parent, tickets, repo } = {}) {
 }
 
 function sort(issues) {
-  const out = { ready: [], blocked: [], claimed: [] };
+  const out = { ready: [], blocked: [], claimed: [], skipped: [] };
   for (const i of issues) {
     const kind = classify(i);
     if (kind === 'claimed') out.claimed.push({ ...brief(i), assignees: names(i.assignees), ...(openBlockers(i).length ? { blockedBy: blockerRefs(i) } : {}) });
     else if (kind === 'blocked') out.blocked.push({ ...brief(i), blockedBy: blockerRefs(i) });
-    else if (kind !== 'closed') out[kind].push(brief(i));
+    else if (kind === 'ready') out[hasPlanLabel(i) ? 'skipped' : 'ready'].push(brief(i));
   }
   return { next: out.ready[0] ?? null, ...out };
 }

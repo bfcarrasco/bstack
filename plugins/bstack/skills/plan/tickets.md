@@ -4,7 +4,7 @@ Both are temporary: once merged, the code, the tests and the glossary are the tr
 
 ## Spec
 
-One issue labelled `plan:spec`, written from what was settled (in a grilling session or a map), not from a new interview. Terms from `GLOSSARY.md`; respect the ADRs in the area.
+One issue labelled `plan:spec`, written from what was settled, not from a new interview. Terms from `GLOSSARY.md`; respect the ADRs in the area.
 
 ```markdown
 ## Problem
@@ -26,10 +26,10 @@ The boundary the tests drive (HTTP route, CLI, page), the hostile inputs, prior 
 What this work deliberately leaves alone.
 
 ## Sources
-Links to the request issue, the map and the decision tickets, if any.
+Link to the request issue, if any.
 ```
 
-The proving boundary is one of the assumptions the user saw.
+Whoever writes the spec shows the user the proving boundary.
 
 ## Tickets
 
