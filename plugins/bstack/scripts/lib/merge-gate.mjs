@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT } from './shell.mjs';
-import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkShas } from './verdicts.mjs';
+import { INTERROGATE_ROUNDS, KINDS, STATUS_CONTEXTS, blockingRounds, commentsBy, docsOnlyStatusArgs, latestFor, fastLaneStatusArgs, loosensOn, okStatusArgs, orchestratorOkFor, postingAccount, recordedAuthor, recordsOf, sessionKey, shaOf, statusRecords, timeOf, unprovenText, userOkShas } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, mergeInChain, prCommits, prMergeInChain, sameChange } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -222,10 +222,21 @@ function gate(pr, repo, cwd, deps) {
     const inter = judged('interrogate');
     if (!inter.result) return `Tier 2${why}: run bstack:judge on head ${short} before merging, and get the user's OK if a revert cannot undo it.${inter.note ?? ''}`;
     if (inter.result.blocking > 0) return `Interrogate found ${inter.result.blocking} blocking finding(s) on ${inter.from.slice(0, 7)}. Fix them through the bug-fix playbook, push, and run bstack:judge on the new head.`;
-    if (plan.policyChange && !ownerOk().from) return `This PR changes ${RISK_PATHS} or ${EXPOSURE}.${ownerOk().note ?? ''} The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
+    const looser = whyLooser(plan, pr.results, verdict.from);
+    if (looser && !ownerOk().from) return `${looser}${ownerOk().note ?? ''} The guard merges ${short} only after the user comments this line on the PR: bstack-user-ok sha=${sha}`;
     return allow([verdict, inter]);
   }
   return allow([verdict]);
+}
+
+// Why a change to the safety checks counts as looser, so that the owner has to OK it, or null (#881). plan: gatePlan's. sha: the
+// commit whose verdict counts for the head. Only the judges of that commit are asked, through the statuses the hook posts.
+export function whyLooser({ policyChange, alwaysLooser }, results, sha) {
+  if (alwaysLooser) return 'This PR changes the code or rule that decides who approves a change to the safety checks, which always counts as looser.';
+  if (!policyChange) return null;
+  const said = loosensOn(results, sha);
+  if (said === 'no') return null;
+  return `This PR changes ${RISK_PATHS} or ${EXPOSURE}, and ${said ? 'the judge says it loosens a check' : `no judge of ${sha.slice(0, 7)} said whether it loosens a check, which counts as looser`}.`;
 }
 
 // Whether a PR without a verdict takes the fast lane: { open: true } or, in an internal repo, { note },

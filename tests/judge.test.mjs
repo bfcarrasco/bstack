@@ -58,6 +58,43 @@ test('a bstack:judge report is read as its own kind and posted as the bstack/jud
   assert.deepEqual([fail.state, fail.description], ['failure', 'FAIL blocking=2 pr=5']);
 });
 
+test('#881: the hook records whether a policy change loosens a check, only on such a PR, and says why in the comment', () => {
+  const POLICY_DIFF = 'diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n+app/**\n';
+  const DECIDER_DIFF = POLICY_DIFF.replaceAll('.github/risk-paths.txt', 'plugins/bstack/agents/judge.md');
+  const post = (loosens, diff = POLICY_DIFF) => {
+    const { d } = github({ diff, riskPaths: 'plugins/**\n' });
+    const sent = [];
+    const gh = (cwd, args, input) => {
+      if (args[1] === 'comment' || /\/statuses\//.test(args[1])) { sent.push(input ?? args.find(a => a.startsWith('description='))); return ''; }
+      return d.gh(cwd, args);
+    };
+    const report = `Judged.\n\n${block({ findings: [], ...(loosens ? { loosens } : {}) })}\n${judgeLine('PASS')}`;
+    const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: report }, { gh, save: () => assert.fail('nothing is saved'), read: () => [{ type: 'user', message: { role: 'user', content: 'PR 5 in o/r.' } }] });
+    return { out, comment: sent[0], description: sent[1] };
+  };
+  const no = post({ answer: 'no', why: 'It adds a path to the list.' });
+  assert.equal(no.description, 'description=PASS tier=2 loosens=no pr=5');
+  assert.match(no.comment, /Loosens a check: no\. It adds a path to the list\./);
+  assert.equal(post({ answer: 'yes', why: 'x' }).description, 'description=PASS tier=2 loosens=yes pr=5');
+  const silent = post(null);
+  assert.equal(silent.description, 'description=PASS tier=2 pr=5');
+  assert.match(silent.comment, /Loosens a check: the judge did not say, so it counts as looser\./);
+  assert.match(post({ answer: 'no', why: 'Only words.' }, DECIDER_DIFF).comment, /always counts as looser.*The judge says no: Only words\./);
+  const other = post({ answer: 'no', why: 'x' }, CODE_DIFF);
+  assert.equal(other.description, 'description=PASS tier=1 pr=5');
+  assert.doesNotMatch(other.comment, /Loosens a check/);
+  for (const bad of [{ answer: 'maybe', why: 'x' }, { answer: 'no' }, { answer: 'no', why: ' ' }, 'no', ['no']]) assert.equal(post(bad).out.decision, 'block', JSON.stringify(bad));
+});
+
+test('#881: the answer survives the status round trip beside every other part', () => {
+  for (const result of [{ result: 'PASS+NOTES' }, { result: 'FAIL', blocking: 2 }, { result: 'UNPROVEN', missing: 'a phone' }]) {
+    const said = { ...result, tier: 2, loosens: 'no' };
+    const description = statusArgs(PR5, SHA, 'judge', said).find(a => a.startsWith('description=')).slice('description='.length);
+    const records = statusRecords([{ sha: SHA, context: 'bstack/judge', description, targetUrl: PR5, createdAt: '2026-11-22T10:00:00Z' }], PR5);
+    assert.deepEqual(latestFor('judge', records, SHA), said);
+  }
+});
+
 test('a judge report with missing posts UNPROVEN, whatever its result line claims', () => {
   for (const claimed of ['PASS', 'PASS+NOTES', 'UNPROVEN', 'FAIL']) {
     const out = stop(`No simulator here.\n\n${block({ findings: [NOTE], missing: 'an iPhone simulator' })}\n${judgeLine(claimed)}`);

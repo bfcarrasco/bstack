@@ -18,7 +18,7 @@ export const KINDS = {
   judge: {
     tag: '<!-- bstack-judge v1 -->',
     report: /^\s*`?bstack-judge:\s*(PASS\+NOTES|PASS|FAIL|UNPROVEN)\s+pr=#?(\S+?)\s+sha=([0-9a-f]{40})`?\s*$/gim,
-    line: /^bstack-judge: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: tier=(?<tier>[0-2]))?(?: blocking=(?<blocking>\d+))?(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
+    line: /^bstack-judge: (PASS\+NOTES|PASS|FAIL|UNPROVEN)(?: tier=(?<tier>[0-2]))?(?: loosens=(?<loosens>yes|no))?(?: blocking=(?<blocking>\d+))?(?: missing=(?<missing>(?:(?! carried-from=).)+?))? sha=(?<sha>[0-9a-f]{40})$/m,
   },
 };
 
@@ -86,7 +86,12 @@ function findingProblems(f, i) {
   return problems.map(p => `${at}: ${p}.`);
 }
 
-// Returns { findings, missing } from the last tagged block, or { error } saying what is wrong with it.
+// Whether a policy change loosens a check, in the judge's words: { answer: 'yes' | 'no', why }.
+const LOOSENS_VALUES = ['yes', 'no'];
+const answersLoosens = v => LOOSENS_VALUES.includes(v?.answer) && filled(v.why);
+const BLOCK_FIELDS = ['findings', 'missing', 'loosens'];
+
+// Returns { findings, missing }, with loosens when it is answered, from the last tagged block, or { error } saying what is wrong with it.
 export function readFindings(text) {
   const body = String(text ?? '');
   const last = [...body.matchAll(FINDINGS_FENCE)].at(-1);
@@ -97,14 +102,15 @@ export function readFindings(text) {
   catch (e) { return { error: `The findings block is not valid JSON (${e.message}).` }; }
   const wrapped = value && typeof value === 'object' && !Array.isArray(value);
   const findings = wrapped ? value.findings : value;
-  if (!Array.isArray(findings) || (wrapped && Object.keys(value).some(k => k !== 'findings' && k !== 'missing'))) {
-    return { error: 'The findings block must be an array of findings, or an object with findings and missing.' };
+  if (!Array.isArray(findings) || (wrapped && Object.keys(value).some(k => !BLOCK_FIELDS.includes(k)))) {
+    return { error: 'The findings block must be an array of findings, or an object with findings and missing, or loosens.' };
   }
   const problems = findings.flatMap(findingProblems);
   const ids = findings.map(f => f?.id).filter(id => typeof id === 'string');
   problems.push(...[...new Set(ids.filter((id, i) => ids.indexOf(id) !== i))].map(id => `${id} is used twice.`));
+  if (wrapped && value.loosens !== undefined && !answersLoosens(value.loosens)) problems.push(`loosens must be {"answer": "${LOOSENS_VALUES.join('|')}", "why": "<one line>"}.`);
   if (problems.length) return { error: problems.join(' '), problems };
-  return { findings, missing: wrapped && filled(value.missing) ? value.missing : null };
+  return { findings, missing: wrapped && filled(value.missing) ? value.missing : null, ...(wrapped && value.loosens ? { loosens: value.loosens } : {}) };
 }
 
 // A regression labelled `no` blocks unless the judge gives a reason: the measured failure is a judge
@@ -151,8 +157,8 @@ const verdictOf = r => (typeof r === 'string' ? { result: r } : r);
 
 export function resultText(kind, result, room = Infinity) {
   if (kind === 'interrogate') return `confirmed=${result.confirmed} blocking=${result.blocking}`;
-  const { result: said, missing, blocking, tier } = verdictOf(result);
-  const judged = `${said}${tier === undefined ? '' : ` tier=${tier}`}`;
+  const { result: said, missing, blocking, tier, loosens } = verdictOf(result);
+  const judged = `${said}${tier === undefined ? '' : ` tier=${tier}`}${loosens ? ` loosens=${loosens}` : ''}`;
   if (blocking) return `${judged} blocking=${blocking}`;
   const head = `${judged} missing=`;
   return missing ? `${head}${oneLine(missing, Math.min(80, room - head.length))}` : judged;
@@ -379,6 +385,14 @@ export function latestFor(kind, comments, sha) {
   if (!hits.length) return null;
   const { m, by, author } = hits.at(-1);
   const result = kind === 'interrogate' ? findings(m)
-    : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}), ...(m.groups.tier ? { tier: Number(m.groups.tier) } : {}) };
+    : { result: m[1], ...(m.groups.missing ? { missing: m.groups.missing } : {}), ...(m.groups.blocking ? { blocking: Number(m.groups.blocking) } : {}), ...(m.groups.tier ? { tier: Number(m.groups.tier) } : {}), ...(m.groups.loosens ? { loosens: m.groups.loosens } : {}) };
   return { ...result, ...(by ? { by } : {}), ...(author ? { author } : {}) };
+}
+
+// What the judges of exactly this head said about whether it loosens a check: 'no' only when all of them did, 'yes' when
+// one did, null when one did not say. A second judge never clears the answer of the first.
+export function loosensOn(results, sha) {
+  const said = (results ?? []).filter(c => shaOf('judge', c.body) === sha).map(c => KINDS.judge.line.exec(String(c.body)).groups.loosens);
+  if (said.includes('yes')) return 'yes';
+  return said.length && said.every(answer => answer === 'no') ? 'no' : null;
 }

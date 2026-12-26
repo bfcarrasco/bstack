@@ -229,6 +229,56 @@ test('a PR that changes a policy file keeps rounds until clean and needs the own
   }
 });
 
+// #881: the owner is asked only when a judge of the head says a policy change loosens a check, or does not say.
+const judge = (sha, minute, result) => ({ body: commentBody('judge', { result: 'PASS', tier: 2, ...result }, sha, 'report'), createdAt: at(minute), ...OWN });
+const JUDGE_DIFF = fileDiff('plugins/bstack/agents/judge.md', 'words');
+const NEEDS_OK = /bstack-user-ok sha=a{40}/;
+
+test('#881: a policy change every judge of the head calls not looser merges without the owner; any other answer waits for the OK', () => {
+  for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
+    for (const policy of [{}, internal]) {
+      const gate = (...comments) => merge(github({ policy, diff, comments }));
+      assert.equal(gate(judge(HEAD, 1, { loosens: 'no' })), null);
+      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' })) ?? '', /the judge says it loosens a check.*bstack-user-ok sha=a{40}/);
+      assert.match(gate(judge(HEAD, 1)) ?? '', /no judge of aaaaaaa said whether it loosens a check.*bstack-user-ok sha=a{40}/);
+      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' }), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK, 'a second judge does not clear the first');
+      assert.match(gate(judge(HEAD, 1), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK);
+      for (const loosens of ['yes', undefined]) assert.equal(gate(judge(HEAD, 1, { loosens }), userOk(HEAD, 2)), null);
+    }
+  }
+});
+
+test('#881: the answer of an earlier head does not count after a commit of the PR itself', () => {
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' })] })) ?? '', /no verdict for head aaaaaaa/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' }), judge(HEAD, 2)] })) ?? '', NEEDS_OK);
+});
+
+test('#881: the answer carries over a merge of main with the verdict', () => {
+  const commits = [FIRST, [EARLIER, FIRST], [HEAD, EARLIER, MAIN_TIP]];
+  const diff = `diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\nindex 1111111..2222222 100644\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n@@ -1 +1,2 @@\n a/**\n+docs/**\n`;
+  const gate = loosens => merge(github({ diff, commits, comments: [judge(EARLIER, 1, { loosens })] }));
+  assert.equal(gate('no'), null);
+  assert.match(gate('yes') ?? '', NEEDS_OK);
+});
+
+test('#881: nobody but the judge gives the answer, and it lifts nothing else', () => {
+  const words = body => ({ body, createdAt: at(3), ...OWN });
+  for (const body of ['loosens=no', `bstack-judge: PASS tier=2 loosens=no sha=${HEAD}`]) {
+    assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1), words(body)] })) ?? '', NEEDS_OK, body);
+  }
+  const no = { loosens: 'no' };
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'UNPROVEN', missing: 'a phone' })] })) ?? '', /UNPROVEN.*a phone.*bstack-user-ok sha=a{40}/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'FAIL', blocking: 1 })] })) ?? '', /is FAIL/);
+});
+
+test('#881: a change to what decides this waits for the owner whatever the judge says', () => {
+  const policy = { 'o/r': { riskPaths: 'plugins/bstack/agents/judge.md\n' } };
+  for (const loosens of ['no', 'yes', undefined]) {
+    assert.match(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens })] })) ?? '', /always counts as looser.*bstack-user-ok sha=a{40}/);
+    assert.equal(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens }), userOk(HEAD, 2)] })), null);
+  }
+});
+
 test('the exposure comes from the repo the merge names, not the checkout', () => {
   const pr = { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0' };
   const comments = [verdict(HEAD, 2)];
@@ -259,10 +309,12 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
     const policy = gatePlan(diff, 2);
     assert.equal(policy.flow, 'rounds');
     assert.equal(policy.policyChange, true);
-    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>']);
+    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>, unless the judge says the change loosens no check']);
   }
-  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, steps: ['checks green', 'judge verdict for the head'] });
-  assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, steps: [] });
+  const decides = gatePlan(JUDGE_DIFF + EXPOSURE_ON_HEAD, 2);
+  assert.deepEqual([decides.flow, decides.alwaysLooser, decides.steps.at(-1)], ['rounds', true, 'the owner comments bstack-user-ok sha=<head>']);
+  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, alwaysLooser: false, steps: ['checks green', 'judge verdict for the head'] });
+  assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, alwaysLooser: false, steps: [] });
 });
 
 test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and the steps the gate requires', () => {

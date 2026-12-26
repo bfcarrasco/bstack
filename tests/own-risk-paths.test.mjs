@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { pathMatcher, policyLines } from '../plugins/bstack/scripts/lib/base-policy.mjs';
-import { RISK_PATHS, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { DECIDES_LOOSER, RISK_PATHS, gatePlan, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
 
 const extraPaths = policyLines(fs.readFileSync(new URL(`../${RISK_PATHS}`, import.meta.url), 'utf8'));
 const edit = p => [`diff --git a/${p} b/${p}`, `--- a/${p}`, `+++ b/${p}`, '+const x = 1;'].join('\n');
@@ -29,6 +29,14 @@ for (const p of gateFiles) {
     const r = riskTier(edit(p), { extraPaths });
     assert.equal(r.tier, 2);
     assert.ok(r.reasons.includes(`listed in .github/risk-paths.txt: ${p}`), r.reasons.join('; '));
+  });
+}
+
+for (const p of DECIDES_LOOSER) {
+  test(`#881: a change to ${p}, which decides who approves, is tier 2 and always counts as looser`, () => {
+    assert.ok(trackedFiles.includes(p));
+    const { tier } = riskTier(edit(p), { extraPaths });
+    assert.deepEqual([tier, gatePlan(edit(p), tier, { extraPaths }).alwaysLooser], [2, true]);
   });
 }
 

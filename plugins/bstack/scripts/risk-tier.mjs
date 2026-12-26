@@ -40,6 +40,9 @@ export const RISK_PATHS = '.github/risk-paths.txt';
 export const EXPOSURE = '.github/bstack-exposure.txt';
 const CHECKS = '.github/bstack-checks.txt';
 const POLICY_FILES = [RISK_PATHS, EXPOSURE];
+// bstack's own files that say which change is a policy change and that ask for, post, read, carry and act on the judge's
+// answer whether it loosens a check (#881). A change to one always counts as looser, whatever the judge says.
+export const DECIDES_LOOSER = ['agents/judge.md', 'scripts/risk-tier.mjs', 'scripts/verdict.mjs', 'scripts/lib/carry.mjs', 'scripts/lib/merge-gate.mjs', 'scripts/lib/verdicts.mjs'].map(p => `plugins/bstack/${p}`);
 export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
 export const WEAKENED = 'weakened check: ';
@@ -692,6 +695,7 @@ export const tierZeroDocs = extraPaths => {
 export const exposureOf = text => (policyLines(text).join('\n') === 'internal' ? 'internal' : 'external');
 
 const OWNER_OK = 'the owner comments bstack-user-ok sha=<head>';
+const OWNER_OK_IF_LOOSER = `${OWNER_OK}, unless the judge says the change loosens no check`;
 const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {
   0: [],
@@ -706,9 +710,10 @@ const FAST_LANE_STEPS = ['checks green', 'no verdict: the batch judges it after 
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
   const policyChange = tier === 2 && paths.some(p => POLICY_FILES.includes(p));
-  const flow = tier !== 2 ? null : policyChange || paths.some(pathMatcher(extraPaths)) ? 'rounds' : 'once';
-  const steps = tier === 2 ? [...STEPS[flow], ...(policyChange ? [OWNER_OK] : [])] : STEPS[tier];
-  return { flow, policyChange, steps };
+  const alwaysLooser = tier === 2 && paths.some(p => DECIDES_LOOSER.includes(p));
+  const flow = tier !== 2 ? null : policyChange || alwaysLooser || paths.some(pathMatcher(extraPaths)) ? 'rounds' : 'once';
+  const steps = tier === 2 ? [...STEPS[flow], ...(alwaysLooser ? [OWNER_OK] : policyChange ? [OWNER_OK_IF_LOOSER] : [])] : STEPS[tier];
+  return { flow, policyChange, alwaysLooser, steps };
 }
 
 const readText = (readFile, p, onFailedRead) => { try { return readFile?.(p) ?? null; } catch (e) { return onFailedRead(e); } };

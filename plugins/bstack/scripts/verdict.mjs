@@ -28,6 +28,7 @@ const SCHEMA = [
   '```',
   'regression: base pass and head fail. criterion: quotes the acceptance criterion that fails. weakened-check: reproduction names the check removed, skipped or unable to fail. no: a note; with base pass and head fail it needs reason, else it blocks.',
   '[] means no findings. For UNPROVEN: {"findings": [...], "missing": "<tool, device or access>"}.',
+  'On a PR that changes a policy file, also: {"findings": [...], "loosens": {"answer": "yes|no", "why": "<one line>"}}; yes when in doubt.',
 ].join('\n');
 const RESTATE = `End the report with this block, right before the result line, and end with the line again:\n${SCHEMA}`;
 
@@ -45,6 +46,13 @@ function hookNote(judged, sha) {
 
 const reasonNote = findings => findings.filter(reasonedNote)
   .map(f => `${f.id} does not block (${f.title.trim()}): ${f.reason.trim()}`.replace(/\s+/g, ' ')).join('\n');
+
+// What a change to the safety checks means for the owner, from the judge's answer (#881).
+function loosensNote({ policyChange, alwaysLooser }, loosens) {
+  if (alwaysLooser) return `Loosens a check: this PR changes what decides who approves such a change, which always counts as looser.${loosens ? ` The judge says ${loosens.answer}: ${loosens.why.trim()}` : ''}`;
+  if (!policyChange) return '';
+  return loosens ? `Loosens a check: ${loosens.answer}. ${loosens.why.trim()}` : 'Loosens a check: the judge did not say, so it counts as looser.';
+}
 
 function readTranscript(file) {
   if (!file) return [];
@@ -124,7 +132,7 @@ export function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()
 }
 
 export const PRIVATE_WORD = '<private>';
-const FINDING_LABELS = new Set(['id', 'base', 'head', 'blocks']);
+const FINDING_LABELS = new Set(['id', 'base', 'head', 'blocks', 'answer']);
 const NO_NAMES = { patterns: [], invalid: [] };
 
 function nameHider(patterns) {
@@ -281,14 +289,16 @@ function readVerdict({ kind, agentType, texts, prompt = '', repo: named, cwd, by
   const shownRepo = unread ? null : repo ?? repoOfUrl(pr.url);
   const { report, judged, ...privacy } = publicView(read, shownRepo, names, cwd, gh);
   const note = privacyNote(privacy, shownRepo);
-  const findings = readFindings(report.body).findings ?? [];
-  const notedFor = (head, open = []) => [hookNote(judged, head), reasonNote(findings), repeatNote(findings, open), report.body].filter(Boolean).join('\n\n');
+  const { findings = [], loosens } = readFindings(report.body);
+  const notedFor = (head, open = [], plan = {}) => [loosensNote(plan, loosens), hookNote(judged, head), reasonNote(findings), repeatNote(findings, open), report.body].filter(Boolean).join('\n\n');
   if (unread) return { save: { kind, repo, pr: report.pr, sha: report.sha, result: judged.result, report: notedFor(report.sha), by }, note };
-  let text = notedFor(pr.headRefOid, openPosted(pr, repo, report.sha, args => gh(cwd, args)));
+  const open = openPosted(pr, repo, report.sha, args => gh(cwd, args));
+  const plan = planOf(pr, repo, cwd, gh);
+  let text = notedFor(pr.headRefOid, open, plan);
   if (pr.headRefOid !== report.sha) {
     text = `Judged on ${report.sha}. The PR head has since moved to ${pr.headRefOid} by a merge-in of ${pr.baseRefName ?? 'the base branch'}.\n\n${text}`;
   }
-  const result = { ...judged.result, ...tierOf(pr, repo, cwd, gh) };
+  const result = { ...judged.result, ...(plan.tier === undefined ? {} : { tier: plan.tier }), ...(loosens && (plan.policyChange || plan.alwaysLooser) ? { loosens: loosens.answer } : {}) };
   const body = commentBody(kind, result, report.sha, text);
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return {};
   return { post: { pr: pr.url, repo, body, kind, number: String(pr.number), sha: report.sha, head: pr.headRefOid, result, report: text, by }, note };
@@ -351,11 +361,11 @@ function openPosted(pr, repo, sha, gh) {
 }
 
 // The risk tier of the judged PR, recorded with a judge result: only a judge of a tier 2 change is
-// also its interrogate result. Nothing when it cannot be computed.
-function tierOf(pr, repo, cwd, gh) {
+// also its interrogate result. With it, whether the PR changes the safety checks. Nothing when it cannot be computed.
+function planOf(pr, repo, cwd, gh) {
   try {
-    const { risk, refused } = prRisk(pr, repo, cwd, { gh });
-    return refused ? {} : { tier: risk.tier };
+    const { risk, plan, refused } = prRisk(pr, repo, cwd, { gh });
+    return refused ? {} : { ...plan, tier: risk.tier };
   } catch {
     return {};
   }

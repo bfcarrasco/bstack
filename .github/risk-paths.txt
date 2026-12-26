@@ -1,5 +1,7 @@
 plugins/bstack/scripts/guard.mjs
 plugins/bstack/scripts/risk-tier.mjs
+plugins/bstack/scripts/verdict.mjs
+plugins/bstack/agents/judge.md
 plugins/bstack/hooks/hooks.json
 plugins/bstack/scripts/lib/base-policy.mjs
 plugins/bstack/scripts/lib/cap-ok.mjs

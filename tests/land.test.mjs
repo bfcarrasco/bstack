@@ -470,6 +470,19 @@ test('a change of the risk policy needs the owner after its verdict', async () =
   assert.match(answer.question, new RegExp(`bstack-user-ok sha=${w.head()}`));
 });
 
+test('#881: land merges a policy change the judge calls not looser, and asks the owner about any other', async () => {
+  const judgedAs = async result => {
+    const { w } = await opened({ files: { '.github/risk-paths.txt': 'a.js\n' } });
+    w.judge(result);
+    w.end('success', '1 command passed');
+    return { w, answer: (await w.land('--revert-undoes')).answer };
+  };
+  assert.deepEqual((({ next, state }) => [next, state])((await judgedAs('PASS tier=2 loosens=no')).answer), ['done', 'merged']);
+  const { w, answer } = await judgedAs('PASS tier=2 loosens=yes');
+  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['owner', 'owner-ok', 0]);
+  assert.match(answer.question, /the judge says it loosens a check.*plain language/);
+});
+
 test('a conflict with the base is a fix that names the files, before anything is pushed', async () => {
   const w = world({ files: { 'a.js': 'const a = 2;\n' }, real: true });
   w.baseMoves({ 'a.js': 'const a = 3;\n' });
