@@ -53,6 +53,8 @@ function deps({ branch = 'feat/x', upstream = '', pr = {}, diff = CODE_DIFF, fil
         if (statusReadFails) throw statusReadFails;
         return [statuses ? statusNodes(statuses) : '', commentsOnly ? '' : resultStatuses(pr.comments, pr.url ?? PR5)].join('\n');
       }
+      const history = args[1] === '--paginate' && /^repos\/o\/r\/commits\/([0-9a-f]{40})\/statuses\?/.exec(args[2])?.[1];
+      if (history) return statusNodes({ [history]: (statuses?.[history] ?? []).filter(s => s.context === 'bstack/judge') });
       if (args[1] === 'diff') return diff;
       if (args[0] === 'api' && /^repos\/o\/r\/statuses\//.test(args[1])) { if (statusWriteFails) throw statusWriteFails; statusWrites.push(args); return '{}'; }
       if (args[0] === 'api' && BASE_RISK_PATHS.test(args.at(-1))) { if (typeof riskPaths === 'function') throw riskPaths(); return riskPaths; }

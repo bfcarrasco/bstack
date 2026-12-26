@@ -10,7 +10,7 @@ import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
-import { isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { isStatusRead, statusLines, statusOf } from './github-statuses.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
 const HEAD = 'a'.repeat(40);
@@ -34,11 +34,17 @@ const verdict = (sha, minute, result = 'PASS') => ({ body: commentBody('verdict'
 const interrogate = (sha, minute, blocking = 0) => ({ body: commentBody('interrogate', { confirmed: blocking, blocking }, sha, 'report'), createdAt: at(minute), ...OWN });
 const userOk = (sha, minute) => ({ body: `bstack-user-ok sha=${sha}\n`, createdAt: at(minute), ...OWN });
 
+// GitHub's GraphQL answer has only the newest status per context of a commit; its REST list has them all.
+function newestStatuses(comments, prUrl) {
+  const all = comments.map(c => statusOf(c, prUrl)).filter(Boolean).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  return statusLines([...new Map(all.map(s => [`${s.sha} ${s.context}`, s])).values()]);
+}
+
 const POLICY = /^repos\/([\w.-]+\/[\w.-]+)\/contents\/\.github\/(risk-paths|bstack-exposure)\.txt\?ref=(.+)$/;
 const notFound = () => { throw new Error('gh: Not Found (HTTP 404)'); };
 
 // policy: { 'o/r': { exposure, riskPaths } }, a value that is a function throws.
-function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST, EARLIER, HEAD], pr = {}, failCommits = false } = {}) {
+function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST, EARLIER, HEAD], pr = {}, failCommits = false, failHistory = false, diffs = {} } = {}) {
   const calls = [];
   const deps = {
     git: () => { throw new Error('no git'); },
@@ -50,7 +56,7 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
       calls.push(args);
       if (args[1] === 'view') return JSON.stringify({ number: 5, url: 'https://github.com/o/r/pull/5', headRefOid: HEAD, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments, ...pr });
       if (args[1] === 'diff') return diff;
-      if (isStatusRead(args)) return resultStatuses(comments, pr.url ?? 'https://github.com/o/r/pull/5');
+      if (isStatusRead(args)) return newestStatuses(comments, pr.url ?? 'https://github.com/o/r/pull/5');
       const endpoint = args.find(a => String(a).startsWith('repos/')) ?? '';
       const read = POLICY.exec(endpoint);
       if (read) {
@@ -59,7 +65,13 @@ function github({ policy = {}, diff = DATA_DIFF, comments = [], commits = [FIRST
         return value ?? notFound();
       }
       if (/^repos\/[\w.-]+\/[\w.-]+$/.test(endpoint)) return endpoint.slice('repos/'.length);
-      if (/\/compare\/main\.\.\.[0-9a-f]{40}$/.test(endpoint)) return diff;
+      const history = /\/commits\/([0-9a-f]{40})\/statuses/.exec(endpoint)?.[1];
+      if (history) {
+        if (failHistory) throw new Error('HTTP 502: bad gateway');
+        return statusLines(comments.map(c => statusOf(c, pr.url ?? 'https://github.com/o/r/pull/5')).filter(s => s?.sha === history));
+      }
+      const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint)?.[1];
+      if (compared) return diffs[compared] ?? diff;
       if (/\/pulls\/\d+\/commits/.test(endpoint)) {
         if (failCommits) throw new Error('HTTP 502: bad gateway');
         return commits.map((c, i) => (Array.isArray(c) ? c : [c, i ? [].concat(commits[i - 1])[0] : BASE]).join(' ')).join('\n');
@@ -214,7 +226,7 @@ test('an exposure file only on the PR head is never read: the base decides', () 
   assert.equal(merge(g), null);
   const reads = g.calls.map(a => String(a.at(-1))).filter(e => /bstack-exposure/.test(e));
   assert.ok(reads.length > 0 && reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
-  assert.ok(!g.calls.some(a => !isStatusRead(a) && a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
+  assert.ok(!g.calls.some(a => !isStatusRead(a) && !a.some(x => /\/statuses\?/.test(x)) && a.some(x => String(x).includes(HEAD))), JSON.stringify(g.calls));
 });
 
 test('a PR that changes a policy file keeps rounds until clean and needs the owner OK for the head', () => {
@@ -226,6 +238,70 @@ test('a PR that changes a policy file keeps rounds until clean and needs the own
       assert.match(merge(github({ policy, diff, comments: [...clean, userOk(EARLIER, 3)] })) ?? '', /bstack-user-ok sha=a{40}/);
       assert.equal(merge(github({ policy, diff, comments: [...clean, userOk(HEAD, 3)] })), null);
     }
+  }
+});
+
+// #881: the owner is asked only when a judge of the head says a policy change loosens a check, or does not say.
+const judge = (sha, minute, result) => ({ body: commentBody('judge', { result: 'PASS', tier: 2, ...result }, sha, 'report'), createdAt: at(minute), ...OWN });
+const JUDGE_DIFF = fileDiff('plugins/bstack/agents/judge.md', 'words');
+const NEEDS_OK = /bstack-user-ok sha=a{40}/;
+
+test('#881: a policy change every judge of the head calls not looser merges without the owner; any other answer waits for the OK', () => {
+  for (const diff of [EXPOSURE_ON_HEAD, RISK_PATHS_CHANGED]) {
+    for (const policy of [{}, internal]) {
+      const gate = (...comments) => merge(github({ policy, diff, comments }));
+      assert.equal(gate(judge(HEAD, 1, { loosens: 'no' })), null);
+      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' })) ?? '', /a judge says it loosens a check.*bstack-user-ok sha=a{40}/);
+      assert.match(gate(judge(HEAD, 1)) ?? '', /a judge did not say whether it loosens a check.*bstack-user-ok sha=a{40}/);
+      assert.match(gate(judge(HEAD, 1, { loosens: 'yes' }), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK, 'a second judge does not clear the first');
+      assert.match(gate(judge(HEAD, 1), judge(HEAD, 2, { loosens: 'no' })) ?? '', NEEDS_OK);
+      for (const loosens of ['yes', undefined]) assert.equal(gate(judge(HEAD, 1, { loosens }), userOk(HEAD, 2)), null);
+    }
+  }
+});
+
+test('#881: a later no never erases the yes or the silence of an earlier judge of the same PR diff', () => {
+  const later = judge(HEAD, 5, { loosens: 'no' });
+  const unproven = { result: 'UNPROVEN', missing: 'a phone' };
+  const mergeIn = [FIRST, [EARLIER, FIRST], [HEAD, EARLIER, MAIN_TIP]];
+  for (const loosens of ['yes', undefined]) {
+    assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...unproven, loosens }), later] })) ?? '', NEEDS_OK, 'another judge on the same commit');
+    assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, commits: mergeIn, comments: [judge(EARLIER, 1, { loosens }), later] })) ?? '', NEEDS_OK, 'after a merge of main');
+    assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens }), later] })) ?? '', NEEDS_OK, 'after an empty commit');
+    const fixed = github({ diff: EXPOSURE_ON_HEAD, diffs: { [EARLIER]: RISK_PATHS_CHANGED }, comments: [judge(EARLIER, 1, { loosens }), later] });
+    assert.equal(merge(fixed), null, 'a commit that changes the PR diff gets a fresh answer');
+  }
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, failHistory: true, comments: [later] })) ?? '', /could not read what the judges said.*fails closed/);
+});
+
+test('#881: the answer of an earlier head does not count after a commit of the PR itself', () => {
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' })] })) ?? '', /no verdict for head aaaaaaa/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' }), judge(HEAD, 2)] })) ?? '', NEEDS_OK);
+});
+
+test('#881: the answer carries over a merge of main with the verdict', () => {
+  const commits = [FIRST, [EARLIER, FIRST], [HEAD, EARLIER, MAIN_TIP]];
+  const diff = `diff --git a/.github/risk-paths.txt b/.github/risk-paths.txt\nindex 1111111..2222222 100644\n--- a/.github/risk-paths.txt\n+++ b/.github/risk-paths.txt\n@@ -1 +1,2 @@\n a/**\n+docs/**\n`;
+  const gate = loosens => merge(github({ diff, commits, comments: [judge(EARLIER, 1, { loosens })] }));
+  assert.equal(gate('no'), null);
+  assert.match(gate('yes') ?? '', NEEDS_OK);
+});
+
+test('#881: nobody but the judge gives the answer, and it lifts nothing else', () => {
+  const words = body => ({ body, createdAt: at(3), ...OWN });
+  for (const body of ['loosens=no', `bstack-judge: PASS tier=2 loosens=no sha=${HEAD}`]) {
+    assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1), words(body)] })) ?? '', NEEDS_OK, body);
+  }
+  const no = { loosens: 'no' };
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'UNPROVEN', missing: 'a phone' })] })) ?? '', /UNPROVEN.*a phone.*bstack-user-ok sha=a{40}/);
+  assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(HEAD, 1, { ...no, result: 'FAIL', blocking: 1 })] })) ?? '', /is FAIL/);
+});
+
+test('#881: a change to what decides this waits for the owner whatever the judge says', () => {
+  const policy = { 'o/r': { riskPaths: 'plugins/bstack/agents/judge.md\n' } };
+  for (const loosens of ['no', 'yes', undefined]) {
+    assert.match(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens })] })) ?? '', /always counts as looser.*bstack-user-ok sha=a{40}/);
+    assert.equal(merge(github({ policy, diff: JUDGE_DIFF, comments: [judge(HEAD, 1, { loosens }), userOk(HEAD, 2)] })), null);
   }
 });
 
@@ -259,10 +335,12 @@ test('#197: gatePlan gives rounds to policy files and risk-paths, once to every 
     const policy = gatePlan(diff, 2);
     assert.equal(policy.flow, 'rounds');
     assert.equal(policy.policyChange, true);
-    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>']);
+    assert.deepEqual(policy.steps, [...listed.steps, 'the owner comments bstack-user-ok sha=<head>, unless the judge says the change loosens no check']);
   }
-  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, steps: ['checks green', 'judge verdict for the head'] });
-  assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, steps: [] });
+  const decides = gatePlan(JUDGE_DIFF + EXPOSURE_ON_HEAD, 2);
+  assert.deepEqual([decides.flow, decides.alwaysLooser, decides.steps.at(-1)], ['rounds', true, 'the owner comments bstack-user-ok sha=<head>']);
+  assert.deepEqual(gatePlan(DATA_DIFF, 1, { extraPaths: ['app/**'] }), { flow: null, policyChange: false, alwaysLooser: false, steps: ['checks green', 'judge verdict for the head'] });
+  assert.deepEqual(gatePlan('', 0), { flow: null, policyChange: false, alwaysLooser: false, steps: [] });
 });
 
 test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and the steps the gate requires', () => {

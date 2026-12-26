@@ -31,7 +31,7 @@ import { isMain } from './lib/is-main.mjs';
 import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
 import { leftoverFolders } from './lib/leftover-folders.mjs';
 import { askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
-import { blockingOnHead, ciState, judgedResults } from './lib/merge-gate.mjs';
+import { blockingOnHead, ciState, judgedResults, whyLooser } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { INTERROGATE_ROUNDS, blockingRounds, blocks, commentsBy, latestFor, orchestratorOkFor, postingAccount, shaOf, unprovenText, userOkFor } from './lib/verdicts.mjs';
@@ -186,8 +186,8 @@ function riskOf({ base, head, intoDefault }, onBase, { git }) {
   const exposure = exposureOf(onBase.read(EXPOSURE));
   const diff = diffOf(git, base, head);
   const risk = riskTier(diff, { extraPaths, exposure, readFile: p => git(['show', `${head}:${p}`]) });
-  const { policyChange } = gatePlan(diff, risk.tier, { extraPaths });
-  return { ...risk, policyChange, extraPaths, fastLane: intoDefault && fastLane(diff, risk, { exposure }).fastLane };
+  const { policyChange, alwaysLooser } = gatePlan(diff, risk.tier, { extraPaths });
+  return { ...risk, policyChange, alwaysLooser, extraPaths, fastLane: intoDefault && fastLane(diff, risk, { exposure }).fastLane };
 }
 
 function checksAt(onHead, { git, env, readFile }) {
@@ -271,14 +271,15 @@ function verdictOf(ctx, deps) {
   if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false };
   const rounds = blockingRounds(results);
   const capped = rounds >= INTERROGATE_ROUNDS;
-  if (capped || latest?.result === 'UNPROVEN' || (passed && ctx.risk.policyChange)) {
+  const looser = passed && whyLooser(ctx.risk, { ...pr, baseRefName: ctx.baseName, results }, from, { gh, repo: ctx.repo, extraPaths: ctx.risk.extraPaths });
+  if (capped || latest?.result === 'UNPROVEN' || looser) {
     const comments = ownComments(ctx, gh);
     const okd = carriedFrom(ctx, sha => userOkFor(comments, sha), deps);
     if ((okd && (passed || capped || isAncestor(deps.git, from, okd))) || (capped && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
     const okLine = `the owner comments this line on the PR: bstack-user-ok sha=${ctx.head}`;
     if (capped) return { owner: askOwner('capped', `${rounds} rounds found blocking findings. Merge it as it is, or redesign it? To merge, ${okLine}`, { findings: openFindings(pr, ctx, gh) }) };
     if (!passed) return { owner: askOwner('unproven', unprovenText(latest.missing, ctx.head)) };
-    return { result: latest.result, owner: askOwner('owner-ok', `The PR changes ${RISK_PATHS} or ${EXPOSURE}. Is that right? If so, ${okLine}`) };
+    return { result: latest.result, owner: askOwner('owner-ok', `${looser} Ask the owner once, in plain language, what gets looser and what stays; the judge's comment on the PR says why. To agree, ${okLine}`) };
   }
   if (!latest) return { needed: true };
   if (latest.result === 'FAIL' || blockingOnHead(results, from).length) return { result: 'FAIL', findings: openFindings(pr, ctx, gh) };

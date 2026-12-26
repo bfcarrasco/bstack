@@ -200,3 +200,11 @@ test('the packet checks out nothing in the main worktree or the builder\'s, and 
 test('a call without a PR number and a repo is refused', () => {
   for (const args of [[], ['5'], ['5', '-R', 'r'], ['x', '-R', 'o/r']]) assert.deepEqual([judge({}, args).code, judge({}, args).out], [2, '']);
 });
+
+test('#881: the packet asks whether a policy change loosens a check, and asks nothing on another PR', () => {
+  git('checkout', '-q', '-b', 'policy', BASE);
+  const head = commit({ '.github/risk-paths.txt': 'app.py\n' });
+  git('checkout', '-q', 'main');
+  assert.match(judge({ head }).out, /===== Does it loosen a check\?\n.*"loosens"/);
+  assert.doesNotMatch(judge({}).out, /loosen/);
+});

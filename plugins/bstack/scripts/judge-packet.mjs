@@ -11,7 +11,7 @@ import { ciState } from './lib/merge-gate.mjs';
 import { firstLine, transient } from './lib/pending.mjs';
 import { postedFindings, postedReports } from './lib/rounds.mjs';
 import { commentsBy, postingAccount, readFindings } from './lib/verdicts.mjs';
-import { DIFF_PREFIXES, WEAKENED, parseDiff, riskTier } from './risk-tier.mjs';
+import { DIFF_PREFIXES, WEAKENED, gatePlan, parseDiff, riskTier } from './risk-tier.mjs';
 
 // An agent's shell tool shows an answer of up to 30,000 characters and only the start of a longer one.
 export const MAX_PACKET_CHARS = 28000;
@@ -77,6 +77,13 @@ function checkLines(rollup) {
 }
 
 const weakenedChecks = (diff, readFile) => riskTier(diff, { readFile }).reasons.filter(r => r.startsWith(WEAKENED)).map(r => r.slice(WEAKENED.length));
+
+// A policy file or what decides who approves one is tier 2 in every repo, so the plan is asked for that tier.
+const LOOSENS_QUESTION = 'This PR changes a policy file, or what decides who approves one. Say in the findings block whether it makes any safety check looser: "loosens": {"answer": "yes|no", "why": "<one line, in words the owner understands>"}. In doubt: yes. "no" lets the change merge without the owner.';
+function changesSafetyChecks(diff) {
+  const { policyChange, alwaysLooser } = gatePlan(diff, 2);
+  return policyChange || alwaysLooser;
+}
 
 function roundLines(reports, head) {
   const { last, open, next, unreadable } = postedFindings(reports, head);
@@ -169,6 +176,7 @@ export function packet({ number, repo, cwd }, deps) {
     ...(issues.length ? issues.flatMap(issueSections) : [{ title: 'Closes', text: 'no issue: the Request in the PR body is the contract' }]),
     { title: 'Checks on the head', text: listed(checkLines(pr.statusCheckRollup)) },
     { title: 'Weakened checks', text: listed(weakenedChecks(diff, p => git(['show', `${head}:${p}`]))) },
+    ...(changesSafetyChecks(diff) ? [{ title: 'Does it loosen a check?', text: LOOSENS_QUESTION }] : []),
     { title: 'Findings of earlier rounds', text: listed(roundLines(reports, head)) },
     { title: 'Refuted by the builder', text: listed(refutations(pr.comments, gh)) },
     { title: `Changed files (${files.length})`, text: listed(fileLines(pr, files, diff, git)) },
