@@ -151,11 +151,11 @@ const hideFields = (value, hide, key) => {
   return value;
 };
 
-// The findings block ends the report, so it starts at the last opening fence once readFindings accepts it.
+// The findings block ends the report, so it starts at the last line opening it once readFindings accepts it.
 function hideInBody(body, hide) {
   const read = readFindings(body);
-  const start = read.error ? -1 : body.lastIndexOf(`\`\`\`${FINDINGS_TAG}`);
-  if (start < 0) return hide(body);
+  if (read.error) return hide(body);
+  const start = body.lastIndexOf(`\n\`\`\`${FINDINGS_TAG}`) + 1;
   const json = body.slice(start).split('\n').slice(1, -1).join('\n');
   const before = hide.hits;
   const shown = hideFields(JSON.parse(json), hide);
@@ -388,11 +388,20 @@ function postVerdict({ post, unread }, agentType, cwd, gh) {
 // A session sees only the last message of the judge it started, so the judge says what the hook cannot.
 const TELL = 'The session that started you does not see this. Answer with the line above alone, word for word.';
 
+// A crash before anything is posted is told like any other verdict that was not posted.
+function handled(input, gh, entries, names) {
+  try {
+    return handle(input, gh, () => entries, names);
+  } catch (e) {
+    return { warn: nothingPosted(promptedPr(entries), `The verdict hook failed (${firstLine(e)}).`, input.agent_type) };
+  }
+}
+
 // Returns the hook's stdout object, or null when there is nothing to say.
 export function deliver(input, { gh, read = readSettled, names = loadPatterns() }) {
   const entries = read(input.agent_transcript_path);
-  if (entries.some(e => e.type === 'user' && textOf(e).includes(TELL))) return null;
-  const out = handle(input, gh, () => entries, names);
+  if (textOf(entries.findLast(e => e.type === 'user' && textOf(e))).includes(TELL)) return null;
+  const out = handled(input, gh, entries, names);
   if (out.block) return { decision: 'block', reason: out.block };
   const { posted, unposted } = out.warn ? { unposted: out.warn } : postVerdict(out, input.agent_type, input.cwd, gh);
   if (unposted && !endsWithHandback(entries)) return { decision: 'block', reason: `${unposted}\n${TELL}` };

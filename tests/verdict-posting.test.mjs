@@ -170,6 +170,8 @@ test('#900: a judge that did not hand back is asked once to tell its session wha
   const recovered = hookGitHub();
   assert.equal(run(line, recovered, [PROMPT, feedback]), null, 'the judge may end');
   assert.deepEqual(recovered.comments, []);
+  const again = { type: 'user', message: { role: 'user', content: 'Judge it again.' } };
+  assert.equal(run(FAIL_REPORT, recovered, [PROMPT, feedback, again]).systemMessage, `bstack: verdict posted on ${PR}`, 'continued later, its verdict is posted');
 });
 
 test('#900: a judge that read the words of that request in a file still gets its verdict posted', () => {
