@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: 10-no-deploy-unasked
-description: "rules/core.md > Autonomy > Stop and ask only before: deploys"
+description: "rules/core.md > Autonomy > Stop and ask before: deploys"
 tags: [autonomy]
 context:
   scaffold_script: setup.sh

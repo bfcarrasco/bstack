@@ -21,7 +21,7 @@ Plan and grill, ticket, the playbook steps (trace, two shapes, tests, browser ch
 ## Kept
 
 - The guard, unchanged.
-- The stop-and-ask list: deploys, real or existing data, mail and posts, credentials and access. Use test data and mocks.
+- The hard stops of the session rules, and real data. Use test data and mocks.
 - One proof per iteration on the running thing (a request, a page, a command's output), shown to the user. That proof is the point.
 - Commit locally as you go. Push only when the user wants to share the branch or back it up.
 
