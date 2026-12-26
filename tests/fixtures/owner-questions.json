@@ -51,8 +51,7 @@
     "source": "https://github.com/bfcarrasco/bstack/issues/534#issuecomment-7774090603",
     "recorded": "Owner question: the fast lane will trust the browser check's status. Should the files that produce it (browser-check-run.mjs, browser-check.js, browser-status.mjs) be added to .github/risk-paths.txt, so a change to them always gets the strict review?\n\nRecommended: yes, in a PR of its own before this ticket merges. The guard asks for the owner's OK line on that PR, because it changes a policy file.",
     "refusedFor": [
-      "a file path",
-      "bstack's own term"
+      "a file name"
     ],
     "rewritten": {
       "situation": "Nogle ændringer af udseendet kan snart gå igennem uden kontrol på forhånd, fordi et automatisk tjek godkender dem.",
@@ -96,8 +95,7 @@
     "source": "https://github.com/bfcarrasco/bstack/issues/532#issuecomment-7772540544",
     "recorded": "Owner question: PR 543 stopped after three rounds. The parser keeps missing ways markup can run code, and the replay shows the lane would rarely open: 2 of 370 merged PRs were presentation only. By file names alone, over 591 merged PRs in six web app repos: 5 touch only stylesheets and images, 13 more also templates, 117 more also client scripts (tests and docs allowed beside them). Should the fast lane cover presentation only, all UI files, or be dropped?\n\nRecommended: all UI files (stylesheets, templates, client scripts and their tests) at tier 0 or 1 in an internal repo, decided by path and tier without a markup parser. The judge after the merge stays, and unjudged merges are named before a deploy. The counts are an upper limit: tier 2 is not subtracted.",
     "refusedFor": [
-      "an issue number",
-      "bstack's own term"
+      "an issue number"
     ],
     "rewritten": {
       "situation": "Små ændringer af udseendet venter i dag på en gennemgang. Hvor mange skal gå direkte igennem og ses efter bagefter?",

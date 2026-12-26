@@ -78,14 +78,13 @@ test('a lane skips a ticket that waits for the owner and starts the next ready o
 test('the run ends for the owner when nothing runs or can start, with what each ticket waits for', () => {
   const tickets = [
     t(1, { labels: ['ready-for-human'] }), t(2, { labels: ['plan:grill'] }),
-    t(3, { state: 'owner', reason: 'missing on PATH: psql' }), t(4, { state: 'blocked', blockedBy: [1, 'x/y#9'] }),
+    t(4, { state: 'blocked', blockedBy: [1, 'x/y#9'] }),
   ];
   const out = plan(tickets);
   assert.equal(out.end, 'owner');
   assert.deepEqual(out.waiting.map(w => [w.ref, w.for]), [
     ['o/r#1', 'needs a person (ready-for-human)'],
     ['o/r#2', 'a decision to settle with the owner (plan:grill)'],
-    ['o/r#3', 'cannot be proven here: missing on PATH: psql'],
     ['o/r#4', 'blocked by o/r#1, x/y#9 (outside the queue)'],
   ]);
 });
@@ -161,7 +160,7 @@ test('collect reads a spec through tracker next, plus loose tickets in another r
     subIssues: { nodes: [13, 10, 12, 11, 14].map(n => ({ number: n, state: n === 10 ? 'CLOSED' : 'OPEN', url: url('o/r', n) })) },
   };
   const { gh } = fakeGh(issues, { 'o/r#9': spec });
-  const tickets = collect(gh, ['o/r#9', 'o/s#3'], { has: () => true });
+  const tickets = collect(gh, ['o/r#9', 'o/s#3']);
   assert.deepEqual(tickets.map(x => [x.ref, x.state]), [
     ['o/r#13', 'ready'], ['o/r#12', 'blocked'], ['o/r#11', 'running'], ['o/r#14', 'ready'], ['o/s#3', 'ready'],
   ]);
@@ -171,12 +170,10 @@ test('collect reads a spec through tracker next, plus loose tickets in another r
   assert.deepEqual(out.waiting.map(w => w.ref), ['o/r#12', 'o/r#14']);
 });
 
-test('collect marks a ticket whose proof surface is missing as waiting for the owner', () => {
+test('#899: a ready ticket whose proof surface names a program that is not installed starts', () => {
   const lone = { ...issue('o/r', 5), body: 'Proof surface: nosuchtool' };
-  const { gh } = fakeGh({ 'o/r#5': lone });
-  const [ticket] = collect(gh, ['o/r#5'], { has: () => false });
-  assert.equal(ticket.state, 'owner');
-  assert.equal(plan([ticket]).waiting[0].for, 'cannot be proven here: missing on PATH: nosuchtool');
+  const tickets = collect(fakeGh({ 'o/r#5': lone }).gh, ['o/r#5']);
+  assert.deepEqual(plan(tickets).start.map(s => s.ref), ['o/r#5']);
 });
 
 test('#421: in a repo with an open broken-base issue only the fix starts; the rest waits for it, other repos go on', () => {
@@ -295,7 +292,7 @@ test('#536: a blocker never starts beside the ticket it blocks', () => {
   assert.deepEqual(numbers(plan(tickets, TWO)), [1]);
   assert.deepEqual(numbers(plan(tickets, { ...TWO, running: ['o/r#2'], on: { 'o/r#2': 'm1' } })), []);
   const issues = { 'o/r#1': issue('o/r', 1), 'o/r#2': issue('o/r', 2, { assignees: ['me'], blockedBy: [['o/r#1', 'OPEN']] }) };
-  const collected = collect(fakeGh(issues).gh, ['o/r#1', 'o/r#2'], { has: () => true });
+  const collected = collect(fakeGh(issues).gh, ['o/r#1', 'o/r#2']);
   assert.deepEqual(numbers(plan(collected, TWO)), []);
   assert.deepEqual(numbers(plan(collected)), [1], 'one machine: as before');
 });
@@ -485,8 +482,8 @@ test('#589: parseArgs leaves the cap open without --builders, so cargo lanes get
 
 // #603: in an internal repo one lane may build up to four overlapping tickets of one spec in one PR.
 const SPEC = 90;
-const ticketIssue = (n, { repo = 'o/r', spec = SPEC, tier = 1, surface = 'node', ...more } = {}) => ({
-  ...issue(repo, n, more), parent: spec && { url: url(repo, spec) }, body: `Expected tier: ${tier}\nProof surface: ${surface}\n`,
+const ticketIssue = (n, { repo = 'o/r', spec = SPEC, tier = 1, ...more } = {}) => ({
+  ...issue(repo, n, more), parent: spec && { url: url(repo, spec) }, body: `Expected tier: ${tier}\n`,
 });
 const shareOne = (...ns) => Object.fromEntries(ns.map(n => [`o/r#${n}`, ['src/a.js', `src/${n}.js`]]));
 
@@ -501,9 +498,8 @@ function queueOf(list, { areas = shareOne(...list.map(i => i.number)), exposure 
     }
     return JSON.stringify(byUrl.get(args[2]) ?? { labels: specLabels.map(name => ({ name })) });
   };
-  const has = cmd => cmd === 'node';
-  const tickets = collect(gh, list.map(i => toRef(i.url)), { has });
-  return { ...plan(tickets, { ...opts, areas, specs: batchable(gh, tickets, { areas, has }) }), calls };
+  const tickets = collect(gh, list.map(i => toRef(i.url)));
+  return { ...plan(tickets, { ...opts, areas, specs: batchable(gh, tickets, { areas }) }), calls };
 }
 const batches = out => out.start.map(s => s.batch?.map(ref => Number(ref.split('#')[1])) ?? s.number);
 const ready = (...ns) => ns.map(n => ticketIssue(n));
@@ -554,13 +550,12 @@ test('#603: every pair in a batch shares an area, so tickets apart start in lane
 });
 
 test('#603: a ticket blocked only from inside the batch joins after its blocker, one blocked from outside does not', () => {
-  const blocked = (n, by, more) => ticketIssue(n, { blockedBy: by.map(b => [`o/r#${b}`, 'OPEN']), ...more });
+  const blocked = (n, by) => ticketIssue(n, { blockedBy: by.map(b => [`o/r#${b}`, 'OPEN']) });
   for (const opts of [{}, TWO]) {
     assert.deepEqual(batches(queueOf([blocked(1, [2]), ticketIssue(2), blocked(3, [1])], opts)), [[2, 1, 3]]);
     const out = queueOf([ticketIssue(1), blocked(2, [1, 70]), blocked(3, [2])], opts);
     assert.deepEqual([batches(out), out.waiting.map(w => w.ref)], [[1], ['o/r#2', 'o/r#3']]);
   }
-  assert.deepEqual(batches(queueOf([ticketIssue(1), blocked(2, [1], { surface: 'nosuchtool' })])), [1], 'its proof cannot run here');
 });
 
 test('#603: a ticket for a person, a broken base and a claimed ticket stay out of a batch', () => {

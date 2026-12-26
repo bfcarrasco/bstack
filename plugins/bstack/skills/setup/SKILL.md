@@ -24,7 +24,7 @@ Then check, one line each:
 2. `gh auth status` is logged in for your repos.
 3. `git config --get user.email` is set.
 4. List old copies of bstack's rules (a global CLAUDE.md, other skills) for the user to trim; never delete them.
-5. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-status.mjs" <each config dir>` compares each install with main. Behind: run the update it prints, with the owner's OK.
+5. `node "${CLAUDE_PLUGIN_ROOT}/scripts/install-status.mjs" <each config dir>` compares each install with main. Behind: once no lane runs on this machine, run the update it prints, say so, and run this check again.
 
 Changes take effect in the next session.
 
@@ -38,7 +38,7 @@ The guard refuses PowerShell, so a session where Claude Code does not find Git B
    $env:CLAUDE_CONFIG_DIR = '<config dir>'; (claude -p hi --output-format stream-json --verbose | Select-String '"subtype":"init"' | Select-Object -First 1).Line -match '"Bash"'
    ```
    `True`: the tool is there.
-3. Missing: find `bin\bash.exe` in Git's folder (usually `C:\Program Files\Git`; else the owner runs `where.exe git`). No Git for Windows: the owner installs it. Show the owner this key for that dir's `settings.json`, with the path found, and write it only with their OK, keeping the other `env` keys:
+3. Missing: find `bin\bash.exe` in Git's folder (usually `C:\Program Files\Git`; else the owner runs `where.exe git`). No Git for Windows: the owner installs it. Once no lane runs on this machine, write this key in that dir's `settings.json`, with the path found, keeping the other `env` keys, and say so:
    ```json
    { "env": { "CLAUDE_CODE_GIT_BASH_PATH": "C:\\Program Files\\Git\\bin\\bash.exe" } }
    ```
