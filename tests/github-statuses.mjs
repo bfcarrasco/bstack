@@ -24,18 +24,29 @@ const withAuthors = out => {
 };
 export const commentRead = comment => JSON.stringify({ author: comment.author?.login ?? ACCOUNT, body: comment.body });
 
-// The merge gate's read of whether the head contains the base tip, and its merge lock (#349). A fake
-// GitHub that serves neither answers as a head with a fresh base and no other merge running.
-export const BASE_TIP = 'f'.repeat(40);
-export const isBaseRead = args => args[0] === 'api' && /\/compare\/.+\.\.\.[0-9a-f]{40}$/.test(args[1] ?? '') && String(args.at(-1)).includes('behind_by');
+// The merge gate's read of what the base changed that the head lacks, and its merge lock (#349). A fake GitHub that serves
+// neither answers as a head with the base tip in it and no other merge running.
+export const isBaseRead = args => args[0] === 'api' && String(args.at(-1)).includes('ahead_by');
+export const BASE_MERGED = JSON.stringify({ ahead: 0, paths: [] });
 export const FREE_LOCK = { take: () => ({ held: { token: 'test' } }), release: () => {} };
 export const freshBase = deps => ({
   mergeLock: FREE_LOCK,
   ...deps,
   gh: (cwd, args) => {
-    if (isBaseRead(args)) return `0\t${BASE_TIP}\n`;
+    if (isBaseRead(args)) return `${BASE_MERGED}\n`;
     if (isAccountRead(args)) return `${ACCOUNT}\n`;
     const out = deps.gh(cwd, args);
     return args[0] === 'pr' && args[1] === 'view' ? withAuthors(out) : out;
   },
 });
+
+// A blocking finding as a judge posts it, and the text of a report that holds these findings.
+export const FINDING = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
+export const WITHDRAWN = { ...FINDING, blocks: 'no', reason: 'The reproduction calls a removed helper.' };
+export const reportWith = findings => `Report.\n\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\``;
+// GitHub's REST read of one issue comment, or undefined for another read.
+export const commentAt = (comments, args) => {
+  const id = /\/issues\/comments\/(\d+)$/.exec(args[1] ?? '')?.[1];
+  const found = id && comments.find(c => String(c.id) === id);
+  return found ? commentRead(found) : undefined;
+};

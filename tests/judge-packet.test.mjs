@@ -42,7 +42,7 @@ const judgedWith = (findings, sha, at, id) => ({
 });
 
 // GitHub for PR 5 of o/r, whose head moves to `to` right before the call that starts with `movesAt`.
-function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body = 'Closes nothing', rollup = [], comments = [], prComments = [], fails = () => null } = {}) {
+function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body = 'Closes nothing', rollup = [], comments = [], fails = () => null } = {}) {
   let current = head;
   return (cwd, args) => {
     const line = args.join(' ');
@@ -51,8 +51,10 @@ function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body =
     if (failure) throw new Error(`Command failed: gh ${line}\n${failure}`);
     const diff = () => `${git('diff', '--src-prefix=a/', '--dst-prefix=b/', `${BASE}...${current}`)}\n`;
     if (line.startsWith('pr view')) {
-      return JSON.stringify({ number: 5, url: PR5, title: 'feat: x', state: 'OPEN', headRefName: 'feat/x', headRefOid: current, baseRefName: 'main', baseRefOid: BASE, body, changedFiles: 3, closingIssuesReferences: closes.map(({ number, url }) => ({ number, url })), statusCheckRollup: rollup, comments: prComments });
+      return JSON.stringify({ number: 5, url: PR5, title: 'feat: x', state: 'OPEN', headRefName: 'feat/x', headRefOid: current, baseRefName: 'main', baseRefOid: BASE, body, changedFiles: 3, closingIssuesReferences: closes.map(({ number, url }) => ({ number, url })), statusCheckRollup: rollup });
     }
+    const at = /repos\/o\/r\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(line);
+    if (at) return `${git('diff', '--src-prefix=a/', '--dst-prefix=b/', `${BASE}...${at[1]}`)}\n`;
     if (line === 'pr checkout 5 -R o/r --detach') { gitIn(cwd, 'checkout', '-q', '--detach', current); return ''; }
     if (line === `pr diff ${PR5}`) return diff();
     if (line.includes('repos/o/r/pulls/5/files')) {
@@ -134,20 +136,21 @@ test('GitHub not answering, at any call, prints no packet and says so', () => {
   }
 });
 
-test('earlier rounds: the newest word on each finding, whether it is open, and the next free number', () => {
-  const fixed = { ...FINDING, head: 'pass', blocks: 'no' };
-  const second = { ...FINDING, id: 'F2', title: 'Duplicate orders', reproduction: 'node orders.mjs' };
-  const comments = [judgedWith([FINDING], BASE, '2026-01-01T00:00:00Z', 71), judgedWith([fixed, second], FIRST, '2026-01-02T00:00:00Z', 72)];
-  const [lead, ...findings] = section(judge({ comments }).out, 'Findings of earlier rounds').split('\n');
-  assert.equal(lead, `last judged head ${FIRST}; number new findings from F3`);
+const DUPLICATE = { ...FINDING, id: 'F2', title: 'Duplicate orders', reproduction: 'node orders.mjs' };
+
+test('#901: the packet names every open finding to run again, what the PR changed since the last judged head, and the next free number', () => {
+  const comments = [judgedWith([FINDING], BASE, '2026-01-01T00:00:00Z', 71), judgedWith([{ ...FINDING, head: 'pass', blocks: 'no' }, DUPLICATE], FIRST, '2026-01-02T00:00:00Z', 72)];
+  const [lead, changed, ...findings] = section(judge({ comments }).out, 'Findings of earlier rounds').split('\n');
+  assert.equal(lead, `last judged head ${FIRST}; run every finding with "open":true again and report it under its id; number new findings from F3`);
+  assert.equal(changed, `changed in the PR since then: app.py, logo.png, tests/test_app.py (git diff ${FIRST} ${HEAD} -- <file>)`);
   assert.deepEqual(findings.map(l => JSON.parse(l)).map(f => [f.id, f.open, f.reproduction]), [['F1', false, 'node cart.mjs'], ['F2', true, 'node orders.mjs']]);
 });
 
-test('#782: the packet prints the refutations of the posting account, and no other comment', () => {
-  const by = (login, body) => ({ author: { login }, createdAt: '2026-01-03T00:00:00Z', body });
-  const prComments = [by(ACCOUNT, 'Refutes F1\n$ node cart.mjs\nok'), by('stranger', 'Refutes F2\ntrust me'), by(ACCOUNT, 'A status comment.')];
-  assert.equal(section(judge({ prComments }).out, 'Refuted by the builder'), '--- 2026-01-03T00:00:00Z:\nRefutes F1\n$ node cart.mjs\nok');
-  assert.equal(section(judge({}).out, 'Refuted by the builder'), 'none');
+test('#901: a second judge on the same version gets the findings of the first', () => {
+  const [lead, changed, finding] = section(judge({ comments: [judgedWith([FINDING], HEAD, '2026-01-01T00:00:00Z', 73)] }).out, 'Findings of earlier rounds').split('\n');
+  assert.match(lead, new RegExp(`^last judged head ${HEAD}; .*number new findings from F2$`));
+  assert.equal(changed, 'changed in the PR since then: nothing, it is the same head');
+  assert.deepEqual([JSON.parse(finding).id, JSON.parse(finding).open], ['F1', true]);
 });
 
 test('what does not fit in one answer goes to a file the packet names: the diff first, then the longest text', () => {

@@ -111,6 +111,13 @@ test('#295: a result line the findings block contradicts is sent back, both ways
   assert.match(failed.hookSpecificOutput.permissionDecisionReason, /The result line says FAIL, but the findings block makes it PASS\+NOTES/);
 });
 
+test('#901: a report is not sent back over PASS against PASS+NOTES', () => {
+  const s = session([prompt]);
+  const line = said => LINE.replace('PASS+NOTES', said);
+  assert.equal(handbackCheck(preToolUse(s.main, `Works.\n\n${block([{ ...NOTE, base: 'pass', head: 'fail', reason: 'Only a contrived input.' }])}\n${line('PASS')}`)), null);
+  assert.equal(handbackCheck(preToolUse(s.main, `Works.\n\n${block([])}\n${line('PASS+NOTES')}`)), null);
+});
+
 test('#295: after two refusals a disagreeing report goes through, saying what the hook posts, and the hook posts its own result', () => {
   const bad = report([{ ...NOTE, base: 'pass', head: 'fail' }]);
   const s = session([prompt]);

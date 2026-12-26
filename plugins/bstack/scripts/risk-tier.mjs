@@ -33,6 +33,7 @@ const RUNNABLE_TEST_FAMILIES = [CODE, /\.kt$/i];
 const leavesSuite = (from, to) => TEST_PATH.test(from) && RUNNABLE_TEST_FAMILIES.some(family => family.test(from) && !(TEST_PATH.test(to) && family.test(to)));
 const FIXTURE = /(^|\/)(fixtures|__fixtures__|testdata)\//i;
 const SCHEMA_FILE = /(^|\/)(migrations?|alembic)\/|(^|\/)schema[^/]*\.sql$|\.sql$/i;
+export const isMigration = p => SCHEMA_FILE.test(p);
 const STYLESHEET = /\.css$/i;
 
 export const DIFF_PREFIXES = ['--src-prefix=a/', '--dst-prefix=b/'];
@@ -701,7 +702,7 @@ const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {
   0: [],
   1: JUDGED,
-  2: ['checks green', "judge verdict for the head that judged it at tier 2 (after 3 blocking rounds: the orchestrator's or the owner's OK)"],
+  2: ['checks green', "judge verdict for the head that judged it at tier 2 (with findings still open after 3 blocking rounds: the orchestrator's or the owner's OK)"],
 };
 
 const FAST_LANE_STEPS = ['checks green', 'no verdict: the batch judges it after the merge into the default branch'];

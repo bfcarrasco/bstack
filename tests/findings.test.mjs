@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { deliver, handle } from '../plugins/bstack/scripts/verdict.mjs';
-import { blocks, commentResult, readFindings, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { COMMENT_LIMIT, blocks, commentResult, readFindings, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 const SHA = 'c'.repeat(40);
 const PR7 = 'https://github.com/o/r/pull/7';
@@ -207,14 +207,10 @@ test('round 4 F2: a report that quotes its own result line earlier is read by it
   assert.match(restated('bstack:judge', `Checked.\n\n${tagged([])}\n${line}\nOne more thing.\n${line}`), /must end the report/);
 });
 
-test('round 4 F3: a long report is cut in the middle of its prose, keeping the findings block and the result line', () => {
-  const prose = `START ${'a'.repeat(40000)} MIDDLE ${'b'.repeat(40000)} END`;
-  const out = handle({ agent_type: 'bstack:judge', last_assistant_message: report(prose, [REGRESSION], judgeLine('FAIL')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
-  assert.ok(out.post.body.length <= 61000, String(out.post.body.length));
-  assert.match(out.post.body, new RegExp(`^${['bstack', 'judge'].join('-')}: FAIL blocking=1 sha=${SHA}$`, 'm'));
-  assert.match(out.post.body, /START a/);
-  assert.match(out.post.body, /b END/);
-  assert.doesNotMatch(out.post.body, /MIDDLE/);
-  assert.match(out.post.body, /\[\d+ characters cut\]/);
-  assert.deepEqual(readFindings(out.post.body), { findings: [REGRESSION], missing: null });
+test('#901: a report too long for a GitHub comment is sent back to be shortened, and not posted', () => {
+  const send = prose => handle({ agent_type: 'bstack:judge', last_assistant_message: report(prose, [REGRESSION], judgeLine('FAIL')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
+  const long = send('a'.repeat(COMMENT_LIMIT));
+  assert.equal(long.post, undefined);
+  assert.match(long.block, /The report makes a comment of 65\d{3} characters, and GitHub takes 65536\. Shorten it/);
+  assert.ok(send('a'.repeat(COMMENT_LIMIT - 2000)).post.body.includes('a'.repeat(COMMENT_LIMIT - 2000)), 'one that fits is posted whole');
 });

@@ -22,7 +22,7 @@ const GH = {
   pr: `process.stdout.write(process.argv[2] === 'diff' ? ${JSON.stringify(DIFF)} : ${JSON.stringify(JSON.stringify(PR))});`,
   api: `const asked = process.argv.join(' ');
 if (asked.includes('/contents/')) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }
-process.stdout.write(asked.includes('/compare/') ? '0\\tffffff' : asked.includes('graphql') ? '' : asked.includes('user') ? 'poster' : 'o/r');`,
+process.stdout.write(asked.includes('/compare/') ? '{"ahead":0,"paths":[]}' : asked.includes('graphql') ? '' : asked.includes('user') ? 'poster' : 'o/r');`,
 };
 
 function mergeWithoutVerdict() {

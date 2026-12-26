@@ -1,28 +1,26 @@
 #!/usr/bin/env node
 // PreToolUse guard for Bash, file writes, subagents and MCP tools; it refuses the PowerShell tool. It blocks what a rule
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes,
-// merges of a head without the tip of its base, a second merge in a repo while one runs,
+// merges of a head that lacks a change of its base that matters for it, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
 // (gh api, MCP), hand-written statuses, cargo builds into a shared target dir
-// without the target lock, a second judge on a judged head, and a judge after three blocking rounds.
+// without the target lock.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
-// MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
+// MODEL_TABLE is refused with that model.
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { UNRESOLVED, parseGit, readCommands } from './lib/shell.mjs';
-import { RECORD_OK, ROUND_CAP, blockingRounds, isJudge, prRefs, resultOn } from './lib/verdicts.mjs';
-import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
+import { prRefs } from './lib/verdicts.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
-import { ciState, judgedResults, labelOf, mergeCheck, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
-import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
+import { ciState, mergeCheck, mergeGate, prRisk } from './lib/merge-gate.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
-import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
+import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
@@ -54,7 +52,7 @@ export function decide(input, deps) {
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
   if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, call: input.tool_use_id }, deps));
-  if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(given, cwd || process.cwd(), deps) ?? modelRule(given, cwd || process.cwd(), deps);
+  if (STARTS_SUBAGENT.has(tool)) return modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (tool === 'PowerShell') return USE_BASH;
   if (tool !== 'Bash') return null;
@@ -74,20 +72,6 @@ function modelRule({ subagent_type: type, prompt, model, effort }, cwd, deps) {
   if (!name) return null;
   const choice = role === 'worker' ? ' Another model named on purpose also starts.' : '';
   return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.${choice}`;
-}
-
-// The fix-round text of a judge about to start waits here until the judge's own start, where
-// judgeBrief hands it over: SubagentStart gets no prompt, so every text says which PR it is for.
-export function saveJudgeBrief(input, deps) {
-  const { subagent_type: type, prompt } = input.tool_input ?? {};
-  const task = String(prompt ?? '');
-  const named = STARTS_SUBAGENT.has(input.tool_name) && roleOf(type) === 'judge' && singlePr(task);
-  if (named) deps.briefs.save(input.session_id, named, fixRound(task, input.cwd || process.cwd(), deps));
-}
-
-export function judgeBrief({ session_id: session, agent_type: type }, { briefs }) {
-  if (roleOf(type) !== 'judge') return '';
-  return briefs.list(session).map(({ pr, repo, text }) => `This is for PR ${pr} in ${repo} only; skip it when you judge another PR.\n${text}`).join('\n\n');
 }
 
 // A line that does not run keeps no merge lock: a refusal or a crash gives back each one its merges took.
@@ -127,69 +111,6 @@ const singlePr = prompt => {
   const named = new Map(prRefs(prompt).map(ref => [`${ref.repo}#${ref.pr}`.toLowerCase(), ref]));
   return named.size === 1 ? [...named.values()][0] : null;
 };
-
-// Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
-function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
-  const named = isJudge(type) && typeof prompt === 'string' ? singlePr(prompt) : null;
-  if (!named) return null;
-  const { pr, repo } = named;
-  try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
-    const { headRefOid } = view;
-    if (!headRefOid) return null;
-    const results = judgedResults(view, repo, args => deps.gh(cwd, args));
-    const rounds = blockingRounds(results);
-    if (rounds >= ROUND_CAP) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
-    const own = resultOn(results, headRefOid);
-    const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
-    const label = blocked ? `${labelOf(blocked)} for ${blocked.sha === headRefOid ? 'head ' : ''}${blocked.sha.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${labelOf(own)} for head ${headRefOid.slice(0, 7)}` : null;
-    return label ? `PR ${pr} in ${repo} already has the ${label}, so ${type} is not started on it. A new judge needs a new head: push the fix first, or merge.` : null;
-  } catch {
-    return null;
-  }
-}
-
-// A blocking result the head still carries; on any doubt null, so the judge starts and the gate decides.
-function openBlockingOrNull(pr, repo, cwd, deps) {
-  try {
-    const extraPaths = policyLines(readBasePolicy(args => deps.gh(cwd, args), repo, pr.baseRefName, RISK_PATHS));
-    return openBlocking(pr, { cwd, deps, repo, extraPaths });
-  } catch {
-    const own = resultOn(pr.results, pr.headRefOid);
-    return own?.result === 'FAIL' ? own : null;
-  }
-}
-
-// A judge after the first on a PR gets the open posted findings and the range since the last judged
-// head; on any doubt nothing, and the judge judges the whole PR.
-function fixRound(prompt, cwd, deps) {
-  const named = singlePr(prompt);
-  if (!named) return '';
-  const { pr, repo } = named;
-  try {
-    const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
-    const { headRefOid, baseRefName } = view;
-    const posted = postedOn(view, repo, args => deps.gh(cwd, args));
-    if (!posted.last) return '';
-    return roundBrief(posted, headRefOid, changedSince(posted.last, headRefOid, { repo, base: baseRefName }, cwd, deps));
-  } catch {
-    return '';
-  }
-}
-
-// The PR diffs compare from the merge base, so a merge of the base branch adds no file. The brief's `git diff
-// last head` needs the last judged head as an ancestor; after a rebase or amend, or at the 300-file cap, null.
-const COMPARE_FILES_CAP = 300;
-function changedSince(last, head, { repo, base }, cwd, deps) {
-  try {
-    const compare = (from, to, jq) => deps.gh(cwd, ['api', `repos/${repo}/compare/${from}...${to}`, '--jq', jq]).split(/\r?\n/).filter(Boolean);
-    const [status] = compare(last, head, '.status');
-    const [atLast, atHead] = [last, head].map(sha => compare(base, sha, '.files[] | [.filename, .status, .patch // .sha] | @tsv'));
-    return ['ahead', 'identical'].includes(status) && atLast.length < COMPARE_FILES_CAP && atHead.length < COMPARE_FILES_CAP ? prDiffChanges(atLast, atHead) : null;
-  } catch {
-    return null;
-  }
-}
 
 // The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
 export const agentRow = (role, prompt, cwd, deps) => (role === 'judge' ? rowFor(role, judgeFacts(prompt, cwd, deps)) : workerRow(prompt, cwd, deps));
@@ -344,8 +265,7 @@ function cargoLockRule(c, { host }, lineBefore) {
 // --- the hook's own files -----------------------------------------------------------------------
 const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
 const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
-const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about its fix round; it reads it from the posted verdicts when the judge starts.';
-const HOOK_PATHS = [[MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
+const HOOK_PATHS = [[MERGE_LOCK_NAME, MERGE_LOCKS]];
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 const WRITES_FILE_OF = />/;
@@ -600,7 +520,6 @@ export const realDeps = {
   git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
   gh,
   mergeLock: mergeLock(),
-  briefs: briefStore(),
   postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
 };
 
@@ -608,18 +527,12 @@ async function main() {
   let raw = '';
   for await (const chunk of process.stdin) raw += chunk;
   const input = JSON.parse(raw || '{}');
-  if (input.hook_event_name === 'SubagentStart') {
-    const additionalContext = judgeBrief(input, realDeps);
-    if (additionalContext) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } }));
-    return;
-  }
   const deps = STARTS_SUBAGENT.has(String(input.tool_name ?? '')) ? agentDeps(runGh) : realDeps;
   const reason = decide(input, deps);
   if (reason) {
     process.stderr.write(`bstack guard: ${reason}\n`);
     process.exit(2);
   }
-  saveJudgeBrief(input, deps);
 }
 
 if (isMain(import.meta.url)) {
