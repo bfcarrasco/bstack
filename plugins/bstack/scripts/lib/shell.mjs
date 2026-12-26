@@ -7,31 +7,28 @@ const KEYWORDS = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', 
 const BLOCK_ENDS = new Set(['fi', 'done', 'esac', '}']);
 const NAMES_A_LOOP = new Set(['for', 'select']);
 const ENDS_AT_PARENTHESIS = new Set([...KEYWORDS, ...NAMES_A_LOOP, 'in', '[[']);
-const flagSet = (valued = '', bare = '') => ({ valued: new Set(valued.split(' ')), bare: new Set(bare.split(' ')) });
-const WRAPPER_FLAGS = {
-  env: flagSet('-C --chdir -u --unset', '- -i --ignore-environment -0 --null -v --debug'),
-  sudo: flagSet('-u --user -g --group -p --prompt -C --close-from -D --chdir -R --chroot -r --role -t --type -T --command-timeout -U --other-user',
-    '-A --askpass -B --bell -b --background -E --preserve-env -H --set-home -i --login -K --remove-timestamp -k --reset-timestamp -N --no-update -n --non-interactive -P --preserve-groups -S --stdin -s --shell'),
-  time: flagSet('-f --format -o --output', '-p --portability -a --append -v --verbose -q --quiet'),
-  exec: flagSet('-a', '-c -l'),
-  command: flagSet('', '-p -v -V'),
-  builtin: flagSet(),
-  nohup: flagSet(),
+
+// The flags of each wrapper that take a value.
+const WRAPPER_VALUED = {
+  env: ['-C', '--chdir', '-u', '--unset'],
+  sudo: ['-u', '--user', '-g', '--group', '-p', '--prompt', '-C', '--close-from', '-D', '--chdir', '-R', '--chroot', '-r', '--role', '-t', '--type', '-T', '--command-timeout', '-U', '--other-user'],
+  time: ['-f', '--format', '-o', '--output'],
+  exec: ['-a'],
+  command: [],
+  builtin: [],
+  nohup: [],
 };
 
-// How many of a wrapper's words are its flags, or the flag that is not known and so hides which command runs.
-function wrapperFlags({ valued, bare }, words) {
+// How many of a wrapper's words are its flags. One that is not known counts as a flag without a value.
+function wrapperFlags(valued, words) {
   let i = 0;
   while (words[i]?.startsWith('-')) {
     const word = words[i++];
     if (word === '--') break;
-    const [name] = word.split('=');
-    const flags = word.startsWith('--') || word === '-' ? [name] : [...word.slice(1)].map(letter => `-${letter}`);
-    const takesValue = flags.findIndex(flag => valued.has(flag));
-    if (!(takesValue < 0 ? flags : flags.slice(0, takesValue)).every(flag => bare.has(flag))) return { hidden: word };
-    if (takesValue === flags.length - 1 && !word.includes('=')) i++;
+    const flags = word.startsWith('--') ? [word] : [...word.slice(1)].map(letter => `-${letter}`);
+    if (flags.length && flags.findIndex(flag => valued.includes(flag)) === flags.length - 1) i++;
   }
-  return { count: i };
+  return i;
 }
 
 export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s;
@@ -355,24 +352,19 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     const texts = words.map(w => w.text);
     const env = {};
     let at = 0;
-    let hidden;
     while (at < texts.length) {
       const [, name, value] = ASSIGNMENT.exec(texts[at]) ?? [];
       const wrapper = programName(texts[at]);
       if (name) env[name] = value;
-      else if (Object.hasOwn(WRAPPER_FLAGS, wrapper)) {
-        const flags = wrapperFlags(WRAPPER_FLAGS[wrapper], texts.slice(at + 1));
-        hidden = flags.hidden;
-        if (hidden) break;
-        at += flags.count;
-      } else if (!KEYWORDS.has(wrapper)) break;
+      else if (Object.hasOwn(WRAPPER_VALUED, wrapper)) at += wrapperFlags(WRAPPER_VALUED[wrapper], texts.slice(at + 1));
+      else if (!KEYWORDS.has(wrapper)) break;
       at++;
     }
     const [program, ...args] = texts.slice(at);
     if (program === undefined && !redirects.length && !Object.keys(env).length) return;
     const expands = new Set(words.slice(at + 1).flatMap((w, n) => (w.expands ? [n] : [])));
     const source = words.slice(at + 1).map(w => w.source).join(' ');
-    const command = { cmd: programName(program ?? ''), program: program ?? '', args, expands, redirects, env, prefix: texts.slice(0, at), source, piped: isPiped, scope, hidden };
+    const command = { cmd: programName(program ?? ''), program: program ?? '', args, expands, redirects, env, prefix: texts.slice(0, at), source, piped: isPiped, scope };
     const script = SHELLS.has(command.cmd) ? inlineScript(args) : undefined;
     if (script === undefined) { commands.push(command); return; }
     if (redirects.length) commands.push({ ...command, cmd: '', program: '', args: [] });

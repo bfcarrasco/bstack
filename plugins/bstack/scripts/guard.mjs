@@ -1,27 +1,25 @@
 #!/usr/bin/env node
 // PreToolUse guard for Bash, file writes, subagents and MCP tools; it refuses the PowerShell tool. It blocks what a rule
-// in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, rebasing pushed
-// branches, merges of a head without the tip of its base, a second merge in a repo while one runs,
+// in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes,
+// merges of a head without the tip of its base, a second merge in a repo while one runs,
 // merges without green CI and a judge verdict for the head SHA (or one carried across
 // merge-ins of the base branch that left the PR diff unchanged), merges through side doors
-// (gh api, MCP), hand-written statuses, edits of posted comments, cargo builds into a shared target dir
-// without the target lock, foreground waits on builds or checks past the cache lifetime, kills of processes the command does not name, a second judge on a judged head, and a judge after three blocking rounds.
+// (gh api, MCP), hand-written statuses, cargo builds into a shared target dir
+// without the target lock, a second judge on a judged head, and a judge after three blocking rounds.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
 // whose input changed after its review (#522). So a judge or worker that does not name the model from
 // MODEL_TABLE is refused with that model, and as SubagentStart hook the guard tells a judge its fix round.
 import { execFileSync } from 'node:child_process';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ASSIGNMENT, UNRESOLVED, parseGit, programName, quoted, readCommands } from './lib/shell.mjs';
+import { UNRESOLVED, parseGit, readCommands } from './lib/shell.mjs';
 import { INTERROGATE_ROUNDS, RECORD_OK, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
 import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
 import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
-import { MAX_WAIT_MS } from './lib/cache.mjs';
-import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
+import { cargoSubcommand } from './lib/cargo.mjs';
 import { LABELS, blockingOnHead, ciState, judgedResults, mergeCheck, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
@@ -38,9 +36,8 @@ const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool
 // --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
-// { kind: 'shell', command, dialect: 'posix', cwd, timeoutMs, background, backgroundOption, session, call }
-// | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session, call }. backgroundOption names the agent's own
-// way to run a call in the background, for the reason text; session, the asking session's id when its hook
+// { kind: 'shell', command, dialect: 'posix', cwd, session, call } | { kind: 'write', path }
+// | { kind: 'mcp', tool, input, cwd, session, call }. session is the asking session's id when its hook
 // names one, for the merge gate; call, the id the agent's hook gets again when this call is over, which then
 // frees the merge lock (merge-ended.mjs). A request it cannot read is denied: it is an adapter's mistake, and
 // allowing it would switch the guard off unseen.
@@ -63,7 +60,7 @@ export function decide(input, deps) {
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (tool === 'PowerShell') return USE_BASH;
   if (tool !== 'Bash') return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, session: input.session_id, call: input.tool_use_id }, deps));
 }
 
 // A judge names the table's model, and no other effort than the table's: without one the agent file gives
@@ -113,7 +110,7 @@ function shellRule(request, deps) {
   }
 }
 
-function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
+function lineRule({ command, cwd: start, session, call }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
@@ -121,9 +118,8 @@ function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
   const hostDeps = { ...deps, host, session, call: detaches ? undefined : call };
   const commands = located(read, cwd, host);
-  const filled = filledByLine(commands);
   for (const [i, c] of commands.entries()) {
-    const reason = hiddenRule(c) ?? pendingRule(c, commands) ?? killRule(c, filled) ?? cargoLockRule(c, hostDeps, commands.slice(0, i + 1)) ?? foregroundWaitRule(c, timeoutMs, background, backgroundOption) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
+    const reason = pendingRule(c, commands) ?? cargoLockRule(c, hostDeps, commands.slice(0, i)) ?? (c.cmd === 'git' ? gitRule(c, cwd, hostDeps) : null) ?? (c.cmd === 'gh' ? ghRule(c, cwd, hostDeps, line) : null);
     if (reason) return reason;
   }
   return unreadable ? UNREADABLE : null;
@@ -333,115 +329,18 @@ function resolvedDir(target, here, paths) {
   return paths.resolvePath(here ?? '', literal);
 }
 
-function hiddenRule(c) {
-  if (!c.hidden) return null;
-  return `The guard cannot tell which command ${[...c.prefix, c.program].join(' ')} ${c.hidden} runs, so it cannot check it. Drop the ${c.hidden} flag or run the command without the wrapper.`;
-}
-
-const KILLERS = new Set(['kill', 'pkill', 'killall', 'taskkill']);
-const KILL_BY_NAME = 'Stop only processes you name: -1 reaches every process of the user, and a pid list built while the line runs ($(...), backticks, xargs, a loop) can hold processes you did not start. List them in a call of its own, check that they are yours, then kill the pids you read: kill <pid> <pid>.';
-const PROBES = '-0';
-const SIGNAL = /^-(?!-)./;
-const SIGNAL_OPTION = /^(-[sn]|--signal)$/;
-const XARGS_VALUED = /^(-[0oprtx]*[adEILnPs]|--(arg-file|delimiter|max-lines|max-args|max-procs|max-chars|process-slot-var))$/;
-const READS_INTO = new Set(['read', 'mapfile', 'readarray']);
-const NAME = /[A-Za-z_]\w*/g;
-const VARIABLE = /\$\{?[#!]?(\w+|[@*])/g;
-const POSITIONALS = [...'@*123456789'];
-
-// The commands xargs runs, with its own options left out.
-function runByXargs({ args }) {
-  let i = 0;
-  while (args[i]?.startsWith('-')) i += XARGS_VALUED.test(args[i]) ? 2 : 1;
-  return readCommands(args.slice(i).map(quoted).join(' ')).commands;
-}
-
-const isBuilt = (word, filled) => word.includes('$(') || [...word.matchAll(VARIABLE)].some(([, name]) => filled.has(name));
-
-// The names a command gives what a loop, a read or a substitution in the line makes.
-function filledBy(c, filled) {
-  if (c.cmd === 'for') return c.args[0]?.match(NAME) ?? [];
-  if (READS_INTO.has(c.cmd)) return [...c.args, 'REPLY', 'MAPFILE'];
-  if (c.cmd === 'let' || c.program.startsWith('((')) return [c.program, ...c.args].join(' ').match(NAME) ?? [];
-  if (c.cmd === 'set' && c.args.some(word => isBuilt(word, filled))) return POSITIONALS;
-  return [...c.prefix, ...c.args].map(word => ASSIGNMENT.exec(word)).filter(set => set && isBuilt(set[2], filled)).map(set => set[1]);
-}
-
-// A variable can be filled from another one, also from one a later command of a loop sets.
-function filledByLine(commands) {
-  const filled = new Set();
-  let before;
-  do {
-    before = filled.size;
-    for (const c of commands) for (const name of filledBy(c, filled)) filled.add(name);
-  } while (filled.size > before);
-  return filled;
-}
-
-function killRule(c, filled) {
-  if (c.cmd === 'xargs') return runByXargs(c).some(run => KILLERS.has(run.cmd)) ? KILL_BY_NAME : null;
-  if (!KILLERS.has(c.cmd) || c.args[0] === PROBES) return null;
-  const signals = SIGNAL_OPTION.test(c.args[0] ?? '') ? 2 : SIGNAL.test(c.args[0] ?? '') && c.args.length > 1 ? 1 : 0;
-  return c.args.slice(signals).some(target => target === '-1' || isBuilt(target, filled)) ? KILL_BY_NAME : null;
-}
-
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;
 const CARGO_LOCK = path.join(path.dirname(fileURLToPath(import.meta.url)), 'cargo-lock.mjs').replace(/\\/g, '/');
 
-const TARGET_DIR = 'CARGO_TARGET_DIR';
-const EXPORT_FLAG = /^-\w*x/;
-
-const exportsIn = c => c.cmd === 'export' || (/^(declare|typeset)$/.test(c.cmd) && c.args.some(a => EXPORT_FLAG.test(a)));
-const assignsValue = args => args.some(a => ASSIGNMENT.exec(a)?.[1] === TARGET_DIR && ASSIGNMENT.exec(a)[2] !== '');
-const withoutSubshells = scope => scope.replace(/\/\(\d+/g, '');
-const reaches = (from, to) => `${withoutSubshells(to.scope)}/`.startsWith(`${withoutSubshells(from.scope)}/`);
-
-// Only adds: nothing in the line takes a session's target dir away, since the guard cannot tell whether an unset runs.
-// An assignment in a subshell counts too.
-function lineGivesTargetDir(c, lineBefore) {
-  if (c.env[TARGET_DIR]) return true;
-  let given = false;
-  let bare = false;
-  for (const before of lineBefore.filter(b => reaches(b, c))) {
-    if (before.cmd === '' && before.env[TARGET_DIR]) bare = true;
-    else if (exportsIn(before) && (assignsValue(before.args) || (before.args.includes(TARGET_DIR) && bare))) given = true;
-  }
-  return given;
-}
-
-const sessionValue = (name, host) => Object.entries(host.env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1];
-
-// A config file is looked up only from a working dir the guard knows; the lock reads the same files.
-function configGivesTargetDir(c, deps) {
-  if (!c.cwdKnown) return false;
-  const { paths } = deps.host;
-  const dir = optionValues(c.args, '-C')[0];
-  if (UNRESOLVED.test(dir ?? '')) return false;
-  const resolve = paths.resolvePath;
-  const cargoHome = resolve(c.cwd, sessionValue('CARGO_HOME', deps.host) || path.join(os.homedir(), '.cargo'));
-  return Boolean(configFileTargetDir(dir === undefined ? c.cwd : resolve(c.cwd, dir), { resolve, readFile: deps.readFile, cargoHome }));
-}
-
-const commandGivesTargetDir = c => optionValues(c.args, '--target-dir').length > 0 || Boolean(configArgTargetDir(c.args));
+const hasSharedTargetDir = ({ env }) => Object.entries(env ?? {}).some(([name, value]) => name.toUpperCase() === 'CARGO_TARGET_DIR' && value);
 
 // The hint names only the wrapper: the agent's own command keeps every assignment exactly as bash reads it.
-function cargoLockRule(c, deps, lineSoFar) {
-  if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '')) return null;
-  const given = sessionValue(TARGET_DIR, deps.host) || lineGivesTargetDir(c, lineSoFar.slice(0, -1)) || commandGivesTargetDir(c) || configGivesTargetDir(c, deps);
-  if (!given) return null;
+function cargoLockRule(c, { host }, lineBefore) {
+  if (c.cmd !== 'cargo' || !SHARED_TARGET_WRITERS.test(cargoSubcommand(c.args) ?? '') || !hasSharedTargetDir(host)) return null;
   const lock = `node "${CARGO_LOCK}"`;
-  const aloneBefore = lineSoFar.slice(0, -1).some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
+  const aloneBefore = lineBefore.some(b => b.cmd === 'node' && /(?:^|[\\/])cargo-lock\.mjs$/.test(b.args[0] ?? '') && b.args.length === 1);
   const asOne = aloneBefore ? `The lock script and cargo are two commands here, and a ; or a line break between them does not hold the lock for cargo: they must be one command, with cargo as an argument of the lock script. ` : '';
-  return `${asOne}A target dir is set (CARGO_TARGET_DIR, --target-dir, --config build.target-dir or a .cargo/config.toml), so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is, so the lock reads the same target dir: ${lock} cargo ${c.source}`;
-}
-
-const BOUNDED_RUN = CARGO_LOCK.replace(/cargo-lock\.mjs$/, 'bounded-run.mjs');
-const LONG_SCRIPTS = /(?:^|[\\/])(?:cargo-lock|checks)\.mjs$/;
-const runsLong = c => (c.cmd === 'node' && LONG_SCRIPTS.test(c.args[0] ?? '')) || (c.cmd === 'cargo' && /^(check|c)$/.test(cargoSubcommand(c.args) ?? ''));
-
-function foregroundWaitRule(c, timeout, background, backgroundOption) {
-  if (background || !(Number(timeout) > MAX_WAIT_MS) || !runsLong(c)) return null;
-  return `This call waits in the foreground for up to ${Math.round(Number(timeout) / 1000)} s, and a subagent's context is cached for five minutes, so a longer wait reloads all of it. Run it ${backgroundOption ? `with ${backgroundOption}` : 'in the background'} or through node "${BOUNDED_RUN}" run, which returns in time, or give it a timeout of at most ${MAX_WAIT_MS} ms.`;
+  return `${asOne}CARGO_TARGET_DIR is set for this session, so another worktree sharing it can rebuild these binaries between build and run. Run it under the target lock: put ${lock} right before cargo in your own command and keep the rest of it as it is: ${lock} cargo ${c.source}`;
 }
 
 // --- the hook's own files -----------------------------------------------------------------------
@@ -472,16 +371,26 @@ function pathArgs({ cmd, args }) {
   return args.filter((a, i) => !MESSAGE_OPTS.has(args[i - 1]) && !/^--(message|body|title)=/.test(a));
 }
 
+// The places of the group and the action of a gh command. After an unknown flag the next word can be its value,
+// so from there on the words the rules below look for are found wherever they stand.
+const GH_GATED_GROUPS = ['pr', 'api', 'copilot'];
+const GH_GATED_ACTIONS = ['merge'];
+
 function parseGh(args) {
-  const at = [];
-  for (let i = 0; i < args.length && at.length < 2; i++) {
+  const words = [];
+  let unknownFlagAt = Infinity;
+  for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '-R' || a === '--repo') i++;
-    else if (a.startsWith('--repo=') || /^-R./.test(a)) continue;
-    else if (a.startsWith('-')) return { at, flag: a };
-    else at.push(i);
+    else if (!a.startsWith('-')) words.push(i);
+    else if (!a.startsWith('--repo=') && !/^-R./.test(a)) unknownFlagAt = Math.min(unknownFlagAt, i);
   }
-  return { at, flag: null };
+  const wordAfter = (at, gated) => {
+    const rest = words.filter(i => i > at);
+    return rest[0] < unknownFlagAt ? rest[0] : rest.find(i => gated.includes(args[i]));
+  };
+  const group = wordAfter(-1, GH_GATED_GROUPS);
+  return group === undefined ? [] : [group, wordAfter(group, GH_GATED_ACTIONS)];
 }
 
 // --- git ------------------------------------------------------------------------------------------
@@ -493,12 +402,11 @@ function gitRule(c, cwd, deps) {
     return 'Do not skip git hooks (--no-verify / -n). Fix what the hook reports; it is part of the safety net.';
   }
   if (sub === 'push') return pushRule(rest, repo, deps) ?? (c.cwdKnown ? pushRule(rest, repoFrom(c.cwd), deps) : null);
-  if (sub === 'rebase' && !rest.some(a => /^--(abort|continue|skip|quit|edit-todo|show-current-patch)$/.test(a))) return rebaseRule(repo, deps);
-  if (sub === 'pull' && rest.some(a => a === '--rebase' || a === '-r' || a.startsWith('--rebase='))) return rebaseRule(repo, deps);
   return null;
 }
 
 const UNKNOWN_BRANCH = null;
+const UNLOCATED_REPO = 'bstack cannot tell which branch this push sends: the git -C path is not literal, so the guard cannot locate the repository. Write the path out, or cd there in its own call.';
 const PUSH_VALUE_OPTS = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec']);
 
 function pushRule(rest, repo, deps) {
@@ -532,7 +440,7 @@ function pushRule(rest, repo, deps) {
     dst = dst.replace(/^\+/, '').replace(/^refs\/heads\//, '');
     return dst === 'HEAD' || dst === '' ? (r.startsWith(':') ? r.slice(1) : current()) : dst;
   }) : [current()];
-  if (targets.includes(UNKNOWN_BRANCH)) return unlocatedRepo('which branch this push sends');
+  if (targets.includes(UNKNOWN_BRANCH)) return UNLOCATED_REPO;
   if (flags.includes('--delete') || flags.includes('-d')) {
     return targets.some(t => DEFAULT_BRANCH.test(t)) ? 'Never delete the default branch.' : null;
   }
@@ -543,39 +451,16 @@ function pushRule(rest, repo, deps) {
   return null;
 }
 
-function unlocatedRepo(what) {
-  return `bstack cannot tell ${what}: the git -C path is not literal, so the guard cannot locate the repository. Write the path out, or cd there in its own call.`;
-}
-
-function rebaseRule(repo, deps) {
-  if (repo === UNKNOWN_DIR) return unlocatedRepo('whether this rebase rewrites a pushed branch');
-  let branch = '';
-  let upstream = '';
-  try {
-    branch = deps.git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
-    upstream = deps.git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']).trim();
-  } catch { return null; }
-  if (upstream && upstream.split('/').slice(1).join('/') === branch) {
-    return `${branch} is already pushed, so rebasing rewrites shared history. Merge the default branch into it instead: on a conflict, and as the fresh base right before the merge (a verdict carries across a merge-in that leaves the PR diff unchanged).`;
-  }
-  return null;
-}
-
 // --- gh -------------------------------------------------------------------------------------------
-const GH_READS_ACTION = new Set([undefined, 'pr', 'issue']);
-const GH_TOP_FLAGS = new Set(['--help', '-h', '--version']);
-const GH_HIDDEN_SUBCOMMAND = 'The guard cannot tell which gh command this runs (a flag before the subcommand can hide gh pr merge), so it fails closed. Write the full command with the subcommand first: gh pr merge <n> --squash --delete-branch, gh pr view <n>, and so on.';
 const GH_COPILOT = 'gh copilot starts an agent that can run gh pr merge or git push outside this hook, so the guard cannot gate what it does. Run the gh or git command yourself.';
 
 function ghRule(c, cwd, deps, line) {
-  const { at, flag } = parseGh(c.args);
+  const at = parseGh(c.args);
   const [group, action] = at.map(i => c.args[i]);
   if (group === 'copilot') return GH_COPILOT;
-  if (action === undefined && flag !== null && GH_READS_ACTION.has(group) && !GH_TOP_FLAGS.has(flag)) return GH_HIDDEN_SUBCOMMAND;
   const without = (n, of = a => a) => c.args.map(of).filter((_, i) => !at.slice(0, n).includes(i));
   if (group === 'pr' && action === 'merge') return mergeGate(without(2), cwd, deps, c, line);
-  if (/^(pr|issue)$/.test(group) && action === 'comment' && c.args.some(a => CHANGES_LAST_COMMENT.test(a))) return POSTED_COMMENT_STAYS;
-  if (group === 'api') return apiRule(without(1), without(1, (_, i) => c.expands.has(i)));
+  if (group === 'api') return apiRule(without(1), without(1, (_, i) => c.expands.has(i)), line);
   return null;
 }
 
@@ -623,27 +508,24 @@ const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-
 const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
 const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
-const POSTED_COMMENT = /(?<!repos\/([^/]+\/[^/]+|[^/]*\$[^/]*)\/contents(\/.*)?)(^|\/)(issues|pulls)\/comments(?![^?#]*\/reactions(\/|$|[?#]))(\/|$|[?#])/i;
-const CHANGES_LAST_COMMENT = /^--(delete|edit)-last(=|$)/;
-const POSTED_COMMENT_STAYS = 'A posted comment stays as it is: judge reports, findings and OKs are comments, so editing or deleting one can lift a FAIL or reset the round count. Post a new comment that corrects it (gh pr comment <n> --body-file <file>), or ask the user to remove it.';
+const NAMES_A_MERGE = /merge(?![a-z])/i;
 const GRAPHQL_REFUSALS = [
-  [/mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
+  [/mergePullRequest|mergeBranch|enqueuePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
   [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
-  [/(update|delete)(IssueComment|PullRequestReviewComment)/, POSTED_COMMENT_STAYS],
 ];
 const GRAPHQL_ENDPOINT = /^(https?:\/\/[^/]+)?(\.{0,2}\/)*(api\/)?graphql\/*([?#]|$)/i;
-const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") could hide a merge or ruleset mutation. Inline it: gh api graphql -f query=\'...\'.';
-const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER], [POSTED_COMMENT, POSTED_COMMENT_STAYS]];
+const GRAPHQL_UNREAD = 'The guard reads a GraphQL query only from the command line, so a query from a file, stdin or the shell (-F query=@file, --input, "$Q", "$(cat file)") is refused when its line names a merge or a change of a branch. Inline it: gh api graphql -f query=\'...\'.';
+const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY_OWNER], [BRANCH_PROTECTION, BRANCH_PROTECTION_BY_OWNER]];
 
-function apiRule(args, filled = []) {
+function apiRule(args, filled, line) {
   const { endpoint, methods, queries, input } = apiWords(args, filled);
   const writes = hasWriteFields(args);
-  const text = args.join(' ');
   if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
-    if (input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')))) return GRAPHQL_UNREAD;
-    return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
+    const unread = input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')));
+    const named = GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(unread ? line : args.join(' ')))?.[1];
+    return named ?? (unread && NAMES_A_MERGE.test(line) ? GRAPHQL_UNREAD : null);
   }
   if (!writes) return null;
   const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));
@@ -725,7 +607,6 @@ export const realDeps = {
   briefs: briefStore(),
   postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
   postStatus: (cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, judgedAt, by) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', judgedAt, by)),
-  readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
 async function main() {

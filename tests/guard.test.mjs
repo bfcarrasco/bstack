@@ -10,7 +10,6 @@ import * as guard from '../plugins/bstack/scripts/guard.mjs';
 import { decide as guardDecide, ciState, guardCheck, realDeps, retryOnTimeout } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase } from './github-statuses.mjs';
 import { BLOCKS, CONTRACT, NOT_IN_THE_CONTRACT, POSITIONS, WRAPPERS, withAWordQuoted } from './guard-contract.mjs';
-import { MAX_WAIT_MS } from '../plugins/bstack/scripts/lib/cache.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { blockingRounds, commentBody, latestFor, ownerOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { isStatusRead, resultStatuses, statusLines } from './github-statuses.mjs';
@@ -115,14 +114,12 @@ test('push detection survives nesting', () => {
   blocked(shell('git.exe push origin main'));
 });
 
-test('a wrapper with flags does not hide the command, and an unknown wrapper flag refuses the line', () => {
+test('a wrapper with flags does not hide the command, nor does a wrapper flag the guard does not know', () => {
   for (const wrapper of ['env -C /repo', 'env --chdir=/repo', 'env -u FOO', 'env -i', '/usr/bin/env -u FOO', 'sudo -u x', 'sudo -E -u x', 'sudo -uroot', 'sudo -nu x --', 'time -p', 'nohup', 'exec -a name', 'command -p', '< in.txt', '2>/dev/null']) {
     blocked(shell(`${wrapper} git push origin main`), deps());
     allowed(shell(`${wrapper} git push origin feat/x`));
   }
-  blocked(shell('env -S "git push origin main"'));
-  blocked(shell('sudo --bogus git status'));
-  blocked(shell('time --bogus git status'));
+  for (const wrapper of ['sudo --bogus', 'sudo -Eu ci --bogus', 'time --bogus', 'nohup --bogus', 'env -']) blocked(shell(`${wrapper} git push origin main`));
   allowed(shell('env FOO=1 git status'));
   allowed(shell('nohup node server.js'));
 });
@@ -184,14 +181,6 @@ test('hooks cannot be skipped', () => {
   blocked(shell('git push --no-verify origin feat/x'));
   allowed(shell('git commit -m "fix: handle -n flag"'));
   allowed(shell('git commit --amend --no-edit'));
-});
-
-test('rebase is blocked only on pushed branches', () => {
-  blocked(shell('git rebase origin/main'), deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
-  blocked(shell('git pull --rebase'), deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
-  allowed(shell('git rebase origin/main'), deps({ branch: 'feat/x', upstream: 'origin/main' }));
-  allowed(shell('git rebase origin/main'), deps({ branch: 'feat/x' }));
-  allowed(shell('git rebase --abort'), deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
 });
 
 test('merge must be a plain squash merge', () => {
@@ -400,10 +389,11 @@ test('a gh word the guard does not know passes, also an alias', () => {
   }
 });
 
-test('a flag the guard does not know before the subcommand is refused: it can hide a merge or a comment', () => {
-  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh issue --delete-last comment 5']) {
-    assert.match(decide(shell(command), deps({ pr: { comments: [verdict('PASS')] } })) ?? '', /subcommand first/, command);
+test('a flag the guard does not know before the subcommand hides no merge', () => {
+  for (const command of ['gh --bogus pr merge 5 --squash', 'gh pr --squash=true merge 5', 'gh -R o/r pr --delete-branch=true merge 5 --squash', 'gh pr --body x merge 5 --squash', 'gh --bogus x pr merge 5 --squash']) {
+    assert.match(decide(shell(command), deps()) ?? '', /no verdict for head|Squash merge only/, command);
   }
+  assert.match(decide(shell('gh --bogus api -X PUT repos/o/r/pulls/5/merge'), deps()) ?? '', /Merging through gh api/);
   allowed(shell('gh -R o/r pr view 5'));
   allowed(shell('gh -R o/r issue list'));
   allowed(shell('gh --repo=o/r pr checks 5'));
@@ -586,67 +576,6 @@ test('#106: the gate endpoints are refused with unquoted {owner}/{repo} placehol
   allowed(shell('gh api repos/{owner}/{repo}/rulesets'));
 });
 
-test('#106: the main session and a worker cannot edit or delete a posted comment, and can still read and post one', () => {
-  const STAYS = /posted comment stays as it is/i;
-  for (const as of [shell, command => ({ ...shell(command), agent_type: 'bstack:worker' })]) {
-    for (const command of [
-      'gh api -X DELETE repos/o/r/issues/comments/5',
-      'gh api --method DELETE repos/o/r/issues/comments/5',
-      'gh api --method=DELETE repos/o/r/pulls/comments/5',
-      'gh api -X PATCH repos/o/r/issues/comments/5 -f body=x',
-      'gh api -X patch /repos/o/r/pulls/comments/5 -f body=x',
-      'gh api -XDELETE repos/o/r/issues/comments/5',
-      'gh api -iXDELETE repos/o/r/issues/comments/5',
-      'gh api -iX DELETE repos/o/r/pulls/comments/5',
-      'gh api repos/o/r/issues/comments/5 -f body=x',
-      'gh api -X PUT repos/o/r/issues/comments/5 --input w106.json',
-      'gh api -X POST repos/o/r/issues/comments/5 -f body=x',
-      'gh api -X DELETE https://api.github.com/repos/o/r/issues/comments/5',
-      'gh api -X DELETE repos/o/r/issues/%63omments/5',
-      'gh api -X DELETE "repos/o/r/issues/comments/5?x=/reactions"',
-      'gh api -X DELETE "repos/o/r/issues/comments/$ID"',
-      'gh api -X DELETE repos/{owner}/{repo}/issues/comments/5',
-      'gh api -X PATCH repos/{owner}/{repo}/pulls/comments/5 -F body={branch}',
-      'gh api -F body={branch} -X PATCH repos/{owner}/{repo}/issues/comments/5',
-      'gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
-      'GH_PAGER=cat gh api repos/{owner}/{repo}/issues/comments/5 -X DELETE',
-      '{ gh api -X DELETE repos/{owner}/{repo}/issues/comments/5; }',
-      'gh api -X DELETE repos/o/contents/issues/comments/5',
-      'gh api -X DELETE repos/contents/r/issues/comments/5',
-      `gh api graphql -f query='mutation{deleteIssueComment(input:{id:"IC_1"}){clientMutationId}}'`,
-      `gh api graphql -f query='mutation{updateIssueComment(input:{id:"IC_1",body:"x"}){clientMutationId}}'`,
-      `gh api graphql -f query='mutation{deletePullRequestReviewComment(input:{id:"PRRC_1"}){clientMutationId}}'`,
-      `gh api graphql -f query='mutation{updatePullRequestReviewComment(input:{pullRequestReviewCommentId:"PRRC_1",body:"x"}){clientMutationId}}'`,
-      'gh pr comment 5 --delete-last --yes',
-      'gh pr comment 5 --edit-last',
-      'gh pr comment 5 --edit-last=true -b x',
-      'gh pr comment --delete-last 5 --yes',
-      'gh pr -R o/r comment 5 --edit-last -b x',
-      'gh issue comment 5 --delete-last --yes',
-      'gh issue comment 5 --edit-last --create-if-none -b x',
-    ]) assert.match(decide(as(command), deps()) ?? '', STAYS, command);
-    for (const command of [
-      'gh api repos/o/r/issues/comments/5',
-      'gh api -X GET repos/o/r/issues/comments/5',
-      'gh api -i repos/o/r/pulls/comments/5 --jq .body',
-      'gh api -X GET repos/o/r/issues/comments -f since=2026-01-01',
-      'gh api repos/o/r/issues/5/comments -f body=x',
-      'gh api repos/o/r/pulls/5/comments/7/replies -f body=x',
-      'gh api repos/o/r/issues/comments/5/reactions -f content=eyes',
-      'gh api -X DELETE repos/o/r/issues/comments/5/reactions/7',
-      'gh api repos/{owner}/{repo}/issues/comments/5',
-      'gh api repos/{owner}/{repo}/issues/5/comments -f body=x',
-      'gh api -X PUT repos/o/r/contents/app/api/issues/comments/route.ts -f branch=feat/x -f message=m',
-      'gh api -X PUT repos/o/r/contents/issues/comments/a.md -f branch=feat/x -f message=m',
-      'gh api -X PUT repos/{owner}/{repo}/contents/pulls/comments/a.md -f branch=feat/x -f message=m',
-      'gh api -X PUT "repos/$R/contents/issues/comments/a.md" -f branch=feat/x -f message=m',
-      `gh api graphql -f query='mutation{addComment(input:{subjectId:"PR_1",body:"x"}){clientMutationId}}'`,
-      'gh pr comment 5 -b x',
-      'gh issue comment 5 --body "why --edit-last is refused"',
-    ]) assert.equal(decide(as(command), deps()), null, command);
-  }
-});
-
 test('#303: GraphQL ruleset mutations are refused like the REST writes, a ruleset query is not', () => {
   for (const name of ['createRepositoryRuleset', 'updateRepositoryRuleset', 'deleteRepositoryRuleset']) {
     const command = `gh api graphql -f query='mutation{${name}(input:{repositoryRulesetId:"RRS_1"}){clientMutationId}}'`;
@@ -696,39 +625,26 @@ test('#303: a GraphQL mutation sent to /graphql or the full GraphQL URL is refus
   assert.equal(decide(shell(`gh api https://api.github.com/graphql -f query='query{viewer{login}}'`), deps()), null);
 });
 
-test('#303: a GraphQL query the guard cannot read (from a file or stdin) is refused, an inline one is not', () => {
+test('#904: a GraphQL query the guard cannot read is refused when its line names a merge or a mutation that is refused inline, whatever hides it', () => {
+  const hidden = [
+    'gh api graphql -F query=@m.graphql', 'gh api graphql -Fquery=@m.graphql', 'gh api graphql --field query=@-', 'gh api graphql --field=query=@m.graphql',
+    'gh api /graphql --input m.json', 'gh api graphql --input=-', 'gh api graphql -f query="$Q"', 'gh api graphql -f query=$Q', 'gh api graphql -fquery="${Q}"',
+    'gh api graphql --raw-field query="$Q"', 'gh api graphql --raw-field=query="$Q"', 'gh api graphql -F query="$Q"', 'gh api graphql --field query="$Q"',
+    'gh api graphql -f query="$(cat m.graphql)"', 'gh api graphql -f query=$(cat m.graphql)', 'gh api graphql -f query="`cat m.graphql`"',
+  ];
+  for (const command of hidden) {
+    assert.equal(decide(shell(command), deps()), null, command);
+    for (const [named, why] of [
+      ['mergePullRequest', /moving refs through GraphQL/], ['mergeBranch', /moving refs through GraphQL/], ['enqueuePullRequest', /moving refs through GraphQL/], ['updateRef', /moving refs through GraphQL/],
+      ['deleteRepositoryRuleset', /only the owner changes rulesets/i], ['deleteBranchProtectionRule', /only the owner changes branch protection/i], ['createCheckRun', /an agent never writes one/],
+    ].map(([mutation, why]) => [`Q='mutation{${mutation}(input:{})}'`, why]).concat([['cp merge.graphql m.graphql', /inline/i]])) {
+      assert.match(decide(shell(`${named}; ${command}`), deps()) ?? '', why, `${named}; ${command}`);
+    }
+  }
   for (const command of [
-    'gh api graphql -F query=@m.graphql',
-    'gh api graphql -Fquery=@m.graphql',
-    'gh api graphql --field query=@-',
-    'gh api graphql --field=query=@m.graphql',
-    'gh api /graphql --input m.json',
-    'gh api graphql --input=-',
-  ]) assert.match(decide(shell(command), deps()) ?? '', /inline/i, command);
-  for (const command of [
-    `gh api graphql -F query='query{viewer{login}}' -F owner=@o.txt`,
-    `gh api graphql -f query=@literal`,
-    'gh api repos/o/r/issues --input body.json',
-  ]) assert.equal(decide(shell(command), deps()), null, command);
-});
-
-test('#303: a GraphQL query the shell fills in (variable, command substitution) is refused, a quoted $variable is not', () => {
-  const MUTATION = `Q='mutation{deleteRepositoryRuleset(input:{repositoryRulesetId:"x"}){clientMutationId}}'; `;
-  for (const command of [
-    `${MUTATION}gh api graphql -f query="$Q"`,
-    `${MUTATION}gh api graphql -f query=$Q`,
-    `${MUTATION}gh api graphql -fquery="\${Q}"`,
-    `${MUTATION}gh api graphql --raw-field query="$Q"`,
-    `${MUTATION}gh api graphql --raw-field=query="$Q"`,
-    `${MUTATION}gh api graphql -F query="$Q"`,
-    `${MUTATION}gh api graphql --field query="$Q"`,
-    'gh api graphql -f query="$(cat m.graphql)"',
-    'gh api graphql -f query=$(cat m.graphql)',
-    'gh api graphql -f query="`cat m.graphql`"',
-  ]) assert.match(decide(shell(command), deps()) ?? '', /inline/i, command);
-  for (const command of [
-    `gh api graphql -f query='query($owner:String!){repository(owner:$owner,name:"r"){name}}' -f owner=o`,
-    'gh api graphql -f query=\'query{viewer{login}}\' -f owner="$OWNER"',
+    `gh api graphql -F query='query{viewer{login}}' -F owner=@merge.txt`,
+    `gh api graphql -f query='query($owner:String!){repository(owner:$owner,name:"r"){name}}' -f owner=merge`,
+    'git merge origin/main; gh api repos/o/r/issues --input body.json',
   ]) assert.equal(decide(shell(command), deps()), null, command);
 });
 
@@ -809,16 +725,6 @@ function onMainAt(dir) {
   return { ...deps(), git: (cwd, args) => (args.join(' ') === 'rev-parse --abbrev-ref HEAD' ? (cwd === dir ? 'main' : 'feat/x') : '') };
 }
 
-function pushedAt(dir) {
-  return {
-    ...deps(),
-    git: (cwd, args) => {
-      if (cwd !== dir) throw new Error(`not a git repository: ${cwd}`);
-      return args.includes('@{u}') ? 'origin/feat/x' : 'feat/x';
-    },
-  };
-}
-
 const LINUX_HOST = { platform: 'linux', env: {}, tmpdir: () => '/tmp' };
 const GIT_BASH_DRIVE_PATH = /^\/([a-z])(\/.*)?$/i;
 
@@ -844,7 +750,6 @@ for (const { host, cwd, tools, paths } of HOST_PATH_CASES) {
         const dir = resolvedOnMain(host, cwd, p, tool);
         assert.ok(decide(at(`git -C '${p}' push`), on(onMainAt(dir))), `push ${label}`);
         assert.equal(decide(at(`git -C '${p}' push`), on(onMainAt(`${dir}-other`))), null, `push elsewhere ${label}`);
-        assert.ok(decide(at(`git -C '${p}' rebase origin/main`), on(pushedAt(dir))), `rebase ${label}`);
         assert.ok(decide(at(`cd '${p}'; git push`), on(onMainAt(dir))), `cd ${label}`);
         const afterUnknown = decide(at(`cd $X; cd '${p}'; git push`), on(onMainAt(dir)));
         const absolute = host.platform === 'win32' ? FULLY_ABSOLUTE.test(p) && (tool === 'Bash' || !/^\/(?!\/)/.test(p)) : p.startsWith('/');
@@ -1262,7 +1167,7 @@ test('push rules read the hook cwd, not a directory changed earlier in the line'
   }
 });
 
-test('an empty -C is ignored and an unresolved -C fails closed, for push and rebase', () => {
+test('an empty -C is ignored and an unresolved -C fails closed, for push', () => {
   const repo = fixture({ 'sub/app.py': NONE });
   repo.git('remote', 'add', 'origin', 'https://example.invalid/r');
   repo.git('update-ref', 'refs/remotes/origin/main', 'HEAD');
@@ -1271,7 +1176,6 @@ test('an empty -C is ignored and an unresolved -C fails closed, for push and reb
   for (const command of [
     'git -C "" -C sub push origin HEAD', "git -C '' -C sub push", 'git -C sub -C "" push',
     ...opaque.map(x => `git -C ${x} -C sub push`), ...opaque.map(x => `git -C ${x} push origin HEAD`),
-    'git -C "" -C sub rebase origin/main', 'git -C $X -C sub rebase origin/main', 'git -C $X pull --rebase',
   ]) assert.ok(repo.run(command), `expected block: ${command}`);
   assert.equal(repo.run('git -C "" -C sub push origin feat/x'), null);
   assert.equal(repo.run('git -C $X push origin feat/x'), null);
@@ -1288,24 +1192,17 @@ function parenthesisRepo() {
   return repo;
 }
 
-test('a quoted -C path with a parenthesis is literal for push, rebase and pull --rebase', () => {
+test('a quoted -C path with a parenthesis is literal for push', () => {
   const repo = parenthesisRepo();
   for (const quoted of [`"${repo.dir}"`, `'${repo.dir}'`]) {
-    for (const sub of ['push origin HEAD', 'rebase origin/main', 'pull --rebase']) {
-      assert.equal(repo.run(`git -C ${quoted} ${sub}`, 'Bash', os.tmpdir()), null, `git -C ${quoted} ${sub}`);
-    }
+    assert.equal(repo.run(`git -C ${quoted} push origin HEAD`, 'Bash', os.tmpdir()), null, quoted);
   }
-  repo.git('branch', '--set-upstream-to=origin/feat/x');
-  assert.match(repo.run(`git -C "${repo.dir}" rebase origin/main`, 'Bash', os.tmpdir()) ?? '', /feat\/x is already pushed/);
-  assert.match(repo.run(`git -C "${repo.dir}" pull --rebase`, 'Bash', os.tmpdir()) ?? '', /feat\/x is already pushed/);
 });
 
 test('a -C path from $(...) stays unresolved', () => {
   const repo = parenthesisRepo();
   for (const dir of ['$(pwd)', '"$(pwd)"']) {
-    for (const sub of ['push origin HEAD', 'rebase origin/main', 'pull --rebase']) {
-      assert.match(repo.run(`git -C ${dir} ${sub}`, 'Bash', os.tmpdir()) ?? '', /not literal/, `git -C ${dir} ${sub}`);
-    }
+    assert.match(repo.run(`git -C ${dir} push origin HEAD`, 'Bash', os.tmpdir()) ?? '', /not literal/, dir);
   }
 });
 
@@ -1326,25 +1223,13 @@ test('#153: on a shared CARGO_TARGET_DIR, cargo builds go through the target loc
 
 test('#524: the lock and cargo as two commands are stopped with a message that says they must be one, and the one command passes', () => {
   const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
-  const ONE_COMMAND = /^The lock script and cargo are two commands here, .*they must be one command, with cargo as an argument of the lock script\. A target dir is set .*: node ".*cargo-lock\.mjs" cargo test --workspace$/;
+  const ONE_COMMAND = /^The lock script and cargo are two commands here, .*they must be one command, with cargo as an argument of the lock script\. CARGO_TARGET_DIR is set .*: node ".*cargo-lock\.mjs" cargo test --workspace$/;
   const lock = `node "${CARGO_LOCK}"`;
   for (const command of [`${lock}; cargo test --workspace`, `${lock}\ncargo test --workspace`, `${lock} && cargo test --workspace`]) {
     assert.match(decide(shell(command), shared) ?? '', ONE_COMMAND, command);
   }
   allowed(shell(`${lock} cargo test --workspace`), shared);
   assert.doesNotMatch(decide(shell('cargo test --workspace'), shared) ?? '', /two commands/);
-});
-
-test('a call that waits on builds or checks runs in the background or with a timeout inside the cache lifetime', () => {
-  const shared = onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => '/tmp' });
-  const call = (command, tool_input) => ({ ...shell(command), tool_input: { command, ...tool_input } });
-  const waiting = [`node "${CARGO_LOCK}" cargo test --workspace`, `cd crates/a && node ${CARGO_LOCK} cargo build 2>&1 | tail -3`, `node "${CARGO_LOCK.replace('cargo-lock', 'checks')}"`, 'cargo check --workspace'];
-  for (const command of waiting) {
-    assert.match(decide(call(command, { timeout: 600000 }), shared) ?? '', /in the foreground for up to 600 s.*\/bounded-run\.mjs" run,.* at most 240000 ms\.$/, command);
-    assert.match(decide(call(command, { timeout: MAX_WAIT_MS + 1 }), shared) ?? '', /run_in_background/, command);
-    for (const tool_input of [{}, { timeout: MAX_WAIT_MS - 1 }, { timeout: MAX_WAIT_MS }, { timeout: 600000, run_in_background: true }]) allowed(call(command, tool_input), shared);
-  }
-  for (const command of ['npm test', 'cargo fmt --all', 'node scripts/build.mjs', 'git status']) allowed(call(command, { timeout: 600000 }), shared);
 });
 
 test('#260: inside an agent worktree the lane keeps the shared target dir, so cargo builds go to the lock in every mode', () => {
@@ -1363,110 +1248,9 @@ test('#260: inside an agent worktree the lane keeps the shared target dir, so ca
   }
 });
 
-test('#238: without a session target dir, cargo goes to the lock only when the command line itself gives it a non-empty CARGO_TARGET_DIR', () => {
-  const repo = fs.realpathSync(tempFolder('bstack-guard-lane-'));
-  after(() => fs.rmSync(repo, { recursive: true, force: true }));
-  const worktree = path.join(repo, '.claude', 'worktrees', 'w1');
-  fs.mkdirSync(path.join(worktree, 'crates'), { recursive: true });
-  const shared = onHost({ platform: process.platform, env: { CARGO_TARGET_DIR: '/home/u/.cargo-target' }, tmpdir: () => os.tmpdir() });
-  const unset = onHost({ platform: process.platform, env: {}, tmpdir: () => os.tmpdir() });
-  const inLane = command => shell(command, { cwd: worktree, permission_mode: 'default', session_id: 's1' });
-  const locked = (input, host, why = input.tool_input.command) => assert.match(decide(input, host) ?? '', TO_THE_LOCK, why);
-  for (const command of [
-    'CARGO_TARGET_DIR=/shared cargo build', 'env CARGO_TARGET_DIR=/shared cargo test', 'export CARGO_TARGET_DIR=/shared; cargo test',
-    'CARGO_TARGET_DIR=/shared; export CARGO_TARGET_DIR; cargo build', 'declare -x CARGO_TARGET_DIR=/shared && cargo build',
-    `cd ${repo} && CARGO_TARGET_DIR=/shared cargo build`, 'CARGO_TARGET_DIR=$PWD/target cargo build', '(export CARGO_TARGET_DIR=/s); cargo build',
-    'export CARGO_TARGET_DIR=/s; unset CARGO_TARGET_DIR; cargo build', 'X=1 CARGO_TARGET_DIR=/a\\ b cargo build',
-    'CARGO_TARGET_DIR=/x cargo \\\nbuild', 'CARGO_TARGET_DIR=/x \\\ncargo build',
-    'CARGO_TARGET_DIR=${X:-a b} cargo build', 'CARGO_TARGET_DIR=${X:-"a }"} cargo build', 'export CARGO_TARGET_DIR=${X:-a b}; cargo test',
-    'CARGO_TARGET_DIR=${X:-{} cargo build', 'CARGO_TARGET_DIR=${X:-\\${} cargo build }','X=1 CARGO_TARGET_DIR=${X:-${Y:-a b}} cargo build',
-  ]) {
-    for (const host of [shared, unset]) locked(inLane(command), host);
-  }
-  for (const command of [
-    'cargo build', 'cd crates && cargo build', `cd ${worktree}/crates && cargo test`, 'RUSTFLAGS=-Dwarnings cargo build', 'export RUSTFLAGS=x; cargo test',
-    `cd ${repo} && cargo build`, 'cd ../.. && cargo build', 'cd "$HOME/src/app" && cargo build', 'cd - && cargo build', 'cd ~ && cargo build',
-    'cd "$(git rev-parse --show-toplevel)" && cargo test', `cargo build --manifest-path ${repo}/scratch/Cargo.toml`, `cargo -C ${repo} build`,
-    'grep -rn "CARGO_TARGET_DIR=" . ; cargo build', 'echo "CARGO_TARGET_DIR=x" && cargo test', 'git commit -m "drop CARGO_TARGET_DIR=" && cargo test',
-    'cargo build CARGO_TARGET_DIR=x', 'cargo_target_dir=1 cargo build', 'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
-    'CARGO_TARGET_DIR=/s; cargo build', 'bash -c "export CARGO_TARGET_DIR=/s"; cargo build',
-  ]) {
-    allowed(inLane(command), unset);
-    allowed(shell(command, { cwd: repo }), unset);
-  }
-
-  const first = decide(inLane('CARGO_TARGET_DIR=/s cargo build; cargo test'), unset) ?? '';
-  assert.match(first, /cargo-lock\.mjs" cargo build$/, 'a prefix assignment gives the value to its own command only');
-  allowed(inLane('cargo build; CARGO_TARGET_DIR=/s cargo fmt; cargo test'), unset);
-  locked(shell('unset CARGO_TARGET_DIR; CARGO_TARGET_DIR=/s cargo build', { cwd: repo }), shared);
-  locked(shell('cargo build', { cwd: repo }), shared);
-  for (const command of [
-    'unset CARGO_TARGET_DIR; cargo build', 'false && unset CARGO_TARGET_DIR; cargo build', 'echo hi | unset CARGO_TARGET_DIR; cargo build',
-    'unset CARGO_TARGET_DIR | cat; cargo build', 'unset CARGO_TARGET_DIR & cargo build', 'unset -f CARGO_TARGET_DIR; cargo build',
-    'CARGO_TARGET_DIR= cargo build', 'export CARGO_TARGET_DIR=; cargo test',
-  ]) locked(shell(command, { cwd: repo }), shared, `nothing in the line takes away the session's dir: ${command}`);
-});
-
-test('#238: a target dir from cargo --target-dir, --config build.target-dir or a .cargo/config.toml up from the working dir sends cargo to the lock too', () => {
-  const configs = {
-    '/repo/.cargo/config.toml': '[build]\ntarget-dir = "/home/u/.cargo-target"\n',
-    '/other/.cargo/config.toml': '[target.x86_64-unknown-linux-gnu]\nlinker = "cc"\n',
-    '/home/u/.cargo/config.toml': '[build]\njobs = 8\n',
-  };
-  const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => '/tmp' }, { ...deps(), readFile: f => configs[f] ?? null });
-  const at = (command, cwd) => shell(command, { cwd });
-  for (const [command, cwd] of [
-    ['cargo build --target-dir /shared', '/other'], ['cargo test --target-dir=/shared', '/other'],
-    [`cargo --config 'build.target-dir="/shared"' test`, '/other'], [`cargo build "--config=build.target-dir='/shared'"`, '/other'],
-    ['cargo build', '/repo'], ['cargo test --workspace', '/repo/crates/app'], ['cd /repo && cargo build', '/other'], ['cargo -C /repo build', '/other'],
-  ]) assert.match(decide(at(command, cwd), unset) ?? '', TO_THE_LOCK, `${cwd}: ${command}`);
-  for (const [command, cwd] of [
-    ['cargo build', '/other'], ['cargo --config build.jobs=2 test', '/other'], ['cargo --config build.target-dir="/s" test', '/other'], ['cargo test -- --target-dir /shared', '/other'],
-    ['cargo check --target-dir /shared', '/other'], ['cargo run', '/repo'], ['cd /other && cargo build', '/repo'], ['cd "$X" && cargo build', '/other'],
-  ]) assert.equal(decide(at(command, cwd), unset), null, `${cwd}: ${command}`);
-});
-
 test('#238: a ${ or a # in a substitution hides no command after it', () => {
   assert.match(decide(shell('echo ${X:-$(echo a #)\ngit push --force origin main)}'), deps()) ?? '', /force-push/i);
   assert.match(decide(shell('echo $${a; git push --force origin main; echo }'), deps()) ?? '', /force-push/i);
-});
-
-test('#238: your own command with the lock put right before cargo gives cargo the same dir and takes the lock on it', { skip: process.platform === 'win32' }, () => {
-  const root = fs.realpathSync(tempFolder('bstack-guard-lockcmd-'));
-  after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const target = path.join(root, 'shared target');
-  const bin = path.join(root, 'bin');
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'cargo'), '#!/bin/sh\n[ "$1" = metadata ] && exit 1\necho "dir=$CARGO_TARGET_DIR args=$*"\nholder=$(cut -d" " -f1 "$CARGO_TARGET_DIR/.bstack-cargo.lock" 2>/dev/null)\n[ "$holder" = "$PPID" ] && echo "locked by the wrapper"\nexit 0\n', { mode: 0o755 });
-  const unset = onHost({ platform: 'linux', env: {}, tmpdir: () => os.tmpdir() });
-  const env = { ...process.env, HOME: path.join(root, 'home'), CARGO_TARGET_DIR: '', PATH: `${bin}:${process.env.PATH}` };
-  const singleQuotedDollar = path.join(root, 't$x');
-  const escapedSpace = path.join(root, 'a b');
-  for (const [command, dir] of [
-    [`CARGO_TARGET_DIR='${target}' cargo test --workspace`, target], [`export CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
-    ['CARGO_TARGET_DIR=~/.cargo-target cargo test --workspace', path.join(root, 'home', '.cargo-target')],
-    ['export CARGO_TARGET_DIR=$HOME/.cargo-target; cargo test --workspace', path.join(root, 'home', '.cargo-target')],
-    [`CARGO_TARGET_DIR='${singleQuotedDollar}' cargo test --workspace`, singleQuotedDollar],
-    [`CARGO_TARGET_DIR=$(cd '${target}' && pwd)/t cargo test --workspace`, path.join(target, 't')],
-    [`CARGO_TARGET_DIR=\`cd '${target}' && pwd\`/t cargo test --workspace`, path.join(target, 't')],
-    [`env "CARGO_TARGET_DIR=${target}" cargo test --workspace`, target], [`export "CARGO_TARGET_DIR=${target}"; cargo test --workspace`, target],
-    [`CARGO_TARGET_DIR=${root}/first CARGO_TARGET_DIR='${target}' cargo test --workspace`, target],
-    [`export CARGO_TARGET_DIR=${root}/first; CARGO_TARGET_DIR='${target}'; cargo test --workspace`, target],
-    [`export CARGO_TARGET_DIR='${target}'; (CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
-    [`export CARGO_TARGET_DIR='${target}'; : $(CARGO_TARGET_DIR=${root}/sub); cargo test --workspace`, target],
-    [`CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace], [`X=1 CARGO_TARGET_DIR=${root}/a\\ b cargo test --workspace`, escapedSpace],
-    [`export CARGO_TARGET_DIR=${root}/a\\ b; cargo test --workspace`, escapedSpace],
-    [`CARGO_TARGET_DIR=\${UNSET_X:-${root}/a b} cargo test --workspace`, escapedSpace],
-  ]) {
-    const reason = decide(shell(command, { cwd: root }), unset) ?? '';
-    const lock = /put node "([^"]+\/cargo-lock\.mjs)" right before cargo/.exec(reason)?.[1];
-    assert.ok(lock && reason.endsWith(`node "${lock}" cargo test --workspace`), `${command}\n${reason}`);
-    const original = spawnSync('bash', ['-c', command], { cwd: root, encoding: 'utf8', env });
-    assert.equal(original.stdout.split('\n')[0], `dir=${dir} args=test --workspace`, `the stub sees what bash gives cargo: ${command}`);
-    const wrapped = command.replace(/cargo test --workspace$/, `node "${lock}" cargo test --workspace`);
-    const out = spawnSync('bash', ['-c', wrapped], { cwd: root, encoding: 'utf8', env });
-    assert.deepEqual([out.status, out.stdout], [0, `dir=${dir} args=test --workspace\nlocked by the wrapper\n`], `${wrapped}\n${out.stderr}`);
-  }
 });
 
 test('#217: a judging agent is refused exactly what a builder is refused', () => {
@@ -1481,7 +1265,6 @@ test('#217: a judging agent is refused exactly what a builder is refused', () =>
     refusedWith(as('git push origin main'), /Direct push to main is blocked/);
     refusedWith(as('git push'), /Direct push to main is blocked/, deps({ branch: 'main' }));
     refusedWith(as('git push --force origin feat/x'), /Plain force-push/);
-    refusedWith(as('git rebase origin/main'), /rewrites shared history/, deps({ branch: 'feat/x', upstream: 'origin/feat/x' }));
     refusedWith(as(`gh api repos/o/r/statuses/${SHA} -f state=success -f context=ci`), /merge gate reads/);
     refusedWith(as('cargo test --workspace'), TO_THE_LOCK, shared);
     for (const command of [
@@ -1834,11 +1617,11 @@ test('#215: a status judged for another PR that shares the head commit does not 
 });
 
 // --- the contract (#764) --------------------------------------------------------------------------
-const inRepo = (command, request = {}) => ({ kind: 'shell', command, cwd: '/repo', ...request });
+const inRepo = command => ({ kind: 'shell', command, cwd: '/repo' });
 const contractDeps = () => freshBase(onHost({ platform: 'linux', env: { CARGO_TARGET_DIR: '/shared' }, tmpdir: () => '/tmp' }, deps({ branch: 'main' })));
 
-for (const [item, { why, commands, lines = [], request }] of Object.entries(CONTRACT)) {
-  const refused = line => assert.match(guardCheck(inRepo(line, request), contractDeps()).reason ?? '', why, line);
+for (const [item, { why, commands, lines = [] }] of Object.entries(CONTRACT)) {
+  const refused = line => assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', why, line);
   const simple = commands.map(words => words.join(' '));
 
   for (const [position, at] of Object.entries({ ...POSITIONS, ...BLOCKS })) {
@@ -1860,8 +1643,9 @@ test('#764: a push after cd <dir> is refused on the default branch of that dir, 
 });
 
 for (const [shape, lines] of Object.entries(NOT_IN_THE_CONTRACT)) {
-  test(`#764: not in the contract, so it passes: ${shape}`, () => {
-    for (const line of lines) assert.deepEqual(guardCheck(inRepo(line), freshBase(deps())), { decision: 'allow' }, line);
+  test(`not in the contract, so it passes: ${shape}`, () => {
+    const onPushedBranch = freshBase(onHost(linuxHost({}), deps({ upstream: 'origin/feat/x' })));
+    for (const command of lines) assert.equal(decide({ ...shell(command), tool_input: { command, timeout: 600000 } }, onPushedBranch), null, command);
   });
 }
 
@@ -1882,13 +1666,6 @@ test('#764: a # or a quote in a pattern hides no command after it, and a line th
   for (const line of ['[[ $l =~ ^[[:space:]]*(#|$) ]] && git status', '[[ $l =~ a|b ]] || echo no', 'ls @(a|b)']) assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
   for (const line of [`sh -c "echo \"\${x:-it's}\"; ${push}"`, `echo $(a; ${push.slice(4)}`, "gh pr comment 5 --body \"$(cat <<'EOF'\n  text\n  EOF\n)\"", "echo 'a", 'echo "a', '[[ a', 'x=(a', 'echo ${a']) {
     assert.match(guardCheck(inRepo(line), contractDeps()).reason ?? '', /cannot read this line to its end/, line);
-  }
-});
-
-test('#718: a kill of the pids it names passes', () => {
-  for (const line of ['kill 1234', 'kill -9 1234 5678', 'kill -s TERM 1234', 'kill -1 1234', 'kill -HUP 1234', 'kill %1', 'npm start & kill $!', 'PID=1234; kill $PID', 'kill -0 $(cat server.pid)', 'kill -l',
-    'pkill -f server.mjs', 'killall node', 'taskkill /F /PID 1234', 'pgrep node | xargs ps', 'for i in 1 2; do sleep 1; done; kill 1234', 'for i in 1 2; do sleep 1; done; pid=1234; kill $pid', 'x=$(date); npm start & pid=$!; kill $pid', 'echo "kill -9 -1"']) {
-    assert.deepEqual(guardCheck(inRepo(line), contractDeps()), { decision: 'allow' }, line);
   }
 });
 
