@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Plan work before building it, with GitHub issues as the memory between sessions and machines. Sizes the work, grills the user where intent is unclear, and writes a spec with ticket sub-issues, or a map of decision tickets when the way is foggy. Use for "planlæg", "lav issues", "spec", "roadmap", or any idea bigger than one PR.
+description: Plan work before building it, with GitHub issues as the memory between sessions and machines. Sizes the work, grills the user where intent is unclear, and writes a spec with ticket sub-issues. Use for "planlæg", "lav issues", "spec", "roadmap", or any idea bigger than one PR.
 ---
 
 # Plan
@@ -11,7 +11,7 @@ description: Plan work before building it, with GitHub issues as the memory betw
 
 - **Clear, one PR**: no plan. Go to `bstack:mode`. One ticket only if the user wants it tracked.
 - **Clear goal, several PRs**: grill until nothing is assumed, then a spec with tickets ([tickets](tickets.md)).
-- **Destination known, way foggy**: questions one session cannot settle (facts to research, something to see before deciding, a choice that waits on someone else). Chart a map ([map](map.md)); it ends in a spec and tickets.
+- **Destination known, way foggy** (questions one session cannot settle): open the spec issue early with its open questions, and record each answer there. Tickets follow as the answers allow.
 
 State the size and reason in one line. In doubt, the smaller plan; move up when fog shows.
 
@@ -44,10 +44,9 @@ GitHub issues in the repo where the work lands, through `gh` (2.94 or newer for 
 
 ## Labels
 
-- `plan:map`, `plan:spec`: a map, a spec.
-- `plan:research`, `plan:prototype`, `plan:grill`, `plan:task`: decision tickets on a map ([map](map.md)).
+- `plan:spec`: a spec. `plan:research`: a sub-issue that is a question, not a build; the queue skips it.
 - `ready-for-agent`: a build ticket an agent can do alone. `ready-for-human`: needs a person (judgement, access, manual testing), and the ticket says why.
-- `bug`, `enhancement`, `needs-triage`, `needs-info`, `wontfix`: intake, see `bstack:triage`.
+- `bug`, `enhancement`, `needs-triage`, `wontfix`: intake, see `bstack:triage`.
 
 ## After the plan
 

@@ -35,7 +35,7 @@ On Windows bstack also needs Claude Code's Bash tool: the guard refuses PowerShe
 |-|-|
 | Session rules (`rules/`) | Injected at every session and subagent start by a hook, so they hold without anyone loading a skill. |
 | `bstack:mode` | Router: playbook, risk tier and models. Playbooks: investigate, bug-fix, feature, refactor, migration, ticket, ship. |
-| `bstack:plan` | Sizes the work, grills you where intent is unclear, and writes a spec with ticket sub-issues, or a map of decision tickets for foggy work. Keeps `GLOSSARY.md` and ADRs. |
+| `bstack:plan` | Sizes the work, grills you where intent is unclear, and writes a spec with ticket sub-issues. Keeps `GLOSSARY.md` and ADRs. |
 | `bstack:orchestrator` | One T3 Code thread for all repos: takes a goal, starts one lane (a child thread in its own worktree) per ticket on the model `scripts/model.mjs lane` names, answers the lanes' technical questions and asks you only what is yours to decide. See [Orchestrator](#orchestrator). |
 | `bstack:triage` | Sorts incoming issues: checks the claim, finds duplicates and work already done, writes acceptance criteria, labels the state. |
 | `bstack:audit` | Review and clean up a whole repo: map, find, prove, present once, fix through small gated PRs. |
@@ -62,7 +62,7 @@ change below tier 2 in an internal repo -> PR -> checks -> merge -> batch judge,
 
 - **One PR, clear**: no plan, straight to a playbook.
 - **Several PRs, clear goal**: a grilling session (its assumptions for you to correct, and at most three questions per round), then a spec issue (`plan:spec`) with one sub-issue per PR, ordered with GitHub's native blocking.
-- **Foggy**: a map issue (`plan:map`) with decision tickets (`plan:research`, `plan:prototype`, `plan:grill`, `plan:task`), one decision per session, until the way is clear and a spec can be written.
+- **Foggy**: the spec issue is opened early with its open questions, and each answer is recorded there. A sub-issue labelled `plan:research` is a question, not a build, and the queue skips it.
 - **Build**: "take the next ticket" picks the first open, unblocked, unclaimed ticket (`scripts/tracker.mjs next`), builds it as one PR with `Closes #<n>`, and the judge judges it against the ticket's acceptance criteria. A batch from the [orchestrator](#orchestrator)'s queue is the one case of several tickets in one PR.
 - Issues are kept by the agent, never by hand. Specs are temporary: once merged, the code and tests are the truth.
 - `scripts/tracker.mjs labels` creates the labels a repo lacks and changes nothing else. It needs `gh` 2.94 or newer.
@@ -75,7 +75,7 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 - Each ticket becomes a lane: a child thread started with `delegate_task` in a worktree from the default branch, with a brief of Goal, Done when, Constraints and Result form (`scripts/lane.mjs brief`). The lane is a full bstack session: it builds, starts its own judge and merges.
 - A lane answers with JSON that matches `skills/orchestrator/lane-result.schema.json` (`scripts/lane.mjs result` checks it). The orchestrator reads no diff, log or transcript.
 - A spec runs as a queue (`/bstack:orchestrator kør #318 i owner/repo`): a research lane names the areas each ticket touches, and `scripts/queue.mjs` puts tickets that share an area in one lane in blocker order and starts the next ready ticket when a lane merges. In a repo marked internal it may offer up to four tickets of one spec with shared areas and expected tier 0 or 1 as one batch, which one lane builds in one PR that closes them all. One builder per machine where builds share a target dir (`CARGO_TARGET_DIR`), also across repos: their checks queue on one cargo lock, and each merge by another lane sends the rest back to a fresh base and a full check run. Elsewhere at most three per machine, and `--builders` raises both caps only when you know the lanes do not collide. Every round uses each linked T3 machine that answers and has the repo (`scripts/place.mjs`), also for tickets that overlap only in part, and goes on alone when the others are off. It ends when the spec is closed, or lists the tickets that wait for you.
-- It asks you only before a hard stop, or when the answer matters, cannot be found out or cheaply undone, and rests on something only you know (the test is in `rules/core.md`): at most three questions at a time, each with a recommended answer, while the other lanes go on. The rest it decides and records on the ticket, and its report lists up to five of those decisions. Each question is also a comment on its issue, labelled `ready-for-human`.
+- It asks you only what the session rules (`rules/core.md`, Autonomy) send to you: at most three questions at a time, each with a recommended answer, while the other lanes go on. The rest it decides and records on the ticket, and its report lists up to five of those decisions. Each question is also a comment on its issue, labelled `ready-for-human`.
 - After each finished goal, after every fifth lane result in the queue of a spec (your instructions for the run and what the final report needs go along in its own message, not on GitHub), and after a compaction, it restarts itself in the same thread with a fresh context and rebuilds its picture from `scripts/tracker.mjs board` and the T3 thread list (`scripts/lane.mjs lanes`). Running lanes are picked up, and a question already asked is not asked again.
 
 ## What the hooks enforce
@@ -224,7 +224,7 @@ Open one Claude Code session per repo, each in its own worktree, and ask for an 
 /bstack:audit
 ```
 
-The agent maps the repo, runs the existing and the stricter checks, proves each finding, presents them once ranked, then lands checks first and fixes after, as small PRs through the merge gate.
+The agent maps the repo, runs the existing checks, proves each finding, presents them once ranked, then adds the checks that already pass and fixes by severity, as small PRs through the merge gate.
 
 ## Limits
 

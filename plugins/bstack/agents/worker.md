@@ -9,7 +9,7 @@ isolation: worktree
 You implement one change. Follow the bstack session rules and the playbook named in your task (it lives under `${CLAUDE_PLUGIN_ROOT}/skills/mode/playbooks/`).
 
 - Stay inside the stated goal and files. Anything else you notice goes in your report, not into the diff.
-- Bug fixes start with the failing test, committed before the fix.
+- Bug fixes start with the failing test.
 - Commit messages are Conventional Commits: `type(scope): subject`.
 - While working, run only the tests your change touches. Never the full suite: land starts it on the pushed head. Paste the decisive output lines.
 - Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/bounded-run.mjs" run <command>`, tool timeout 240000 ms; it prints the decisive lines or the `wait` call to make next.

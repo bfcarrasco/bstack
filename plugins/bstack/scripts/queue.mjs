@@ -29,11 +29,6 @@ import { EXPOSURE, exposureOf } from './risk-tier.mjs';
 
 const USAGE = 'usage: queue.mjs <spec or ticket>... [-R owner/repo] [--areas <file>] [--running <ref[@machine],...>] [--machines <id,...>] [--off <id,...>] [--builders <n>]';
 export const BROKEN_BASE = 'broken-base';
-const OWNER_LABELS = {
-  'ready-for-human': 'needs a person (ready-for-human)',
-  'plan:grill': 'a decision to settle with the owner (plan:grill)',
-  'plan:prototype': 'a prototype to react to with the owner (plan:prototype)',
-};
 
 export function toRef(value, repo) {
   const s = String(value).trim();
@@ -49,7 +44,12 @@ export function toRef(value, repo) {
 const repoOf = ref => ref.slice(0, ref.lastIndexOf('#'));
 const issueArg = ref => `https://github.com/${repoOf(ref)}/issues/${ref.slice(ref.lastIndexOf('#') + 1)}`;
 const labels = t => (t.labels ?? []).map(l => l.name ?? l);
-const isParent = i => labels(i).some(l => l === 'plan:spec' || l === 'plan:map') || (i.subIssuesSummary?.total ?? 0) > 0;
+const notABuild = t => {
+  if (labels(t).includes('ready-for-human')) return 'needs a person (ready-for-human)';
+  const label = labels(t).find(l => l.startsWith('plan:'));
+  return label ? `not a build ticket (${label})` : null;
+};
+const isParent = i => labels(i).includes('plan:spec') || (i.subIssuesSummary?.total ?? 0) > 0;
 
 export function collect(gh, refs) {
   const tickets = new Map();
@@ -68,11 +68,11 @@ export function collect(gh, refs) {
     if (!isParent(head)) { loose.push(issueArg(ref)); order.push(ref); continue; }
     order.push(...(head.subIssues?.nodes ?? []).filter(s => s.url).map(s => toRef(s.url)));
     const f = frontier(gh, { parent: issueArg(ref) });
-    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
+    add([...f.ready, ...f.skipped], 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
   }
   if (loose.length) {
     const f = frontier(gh, { tickets: loose });
-    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
+    add([...f.ready, ...f.skipped], 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
   }
   const rank = ref => (order.includes(ref) ? order.indexOf(ref) : order.length);
   return [...tickets.values()].sort((a, b) => rank(a.ref) - rank(b.ref));
@@ -308,7 +308,7 @@ export function sharedBuilds(gh, repos) {
 }
 
 const EXPECTED_TIER_0_OR_1 = /^Expected tier:[ \t]*[01](?![\d|])/m;
-const needsOwnPr = t => labels(t).some(l => OWNER_LABELS[l] || l.startsWith('plan:') || l === BROKEN_BASE);
+const needsOwnPr = t => notABuild(t) || labels(t).includes(BROKEN_BASE);
 
 function isInternal(gh, repo) {
   try { return exposureOf(fileOnDefaultBranch(gh, repo, EXPOSURE) ?? '') === 'internal'; } catch { return false; }
@@ -336,9 +336,7 @@ export function batchable(gh, tickets, { areas = {} } = {}) {
 const heldFor = (ref, broken) => `the base of ${repoOf(ref)} is broken: waits for the fix in ${broken[repoOf(ref)].join(', ')}`;
 
 function waitsFor(t, all) {
-  const label = labels(t).find(l => OWNER_LABELS[l]);
-  if (label) return OWNER_LABELS[label];
-  return `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
+  return notABuild(t) ?? `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
 }
 
 export function plan(tickets, { areas = {}, running = [], builders = null, broken = {}, machines = [], off = [], on: live = {}, placed = {}, shared = {}, specs = {} } = {}) {
@@ -348,13 +346,13 @@ export function plan(tickets, { areas = {}, running = [], builders = null, broke
   const liveLanes = running.map(ticketsIn);
   const alive = new Set(liveLanes.flat());
   const isClaimed = t => t.state === 'running';
-  const onOff = t => off.includes(placed[t.ref]) && !alive.has(t.ref) && (isClaimed(t) || !labels(t).some(l => OWNER_LABELS[l]));
+  const onOff = t => off.includes(placed[t.ref]) && !alive.has(t.ref) && (isClaimed(t) || !notABuild(t));
   const unknown = new Set(tickets.filter(onOff).map(t => t.ref));
   const on = { ...Object.fromEntries(tickets.filter(t => placed[t.ref] && (isClaimed(t) || onOff(t))).map(t => [t.ref, placed[t.ref]])), ...live };
   const all = new Map(tickets.map(t => [t.ref, t]));
   const heldByBase = t => (broken[repoOf(t.ref)] ?? []).length > 0 && !broken[repoOf(t.ref)].includes(t.ref);
   const stateOf = t => (unknown.has(t.ref) ? 'unknown' : alive.has(t.ref) ? 'running'
-    : t.state === 'ready' && labels(t).some(l => OWNER_LABELS[l]) ? 'owner'
+    : t.state === 'ready' && notABuild(t) ? 'owner'
       : t.state === 'ready' && heldByBase(t) ? 'held' : t.state);
   const severalMachines = new Set([...machines, ...Object.values(on)]).size > 1;
   const laneList = (severalMachines ? lanesPerPair : lanes)(tickets, areas).map((lane, i) => ({
