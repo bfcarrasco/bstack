@@ -88,8 +88,9 @@ test('cap-ok refuses, naming each condition that failed, and posts nothing', () 
     [{ judgements: [ROUND2, ROUND3] }, FOLLOW_UPS, /the rounds reached the cap of 3: 2 round\(s\) had blocking findings/],
     [{ rollup: RED }, FOLLOW_UPS, /the checks are green on the head: failed: check/],
     [{ diff: POLICY_DIFF }, FOLLOW_UPS, /the PR changes no policy file: it changes \.github\/risk-paths\.txt/],
-    [{ diff: DELETES_DIFF }, FOLLOW_UPS, /the tier is below 2, or the repo is internal and the diff changes no schema and deletes no data: tier 2 in a repo whose exposure is external/],
-    [{ diff: DELETES_DIFF, exposure: 'internal\n' }, FOLLOW_UPS, /deletes no data: SQL that deletes data: app\/main\.py/],
+    [{ diff: DELETES_DIFF }, FOLLOW_UPS, /the tier is below 2, or the repo is internal and the diff changes no schema or auth code and deletes nothing: tier 2 in a repo whose exposure is external/],
+    [{ diff: DELETES_DIFF, exposure: 'internal\n' }, FOLLOW_UPS, /deletes nothing: SQL that deletes data: app\/main\.py/],
+    [{ diff: fileDiff('app/session.py', 'x = 1'), exposure: 'internal\n' }, FOLLOW_UPS, /deletes nothing: auth or secrets code: app\/session\.py/],
     [{ riskPaths: 'app/**\n' }, FOLLOW_UPS, /tier 2 in a repo whose exposure is external \(listed in \.github\/risk-paths\.txt/],
     [{}, ['--follow-up', 'F1=12'], /every open blocking finding has a follow-up issue: F2 has none/],
     [{ issues: { ...FILED, 13: issue(13, `Follow-up of ${PR5} F2.`, 'CLOSED') } }, FOLLOW_UPS, /F2 names #13, which is CLOSED/],
@@ -119,7 +120,6 @@ test('#614: cap-ok stops when GitHub does not answer for a judge report, and ref
 
 test('cap-ok allows tier 2 in an internal repo when only listed paths raise it', () => {
   assert.equal(capOk({ riskPaths: 'app/**\n', exposure: 'internal\n' }).code, 0);
-  assert.equal(capOk({ diff: fileDiff('app/session.py', 'x = 1'), exposure: 'internal\n' }).code, 0, 'auth code is tier 1 in an internal repo');
 });
 
 test('cap-ok refuses a follow-up argument it cannot read', () => {

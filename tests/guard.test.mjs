@@ -329,30 +329,6 @@ test('gh copilot is refused: its agent can merge outside the hook', () => {
   }
 });
 
-test('the merge gate reads a prose file that names a weakening at the PR head to decide its tier', () => {
-  const PROSE_DIFF = 'diff --git a/docs/my ci.md b/docs/my ci.md\n--- a/docs/my ci.md\n+++ b/docs/my ci.md\n+Never add `|| true`.\n';
-  const gate = (head, comments = []) => {
-    const calls = [];
-    const base = deps({ diff: PROSE_DIFF, pr: { comments } });
-    const gh = (cwd, args) => {
-      calls.push(args);
-      if (args[0] !== 'api' || basePolicyCall(args.at(-1)) || isStatusRead(args)) return base.gh(cwd, args);
-      if (head instanceof Error) throw head;
-      return head;
-    };
-    return { d: { ...base, gh }, calls };
-  };
-  const named = gate('# CI\n\nNever add `|| true`.\n');
-  merges(named.d);
-  assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1)) && !isStatusRead(a)),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
-  const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no verdict/;
-  const executed = '```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n';
-  assert.match(gateAnswer(gate(executed).d) ?? '', WEAKENED);
-  assert.match(gateAnswer(gate(new Error('HTTP 404')).d) ?? '', WEAKENED);
-  merges(gate(executed, [verdict('PASS')]).d);
-  merges(gate(new Error('HTTP 404'), [verdict('PASS')]).d);
-});
-
 test('#901: after three rounds with blocking findings a PASS on a changed head merges without an OK, and a FAIL needs one for that head', () => {
   const ROUNDS = ['1', '2', '3'].map(c => verdict('FAIL', c.repeat(40)));
   const merge = comments => {
@@ -1039,7 +1015,7 @@ test('#238: a ${ or a # in a substitution hides no command after it', () => {
 test('#217: a judging agent is refused exactly what a builder is refused', () => {
   const plain = onHost(linuxHost({}));
   const shared = onHost(linuxHost({ CARGO_TARGET_DIR: '/home/u/.cargo-target' }));
-  for (const agent of [...JUDGES, '', 'bstack:worker']) {
+  for (const agent of [...JUDGES, '', 'general-purpose']) {
     const as = command => ({ ...shell(command), agent_type: agent });
     const refusedWith = (input, why, d = deps()) => assert.match(decide(input, d) ?? '', why, `${agent}: ${input.tool_input.command ?? input.tool_input.file_path}`);
     refusedWith(as('gh pr merge 5 --squash --delete-branch'), ONLY_LAND);
@@ -1108,7 +1084,7 @@ test('#901: a judge starts whatever results its PR has, and the guard reads no P
 
 test('#197 #254: starting any other agent, the removed reviewer and adversary included, is never refused and reads no PR', () => {
   const pr = judgedPr([verdict('PASS')]);
-  for (const type of ['bstack:worker', 'bstack:batch-judge', 'bstack:reviewer', 'bstack:adversary', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
+  for (const type of ['bstack:batch-judge', 'bstack:reviewer', 'bstack:adversary', 'Explore', 'general-purpose', 'fork', 'my-reviewer-2', 'bstack:reviewers', '', undefined, 5, { a: 1 }]) {
     for (const tool of ['Agent', 'Task']) allowed(startAgent(type, PROMPT, tool), pr.d);
   }
   allowed({ tool_name: 'Agent', cwd: '/repo' }, pr.d);

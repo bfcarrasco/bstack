@@ -1,58 +1,19 @@
 #!/usr/bin/env node
-// The model a judge or worker starts on, from MODEL_TABLE, for a workflow stage that starts agents
-// without the Agent tool and so without the guard's hook (#227). Prints the model, `session` for the
-// session's model, or NO_JUDGE for a change that needs no judge. `lane` prints the model and effort a
-// lane starts on as JSON (#321); `--failed` counts the ticket's failed lanes on the largest regular model.
-import { agentRow, realDeps, ticketFacts } from './guard.mjs';
+// The model a judge starts on, from MODEL_TABLE, for a workflow stage that starts agents without the
+// Agent tool and so without the guard's hook (#227). Prints the model, or NO_JUDGE for a change that needs no judge.
+import { judgeRow, realDeps } from './guard.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { rowFor } from './lib/models.mjs';
 
-const USAGE = 'usage: model.mjs judge <pr> -R owner/repo | model.mjs worker <issue> [-R owner/repo]'
-  + ' | model.mjs lane build|research|mechanical [<issue>] [-R owner/repo] [--failed <n>]';
+const USAGE = 'usage: model.mjs judge <pr> -R owner/repo';
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 const NO_JUDGE = 'none: this change needs no judge. Start none and run land';
-const COUNT = /^\d+$/;
-const SINGLE_USE = ['-R', '--failed'];
 
 export function modelOf(args, deps, cwd) {
-  const repeated = SINGLE_USE.find(flag => args.indexOf(flag) !== args.lastIndexOf(flag));
-  if (repeated) throw new Error(`${repeated} is repeated\n${USAGE}`);
-  if (args[0] === 'lane') return JSON.stringify(laneOf(args.slice(1), deps, cwd));
+  if (args.indexOf('-R') !== args.lastIndexOf('-R')) throw new Error(`-R is repeated\n${USAGE}`);
   const [role, number, flag, repo] = args;
-  const valid = args.length <= 4 && COUNT.test(number ?? '') && (flag === undefined || (flag === '-R' && REPO.test(repo ?? '')));
-  if (!valid || !(role === 'worker' || (role === 'judge' && repo))) throw new Error(USAGE);
-  const prompt = role === 'judge' ? `PR ${number} in ${repo}` : `${repo ?? ''}#${number}`;
-  const row = agentRow(role, prompt, cwd, deps);
-  if (!row || row.needed === false) return NO_JUDGE;
-  return row.model ?? 'session';
-}
-
-function laneOf([kind, ...rest], deps, cwd) {
-  const { issue, repo, failed } = laneArgs(rest);
-  let ticket = {};
-  if (issue) {
-    try {
-      ticket = ticketFacts(issue, repo, cwd, deps);
-    } catch (e) {
-      throw new Error(`cannot read ticket ${repo ?? ''}#${issue}: ${String(e.message ?? e).split('\n')[0]}\n${USAGE}`);
-    }
-  }
-  const row = rowFor('lane', { kind, failedLanes: failed, ...ticket });
-  if (!row) throw new Error(USAGE);
-  const model = 'model' in row ? row.model : rowFor('worker', ticket)?.model;
-  return { model: model ?? 'session', effort: row.effort };
-}
-
-function laneArgs(rest) {
-  const out = { failed: 0 };
-  for (let i = 0; i < rest.length; i++) {
-    const [arg, value] = [rest[i], rest[i + 1]];
-    if (arg === '-R' && REPO.test(value ?? '')) { out.repo = value; i++; }
-    else if (arg === '--failed' && COUNT.test(value ?? '')) { out.failed = Number(value); i++; }
-    else if (COUNT.test(arg) && !out.issue) out.issue = arg;
-    else throw new Error(USAGE);
-  }
-  return out;
+  if (args.length !== 4 || role !== 'judge' || !/^\d+$/.test(number) || flag !== '-R' || !REPO.test(repo)) throw new Error(USAGE);
+  const row = judgeRow(`PR ${number} in ${repo}`, cwd, deps);
+  return row.needed === false ? NO_JUDGE : row.model;
 }
 
 if (isMain(import.meta.url)) {

@@ -168,7 +168,7 @@ test('#282: without a readable transcript the hand-back is not refused, so it ca
 
 test('#282: other agents and other tools are left alone, and a valid report passes', () => {
   const s = session([prompt]);
-  assert.equal(handbackCheck(preToolUse(s.main, 'hello', 'bstack:worker')), null);
+  assert.equal(handbackCheck(preToolUse(s.main, 'hello', 'general-purpose')), null);
   assert.equal(handbackCheck({ ...preToolUse(s.main, 'hello'), tool_name: 'Bash' }), null);
   assert.equal(handbackCheck(preToolUse(s.main, report([NOTE]))), null);
 });

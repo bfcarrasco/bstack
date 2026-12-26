@@ -1,11 +1,12 @@
 // #534, #766: a PR below tier 2 in a repo its base branch marks internal merges without a verdict on green
-// checks and a fresh base, unless it weakens a check, touches auth or holds more than plain files.
+// checks and a fresh base, unless it changes a workflow or the check list, loses tests or
+// assertions on balance or holds more than plain files.
 // Everything else, and every doubt, is the normal gate.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
-import { fastLane, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { fastLane } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeAnswer, notFound } from './fast-lane-github.mjs';
 
 const STATUS = /^state=success context=bstack\/judge description=.*judged after the merge.* pr=5$/;
@@ -34,8 +35,8 @@ test('#534: anything that cannot be read is the normal gate', () => {
   needsVerdict({ exposure: 'internal\nexcept on Fridays\n' });
   needsVerdict({ riskPaths: down }, /could not read \.github\/risk-paths\.txt from main/);
   needsVerdict({ diff: down }, /could not read the PR diff/);
-  const prose = added('docs/a.md', 'run !`npm test || true`');
-  needsVerdict({ diff: CSS_DIFF + prose, readFile: down });
+  const renamed = 'diff --git a/tests/test_a.py b/tests/a.py\nsimilarity index 90%\nrename from tests/test_a.py\nrename to tests/a.py\nindex 1234567..89abcde 100644\n--- a/tests/test_a.py\n+++ b/tests/a.py\n@@ -1 +1 @@\n-x\n+y\n';
+  needsVerdict({ diff: CSS_DIFF + renamed, readFile: down });
 });
 
 const [EXPOSURE_FILE, RISK_FILE] = ['.github/bstack-exposure.txt', '.github/risk-paths.txt'];
@@ -48,7 +49,12 @@ const TAKES = {
   'a server module and its tests': CODE_DIFF,
   'a stylesheet': CSS_DIFF,
   'tests alone': testDiff(...SUITE.trim().split('\n').map(l => `+${l}`)),
-  'config, CI and a new check command': ['Dockerfile', 'package.json', '.github/workflows/ci.yml', '.github/bstack-checks.txt'].map(p => added(p, 'x')).join(''),
+  'config': ['Dockerfile', 'package.json'].map(p => added(p, 'x')).join(''),
+  'a renamed test': testDiff("-test('a', () => {", "+test('b', () => {", '   assert.equal(a(), 1);', ' });'),
+  'a test moved to another file': testDiff(...SUITE.trim().split('\n').map(l => `-${l}`)) + testDiff(...SUITE.trim().split('\n').map(l => `+${l}`)).replaceAll('a.test.mjs', 'b.test.mjs'),
+  'more tests than it removes': testDiff("-test('a', () => {", '-  assert.equal(a(), 1);', "+test('b', () => {", '+  assert.equal(b(), 1);', '+});', "+test('c', () => {", '+  assert.equal(c(), 1);', ' });'),
+  'a skipped test': testDiff("-test('a', () => {", "+test.skip('a', () => {", '   assert.equal(a(), 1);', ' });'),
+  'a new suppression': added('app/a.py', 'import os  # noqa'),
   'a replaced image': 'diff --git a/a.png b/a.png\nindex 1234567..89abcde 100644\nBinary files a/a.png and b/a.png differ\n',
 };
 for (const [name, diff] of Object.entries(TAKES)) {
@@ -63,15 +69,18 @@ for (const [name, diff] of Object.entries(TAKES)) {
 
 const manyCalls = Array.from({ length: 14 }, (_, i) => added(`app/a${i}.py`, "requests.post('x')")).join('');
 const NEEDS = [
-  ['an auth module', added('app/auth.py', 'x'), 'auth or secrets code: app/auth.py'],
-  ['an auth module after many lesser reasons', manyCalls + added('app/auth.py', 'x'), 'auth or secrets code: app/auth.py'],
+  ['an auth module', added('app/auth.py', 'x'), 'tier 2: auth or secrets code: app/auth.py'],
+  ['an auth module after many lesser reasons', manyCalls + added('app/auth.py', 'x'), 'tier 2: auth or secrets code: app/auth.py'],
   ['a migration', added('migrations/1.sql', 'x'), 'tier 2: schema or migration file: migrations/1.sql'],
   ['a migration after many lesser reasons', manyCalls + added('migrations/1.sql', 'x'), 'tier 2: schema or migration file: migrations/1.sql'],
   ['a call that deletes', added('app/a.py', "requests.delete('/x')"), 'tier 2: call that deletes: app/a.py'],
   ['the exposure file', added(EXPOSURE_FILE, 'internal'), `tier 2: risk policy file: ${EXPOSURE_FILE}`],
   ['the risk paths file', added(RISK_FILE, 'x'), `tier 2: risk policy file: ${RISK_FILE}`],
-  ['a skipped test', testDiff("-test('a', () => {", "+test.skip('a', () => {", '   assert.equal(a(), 1);', ' });'), 'weakened check: test'],
-  ['fewer assertions', testDiff(" test('a', () => {", '-  assert.equal(a(), 1);', ' });'), 'weakened check: fewer assertions: tests/a.test.mjs'],
+  ['fewer assertions', testDiff(" test('a', () => {", '-  assert.equal(a(), 1);', ' });'), 'fewer assertions over the whole PR'],
+  ['fewer tests', testDiff("-test('a', () => {", '-  run();', '-});'), 'fewer tests over the whole PR'],
+  ['a test renamed out of the suite', 'diff --git a/tests/a.test.mjs b/lib/a.mjs\nsimilarity index 100%\nrename from tests/a.test.mjs\nrename to lib/a.mjs\n', 'weakened check: test file renamed out of the suite: tests/a.test.mjs -> lib/a.mjs'],
+  ['a workflow', added('.github/workflows/ci.yml', 'x'), 'changes a workflow or the check list: .github/workflows/ci.yml'],
+  ['a new check command', added('.github/bstack-checks.txt', 'x'), 'changes a workflow or the check list: .github/bstack-checks.txt'],
   ['an executable', ofMode('100755', 'app/run.py'), 'not shown to be a plain file: app/run.py'],
   ['a symlink', ofMode('120000', 'app/link'), 'not shown to be a plain file: app/link'],
   ['a submodule', ofMode('160000', 'vendor'), 'not shown to be a plain file: vendor'],
@@ -88,14 +97,11 @@ for (const [name, diff, why] of NEEDS) {
   });
 }
 
-const LANE_ONLY_AUTH = ['src/auth/handlers.mjs', 'src/Login/form/config.json', '.env', 'app/.env.production', 'config/credentials.json', 'config/credentials/production.yml.enc'];
-for (const p of LANE_ONLY_AUTH) {
-  test(`#804: an internal repo needs a verdict for ${p}, whose tier stays 1`, () => {
-    const diff = CODE_DIFF + added(p, 'x');
-    needsVerdict({ diff }, new RegExp(`no verdict for head aaaaaaa.*It does not take the fast lane: auth or secrets code: ${p.replaceAll('.', '\\.')}`));
-    for (const exposure of ['internal', 'external']) assert.deepEqual(riskTier(added(p, 'x'), { exposure }), { tier: 1, reasons: [] });
-  });
-}
+test('#804: an auth folder, an .env file and a credentials file need a verdict', () => {
+  for (const p of ['src/auth/handlers.mjs', '.env', 'config/credentials/production.yml.enc']) {
+    needsVerdict({ diff: CODE_DIFF + added(p, 'x') }, new RegExp(`no verdict for head aaaaaaa.*It does not take the fast lane: tier 2: auth or secrets code: ${p.replaceAll('.', '\\.')}`));
+  }
+});
 
 test('#804: a file moved out of an auth folder needs a verdict', () => {
   const moved = 'diff --git a/src/auth/a.mjs b/src/a.mjs\nsimilarity index 90%\nrename from src/auth/a.mjs\nrename to src/a.mjs\nindex 1234567..89abcde 100644\n--- a/src/auth/a.mjs\n+++ b/src/a.mjs\n@@ -1 +1 @@\n-x\n+y\n';

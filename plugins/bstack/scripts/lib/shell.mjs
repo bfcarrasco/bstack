@@ -31,7 +31,7 @@ function wrapperFlags(valued, words) {
   return i;
 }
 
-export const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s;
+const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s;
 export const UNRESOLVED = /[$`]/;
 export const quoted = word => `'${word.replaceAll("'", "'\\''")}'`;
 
@@ -381,14 +381,6 @@ function inlineScript(args) {
     if (/^([-+]\w*[oO]|--rcfile|--init-file)$/.test(option)) i++;
   }
   return runsString ? args[i] : undefined;
-}
-
-// The commands of a bash, sh or zsh script, without the words that close a block. One that only assigns has an empty cmd and its
-// names in env. Throws a RangeError when it cannot read the script.
-export function scriptCommands(script) {
-  const { commands, unreadable } = readCommands(script);
-  if (unreadable) throw new RangeError('a bracket never closes or is nested too deeply');
-  return commands.filter(c => !BLOCK_ENDS.has(c.cmd));
 }
 
 const ABSOLUTE = /^([a-z]:)?[\\/]/i;

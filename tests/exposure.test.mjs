@@ -20,7 +20,7 @@ const MAIN_TIP = '1'.repeat(40);
 const MERGE_IN = '2'.repeat(40);
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n+conn.execute("DELETE FROM orders")\n';
-const OUTBOUND_DIFF = 'diff --git a/app/notify.py b/app/notify.py\n--- a/app/notify.py\n+++ b/app/notify.py\n+httpx.post(url, json=payload)\n';
+const WRITE_DIFF = 'diff --git a/app/store.py b/app/store.py\n--- a/app/store.py\n+++ b/app/store.py\n+conn.execute("UPDATE rows SET a = 1")\n';
 const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
 const fileDiff = (p, line) => `diff --git a/${p} b/${p}\nnew file mode 100644\n--- /dev/null\n+++ b/${p}\n+${line}\n`;
 const EXPOSURE_ON_HEAD = fileDiff('.github/bstack-exposure.txt', 'internal') + DATA_DIFF;
@@ -153,19 +153,19 @@ test('#900: old statuses are read as the one result they stand for', () => {
 test('#197: internal exposure lowers a tier 2 PR without schema or deletions to tier 1: a verdict is enough', () => {
   const comments = [judge(HEAD, 1, { tier: 1 })];
   for (const value of ['', 'external\n', 'Internal\n', 'internal junk\n', 'internal # note\n', 'internal\ninternal\n', 'internal\nexternal\n', 'internally\n']) {
-    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments })) ?? '', NOT_TIER_2, JSON.stringify(value));
+    assert.match(merge(github({ diff: WRITE_DIFF, policy: { 'o/r': { exposure: value } }, comments })) ?? '', NOT_TIER_2, JSON.stringify(value));
   }
   for (const value of ['internal', '  internal  \r\n', '# exposure of this repo\n\ninternal\n']) {
-    assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments })), null, JSON.stringify(value));
-    assert.match(merge(github({ diff: OUTBOUND_DIFF, policy: { 'o/r': { exposure: value } }, comments: [] })) ?? '', /Tier 1 \(outbound call with side effects: app\/notify\.py\): no verdict/, JSON.stringify(value));
+    assert.equal(merge(github({ diff: WRITE_DIFF, policy: { 'o/r': { exposure: value } }, comments })), null, JSON.stringify(value));
+    assert.match(merge(github({ diff: WRITE_DIFF, policy: { 'o/r': { exposure: value } }, comments: [] })) ?? '', /Tier 1: no verdict/, JSON.stringify(value));
     assert.match(merge(github({ policy: { 'o/r': { exposure: value } }, comments })) ?? '', NOT_TIER_2, JSON.stringify(value));
   }
 });
 
 test('a missing exposure file is external and an unreadable one fails closed', () => {
-  assert.match(merge(github({ diff: OUTBOUND_DIFF, comments: [judge(HEAD, 1, { tier: 1 })] })) ?? '', NOT_TIER_2);
+  assert.match(merge(github({ diff: WRITE_DIFF, comments: [judge(HEAD, 1, { tier: 1 })] })) ?? '', NOT_TIER_2);
   const unreadable = { 'o/r': { exposure: () => { throw new Error('gh: Server Error (HTTP 502)'); } } };
-  for (const diff of [DATA_DIFF, OUTBOUND_DIFF]) {
+  for (const diff of [DATA_DIFF, WRITE_DIFF]) {
     assert.match(merge(github({ diff, policy: unreadable, comments: [judge(HEAD, 1)] })) ?? '', /could not read \.github\/bstack-exposure\.txt from main in o\/r/);
   }
 });
@@ -179,7 +179,7 @@ test('#197: the exposure is read only for a PR that is tier 2 as external', () =
 
 test('#197: a path listed in risk-paths.txt still needs a clean result for the head, in both exposures', () => {
   for (const exposure of [undefined, 'internal\n']) {
-    for (const [diff, riskPaths] of [[DATA_DIFF, 'app/db.py\n'], [OUTBOUND_DIFF, 'app/*.py\n'], [CODE_DIFF, 'app/**\n']]) {
+    for (const [diff, riskPaths] of [[DATA_DIFF, 'app/db.py\n'], [WRITE_DIFF, 'app/*.py\n'], [CODE_DIFF, 'app/**\n']]) {
       const policy = { 'o/r': { exposure, riskPaths } };
       assert.match(merge(github({ diff, policy, comments: [judge(EARLIER, 1)] })) ?? '', /no verdict for head aaaaaaa/);
       assert.match(merge(github({ diff, policy, comments: [judge(HEAD, 1, { tier: 1 })] })) ?? '', NOT_TIER_2);
@@ -190,7 +190,7 @@ test('#197: a path listed in risk-paths.txt still needs a clean result for the h
 });
 
 test('an exposure file only on the PR head is never read: the base decides', () => {
-  const g = github({ diff: EXPOSURE_ON_HEAD + OUTBOUND_DIFF, comments: [judge(HEAD, 2), userOk(HEAD, 4)] });
+  const g = github({ diff: EXPOSURE_ON_HEAD + WRITE_DIFF, comments: [judge(HEAD, 2), userOk(HEAD, 4)] });
   assert.equal(merge(g), null);
   const reads = g.calls.map(a => String(a.at(-1))).filter(e => /bstack-exposure/.test(e));
   assert.ok(reads.length > 0 && reads.every(e => e.endsWith('?ref=main')), reads.join('\n'));
@@ -274,11 +274,11 @@ test('#881: a change to what decides this waits for the owner whatever the judge
 test('the exposure comes from the repo the merge names, not the checkout', () => {
   const pr = { number: 7, url: 'https://github.com/x/y/pull/7', baseRefName: 'release/1.0' };
   const comments = [judge(HEAD, 2, { tier: 1 })];
-  const other = github({ diff: OUTBOUND_DIFF, policy: internal, pr, comments });
+  const other = github({ diff: WRITE_DIFF, policy: internal, pr, comments });
   assert.match(merge(other, { pr: 7, repo: 'x/y' }) ?? '', NOT_TIER_2);
   assert.ok(other.calls.some(a => a.at(-1) === 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0'), JSON.stringify(other.calls));
   assert.ok(!other.calls.some(a => String(a.at(-1)).startsWith('repos/o/r/')), JSON.stringify(other.calls));
-  assert.equal(merge(github({ diff: OUTBOUND_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), { pr: 7, repo: 'x/y' }), null);
+  assert.equal(merge(github({ diff: WRITE_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), { pr: 7, repo: 'x/y' }), null);
 });
 
 test('exposureOf reads exactly one internal line, everything else is external', () => {
@@ -314,7 +314,7 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('add', '.');
     git('commit', '-q', '-m', 'base');
     git('checkout', '-q', '-b', 'feat');
-    fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'httpx.post(url, json=payload)\n');
+    fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("UPDATE rows SET a = 1")\n');
     const external = cli();
     assert.deepEqual([external.exposure, external.tier, external.steps.length, external.fastLane], ['external', 2, 2, false]);
     git('checkout', '-q', 'main');
@@ -325,11 +325,11 @@ test('risk-tier.mjs prints the exposure of the base ref, the tier it gives and t
     git('checkout', '-q', 'feat');
     git('merge', '-q', 'main');
     const plain = cli();
-    assert.deepEqual(plain, { tier: 1, reasons: ['outbound call with side effects: app/notify.py'], exposure: 'internal', steps: ['checks green', 'no verdict: the batch judges it after the merge into the default branch'], fastLane: true, notFastLane: null });
+    assert.deepEqual(plain, { tier: 1, reasons: [], exposure: 'internal', steps: ['checks green', 'no verdict: the batch judges it after the merge into the default branch'], fastLane: true, notFastLane: null });
     fs.writeFileSync(path.join(repo, 'app', 'auth.py'), 'x = 1\n');
     git('add', '.');
     const auth = cli();
-    assert.deepEqual([auth.steps, auth.fastLane, auth.notFastLane], [['checks green', 'judge verdict for the head'], false, 'auth or secrets code: app/auth.py']);
+    assert.deepEqual([auth.tier, auth.fastLane, auth.notFastLane], [2, false, 'tier 2: auth or secrets code: app/auth.py']);
     git('rm', '-q', '-f', 'app/auth.py');
     fs.writeFileSync(path.join(repo, 'app', 'notify.py'), 'conn.execute("DELETE FROM orders")\n');
     assert.equal(cli().tier, 2);

@@ -3,10 +3,70 @@
 // Claude Code transcripts (`projects/**/*.jsonl`, subagents included) under each config dir. Read-only.
 // Usage: node usage-report.mjs [--since YYYY-MM-DD] [--until YYYY-MM-DD] [configDir...]
 // Default: the last 7 days (UTC, both ends inclusive), from $CLAUDE_CONFIG_DIR, else ~/.claude, and its lean profile.
-import { agentTypeOf, dayRange, options, transcriptFiles, transcriptLines } from './transcripts.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import readline from 'node:readline';
 import { isMain } from './lib/is-main.mjs';
+import { leanOf, normalOf } from './lib/lean.mjs';
 
-export { options };
+const DAY = 86400000;
+const isoDay = ms => new Date(ms).toISOString().slice(0, 10);
+
+const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+  const p = path.join(dir, e.name);
+  return e.isDirectory() ? walk(p) : e.name.endsWith('.jsonl') ? [p] : [];
+});
+
+const dayRange = ({ since, until }) => ({
+  from: Date.parse(`${since}T00:00:00Z`),
+  to: Date.parse(`${until}T00:00:00Z`) + DAY,
+});
+
+const transcriptFiles = (configDirs, from) => configDirs.map(d => path.join(d, 'projects'))
+  .filter(d => fs.existsSync(d)).flatMap(walk)
+  .filter(f => fs.statSync(f).mtimeMs >= from);
+
+const agentTypeOf = file => {
+  try { return JSON.parse(fs.readFileSync(file.replace(/\.jsonl$/, '.meta.json'), 'utf8')).agentType ?? null; } catch { return null; }
+};
+
+async function* transcriptLines(file) {
+  const lines = readline.createInterface({ input: fs.createReadStream(file), crlfDelay: Infinity });
+  for await (const line of lines) {
+    try { yield { line, o: JSON.parse(line) }; } catch { continue; }
+  }
+}
+
+// Lanes write their transcripts in the lean profile, so a report on one profile of an account reads both.
+function ownConfigDirs() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  return [dir, ...[normalOf(dir), leanOf(dir)].filter(other => other !== dir && fs.existsSync(other))];
+}
+
+export function options(argv, flags = []) {
+  const args = [...argv];
+  const take = name => {
+    const i = args.indexOf(name);
+    return i < 0 ? null : args.splice(i, 2)[1];
+  };
+  const day = (name, fallback) => {
+    const v = take(name) ?? fallback;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v ?? '')) throw new Error(`${name} needs a date like 2026-12-22`);
+    return v;
+  };
+  const since = day('--since', isoDay(Date.now() - 6 * DAY));
+  const until = day('--until', isoDay(Date.now()));
+  const set = Object.fromEntries(flags.map(f => {
+    const i = args.indexOf(f);
+    if (i >= 0) args.splice(i, 1);
+    return [f.replace(/^--/, ''), i >= 0];
+  }));
+  const unknown = args.find(a => a.startsWith('--'));
+  if (unknown) throw new Error(`unknown option ${unknown}`);
+  const configDirs = args.length ? args : ownConfigDirs();
+  return { since, until, configDirs, ...set };
+}
 
 // Relative to one input token, at list price.
 export const WEIGHTS = { input: 1, cacheWrite: 1.25, cacheRead: 0.1, output: 5 };

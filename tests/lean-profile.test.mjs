@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { report, setUp, startOf } from '../plugins/bstack/scripts/lean-profile.mjs';
-import { options } from '../plugins/bstack/scripts/transcripts.mjs';
+import { options } from '../plugins/bstack/scripts/usage-report.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/lean-profile.mjs', import.meta.url));
 const root = tempFolder('bstack-lean-test-');

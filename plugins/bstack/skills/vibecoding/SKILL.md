@@ -16,7 +16,7 @@ description: Try an idea out fast as a prototype or proof of concept, skipping t
 
 ## Skipped
 
-Plan and grill, ticket, the playbook steps (trace, two shapes, tests, browser check), the frontend skill, comment cleanup, PR, checks, judge and worker subagents. The always-on rules on smallest change, one PR per change and comments do not bind a vibe branch.
+Plan and grill, ticket, the playbook steps (trace, two shapes, tests, browser check), the frontend skill, comment cleanup, PR, checks, judge and builder subagents. The always-on rules on smallest change, one PR per change and comments do not bind a vibe branch.
 
 ## Kept
 
