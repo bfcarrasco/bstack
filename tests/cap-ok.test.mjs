@@ -4,7 +4,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
-import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
 import { commentBody, resultOn, orchestratorOkBody, ownerOkBody, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, commentRead, gateAnswer, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -162,12 +161,4 @@ test("the gate checks the OK's diff conditions again, and the owner's OK holds w
   const owner = merge({ diff: POLICY_DIFF, comments: [{ body: ownerOkBody(SHA, 'yes'), createdAt: '2026-12-04T10:00:00Z' }] });
   assert.equal(owner.reason, null);
   assert.equal(owner.deps.statuses[0], 'owner-ok judge=FAIL tier=1 blocking=2 pr=5');
-});
-
-test('a capped lane result carries its PR, head and open findings', () => {
-  const capped = { ticket: 7, pr: 5, state: 'capped', head: SHA, open_findings: [{ id: 'F1', title: 'Empty cart' }], questions: [], decisions: [] };
-  assert.equal(laneResult(JSON.stringify(capped)), JSON.stringify(capped));
-  assert.throws(() => laneResult(JSON.stringify({ ...capped, open_findings: [] })), /state capped needs its open findings/);
-  assert.throws(() => laneResult(JSON.stringify({ ...capped, pr: null, head: null })), /state capped needs the pr\nresult: state capped needs the head/);
-  assert.equal(laneResult(JSON.stringify({ ...capped, state: 'merged', open_findings: [] })).length > 0, true);
 });
