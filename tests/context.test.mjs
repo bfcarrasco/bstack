@@ -28,6 +28,7 @@ test('#399: contextText gives the session-start text naming the scripts folder i
 
 test('#399: a subagent gets the rules without the answer style; a shared cargo target adds the lock line for that folder', () => {
   const { text } = contextText({ scripts: '/opt/bstack/scripts', start: 'subagent', sharedCargoTarget: true });
+  assert.match(text, /^# bstack: always-on rules/);
   assert.doesNotMatch(text, /# Answer style/);
   assert.ok(text.includes('`node "/opt/bstack/scripts/cargo-lock.mjs" cargo test --workspace`'));
   assert.ok(text.includes('Wrong: `node "/opt/bstack/scripts/cargo-lock.mjs"; cargo test`'));
