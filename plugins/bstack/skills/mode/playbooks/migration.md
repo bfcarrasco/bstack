@@ -6,7 +6,7 @@ For schema changes, stored data and file or payload formats that something else 
 
 **An added field**: the PR shows who reads it, that the change runs twice safely, and how to undo it.
 
-**A rename, removal, type change or rewrite of data**: the PR shows
+**A rename, removal, type change, new constraint on existing data or rewrite of data**: the PR shows
 - the consumers: who reads the table, file or payload, found in code and in the flow definitions, not from memory, with the fields each one uses;
 - the order, written out: usually expand (add the new shape and keep the old), deploy, switch consumers, then contract in a later PR;
 - the rollback: the backup that exists before deploy and the command to restore it;
