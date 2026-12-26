@@ -64,11 +64,11 @@ const PLAIN_TEXT = /[^ \t\r\n;&|<>()\\'"$`]+/y;
 const NAME_AFTER_DOLLAR = /[\w{(?!#*@$-]/;
 
 // The commands of a line or script, also those in bash -c '...', in the order they are read: a substitution's before the command
-// around it. A command's scope is the shell that runs it: /n for a bash -c string, /(n for a subshell. detaches: one of them can
-// outlive the line. unreadable: a bracket never closes, or they nest too deeply.
+// around it. A command's scope is the shell that runs it: /n for a bash -c string, /(n for a subshell. unreadable: a bracket never
+// closes, or they nest too deeply.
 export function readCommands(source) {
-  const shared = { detaches: false, unreadable: false, shells: 0 };
-  return { commands: readSource(source, shared, '', 0), detaches: shared.detaches, unreadable: shared.unreadable };
+  const shared = { unreadable: false, shells: 0 };
+  return { commands: readSource(source, shared, '', 0), unreadable: shared.unreadable };
 }
 
 function readSource(src, shared, scopeOutside, depthOutside) {
@@ -77,7 +77,6 @@ function readSource(src, shared, scopeOutside, depthOutside) {
   let depth = depthOutside;
   let commands = [];
   let heredocs = [];
-  let piped = false;
   let inSubstitution = false;
 
   const match = pattern => { pattern.lastIndex = i; const text = pattern.exec(src)?.[0] ?? ''; i += text.length; return text; };
@@ -101,11 +100,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
 
   // The commands of a ( ) or backticks inside a word, and the text that stands for them there.
   function substitution(read) {
-    const outer = { commands, heredocs, piped, inSubstitution };
-    [commands, heredocs, piped, inSubstitution] = [[], [], false, true];
+    const outer = { commands, heredocs, inSubstitution };
+    [commands, heredocs, inSubstitution] = [[], [], true];
     subshell(read);
     const inner = commands;
-    ({ commands, heredocs, piped, inSubstitution } = outer);
+    ({ commands, heredocs, inSubstitution } = outer);
     for (const c of inner) commands.push({ ...c, nested: true });
     return printsTempName(inner) ? '(mktemp)' : '()';
   }
@@ -302,9 +301,8 @@ function readSource(src, shared, scopeOutside, depthOutside) {
   // One simple command, or the start of a compound one: what follows is then read as the next command. So is what follows a (( )), a
   // [[ ]] or the end of a block, since bash needs no separator between it and a then, do or {. True when an esac ended it.
   function readCommand(closer) {
-    const command = { words: [], redirects: [], piped };
+    const command = { words: [], redirects: [] };
     let startsCommand = true;
-    piped = false;
     for (;;) {
       match(SKIPPED);
       const ch = src[i];
@@ -312,11 +310,11 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       const at = i;
       if (match(REDIRECT)) { i = at; redirect(command); continue; }
       if (i >= src.length || ch === '\n' || /[;&|)]/.test(ch)) break;
-      if (ch === '(' && startsCommand && arithmeticEnd() < 0) { i++; piped = command.piped; subshell(() => list(')')); command.words = []; continue; }
+      if (ch === '(' && startsCommand && arithmeticEnd() < 0) { i++; subshell(() => list(')')); command.words = []; continue; }
       const word = readWord({ startsCommand });
       if (startsCommand && word.source === 'esac' && closer === 'esac') { emit(command); return true; }
       if (startsCommand && word.source === 'case') { nested(caseBranches); command.words = []; continue; }
-      if (startsCommand && word.source === 'coproc') { shared.detaches = true; match(COPROC_NAME); }
+      if (startsCommand && word.source === 'coproc') match(COPROC_NAME);
       if (startsCommand && word.source === 'time') match(TIME_OPTIONS);
       command.words.push(word);
       if (word.startsFunction) break;
@@ -340,15 +338,13 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       if (closer === ')' && ch === ')') { i++; return false; }
       const operator = src.startsWith('&>', i) ? '' : match(OPERATOR);
       if (closer === 'esac' && /^;[;&]/.test(operator)) return false;
-      if (operator === '&') shared.detaches = true;
-      if (operator) piped = operator === '|' || operator === '|&';
-      else if (readCommand(closer)) return true;
+      if (!operator && readCommand(closer)) return true;
     }
     if (closer === ')') unreadable();
     return false;
   }
 
-  function emit({ words, redirects, piped: isPiped }) {
+  function emit({ words, redirects }) {
     const texts = words.map(w => w.text);
     const env = {};
     let at = 0;
@@ -361,13 +357,12 @@ function readSource(src, shared, scopeOutside, depthOutside) {
       at++;
     }
     const [program, ...args] = texts.slice(at);
-    if (program === undefined && !redirects.length && !Object.keys(env).length) return;
+    if (program === undefined && !Object.keys(env).length) return;
     const expands = new Set(words.slice(at + 1).flatMap((w, n) => (w.expands ? [n] : [])));
     const source = words.slice(at + 1).map(w => w.source).join(' ');
-    const command = { cmd: programName(program ?? ''), program: program ?? '', args, expands, redirects, env, prefix: texts.slice(0, at), source, piped: isPiped, scope };
+    const command = { cmd: programName(program ?? ''), args, expands, redirects, env, source, scope };
     const script = SHELLS.has(command.cmd) ? inlineScript(args) : undefined;
     if (script === undefined) { commands.push(command); return; }
-    if (redirects.length) commands.push({ ...command, cmd: '', program: '', args: [] });
     nested(() => { for (const c of readSource(script, shared, `${scope}/${++shared.shells}`, depth)) commands.push(c); });
   }
 

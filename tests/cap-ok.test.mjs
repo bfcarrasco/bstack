@@ -3,13 +3,10 @@
 // refuses the line from an agent by hand or through an MCP tool.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
-import { freshBase } from './github-statuses.mjs';
-const decide = (input, d) => guardDecide(input, freshBase(d));
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
 import { commentBody, resultOn, orchestratorOkBody, ownerOkBody, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
+import { ACCOUNT, commentRead, gateAnswer, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
 const PR5 = 'https://github.com/o/r/pull/5';
@@ -132,7 +129,7 @@ test('cap-ok refuses a follow-up argument it cannot read', () => {
 
 const merge = opts => {
   const deps = github(opts);
-  return { reason: decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 -R o/r --squash' }, cwd: '/repo' }, deps), deps };
+  return { reason: gateAnswer(deps), deps };
 };
 
 test("the gate lets the head through on the orchestrator's OK at the cap and posts a status naming it and the judge's comment", () => {
@@ -167,7 +164,6 @@ test("the gate checks the OK's diff conditions again, and the owner's OK holds w
   assert.equal(owner.deps.statuses[0], 'owner-ok judge=FAIL tier=1 blocking=2 pr=5');
 });
 
-const shell = command => ({ tool_name: 'Bash', tool_input: { command }, cwd: '/repo' });
 test('a capped lane result carries its PR, head and open findings', () => {
   const capped = { ticket: 7, pr: 5, state: 'capped', head: SHA, open_findings: [{ id: 'F1', title: 'Empty cart' }], questions: [], decisions: [] };
   assert.equal(laneResult(JSON.stringify(capped)), JSON.stringify(capped));

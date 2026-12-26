@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
-import { freshBase } from './github-statuses.mjs';
+import { freshBase, gateAnswer } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { handle } from '../plugins/bstack/scripts/verdict.mjs';
 import { mergeInChain, sameChange } from '../plugins/bstack/scripts/lib/carry.mjs';
@@ -85,7 +85,7 @@ const asStatus = args => {
   return { sha: args[1].split('/').at(-1), state: field('state'), context: field('context'), description: field('description'), targetUrl: field('target_url'), createdAt: '2026-11-25T12:00:00Z' };
 };
 
-const merge = (github, cwd = '/repo') => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash --delete-branch' }, cwd }, github.deps);
+const merge = (github, cwd = '/repo') => gateAnswer(github.deps, { cwd });
 const docs = tierZeroDocs([]);
 
 const carriedTo = (head, github) => {

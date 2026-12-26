@@ -2,7 +2,7 @@
 // account gh is logged in as. Anyone who can comment on a PR can write one.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
+import { mergeCheck } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { postedOn } from '../plugins/bstack/scripts/lib/rounds.mjs';
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { commentBody, orchestratorOkBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
@@ -52,7 +52,7 @@ function github({ statused = [], comments = [], account = OWN, diff = DIFF } = {
   return { gh, posted, mergeLock: FREE_LOCK, git: () => { throw new Error('no git'); }, readFile: () => null, postComment: (_cwd, _url, body) => posted.push(body) };
 }
 
-const merge = opts => guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 -R o/r --squash --delete-branch' }, cwd: '/repo' }, github(opts));
+const merge = opts => mergeCheck({ pr: 5, repo: 'o/r', cwd: '/repo' }, github(opts));
 
 test("#109: the owner's OK counts from the posting account, whatever the case GitHub writes its login in, and from no other", () => {
   const unproven = login => merge({ statused: [judged(UNPROVEN)], comments: [userOk(login)] });

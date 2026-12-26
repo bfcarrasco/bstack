@@ -12,7 +12,7 @@ import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts
 import { land, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { leftoverFolders } from '../plugins/bstack/scripts/lib/leftover-folders.mjs';
-import { mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
+import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { FINDING, WITHDRAWN, isBaseRead, reportWith } from './github-statuses.mjs';
 import { memoryRepo, realRepo } from './land-git.mjs';
@@ -94,7 +94,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   const lock = mergeLock(path.join(dir, 'locks'), () => clock);
   const trees = { previews: [] };
   const deps = {
-    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, readFile: () => null, postComment: (_cwd, _url, text) => { if (hub.refusesComments) throw new Error('error connecting to api.github.com'); hub.comments.push({ author: { login: 'me' }, createdAt: new Date(clock).toISOString(), body: text }); }, postStatus: () => {}, host: { platform: 'linux', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, tmpdir: () => tmp } },
+    gate: { gh: (_cwd, args) => gh(args), git: () => { throw new Error('no git'); }, mergeLock: lock, readFile: () => null, postComment: (_cwd, _url, text) => { if (hub.refusesComments) throw new Error('error connecting to api.github.com'); hub.comments.push({ author: { login: 'me' }, createdAt: new Date(clock).toISOString(), body: text }); }, postStatus: () => {} },
     folder: { exists: () => repo.hasTree(), hasFiles: () => true }, leftovers: leftoverFolders(path.join(dir, 'leftovers')),
     stopPreview: at => { trees.previews.push(at); return hub.previewStays ?? null; },
     git: (args, options) => {
@@ -104,7 +104,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
       return repo.git(args, options);
     },
     hold: ms => hub.holds.push(ms),
-    gh, runs, machine: 'here', env: { CLAUDE_CODE_SESSION_ID: 'builder' }, now: () => clock, pause: async ms => { clock += ms; await hub.onPause?.(); },
+    gh, runs, machine: 'here', env: {}, now: () => clock, pause: async ms => { clock += ms; await hub.onPause?.(); },
     readFile: file => (file === 'body.md' ? body : null), judgeModel: () => 'sonnet',
   };
   return {
@@ -872,6 +872,16 @@ test('land refuses what the merge gate refuses, with its reason, and merges noth
   }
 });
 
+test('#902: a lock a killed land run left makes the next run wait, and not longer than its limit', async () => {
+  const w = await ready();
+  w.lock.take(REPO, { pr: 'https://github.com/o/r/pull/1', head: w.head() }, () => false);
+  const { gh } = w.deps.gate;
+  w.deps.gate.gh = (cwd, args) => gh(cwd, args.map(a => a.replace(/^https:.*\/pull\//, '')));
+  assert.deepEqual([...brief(await w.land()), w.hub.merges], ['wait', 'other-merge-running', 0]);
+  w.tick(LOCK_TTL_MS);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
 test('a base that moves after the last look at it is caught by the gate, and the head gets it merged in', async () => {
   const w = await ready();
   const gh = w.deps.gate.gh;
@@ -903,6 +913,8 @@ test('a merge GitHub refuses is a fix with its reason and frees the lock; one it
   const silent = await ready();
   silent.hub.silent = true;
   assert.deepEqual(brief(await silent.land()), ['wait', 'github-unreachable']);
+  assert.ok(silent.lock.take(REPO, { pr: 'other', head: 'x' }, () => false).held, 'no answer frees the lock too');
+  silent.tick(LOCK_TTL_MS + 1);
   silent.hub.down = null;
   assert.deepEqual(brief(await silent.land()), ['done', 'merged']);
   assert.equal(silent.hub.merges, 1);

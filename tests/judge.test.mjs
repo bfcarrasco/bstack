@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
-import { freshBase } from './github-statuses.mjs';
+import { freshBase, gateAnswer } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { commentBody, isJudge, ownerOkBody, resultOn, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { MODEL_TABLE } from '../plugins/bstack/scripts/lib/models.mjs';
@@ -139,7 +139,7 @@ function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposu
   };
   return { d, calls };
 }
-const merge = opts => decide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, github(opts).d);
+const merge = opts => gateAnswer(github(opts).d);
 
 test('a judge PASS on the head satisfies the gate on tier 1 and tier 2', () => {
   assert.equal(merge({ comments: [judged({ result: 'PASS' })] }), null);

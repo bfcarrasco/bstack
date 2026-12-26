@@ -1,5 +1,6 @@
 // The hook posts each result twice: a comment and a status. Fakes of GitHub serve the statuses of the
 // result comments they hold, as the merge gate's status read prints them.
+import { mergeCheck } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { JUDGE_CONTEXT, commentResult, resultText } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 
 export const statusOf = (comment, prUrl) => {
@@ -39,6 +40,9 @@ export const freshBase = deps => ({
     return args[0] === 'pr' && args[1] === 'view' ? withAuthors(out) : out;
   },
 });
+
+// The merge gate's answer for a PR, as land asks for it: null when it may merge.
+export const gateAnswer = (deps, { pr = 5, repo = 'o/r', cwd = '/repo' } = {}) => mergeCheck({ pr, repo, cwd }, freshBase(deps));
 
 // A blocking finding as a judge posts it, and the text of a report that holds these findings.
 export const FINDING = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };

@@ -6,30 +6,24 @@ import assert from 'node:assert/strict';
 import { decide } from '../plugins/bstack/scripts/guard.mjs';
 import { judgedResults } from '../plugins/bstack/scripts/lib/merge-gate.mjs';
 import { fastLane, riskTier } from '../plugins/bstack/scripts/risk-tier.mjs';
-import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeByShell, notFound } from './fast-lane-github.mjs';
+import { CSS_DIFF, EARLIER, GREEN, HEAD, URL_5, down, judge, laneGithub, mergeAnswer, notFound } from './fast-lane-github.mjs';
 
-const MERGES = {
-  'gh pr merge': mergeByShell,
-  "T3 Code's merge tool": ({ deps }) => decide({ tool_name: 'mcp__t3-code__pull_request_merge', tool_input: { number: 5, repository: 'o/r', method: 'squash', expectedHeadSha: HEAD }, cwd: '/repo' }, deps),
-};
 const STATUS = /^state=success context=bstack\/judge description=.*judged after the merge.* pr=5$/;
 const added = (p, line) => `diff --git a/${p} b/${p}\nnew file mode 100644\nindex 0000000..1234567\n--- /dev/null\n+++ b/${p}\n@@ -0,0 +1 @@\n+${line}\n`;
 
 const needsVerdict = (options, why = /no verdict for head aaaaaaa/) => {
   const github = laneGithub(options);
-  assert.match(mergeByShell(github) ?? 'merged', why);
+  assert.match(mergeAnswer(github) ?? 'merged', why);
   assert.deepEqual(github.state.writes, [], 'nothing is written for a PR the lane does not take');
 };
 
-for (const [name, merge] of Object.entries(MERGES)) {
-  test(`#534: a stylesheet PR merges without a verdict through ${name}, labelled first`, () => {
-    const github = laneGithub();
-    assert.equal(merge(github), null);
-    assert.equal(github.state.writes[0], 'label fast-lane');
-    assert.match(github.state.writes[1], STATUS);
-    assert.equal(github.state.writes.length, 2);
-  });
-}
+test('#534: a stylesheet PR merges without a verdict, labelled first', () => {
+  const github = laneGithub();
+  assert.equal(mergeAnswer(github), null);
+  assert.equal(github.state.writes[0], 'label fast-lane');
+  assert.match(github.state.writes[1], STATUS);
+  assert.equal(github.state.writes.length, 2);
+});
 
 test('#534: anything that cannot be read is the normal gate', () => {
   needsVerdict({ exposure: down });
@@ -60,7 +54,7 @@ const TAKES = {
 for (const [name, diff] of Object.entries(TAKES)) {
   test(`#766: an internal repo merges ${name} without a verdict, an external one does not`, () => {
     const github = laneGithub({ diff, readFile: () => 'x\n' });
-    assert.equal(mergeByShell(github), null);
+    assert.equal(mergeAnswer(github), null);
     assert.deepEqual(github.state.labels, ['fast-lane']);
     needsVerdict({ diff, exposure: 'external\n' });
     needsVerdict({ diff, exposure: notFound });
@@ -87,7 +81,7 @@ const NEEDS = [
 ];
 for (const [name, diff, why] of NEEDS) {
   test(`#766: an internal repo needs a verdict for ${name}, and the refusal names it`, () => {
-    const refused = mergeByShell(laneGithub({ diff: CODE_DIFF + diff })) ?? 'merged';
+    const refused = mergeAnswer(laneGithub({ diff: CODE_DIFF + diff })) ?? 'merged';
     assert.match(refused, /no verdict for head aaaaaaa/);
     assert.ok(refused.includes(`It does not take the fast lane: ${why}`), refused);
     needsVerdict({ diff: CODE_DIFF + diff });
@@ -110,7 +104,7 @@ test('#804: a file moved out of an auth folder needs a verdict', () => {
 
 test('#804: a stylesheet, a document and a runnable test in an auth folder keep the lane open', () => {
   const diff = ['src/auth/form.css', 'src/auth/README.md', 'src/auth/handlers.test.mjs', 'docs/credentials.md'].map(p => added(p, 'x')).join('');
-  assert.equal(mergeByShell(laneGithub({ diff, readFile: () => 'x\n' })), null);
+  assert.equal(mergeAnswer(laneGithub({ diff, readFile: () => 'x\n' })), null);
 });
 
 test('#766: a listed risk path needs a verdict', () => {
@@ -126,7 +120,7 @@ test('#766: a diff that is empty, unreadable or without a known exposure is not 
 
 test('#534: the policy files are read from the base branch', () => {
   const github = laneGithub();
-  assert.equal(mergeByShell(github), null);
+  assert.equal(mergeAnswer(github), null);
   assert.deepEqual([...new Set(github.state.policyRefs)], ['main']);
 });
 
@@ -151,33 +145,33 @@ test('#534: a judge that was started has its say', () => {
 
 test('#534: an earlier PASS that does not carry to the head does not stop the lane', () => {
   const github = laneGithub({ comments: [judge('PASS', EARLIER)] });
-  assert.equal(mergeByShell(github), null);
+  assert.equal(mergeAnswer(github), null);
   assert.deepEqual(github.state.labels, ['fast-lane']);
 });
 
 test('#534: a label that cannot be set or cannot be seen stops the merge', () => {
   for (const options of [{ onLabel: down }, { onLabel: () => { throw new Error('gh: Resource not accessible (HTTP 403)'); } }, { labels: ['fast-lane-judged'], onUnlabel: down }]) {
-    assert.match(mergeByShell(laneGithub(options)), /label.*the batch.*never/s);
+    assert.match(mergeAnswer(laneGithub(options)), /label.*the batch.*never/s);
   }
   const silent = laneGithub();
   const { gh } = silent.deps;
   silent.deps.gh = (cwd, args) => (args.some(a => String(a).endsWith('/issues/5/labels')) ? '[]' : gh(cwd, args));
-  assert.match(mergeByShell(silent), /label.*the batch.*never/s);
+  assert.match(mergeAnswer(silent), /label.*the batch.*never/s);
 });
 
 test('#534: a PR already marked as judged loses that mark, or the batch would skip it', () => {
   const github = laneGithub({ labels: ['fast-lane-judged'] });
-  assert.equal(mergeByShell(github), null);
+  assert.equal(mergeAnswer(github), null);
   assert.deepEqual(github.state.labels, ['fast-lane']);
 });
 
 test('#534: a status GitHub refuses stops the merge', () => {
-  assert.match(mergeByShell(laneGithub({ onStatus: down })), /could not post.*bstack\/judge/);
+  assert.match(mergeAnswer(laneGithub({ onStatus: down })), /could not post.*bstack\/judge/);
 });
 
 test('#534: nothing reads the status the lane posts as a judge result', () => {
   const github = laneGithub();
-  assert.equal(mergeByShell(github), null);
+  assert.equal(mergeAnswer(github), null);
   const description = github.state.writes[1].split('description=')[1];
   const line = JSON.stringify({ sha: HEAD, context: 'bstack/judge', description, targetUrl: URL_5, createdAt: '2026-12-16T10:00:00Z' });
   assert.deepEqual(judgedResults({ number: 5, url: URL_5, headRefOid: HEAD }, 'o/r', () => line), []);
@@ -185,5 +179,5 @@ test('#534: nothing reads the status the lane posts as a judge result', () => {
   const server = laneGithub({ diff: CSS_DIFF + added('app/auth.py', 'x') });
   const { gh } = server.deps;
   server.deps.gh = (cwd, args) => (args[1] === 'graphql' ? line : gh(cwd, args));
-  assert.match(mergeByShell(server), /no verdict for head aaaaaaa/);
+  assert.match(mergeAnswer(server), /no verdict for head aaaaaaa/);
 });
