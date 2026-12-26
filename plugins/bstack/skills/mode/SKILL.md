@@ -13,7 +13,7 @@ description: The engineering method for every code task (bug fix, feature, refac
 | How or why does something work; no change | [investigate](playbooks/investigate.md) |
 | Something is broken | [bug-fix](playbooks/bug-fix.md) |
 | New behaviour | [feature](playbooks/feature.md) |
-| A request to change how a page looks, reads or is laid out, or several such tweaks | [ui-session](playbooks/ui-session.md) |
+| A request to change how a page looks, reads or is laid out, or several such tweaks | One branch: make each tweak per `bstack:frontend`, check it per `bstack:verify`, then show, commit and push it; one PR through [ship](playbooks/ship.md) when the owner says ship. What touches stored data, an API or access goes its own way |
 | Same behaviour, better shape | [refactor](playbooks/refactor.md) |
 | It works but is too slow | [Speed work](#speed-work) below |
 | Schema, stored data, or a file or payload format others read | [migration](playbooks/migration.md) |
