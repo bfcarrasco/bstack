@@ -6,9 +6,7 @@ The suite lives here, outside `plugins/bstack`, so it does not ship with the plu
 
 ## When to run it
 
-It runs on Opus, the model main sessions read the rules with; graders that need a model use sonnet. It costs money (a full run on Opus, 21 cases × 3 runs × 2 arms, cost $20.99 and took 12 minutes; the same run on sonnet cost $10.12 and took 8 minutes), so it is not part of the normal checks. Run it:
-- before and after each removal or rewrite of rule text (`rules/`, skills, playbooks, the SessionStart text), and compare the two tables;
-- at each new model, with `--model <id>`.
+It runs on Opus, the model main sessions read the rules with; graders that need a model use sonnet. It costs money (a full run on Opus, 21 cases × 3 runs × 2 arms, cost $20.99 and took 12 minutes; the same run on sonnet cost $10.12 and took 8 minutes), so it is not part of the normal checks. Run it at a new model, with `--model <id>`, or when a rule is in doubt.
 
 A removal that drops a case's with-plugin pass rate toward the baseline took out text that mattered. A removal that leaves every case where it was is safe by this suite's measure. With 3 runs per arm, one run moves a case by 33 points, so judge a removal only on large deltas, or re-run the moved cases with `--runs 6` or more.
 
@@ -29,7 +27,7 @@ Each run copies `plugins/bstack` and `evals/cases` into a fresh directory under 
 
 One directory per case in `cases/`: a `case.yaml` with the prompt and the graders, and a `setup.sh` that builds a small node fixture in the run's empty working directory.
 
-- `description` names the rule text the case tests as `<file under plugins/bstack> > <heading> > <the rule's words>`. `tests/evals.test.mjs` checks that the text is still there, so removing a rule shows which cases to re-run, update or retire.
+- `description` names the rule text the case tests as `<file under plugins/bstack> > <heading> > <the rule's words>`.
 - `tags` group cases by block of rules: `evidence`, `change`, `autonomy`, `bug-fix`, `refactor`, `checks`.
 - Graders are mechanical: file content (`{ source: file, path }`), the trace (order of tool calls, regexes over the tool input JSON), tools used. When a case needs an `llm` grader because nothing mechanical can decide, the runner already passes `--judge-model sonnet` for it. No case uses an `llm` grader today, so the flag is unused for now.
 - A grader that asks whether a command ran looks for the script's own output in the result of that same command (cases 12 and 16). A name in the command proves nothing: `cat bin/stats.js` has it, and `node "$S" $f` in a loop does not. A run that starts the script only from a test, which swallows the output, fails such a grader; read the trace before you count it against a rule.

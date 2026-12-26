@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Tests (guard, risk tier, verdict hook, shell parsing), failing on anything left in the temp folder
+      - name: Tests (guard, risk tier, verdict hook, shell parsing)
         run: node tools/temp-leaks.mjs node --test --test-timeout=480000 "tests/*.test.mjs"
       - name: Plugin structure, markdown total and public-content check
         env:

@@ -21,23 +21,20 @@ const REPORT = {
 };
 const config = { aliases: { 'alias-shop': 'shop' }, privateNames: [/northwind/gi, /harbou?r tools/gi] };
 
-function fakeGitHub(issues = [], repos = [{ full_name: 'wind-org/quiet-ledger', private: true }, { full_name: 'wind-org/open-docs', private: false }]) {
+function fakeGitHub(repos = [{ full_name: 'wind-org/quiet-ledger', private: true }, { full_name: 'wind-org/open-docs', private: false }]) {
   const sent = [];
   const api = (method, apiPath, body) => {
     if (method === 'GET' && apiPath.startsWith('user/repos')) return repos;
-    if (method === 'GET') return issues.map(i => ({ ...i }));
+    if (method === 'GET') return assert.fail(`the script read ${apiPath}`);
     sent.push({ path: apiPath, ...body });
-    if (apiPath.endsWith('/comments')) return { html_url: `https://github.test/${apiPath}/1` };
-    const number = 100 + issues.length;
-    issues.push({ number, state: 'open', title: body.title, body: body.body });
-    return { html_url: `https://github.test/issues/${number}` };
+    return { html_url: 'https://github.test/issues/100' };
   };
-  return { api, issues, sent };
+  return { api, sent };
 }
 
 const report = (gh, given = REPORT, more = {}) => reportDefect({ input: JSON.stringify(given), api: gh.api, config, cwd: temp, version: 'abc123def456', ...more });
 
-test('#434: a full report creates one needs-triage issue in the bstack repo and returns its URL', () => {
+test('#434, #906: a full report creates one needs-triage issue in the bstack repo and returns its URL, without looking up earlier reports', () => {
   const gh = fakeGitHub();
   assert.equal(report(gh).url, 'https://github.test/issues/100');
   const [{ path: apiPath, title, body, labels }] = gh.sent;
@@ -45,7 +42,6 @@ test('#434: a full report creates one needs-triage issue in the bstack repo and 
   assert.equal(apiPath, 'repos/bfcarrasco/bstack/issues');
   assert.deepEqual(labels, ['needs-triage']);
   assert.match(title, /^checks\.mjs: TypeError: Cannot read properties/);
-  assert.match(body, /^<!-- bstack-defect key=[0-9a-f]{16} -->\n/);
   for (const text of ['Kind: `script_failed`', 'bstack version: `abc123def456`', 'node "checks.mjs" --pr 12', 'Cannot read properties of undefined', REPORT.why]) assert.ok(body.includes(text), text);
 });
 
@@ -112,7 +108,7 @@ test('#434: repo names come from the folder and the remotes, whatever form the r
 });
 
 test('#434: a short repo name goes only as a whole word, and bstack keeps its own name', () => {
-  const gh = fakeGitHub([], [{ full_name: 'bfcarrasco/app', private: true }, { full_name: 'bfcarrasco/bstack', private: true }]);
+  const gh = fakeGitHub([{ full_name: 'bfcarrasco/app', private: true }, { full_name: 'bfcarrasco/bstack', private: true }]);
   report(gh, { ...REPORT, why: 'bstack append failed in app.' });
   assert.ok(gh.sent[0].body.includes('bstack append failed in <x>.'));
 });
@@ -154,54 +150,12 @@ test('#434: without a private name list, or with one without a pattern, nothing 
   assert.deepEqual(gh.sent, []);
 });
 
-const AGAIN = {
-  ...REPORT,
-  kind: 'other',
-  command: 'node /home/else/.cache/bstack/scripts/checks.mjs --pr 4071',
-  answer: 'TypeError: Cannot read properties of undefined (reading "split") at 0be77d1e4c0aa93f1d2c after 118 files',
-  why: 'Said in other words.',
-};
-
-test('#434: the same defect with other paths, numbers and SHAs comments on the open issue', () => {
-  const gh = fakeGitHub();
-  report(gh);
-  assert.match(report(gh, AGAIN).url, /issues\/100\/comments/);
-  assert.deepEqual(gh.sent.map(s => s.path), ['repos/bfcarrasco/bstack/issues', 'repos/bfcarrasco/bstack/issues/100/comments']);
-  assert.match(gh.sent[1].body, /^Reported again\.\n\n/);
-  assert.ok(gh.sent[1].body.includes('Said in other words.'));
-  report(gh, { ...REPORT, answer: 'The guard stopped git status.' });
-  assert.equal(gh.sent[2].path, 'repos/bfcarrasco/bstack/issues');
-});
-
-test('#434: paths in the answer do not split a defect', () => {
-  const gh = fakeGitHub();
-  for (const at of ['/home/a/x.js', 'C:\\work\\y\\z.js', "'/home/b/My Files/q.js'"]) report(gh, { ...REPORT, answer: `ENOENT: no such file, open ${at}` });
-  assert.deepEqual(gh.sent.map(s => s.path.endsWith('/comments')), [false, true, true]);
-});
-
-test('#434: a closed issue of the same defect is linked from the new one; a pull request with the marker is not', () => {
-  const gh = fakeGitHub();
-  report(gh);
-  const [first] = gh.issues;
-  first.state = 'closed';
-  gh.issues.push({ ...first, number: 300, state: 'open', pull_request: {} });
-  report(gh, AGAIN);
-  assert.equal(gh.sent[1].path, 'repos/bfcarrasco/bstack/issues');
-  assert.match(gh.sent[1].body, /^<!-- bstack-defect key=\w+ -->\n\nReported before in #100, now closed\.\n/);
-  report(gh);
-  assert.match(gh.sent[2].path, /issues\/102\/comments$/);
-});
-
 test('#434: a dry run returns exactly what would be sent, and sends nothing', () => {
   const gh = fakeGitHub();
   const dry = report(gh, REPORT, { dryRun: true });
   assert.deepEqual(gh.sent, []);
   report(gh);
   assert.deepEqual(dry, { title: gh.sent[0].title, body: gh.sent[0].body });
-  const again = report(gh, AGAIN, { dryRun: true });
-  assert.equal(gh.sent.length, 1);
-  report(gh, AGAIN);
-  assert.deepEqual([again.on, again.body], [100, gh.sent[1].body]);
 });
 
 test('#434: when gh fails the script says the report was not filed and exits non-zero', () => {

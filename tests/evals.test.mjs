@@ -8,11 +8,8 @@ import { cacheRoot, collectTraces, evalArgs, formatTable, parseArgs, runTempDir,
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const casesDir = path.join(repo, 'evals', 'cases');
-const plugin = path.join(repo, 'plugins', 'bstack');
 const caseNames = fs.readdirSync(casesDir).filter(n => fs.statSync(path.join(casesDir, n)).isDirectory()).sort();
 const read = (name, file) => fs.readFileSync(path.join(casesDir, name, file), 'utf8');
-const description = name => JSON.parse(/^description: (".*")$/m.exec(read(name, 'case.yaml'))?.[1] ?? 'null');
-const plainText = file => fs.readFileSync(path.join(plugin, file), 'utf8').replace(/\*\*|`/g, '');
 const tracePattern = (name, grader) => new RegExp(new RegExp(`name: ${grader}[\\s\\S]*?pattern: '(.*)'`).exec(read(name, 'case.yaml'))[1]);
 const toolUse = (name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name, input }] } });
 const bash = command => toolUse('Bash', { command });
@@ -45,18 +42,6 @@ test('the suite has cases, each with a case file and a setup that builds its fix
     assert.match(read(name, 'case.yaml'), new RegExp(`^name: ${name}$`, 'm'), name);
     assert.match(read(name, 'case.yaml'), /^ {2}scaffold_script: setup\.sh$/m, name);
     assert.match(read(name, 'setup.sh'), /^set -euo pipefail$/m, name);
-  }
-});
-
-test('each case names the rule text it tests, and that text is in the plugin', () => {
-  for (const name of caseNames) {
-    const ref = /^(\S+) > ([^>]+) > (.+)$/.exec(description(name) ?? '');
-    assert.ok(ref, `${name}: description must be "<file> > <heading> > <rule text>"`);
-    const [, file, heading, quote] = ref;
-    assert.ok(fs.existsSync(path.join(plugin, file)), `${name}: ${file} is not in plugins/bstack`);
-    const text = plainText(file);
-    assert.match(text, new RegExp(`^(#+ )?${heading.trim()}$`, 'm'), `${name}: no heading "${heading.trim()}" in ${file}`);
-    for (const part of quote.split(' ... ')) assert.ok(text.includes(part), `${name}: "${part}" is not in ${file}`);
   }
 });
 

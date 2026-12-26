@@ -2,11 +2,9 @@
 // Files a defect in bstack itself as an issue in the public bstack repo, from whatever repo the agent works in:
 //   report-defect.mjs <report.json> [--dry-run]     the file holds {"kind", "command", "answer", "why"}
 // A file, not stdin or flags: the guard reads a command line, and a report quotes the commands it stops.
-// Paths, repo names and private names are replaced by <x>; with no private name list, or a private name left after that, nothing is sent. The same
-// defect again becomes a comment on its open issue, found by the marker on the first line of the body.
+// Paths, repo names and private names are replaced by <x>; with no private name list, or a private name left after that, nothing is sent.
 // `--dry-run` reads GitHub but writes nothing. Prints the URL; exits 1 with "not filed" and why.
 import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -118,19 +116,6 @@ function assertNoPrivateName(texts, privateNames) {
   }
 }
 
-// Paths, numbers and SHAs differ between two reports of one defect, so the key leaves them out.
-const keyText = text => text.toLowerCase()
-  .replace(/["'`]/g, '')
-  .replace(/\b(?:[0-9a-f]{7,40}|(?=[a-f]*\d)[0-9a-f]{4,})\b/g, '<n>')
-  .replace(/\d+(?:\.\d+)*/g, '<n>')
-  .replace(/(?:<x>\s*)+/g, '<x> ')
-  .replace(/\s+/g, ' ')
-  .trim();
-
-const defectKey = ({ command, answer }) => crypto.createHash('sha256').update(`${keyText(command)}\n${keyText(answer)}`).digest('hex').slice(0, 16);
-
-const markerLine = key => `<!-- bstack-defect key=${key} -->`;
-
 const cut = (text, limit) => {
   const chars = [...text];
   return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : text;
@@ -198,21 +183,9 @@ export function reportDefect({ input, dryRun = false, cwd = process.cwd(), confi
   const clean = cleaner({ privateNames, repoNames: [...localRepoNames(cwd), ...Object.keys(aliases), ...privateRepoNames(api)] });
   const report = { kind: given.kind, command: clean(given.command), answer: clean(given.answer), why: clean(given.why) };
   const title = titleOf(report);
-  const text = textOf(report, version);
-  assertNoPrivateName([title, text, report.command, report.answer, report.why], privateNames);
+  const body = textOf(report, version);
+  assertNoPrivateName([title, body, report.command, report.answer, report.why], privateNames);
 
-  const marker = markerLine(defectKey(report));
-  const same = api('GET', `repos/${DEFAULT_REPO}/issues?state=all&per_page=100`)
-    .filter(i => !i.pull_request && String(i.body ?? '').startsWith(marker))
-    .sort((a, b) => a.number - b.number);
-  const open = same.find(i => i.state === 'open');
-  if (open) {
-    const body = `Reported again.\n\n${text}`;
-    if (dryRun) return { on: open.number, title: open.title, body };
-    return { url: api('POST', `repos/${DEFAULT_REPO}/issues/${open.number}/comments`, { body }).html_url };
-  }
-  const before = same.length ? [`Reported before in #${same.at(-1).number}, now closed.`] : [];
-  const body = [marker, ...before, text].join('\n\n');
   if (dryRun) return { title, body };
   return { url: api('POST', `repos/${DEFAULT_REPO}/issues`, { title, body, labels: [LABEL] }).html_url };
 }
@@ -223,7 +196,6 @@ function main(argv) {
   if (!file || file.startsWith('-') || extra.length) throw new Error('usage: report-defect.mjs <report.json> [--dry-run]');
   const result = reportDefect({ input: fs.readFileSync(file, 'utf8'), dryRun });
   if (!dryRun) return process.stdout.write(`${result.url}\n`);
-  process.stderr.write(result.on ? `dry run: a comment on open issue #${result.on}, which keeps its title\n` : 'dry run: a new issue\n');
   return process.stdout.write(`${result.title}\n\n${result.body}\n`);
 }
 

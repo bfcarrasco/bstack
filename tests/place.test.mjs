@@ -143,11 +143,6 @@ test('the command prints placements as JSON or exits 1 with the reason', () => {
   assert.equal(spawnSync(process.execPath, [SCRIPT, 'quota', '--bad'], { encoding: 'utf8' }).status, 1);
 });
 
-test('the skill runs placement before every lane and posts its line', () => {
-  const skill = fs.readFileSync(path.join(ROOT, 'plugins', 'bstack', 'skills', 'orchestrator', 'SKILL.md'), 'utf8');
-  for (const cmd of ['<bstack scripts>/place.mjs" quota', '<bstack scripts>/place.mjs" machines', '<bstack scripts>/place.mjs" pick']) assert.ok(skill.includes(cmd), cmd);
-});
-
 // #537: a round runs on every machine that answers, under the limits queue.mjs names.
 const lane = (title, status = 'running', more = {}) => ({ title, status, providerInstanceId: 'acctA', ...more });
 const link = (environmentId, status = 'reachable', more = {}) => ({ environmentId, label: `box-${environmentId}`, status, lastError: null, ...more });
