@@ -508,10 +508,9 @@ const RULESETS_BY_OWNER = 'Only the owner changes rulesets: they are the GitHub-
 const BRANCH_PROTECTION = /(^|\/)branches\/(?![^?#]*\/rename\/*([?#]|$)).+\/protection(\/|$|[?#])/i;
 const BRANCH_PROTECTION_BY_OWNER = 'Only the owner changes branch protection: it is the GitHub-side merge gate. Report the change you need and ask the owner to make it.';
 const GREEN_BY_HAND = 'A commit status or check run is what the merge gate reads as green CI, so an agent never writes one. Let the checks that ran post it.';
-const MOVES_A_BRANCH = /mergePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/;
 const NAMES_A_MERGE = /merge(?![a-z])/i;
 const GRAPHQL_REFUSALS = [
-  [MOVES_A_BRANCH, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
+  [/mergePullRequest|mergeBranch|enqueuePullRequest|enablePullRequestAutoMerge|updateRef|deleteRef|createCommitOnBranch/, 'Merging or moving refs through GraphQL skips the bstack gate. Use gh pr merge <n> --squash --delete-branch.'],
   [/(create|update)Check(Run|Suite)/, GREEN_BY_HAND],
   [/(create|update|delete)RepositoryRuleset/, RULESETS_BY_OWNER],
   [/(create|update|delete)BranchProtectionRule/, BRANCH_PROTECTION_BY_OWNER],
@@ -523,11 +522,10 @@ const GATE_ENDPOINTS = [[STATUS_OR_CHECK, GREEN_BY_HAND], [RULESETS, RULESETS_BY
 function apiRule(args, filled, line) {
   const { endpoint, methods, queries, input } = apiWords(args, filled);
   const writes = hasWriteFields(args);
-  const text = args.join(' ');
   if (GRAPHQL_ENDPOINT.test(percentDecoded(endpoint))) {
     const unread = input || queries.some(q => q.filled || (q.typed && q.value.startsWith('query=@')));
-    if (unread && (MOVES_A_BRANCH.test(line) || NAMES_A_MERGE.test(line))) return GRAPHQL_UNREAD;
-    return GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(text))?.[1] ?? null;
+    const named = GRAPHQL_REFUSALS.find(([mutation]) => mutation.test(unread ? line : args.join(' ')))?.[1];
+    return named ?? (unread && NAMES_A_MERGE.test(line) ? GRAPHQL_UNREAD : null);
   }
   if (!writes) return null;
   const gate = GATE_ENDPOINTS.find(([path]) => path.test(percentDecoded(endpoint)));

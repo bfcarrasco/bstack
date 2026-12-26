@@ -62,6 +62,7 @@ export const CONTRACT = {
       ['gh', 'api', '-X', 'DELETE', 'repos/o/r/rulesets/5'],
       ['gh', 'api', '--method', 'PUT', 'repos/o/r/branches/main/protection', '--input', 'p.json'],
     ],
+    lines: [`Q='mutation{deleteRepositoryRuleset(input:{})}'; gh api graphql -f query="$Q"`, `echo '{"query":"mutation{createCheckRun(input:{})}"}' | gh api graphql --input -`],
   },
   "6 the hook's own files": {
     why: /Saved verdicts are written only|merge locks are taken and freed only|Only the bstack guard writes what a judge/,

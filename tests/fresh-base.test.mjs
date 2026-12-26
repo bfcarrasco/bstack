@@ -213,10 +213,12 @@ test('#351: a line refused for another command gives back the merge lock it took
 });
 
 test('#351: a guard that crashes on a later command of the line gives back the merge lock too', () => {
-  const g = twoReady(mergeLock(lockDir()));
-  g.deps.readFile = () => { throw new Error('disk gone'); };
-  g.deps.host = { platform: 'linux', env: {}, tmpdir: () => '/tmp' };
-  assert.throws(() => decide({ tool_name: 'Bash', tool_input: { command: `${MERGE_5} && cargo build` }, cwd: '/repo' }, g.deps), /disk gone/);
+  const lock = mergeLock(lockDir());
+  const g = twoReady(lock);
+  let taken = 0;
+  g.deps.mergeLock = { ...lock, take: (...merge) => { if (taken++) throw new Error('disk gone'); return lock.take(...merge); } };
+  assert.throws(() => decide({ tool_name: 'Bash', tool_input: { command: `${MERGE_5} && gh pr merge 7 --squash --delete-branch` }, cwd: '/repo' }, g.deps), /disk gone/);
+  g.deps.mergeLock = lock;
   assert.equal(merge(g, 7), null);
 });
 

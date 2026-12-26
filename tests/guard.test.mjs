@@ -625,7 +625,7 @@ test('#303: a GraphQL mutation sent to /graphql or the full GraphQL URL is refus
   assert.equal(decide(shell(`gh api https://api.github.com/graphql -f query='query{viewer{login}}'`), deps()), null);
 });
 
-test('#904: a GraphQL query the guard cannot read is refused when its line names a merge or a change of a branch, whatever hides it', () => {
+test('#904: a GraphQL query the guard cannot read is refused when its line names a merge or a mutation that is refused inline, whatever hides it', () => {
   const hidden = [
     'gh api graphql -F query=@m.graphql', 'gh api graphql -Fquery=@m.graphql', 'gh api graphql --field query=@-', 'gh api graphql --field=query=@m.graphql',
     'gh api /graphql --input m.json', 'gh api graphql --input=-', 'gh api graphql -f query="$Q"', 'gh api graphql -f query=$Q', 'gh api graphql -fquery="${Q}"',
@@ -634,8 +634,11 @@ test('#904: a GraphQL query the guard cannot read is refused when its line names
   ];
   for (const command of hidden) {
     assert.equal(decide(shell(command), deps()), null, command);
-    for (const named of ["Q='mutation{mergePullRequest(input:{})}'", "Q='mutation{updateRef(input:{})}'", 'cp merge.graphql m.graphql']) {
-      assert.match(decide(shell(`${named}; ${command}`), deps()) ?? '', /inline/i, `${named}; ${command}`);
+    for (const [named, why] of [
+      ['mergePullRequest', /moving refs through GraphQL/], ['mergeBranch', /moving refs through GraphQL/], ['enqueuePullRequest', /moving refs through GraphQL/], ['updateRef', /moving refs through GraphQL/],
+      ['deleteRepositoryRuleset', /only the owner changes rulesets/i], ['deleteBranchProtectionRule', /only the owner changes branch protection/i], ['createCheckRun', /an agent never writes one/],
+    ].map(([mutation, why]) => [`Q='mutation{${mutation}(input:{})}'`, why]).concat([['cp merge.graphql m.graphql', /inline/i]])) {
+      assert.match(decide(shell(`${named}; ${command}`), deps()) ?? '', why, `${named}; ${command}`);
     }
   }
   for (const command of [
