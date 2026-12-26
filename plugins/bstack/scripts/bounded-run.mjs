@@ -18,7 +18,6 @@ import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { decisiveLines, lastLines } from './lib/decisive.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { quoted, readCommands } from './lib/shell.mjs';
-import { cacheRoot } from './lane-env.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
 const RETURN_MARGIN_MS = 15 * 1000;
@@ -35,6 +34,12 @@ const USAGE = `usage: node bounded-run.mjs run [--for <seconds, at most ${LONGES
        node bounded-run.mjs wait [--for <seconds>] <handle>`;
 
 class Refusal extends Error {}
+
+export function cacheRoot(env = process.env, platform = process.platform) {
+  if (platform === 'win32') return env.LOCALAPPDATA;
+  const xdg = env.XDG_CACHE_HOME;
+  return xdg && path.isAbsolute(xdg) ? xdg : path.join(os.homedir(), '.cache');
+}
 
 // The temp dir can differ between two calls of one session, so a run lives in the user's cache dir, where every call finds it
 // (#852). A call that cannot write there (a sandbox) keeps its runs in its temp dir.
