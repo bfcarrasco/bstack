@@ -46,7 +46,7 @@ The guard refuses PowerShell, so a session where Claude Code does not find Git B
 
 ## The lean profile
 
-Build threads (a lane, with its workers and judge) start from a second profile of the same account: bstack, what the repo itself declares, and nothing personal. Once per machine, for each normal config dir a T3 Code provider instance uses (`config.homePath` in `~/.t3/userdata/settings.json`, else `~/.claude`):
+Build threads (a lane, with its subagents and judge) start from a second profile of the same account: bstack, what the repo itself declares, and nothing personal. Once per machine, for each normal config dir a T3 Code provider instance uses (`config.homePath` in `~/.t3/userdata/settings.json`, else `~/.claude`):
 
 1. `node "${CLAUDE_PLUGIN_ROOT}/scripts/lean-profile.mjs" <config dir>` creates or updates `<config dir>-lean` and says what a session there starts with. Run again, it changes nothing that is in place. It never writes in the normal profile. What it calls personal it leaves there: tell the owner, and run it again when it is gone.
 2. The rest is the owner's. Never copy credentials from the normal profile. Give these steps as one list:

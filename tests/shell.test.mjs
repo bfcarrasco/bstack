@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseGit, readCommands, scriptCommands } from '../plugins/bstack/scripts/lib/shell.mjs';
+import { parseGit, readCommands } from '../plugins/bstack/scripts/lib/shell.mjs';
 import { workCounter } from './work-count.mjs';
 
 const commandsIn = line => readCommands(line).commands;
@@ -403,7 +403,8 @@ test('#445: no text of a heredoc changes the commands, their arguments or their 
 });
 
 test('#471: a script is read as its commands, without redirects, case patterns, block ends or comments', () => {
-  const inScript = script => scriptCommands(script).map(({ cmd, args }) => [cmd, ...args].join(' ').trim()).filter(Boolean);
+  const commandsOf = script => readCommands(script).commands.filter(({ cmd }) => !['fi', 'done', 'esac', '}'].includes(cmd));
+  const inScript = script => commandsOf(script).map(({ cmd, args }) => [cmd, ...args].join(' ').trim()).filter(Boolean);
   for (const [script, commands] of [
     ["npm ci # don't\nnpm test # it's", ['npm ci', 'npm test']],
     ['a>log 2>&1 b', ['a b']],
@@ -426,7 +427,7 @@ test('#471: a script is read as its commands, without redirects, case patterns, 
     ['`(a) b`', ['a', 'b', '$()']],
     ['bash -c "a; b" > c', ['a', 'b']],
   ]) assert.deepEqual(inScript(script), commands, script);
-  assert.deepEqual(scriptCommands('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$()', y: '1' }]);
-  assert.deepEqual(scriptCommands('x+=1\nx[2]=$(mktemp -d)').map(c => [c.cmd, c.env.x]), [['', '1'], ['mktemp', undefined], ['', '$(mktemp)']]);
-  for (const open of ['a $(b', 'a "$(b"', 'a `b', 'a ${b', 'x=(a', '$('.repeat(40) + ')'.repeat(40)]) assert.throws(() => scriptCommands(open), RangeError, open);
+  assert.deepEqual(commandsOf('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$()', y: '1' }]);
+  assert.deepEqual(commandsOf('x+=1\nx[2]=$(mktemp -d)').map(c => [c.cmd, c.env.x]), [['', '1'], ['mktemp', undefined], ['', '$(mktemp)']]);
+  for (const open of ['a $(b', 'a "$(b"', 'a `b', 'a ${b', 'x=(a', '$('.repeat(40) + ')'.repeat(40)]) assert.ok(readCommands(open).unreadable, open);
 });

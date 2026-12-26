@@ -9,7 +9,7 @@ import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, prMergeInChain, sameChange, whyMergeBase } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
 import { BROWSER_CONTEXT } from './checks-context.mjs';
-import { EXPOSURE, INTERNAL_TIER_2, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, fastLane } from '../risk-tier.mjs';
+import { EXPOSURE, RISK_PATHS, exposureOf, gatePlan, ghFileReader, parseDiff, riskTier, tierZeroDocs, fastLane } from '../risk-tier.mjs';
 import { rowFor } from './models.mjs';
 
 const CHECKS_SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'checks.mjs').replace(/\\/g, '/');
@@ -196,7 +196,7 @@ function laneOf(pr, { diff, prRepo, readPolicy, readFile, extraPaths }, commente
   try {
     const exposure = exposureOf(readPolicy(EXPOSURE));
     if (exposure !== 'internal') return {};
-    const risk = riskTier(diff, { extraPaths, readFile, exposure, onFailedRead: e => { throw e; } });
+    const risk = riskTier(diff, { extraPaths, readFile, exposure });
     const { notFastLane } = fastLane(diff, risk, { exposure });
     if (notFastLane) return { note: ` It does not take the fast lane: ${notFastLane}.` };
     const unsettled = [...pr.results, ...commented].find(r => r.result && !/^PASS/.test(r.result));
@@ -252,12 +252,12 @@ export function prRisk(pr, repo, cwd, deps) {
 export const CAP_RISK_CONDITIONS = [
   { name: 'the PR changes no policy file', fails: a => a.plan.policyChange && `it changes ${RISK_PATHS} or ${EXPOSURE}` },
   {
-    name: 'the tier is below 2, or the repo is internal and the diff changes no schema and deletes no data',
+    name: 'the tier is below 2, or the repo is internal and the diff changes no schema or auth code and deletes nothing',
     fails: a => {
       if (a.risk.tier < 2) return null;
       if (a.exposure !== 'internal') return `tier 2 in a repo whose exposure is ${a.exposure} (${a.risk.reasons.slice(0, 3).join('; ')})`;
-      const own = riskTier(a.diff, { readFile: a.readFile, exposure: 'internal' });
-      return own.tier >= 2 && own.reasons.filter(r => INTERNAL_TIER_2.has(r.split(':')[0])).slice(0, 3).join('; ');
+      const own = riskTier(a.diff, { exposure: 'internal' });
+      return own.tier >= 2 && own.reasons.slice(0, 3).join('; ');
     },
   },
 ];
@@ -301,9 +301,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
     const change = sameChange(diffAt(from), diffAt(head), tierZeroDocs(extraPaths));
     if (change.binary.length) return `the PR diff has binary files (${shortList(change.binary)})`;
     if (!change.same) return `the PR diff changed${change.changed.length ? ` in ${shortList(change.changed)}` : ''}`;
-    const readFile = ghFileReader(args => deps.gh(cwd, args), repo, from);
-    const onFailedRead = e => { throw e; };
-    const tierBefore = riskTier(diffAt(from), { extraPaths, exposure, readFile, onFailedRead }).tier;
+    const tierBefore = riskTier(diffAt(from), { extraPaths, exposure }).tier;
     return risk.tier > tierBefore ? `the risk tier rose from ${tierBefore} to ${risk.tier}` : null;
   };
 

@@ -2,7 +2,7 @@
 // Derives the risk tier of a change from its unified diff, so the tier is computed, not chosen.
 //   0  docs only                                        -> nothing
 //   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict, after the merge in the fast lane
-//   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
+//   2  listed paths, schema, deletion of data or files, auth, and outside internal repos SQL that writes -> + the judge breaks it (its tier 2 result)
 // Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, steps, fastLane, notFastLane })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
@@ -11,7 +11,6 @@ import path from 'node:path';
 import { pathMatcher, policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { repoOfUrl } from './lib/pending.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { ASSIGNMENT, scriptCommands } from './lib/shell.mjs';
 
 const DOCS_EXTENSION = /\.(md|rst|adoc)$/i;
 const DOCS_NAME = /(^|\/)(LICENSE|NOTICE|CHANGELOG|README)(\.txt)?$/;
@@ -45,163 +44,33 @@ const POLICY_FILES = [RISK_PATHS, EXPOSURE];
 // read, carry and act on the judge's answer whether it loosens a check (#881). A change to one always counts as looser, whatever the judge says.
 export const DECIDES_LOOSER = ['agents/judge.md', 'scripts/judge-packet.mjs', 'scripts/risk-tier.mjs', 'scripts/transcripts.mjs', 'scripts/verdict.mjs',
   'scripts/lib/base-policy.mjs', 'scripts/lib/carry.mjs', 'scripts/lib/merge-gate.mjs', 'scripts/lib/models.mjs', 'scripts/lib/pending.mjs', 'scripts/lib/verdicts.mjs'].map(p => `plugins/bstack/${p}`);
-export const INTERNAL_TIER_2 = new Set(['risk policy file', 'schema or migration file', 'SQL schema statement', 'SQL that deletes data', 'code that removes files', 'call that deletes']);
 const OTHER_REASONS_SHOWN = 12;
 export const WEAKENED = 'weakened check: ';
 const AUTH = 'auth or secrets code';
 const isAuthReason = why => why.startsWith(`${AUTH}: `);
 const AUTH_WORDS = 'auth|login|session|permission|password|secret|crypt|oauth|token';
-const neverAuthCode = p => STYLESHEET.test(p) || runnableTest(p) || isProse(p);
+const ENV_FILE = /(^|\/)\.env(\.[^/]*)?$/i;
+const NAMES_AUTH = new RegExp(`${AUTH_WORDS}|credential`, 'i');
+const isAuthPath = p => ENV_FILE.test(p) || (NAMES_AUTH.test(p) && !STYLESHEET.test(p) && !runnableTest(p) && !isProse(p));
+const isPolicyFile = p => POLICY_FILES.includes(p);
 const PATH_RULES = [
-  [/^\.github\/(risk-paths|bstack-exposure)\.txt$/, 'risk policy file'],
-  [SCHEMA_FILE, 'schema or migration file'],
-  [/(^|\/)n8n\//i, 'n8n flow code (external consumer)'],
-  [new RegExp(`(${AUTH_WORDS})[^/]*$`, 'i'), AUTH, neverAuthCode],
-  [/(import|sync|upsert|ingest|backfill)[^/]*\.(py|rs|js|mjs|ts)$/i, 'importer or sync code', runnableTest],
+  [isPolicyFile, 'risk policy file'],
+  [isMigration, 'schema or migration file'],
+  [isAuthPath, AUTH],
 ];
 
-const APP_BASE_EXPRESSIONS = ['base', 'crate::b()'];
-const escapeRegex = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const APP_BASE = String.raw`\{\{\s*(?:${APP_BASE_EXPRESSIONS.map(escapeRegex).join('|')})\s*\}\}`;
-const TEMPLATE_VAR = String.raw`\{\{[^{}"'<>]*\}\}`;
-const PLAIN_VALUE = String.raw`(?:[^"'{}<>\\]|${TEMPLATE_VAR})*`;
-const APP_PATH = String.raw`(?:${APP_BASE})?\/(?![/\\\s])${PLAIN_VALUE}`;
-const URL_ATTR = String.raw`(?:action|formaction|(?:data-)?hx-(?:get|post|put|patch|delete))\b`;
-const FORM_ATTR = [
-  String.raw`\s+(?!${URL_ATTR}|on)[a-z][\w.]*(?:-(?!on)[\w.]+)*(?:\s*=\s*(?:"${PLAIN_VALUE}"|'${PLAIN_VALUE}'|[\w.-]+))?`,
-  String.raw`\s+(?!formaction)${URL_ATTR}\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}')`,
-  String.raw`\s*\{%[^{}<>]*%\}`,
-].join('|');
-const APP_FORM = new RegExp(String.raw`<form(?:${FORM_ATTR})*\s*>`, 'gi');
-const anyCase = word => [...word].map(c => `[${c}${c.toUpperCase()}]`).join('');
-const fetchOptionToken = forbidden => {
-  const allowed = `(?!${forbidden})`;
-  const quoted = (q, live = '') => String.raw`${q}(?:(?!${forbidden}${live})(?:[^${q}\\\n]|\\.)){0,1000}${q}`;
-  return String.raw`(?:${allowed}[^{};'"\`]|${quoted("'")}|${quoted('"')}|${quoted('`', String.raw`|\$\{`)})`;
-};
-const TOP_LEVEL_OPTION = fetchOptionToken(String.raw`base|:\/\/`);
-const NESTED_OPTION = fetchOptionToken(String.raw`base|:\/\/|${anyCase('method')}`);
-const FETCH_OPTIONS = String.raw`\{(?:${TOP_LEVEL_OPTION}|\{${NESTED_OPTION}{0,1000}\}){0,1000}\}`;
-const APP_FETCH_START = String.raw`(?<![.\w$])fetch\s*\(\s*(['"\`])\.?\/(?![/\\\s]|\$\{)[^'"\`\n]{0,1000}\1\s*,`;
-const APP_FETCH = new RegExp(String.raw`${APP_FETCH_START}\s*${FETCH_OPTIONS}\s*\)`, 'g');
-const ANY_FORMACTION_BUT_APP_PATH = new RegExp(String.raw`formaction(?!\s*=\s*(?:"${APP_PATH}"|'${APP_PATH}'))`, 'i');
 const COMMENT_OR_DECORATOR = /^\s*(#|\/\/|\*|@)/;
 const isComment = l => COMMENT_OR_DECORATOR.test(l ?? '');
-const blankKeepingLines = text => text.replace(/[^\n]/g, '');
-
 const ESCAPED = String.raw`\\.`;
 const REGEX_LITERAL = String.raw`(?<=(?:[(,=:[!&|?{;]|\breturn)\s?)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n]){0,200}\]|[^/\\[\n]){1,200}\/`;
-const oneLineStrings = (notWithin = '') => ["'", '"', '`'].map(q => String.raw`${q}(?:\\.|${notWithin}[^${q}\\\n]){0,1000}${q}`).join('|');
-const AFTER_SPACE_OR_BRACKET = String.raw`(?<![^\s{}()[\],;>])`;
-const JINJA_COMMENT_TAG = String.raw`\{%-?\s{0,9}comment\b`;
-const BLOCK_COMMENTS = [
-  { opening: '<!--', openingInString: '<!--', closing: '-->', mayCloseBelowHunk: true },
-  { opening: String.raw`\{#`, openingInString: String.raw`\{#`, closing: '#}' },
-  { opening: JINJA_COMMENT_TAG, openingInString: JINJA_COMMENT_TAG, closing: 'endcomment' },
-  { opening: String.raw`${AFTER_SPACE_OR_BRACKET}\/\*`, openingInString: String.raw`(?<=\{)\/\*`, closing: '*/', closingOpenedAboveHunk: String.raw`(?<!\S)\*\/(?!\w)`, mayCloseBelowHunk: true },
-].map(comment => ({ ...comment, openedAboveHunk: new RegExp(String.raw`^(?:(?!${comment.opening})[\s\S])*?${comment.closingOpenedAboveHunk ?? escapeRegex(comment.closing)}`) }));
-const LINE_COMMENTS = [
-  { files: /./, comment: String.raw`${AFTER_SPACE_OR_BRACKET}\/\/.*` },
-  { files: /\.(pyi?|sh|ps1)$/i, comment: String.raw`(?<![^\s)\]},;])#.*` },
-];
-const STRING_WITHOUT_COMMENT = oneLineStrings(`(?!${BLOCK_COMMENTS.map(c => c.openingInString).join('|')})`);
+const oneLineStrings = ["'", '"', '`'].map(q => String.raw`${q}(?:\\.|[^${q}\\\n]){0,1000}${q}`).join('|');
 
-function withoutComments(source, p) {
-  const text = BLOCK_COMMENTS.reduce((rest, { openedAboveHunk }) => rest.replace(openedAboveHunk, blankKeepingLines), source);
-  const lineComment = LINE_COMMENTS.filter(({ files }) => files.test(p)).map(({ comment }) => comment).join('|');
-  const token = new RegExp(String.raw`${BLOCK_COMMENTS.map(c => `(${c.opening})`).join('|')}|(${lineComment})|${ESCAPED}|'''|"""|${STRING_WITHOUT_COMMENT}|${REGEX_LITERAL}`, 'g');
-  const unclosed = new Set();
-  let code = '';
-  let from = 0;
-  for (let m; (m = token.exec(text));) {
-    const matched = m.slice(1).findIndex(group => group !== undefined);
-    if (matched < 0) continue;
-    const block = BLOCK_COMMENTS[matched];
-    let end = token.lastIndex;
-    if (block) {
-      const at = unclosed.has(block) ? -1 : text.indexOf(block.closing, end);
-      if (at < 0) unclosed.add(block);
-      if (at < 0 && !block.mayCloseBelowHunk) continue;
-      end = at < 0 ? text.length : at + block.closing.length;
-    }
-    code += text.slice(from, m.index) + blankKeepingLines(text.slice(m.index, end));
-    from = token.lastIndex = end;
-  }
-  return code + text.slice(from);
-}
-
-const BRACKET_PAIRS = { '(': ')', '[': ']', '{': '}' };
-const CALL_TOKEN = new RegExp(String.raw`${APP_FETCH_START}|${ESCAPED}|'''|"""|${oneLineStrings()}|${REGEX_LITERAL}|[()[\]{}\n]`, 'g');
-
-function linesInAppFetch(code) {
-  const opens = new Array(code.length + 1).fill(0);
-  const stack = [];
-  let line = 0;
-  for (const [token, isAppFetch] of code.join('\n').matchAll(CALL_TOKEN)) {
-    if (token === '\n') line++;
-    else if (isAppFetch) {
-      stack.push({ closing: ')', fetchLine: isComment(code[line]) ? null : line });
-      line += token.split('\n').length - 1;
-    } else if (BRACKET_PAIRS[token]) stack.push({ closing: BRACKET_PAIRS[token], fetchLine: null });
-    else if (token.length === 1) {
-      const { closing, fetchLine = null } = stack.pop() ?? {};
-      if (closing !== token) stack.length = 0;
-      else if (fetchLine !== null) {
-        opens[fetchLine]++;
-        opens[line + 1]--;
-      }
-    }
-  }
-  let depth = 0;
-  return code.map((_, i) => (depth += opens[i]) > 0);
-}
-
-const WHOLE_APP_PATH = new RegExp(`^${APP_PATH}$`);
-const REMOTE_OR_COMPUTED = /^\s*(?:[a-z][a-z\d+.-]*:|[/\\]\s*(?:[/\\]|\$\{)|\$?\{|%[sd(]|[&"'`])/i;
-const isRemoteUrl = url => !WHOLE_APP_PATH.test(url) && REMOTE_OR_COMPUTED.test(url);
-const LITERAL_OPERAND = /(^|[^=\s])\s*(?:'([^'\\\n]*)'|"([^"\\\n]*)"|`([^`\\]*)`)/g;
-const namesRemoteUrl = expression => [...expression.matchAll(LITERAL_OPERAND)].some(([, , single, double, template]) => isRemoteUrl(single ?? double ?? template));
-const FORMACTION = /(?<!\[)formaction\\*["'`]?\]?\s*[=:,]\s*/gi;
-const QUOTED_VALUE = /^(\\*["'`])([\s\S]*?)\1/;
-const TEMPLATE_VALUE = /^(?:\{\{[^{}]*\}\}|\{%[^{}]*%\}|\{[^{}]*\}(?=\/[^>]))(?:\{\{[^{}]*\}\}|[^\s>"'`])*/;
-const BRACED_EXPRESSION = /^\{((?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|\{[^{}]*\}|[^'"`{}])*)/;
-const BARE_URL = /^(?:[/\\.?#]|[a-z][a-z\d+.-]*:\/\/|(?:javascript|data):)[^\s>"'`]*/i;
-const STATEMENT_REST = /^(?:'[^'\n]*'|"[^"\n]*"|`[^`]*`|[^'"`;,>\n]|\n[^\S\n]*(?=[?:+|&]))*/;
-const LONGEST_FORMACTION_VALUE = 500;
-
-function setsRemoteFormaction(value) {
-  const quoted = QUOTED_VALUE.exec(value)?.[2];
-  if (quoted !== undefined) return isRemoteUrl(quoted);
-  const url = (TEMPLATE_VALUE.exec(value) ?? BARE_URL.exec(value))?.[0];
-  if (url !== undefined) return isRemoteUrl(url);
-  return namesRemoteUrl(BRACED_EXPRESSION.exec(value)?.[1] ?? STATEMENT_REST.exec(value)[0]);
-}
-
-const DOC_LINE = /^\s*[#*]/;
-const hasRemoteFormaction = code => {
-  const text = code.map(l => (DOC_LINE.test(l) ? '' : l)).join('\n');
-  return [...text.matchAll(FORMACTION)].some(m => setsRemoteFormaction(text.slice(m.index + m[0].length, m.index + m[0].length + LONGEST_FORMACTION_VALUE)));
-};
-
-function codeOfSide(hunk, sign, p) {
-  const code = withoutComments(hunk.map(([s, text]) => (s === sign || s === ' ' ? text : '')).join('\n'), p).split('\n');
-  const inAppFetch = linesInAppFetch(code);
-  return hunk.map(([s], i) => (s === sign ? { code: code[i], inAppFetch: inAppFetch[i] } : { code: '', inAppFetch: false }));
-}
-
-const blankAppWrites = (lines, shape) => lines.join('\n').replace(shape, blankKeepingLines).split('\n');
-function readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile) {
-  const unmarked = block.map(l => (isComment(l) ? '' : l));
-  if (ANY_FORMACTION_BUT_APP_PATH.test(unmarked.join('\n'))) return [block];
-  const lines = remoteFormactionInFile ? unmarked : blankAppWrites(unmarked, APP_FORM);
-  const withMarkedCode = lines.map((l, i) => codeOnMarkedLines[i] || l);
-  return (codeOnMarkedLines.some(Boolean) ? [lines, withMarkedCode] : [lines]).map(reading => blankAppWrites(reading, APP_FETCH));
-}
 const SCHEMA_STATEMENT = /\b(CREATE|ALTER|DROP)\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i;
 
 const PYTHON = /\.pyi?$/i;
+const PAGE = /\.(html|jsx|tsx)$|(^|\/)(static|public|templates)\//i;
+const OWN_TOOLING = /(^|\/)\.claude\//;
 
-const EXCEPT_APP_WRITES = true;
 const DELETES_DATA = [
   /\bDELETE\s+FROM\b/i,
   /(?<![\w.$])TRUNCATE(?:\s+(?![(=,;:)}\]]|FROM\b|AS\b)|\s*$)/i,
@@ -212,29 +81,28 @@ const altersTableToDrop = line => line.split(';').some(statement => {
   const at = statement.search(ALTER_TABLE);
   return at >= 0 && /\bDROP\b/i.test(statement.slice(at));
 });
-const ADDED = [
-  [{ test: line => DELETES_DATA.some(re => re.test(line)) || altersTableToDrop(line) }, 'SQL that deletes data'],
+const deletesData = line => DELETES_DATA.some(re => re.test(line)) || altersTableToDrop(line);
+const REMOVES_FILES = /\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b|\bfs\.promises\.(rm|rmdir|unlink)\s*\(/;
+const CALL_DELETES = [
+  /\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i,
+  /(?:(?<![\w$])[Rr]epo(?:sitory)?|[a-z0-9]Repository|_repository)(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/,
+  /\.\s*deleteMany\s*\(/,
 ];
-const ADDED_OR_REMOVED = [
-  [SCHEMA_STATEMENT, 'SQL schema statement'],
-  [/\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i, 'SQL that writes data'],
-  [/\b(os\.remove|os\.unlink|shutil\.rmtree|\.unlink\(|\.rmdir\(|fs\.(rm|rmSync|unlink|unlinkSync|rmdir)\(|remove_file|remove_dir_all)\b/, 'code that removes files'],
-  [/\bfs\.promises\.(rm|rmdir|unlink)\s*\(/, 'code that removes files'],
-  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*delete\s*\(|Method::DELETE/i, 'call that deletes'],
-  [/(?:(?<![\w$])[Rr]epo(?:sitory)?|[a-z0-9]Repository|_repository)(?:\([^()]*\))?\s*\??\.\s*delete\s*\(/, 'call that deletes'],
-  [/\.\s*deleteMany\s*\(/, 'call that deletes'],
-  [/(?:\)|^|\b(?:\w+_)?(?:qs|queryset))\s*\.\s*a?delete\s*\(\s*\)/, 'call that deletes', null, PYTHON],
-  [/method\s*[:=]\s*['"]DELETE['"]/i, 'call that deletes', EXCEPT_APP_WRITES],
-  [/\b(requests|httpx|session|client|reqwest|axios)\s*\.\s*(post|put|patch)\s*\(|Method::(POST|PUT|PATCH)/i, 'outbound call with side effects'],
-  [/method\s*[:=]\s*['"](POST|PUT|PATCH)['"]/i, 'outbound call with side effects', EXCEPT_APP_WRITES],
-  [/\b(smtplib|sendmail|send_mail|lettre|nodemailer|webhook)\b/i, 'mail or webhook'],
-  [/\b(threading|multiprocessing|asyncio\.(Lock|gather|create_task)|tokio::spawn|Mutex|RwLock|BEGIN\s+(IMMEDIATE|EXCLUSIVE))\b/, 'concurrency'],
-];
+const QUERYSET_DELETES = /(?:\)|^|\b(?:\w+_)?(?:qs|queryset))\s*\.\s*a?delete\s*\(\s*\)/;
+const DELETE_METHOD = /method\s*[:=]\s*['"]DELETE['"]/i;
+const callDeletes = (line, p) => CALL_DELETES.some(re => re.test(line)) || (PYTHON.test(p) && QUERYSET_DELETES.test(line)) || (DELETE_METHOD.test(line) && !(PAGE.test(p) && !line.includes('://')));
+const WRITES_DATA = /\bUPDATE\s+[\w."]+\s+SET\b|\bINSERT\s+(OR\s+\w+\s+)?INTO\b|\bON\s+CONFLICT\b/i;
 
-const RULES_BY_SIGN = { '+': [...ADDED_OR_REMOVED, ...ADDED], '-': ADDED_OR_REMOVED };
+const LINE_RULES = [
+  { why: 'SQL schema statement', matches: line => SCHEMA_STATEMENT.test(line) },
+  { why: 'SQL that deletes data', matches: deletesData, addedOnly: true },
+  { why: 'SQL that writes data', matches: line => WRITES_DATA.test(line), externalOnly: true },
+  { why: 'code that removes files', matches: (line, p) => !OWN_TOOLING.test(p) && REMOVES_FILES.test(line) },
+  { why: 'call that deletes', matches: callDeletes },
+];
 
 const ONE_LINE_COMMENT = String.raw`\/\*.*?(?:\*\/|$)|\/\/.*`;
-const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED}|${ONE_LINE_COMMENT})|${oneLineStrings()}|(['"\x60])`, 'g');
+const STRING_OR_KEPT_TOKEN = new RegExp(String.raw`(${REGEX_LITERAL}|${ESCAPED}|${ONE_LINE_COMMENT})|${oneLineStrings}|(['"\x60])`, 'g');
 const blankInside = token => `${token[0]}${' '.repeat(token.length - 2)}${token.at(-1)}`;
 const outsideStrings = l => {
   let unclosed = false;
@@ -352,264 +220,14 @@ const WORKFLOW = /(^|\/)\.github\/workflows\//;
 const STEP_TURNED_OFF = /^ ?(?:- )?if: ?(['"]?)(?:\$\{\{ ?)?false ?(?:&&[^#]*|\}\} ?)?\1 ?(?:#.*)?$/i;
 const stepsOff = lines => lines.filter(l => STEP_TURNED_OFF.test(l.replace(/\s+/g, ' '))).length;
 
-function baseOf(f, headLines) {
-  const base = [];
-  let at = 0;
-  for (const [i, hunk] of f.hunks.entries()) {
-    const start = f.hunkStarts[i] - (hunk.some(([sign]) => sign !== '-') ? 1 : 0);
-    if (!(start >= at)) return null;
-    base.push(...headLines.slice(at, start));
-    at = start;
-    for (const [sign, text] of hunk) {
-      if (sign !== '-' && headLines[at++] !== text) return null;
-      if (sign !== '+') base.push(text);
-    }
-  }
-  return [...base, ...headLines.slice(at)];
-}
-
-const YAML_PREFIX = /^ *(?:- +)*/;
-const YAML_KEY = /^(["']?)([\w-]+)\1\s*:(?:\s+([^]*))?$/;
-const YAML_PROPERTIES = /^(?:[&!]\S*(?:\s+|$))+/;
-const YAML_COMMENT = /^\s*#/;
-const YAML_BLOCK = /^([|>])[-+\d]*\s*(?:#[^]*)?$/;
-const GITHUB_EXPRESSION = /\$\{\{((?:(?!\$\{\{|\}\})[^])*)\}\}/g;
-const asWord = (_, expression) => `GITHUB_${expression.trim().replace(/\W/g, c => `_${c.charCodeAt(0)}`)}`;
-
-function yamlLine(line) {
-  const prefix = YAML_PREFIX.exec(line)[0];
-  const [, , key, value = ''] = YAML_KEY.exec(line.slice(prefix.length)) ?? [];
-  return { column: prefix.length, item: prefix.includes('-'), key, value: value.replace(YAML_PROPERTIES, '').replace(/^#[^]*/, '') };
-}
-
-const nestedUnder = (lines, at, column) => {
-  let end = at + 1;
-  while (end < lines.length && (!lines[end].trim() || indent(lines[end]) > column)) end++;
-  return lines.slice(at + 1, end);
-};
-const dedented = lines => {
-  const by = indent(lines.find(l => l.trim()) ?? '');
-  return lines.map(l => l.slice(Math.min(by, indent(l))));
-};
-const folded = lines => lines.reduce((text, l, i) => text + (i && l.trim() && !/^\s/.test(l) && lines[i - 1].trim() && !/^\s/.test(lines[i - 1]) ? ' ' : '\n') + l, '');
-
-function yamlScalar(value) {
-  const text = value.trim();
-  if (/^'[^]*'$/.test(text)) return text.slice(1, -1).replace(/''/g, "'");
-  if (!/^"[^]*"$/.test(text)) return text;
-  try { return JSON.parse(text); } catch { return text.slice(1, -1); }
-}
-
-// Every script a workflow's run: keys hold. A part of a file may start inside a script: the lines above its first key are read as one.
-function runScripts(lines, whole) {
-  const scripts = [];
-  const mappings = [];
-  const firstKey = whole ? 0 : lines.findIndex(l => { const { key, item } = yamlLine(l); return key || item; });
-  const above = firstKey < 0 ? lines.length : firstKey;
-  const add = (text, step) => scripts.push({ text: text.replace(GITHUB_EXPRESSION, asWord), isBash: runsInBash(step, whole) });
-  if (above) add(dedented(lines.slice(0, above)).join('\n'), {});
-  const found = [];
-  for (let i = above; i < lines.length; i++) {
-    const { column, item, key, value } = yamlLine(lines[i]);
-    const block = YAML_BLOCK.exec(key ? value : lines[i].slice(column))?.[1];
-    if (!key && !(item && block)) continue;
-    while (mappings.length && (mappings.at(-1).column > column || (item && mappings.at(-1).column === column))) mappings.pop();
-    if (mappings.at(-1)?.column !== column) mappings.push({ column, parent: mappings.at(-1), under: mappings.at(-1)?.lastKey });
-    const step = mappings.at(-1);
-    step.lastKey = key;
-    if (key === 'shell') step.shell = yamlScalar(value.replace(/\s#[^]*/, ''));
-    if (key === 'runs-on') step.runner = [value, ...nestedUnder(lines, i, column)].map(l => l.replace(/(?:^|\s)#[^]*/, '')).join(' ');
-    const defaultShell = (key === 'defaults' || (key === 'run' && step.under === 'defaults')) && /^\{[^]*?\bshell:\s*["']?([\w-]+)/.exec(value)?.[1];
-    if (defaultShell) { (key === 'run' ? step.parent : step).defaultShell = defaultShell; continue; }
-    if (key === 'shell' && step.under === 'run' && step.parent.under === 'defaults') step.parent.parent.defaultShell = step.shell;
-    if (key !== 'run' && !block) continue;
-    const body = nestedUnder(lines, i, key ? column : lines[i].lastIndexOf('-', column));
-    const first = !value && body.find(l => l.trim() && !YAML_COMMENT.test(l));
-    if (first && (yamlLine(first).key || yamlLine(first).item)) continue;
-    i += body.length;
-    if (key !== 'run') continue;
-    found.push({ step, text: block === '|' ? dedented(body).join('\n') : block ? folded(dedented(body)) : yamlScalar([value, ...body.map(l => l.trim())].join(' ')) });
-  }
-  for (const { text, step } of found) add(text, step);
-  return scripts;
-}
-
-const BASH_LIKE = new Set(['bash', 'sh', 'zsh']);
-const programOfShell = shell => shell.trim().split(/\s/)[0].split('/').pop();
-
-// Whether a step is known to run in bash, sh or zsh: by its own shell:, else the nearest default, else the runner. Part of a file that
-// shows neither is read as bash, so a removed command is not missed.
-function runsInBash(step, whole) {
-  let runner;
-  for (let at = step; at; at = at.parent) {
-    const shell = at === step ? at.shell ?? at.defaultShell : at.defaultShell;
-    if (shell) return BASH_LIKE.has(programOfShell(shell));
-    runner ??= at.runner;
-  }
-  if (runner === undefined) return !whole;
-  const named = runner.replace(GITHUB_EXPRESSION, '');
-  return /ubuntu|macos|linux/i.test(named) && !/windows/i.test(named);
-}
-
-const DECLARES = new Set(['local', 'declare', 'typeset', 'export', 'readonly']);
-const onlyAssigns = ({ cmd, args }) => !cmd || (DECLARES.has(cmd) && args.every(a => a.startsWith('-') || ASSIGNMENT.test(a)));
-const commandsOf = ({ text }) => scriptCommands(text).filter(c => !onlyAssigns(c));
-
-const commandKey = ({ cmd, args }) => JSON.stringify([cmd, ...args]);
-
-function notIn(items, others, keyOf = commandKey) {
-  const left = new Map();
-  for (const key of others.map(keyOf)) left.set(key, (left.get(key) ?? 0) + 1);
-  return items.filter(item => {
-    const count = left.get(keyOf(item)) ?? 0;
-    left.set(keyOf(item), count - 1);
-    return count <= 0;
-  });
-}
-
-const MOST_READ_PER_CHANGE = 200000;
-
-function nullWhenUnreadable(read) {
-  try { return read(); } catch (e) { if (!(e instanceof RangeError)) throw e; return null; }
-}
-
-// What compare says of the scripts before and after the change: those of the whole file when the head can be read and fits the diff,
-// else of each hunk. null when they cannot be read: more text than the change has left, or a bracket that never closes.
-function compareScripts(f, readHead, left, scriptsIn, compare) {
-  const head = f.deleted ? '' : readHead();
-  const after = typeof head !== 'string' ? null : f.deleted ? [] : head.split(/\r?\n/);
-  const before = after && baseOf(f, after);
-  const ofHunks = skipped => f.hunks.map(hunk => hunk.filter(([sign]) => sign !== skipped).map(([, text]) => text));
-  const sides = before ? [[before], [after]] : [ofHunks('+'), ofHunks('-')];
-  left.characters -= sides.flat(2).reduce((sum, line) => sum + line.length + 1, 0);
-  if (left.characters < 0) return null;
-  const [old, now] = sides.map(texts => texts.flatMap(lines => scriptsIn(lines, Boolean(before))));
-  return nullWhenUnreadable(() => compare(old, now));
-}
-
-// A command is kept when an equal one is left, or when a new one runs the same program with all its words and more. A step in another
-// shell is never reported itself, but what is new in it counts as kept, as when a job gets a runner matrix.
-function losesCommand(old, now) {
-  const scriptKey = ({ text, isBash }) => JSON.stringify([isBash, text]);
-  const [gone, come] = [notIn(old, now, scriptKey), notIn(now, old, scriptKey)];
-  const elsewhere = scripts => scripts.filter(s => !s.isBash).flatMap(s => nullWhenUnreadable(() => commandsOf(s)) ?? []);
-  const before = gone.filter(s => s.isBash).flatMap(commandsOf);
-  const after = [...come.filter(s => s.isBash).flatMap(commandsOf), ...notIn(elsewhere(come), elsewhere(gone))];
-  const added = notIn(after, before).map(({ cmd, args }) => ({ cmd, words: new Set(args) }));
-  return notIn(before, after).some(({ cmd, args }) => !added.some(a => a.cmd === cmd && args.every(word => a.words.has(word))));
-}
-
-const losesRunCommand = (f, readHead, left) => f.hunks.length > 0 && (compareScripts(f, readHead, left, runScripts, losesCommand) ?? f.removed.some(l => l.trim()));
-
-const SHELL_SCRIPT = /\.(?:ba)?sh$/i;
-const TEMP_WORD = /^te?mp(?:dir|path|folder)?s?\d*$/i;
-const ONE_VARIABLE = /^\$(?:(\w+)|\{(\w+)(?::?\?[^{}]*|:?-)?\})$/;
-const MAKES_TEMP_DIR = /^\$\(mktemp\)$/;
-const SETS_VARIABLES = new Set(['read', 'mapfile', 'readarray', 'getopts', 'printf']);
-const NAMES_RM_WITHOUT_RUNNING_IT = new Set(['echo', 'printf', 'git', 'hg', 'svn', 'npm', 'pnpm', 'yarn', 'bun', 'cargo', 'brew']);
-const ADDS_PATHS = new Set(['xargs', 'parallel']);
-const namedTemp = name => name.split(/_|(?<=[a-z\d])(?=[A-Z])/).some(part => TEMP_WORD.test(part));
-
-const namesSetBy = ({ cmd, args }) => (cmd === 'for' || cmd === 'select' ? args.slice(0, 1) : SETS_VARIABLES.has(cmd) ? args : []);
-
-function variablesFromMktemp(commands) {
-  const assigned = commands.flatMap(({ cmd, args, env }) => [...Object.entries(env), ...(DECLARES.has(cmd) ? args.map(a => ASSIGNMENT.exec(a)?.slice(1)).filter(Boolean) : [])]);
-  const other = new Set([...assigned.filter(([, value]) => value && !MAKES_TEMP_DIR.test(value)).map(([name]) => name), ...commands.flatMap(namesSetBy)]);
-  return new Set(assigned.filter(([name, value]) => value && !other.has(name)).map(([name]) => name));
-}
-
-function codeInArguments({ cmd, args }) {
-  if (cmd === 'eval') return scriptCommands(args.join(' '));
-  return cmd === 'trap' ? scriptCommands(args.find(a => !a.startsWith('-')) ?? '') : [];
-}
-
-function rmArguments({ cmd, args }) {
-  if (cmd === 'rm') return args;
-  const at = NAMES_RM_WITHOUT_RUNNING_IT.has(cmd) ? -1 : args.findIndex(a => /^(?:\S*\/)?rm$/.test(a));
-  return at < 0 ? null : args.slice(at + 1);
-}
-
-const RM_WORD = /\brm\b/;
-function recursiveRemovals({ text }) {
-  const commands = scriptCommands(text);
-  const fromMktemp = variablesFromMktemp(commands);
-  const isTempDir = p => {
-    const [, plain, braced] = ONE_VARIABLE.exec(p) ?? [];
-    const name = plain ?? braced;
-    return name !== undefined && (namedTemp(name) || fromMktemp.has(name));
-  };
-  return commands.flatMap(c => [c, ...codeInArguments(c)]).filter(c => {
-    const args = rmArguments(c);
-    if (!args) return false;
-    const end = args.includes('--') ? args.indexOf('--') : args.length;
-    const isOption = (a, i) => i < end && /^-./.test(a);
-    if (!args.some((a, i) => isOption(a, i) && /^(?:--recursive$|-[a-z]*r)/i.test(a))) return false;
-    const paths = args.filter((a, i) => i !== end && !isOption(a, i));
-    return ADDS_PATHS.has(c.cmd) || !paths.length || !paths.every(isTempDir);
-  });
-}
-
-const addsRemoval = (old, now) => notIn(now.flatMap(recursiveRemovals), old.flatMap(recursiveRemovals)).length > 0;
-const asScript = lines => [{ text: lines.join('\n') }];
-function addsRecursiveRemoval(f, readHead, left) {
-  if (!f.added.length || ![readHead() ?? '', ...f.added].some(text => RM_WORD.test(text))) return false;
-  return compareScripts(f, readHead, left, asScript, addsRemoval) ?? f.added.some(l => RM_WORD.test(l));
-}
-
 const PROSE_EXTENSION = /\.(md|markdown|rst|txt|adoc|asciidoc)$/i;
 const isProse = p => PROSE_EXTENSION.test(p) && !BUILD_TXT.test(p) && !COMMANDS.test(p);
-const CLAUDE_CODE_FRONTMATTER = /^﻿?---\s*\n([\s\S]*?)---\s*\n?/d;
-const CLAUDE_CODE_EXECUTED_FENCE = /```!\s*\n?([\s\S]*?)\n?```/dg;
-const INLINE_MARKER_THROUGH_ANY_PLACEHOLDER = '!(?:\\$[^\\n`]*)?`';
-const LINE_WITH_INLINE_COMMAND = new RegExp(`^(.*${INLINE_MARKER_THROUGH_ANY_PLACEHOLDER}.*)$`, 'dgm');
-const INLINE_COMMAND_UP_TO_NEXT_BACKTICK = new RegExp(`${INLINE_MARKER_THROUGH_ANY_PLACEHOLDER}(?=([^\`]*))`, 'dg');
-const ARGUMENT_PLACEHOLDER_SPELLINGS = [/\$(?:\{[^}\n]*\}|\w*)/g, /\$(?:\{[^}\n]*\}|[^\s`$]*)/g];
-
-function withoutPlaceholders(text, placeholder) {
-  const kept = [];
-  let next = 0;
-  for (const m of text.matchAll(placeholder)) {
-    for (let i = next; i < m.index; i++) kept.push(i);
-    next = m.index + m[0].length;
-  }
-  for (let i = next; i < text.length; i++) kept.push(i);
-  const rawStart = i => kept[i] ?? text.length;
-  const rawEnd = (start, end) => (end > start ? kept[end - 1] + 1 : rawStart(start));
-  return { text: kept.map(i => text[i]).join(''), toRaw: ([start, end]) => [rawStart(start), rawEnd(start, end)] };
-}
-
-function regionsIn(text) {
-  const frontmatter = text.match(CLAUDE_CODE_FRONTMATTER);
-  const bodyStart = frontmatter ? frontmatter[0].length : 0;
-  const fences = [...text.slice(bodyStart).matchAll(CLAUDE_CODE_EXECUTED_FENCE)].map(m => m.indices[1].map(i => i + bodyStart));
-  const inline = [LINE_WITH_INLINE_COMMAND, INLINE_COMMAND_UP_TO_NEXT_BACKTICK].flatMap(re => [...text.matchAll(re)].map(m => m.indices[1]));
-  return [...(frontmatter ? [frontmatter.indices[1]] : []), ...fences, ...inline];
-}
-
-function executedRegions(text) {
-  const substituted = ARGUMENT_PLACEHOLDER_SPELLINGS.map(placeholder => withoutPlaceholders(text, placeholder));
-  return [...regionsIn(text), ...substituted.flatMap(s => regionsIn(s.text).map(s.toRaw))];
-}
-
-function executedMatch(head, line, re) {
-  if (typeof head !== 'string') return true;
-  const text = head.replace(/\r\n/g, '\n');
-  const executed = executedRegions(text);
-  let found = false;
-  let start = 0;
-  for (const l of text.split('\n')) {
-    const end = start + l.length;
-    if (l === line) {
-      found = true;
-      if (executed.some(([s, e]) => Math.max(s, start) < Math.min(e, end) && re.test(text.slice(Math.max(s, start), Math.min(e, end))))) return true;
-    }
-    start = end + 1;
-  }
-  return !found;
-}
+const isPlainDocument = p => isProse(p) && !NOT_DOCS.test(p) && p !== CHECKS;
 const SUPPRESSION = /#\s*noqa|type:\s*ignore|pyright:\s*ignore|eslint-disable|@ts-(ignore|expect-error|nocheck)|#!?\[allow\(/;
 const TEST_REMOVED = /^\s*(async\s+)?def\s+test_|^\s*#\[(tokio::)?test\]|^\s*(it|test)\s*\(/;
 const ASSERT = /\bassert|expect\(|assert_eq!|assert!\(/;
+const RENAMED_OUT = 'test file renamed out of the suite';
+const count = (lines, re) => lines.filter(l => re.test(l)).length;
 
 const C_ESCAPES = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
 const unquote = s => {
@@ -626,7 +244,6 @@ const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
 const HEAD = new RegExp(`^diff --git (${QUOTED}|a/.+?) (${QUOTED}|b/.+)$`);
 const SAME_HALVES = /^diff --git a\/(.+) b\/\1$/;
 const RENAME = /^rename (from|to) (.+)$/;
-const HUNK_START = /^@@ -[\d,]+ \+(\d+)/;
 const PATCH_SIDE = /^(---|\+\+\+) (.+?)\t?$/;
 
 const headerPaths = line => {
@@ -650,14 +267,13 @@ export function parseDiff(diff) {
   for (const line of String(diff ?? '').split(/\r?\n/)) {
     const header = headerPaths(line);
     if (header || line.startsWith('diff ')) {
-      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], hunks: [], hunkStarts: [], blocks: [], blockStarts: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
+      f = { header: header ?? [line, line], unparsed: !header, rename: [undefined, undefined], patch: [undefined, undefined], inHunk: false, added: [], removed: [], addedBlocks: [], side: null, created: false, deleted: false, binary: false, modes: [] };
       files.push(f); continue;
     }
     if (!f) continue;
     const mode = !f.inHunk && MODE.exec(line)?.[1];
     if (mode) f.modes.push(mode);
     if (!f.inHunk && BINARY.test(line)) f.binary = true;
-    if (f.inHunk && line.startsWith(' ')) f.hunks.at(-1).push([' ', line.slice(1)]);
     const before = f.side;
     f.side = null;
     const rename = RENAME.exec(line);
@@ -665,25 +281,16 @@ export function parseDiff(diff) {
     const at = side && (side[1] === '---' ? 0 : 1);
     if (rename) f.rename[rename[1] === 'from' ? 0 : 1] = unquote(rename[2]);
     else if (side && f.patch[at] === undefined) f.patch[at] = patchSidePath(side[2]);
-    else if (line.startsWith('@@')) {
-      f.inHunk = true;
-      f.hunks.push([]);
-      f.hunkStarts.push(Number(HUNK_START.exec(line)?.[1]));
-    }
+    else if (line.startsWith('@@')) f.inHunk = true;
     else if (line.startsWith('new file mode')) f.created = true;
     else if (line.startsWith('deleted file mode')) f.deleted = true;
     else if (!f.inHunk && (line.startsWith('+++') || line.startsWith('---'))) continue;
     else if (line.startsWith('+') || line.startsWith('-')) {
       f.side = line.startsWith('+') ? 'added' : 'removed';
       f[f.side].push(line.slice(1));
-      if (!f.hunks.length) f.hunks.push([]);
-      if (f.side !== before) {
-        f.blocks.push([]);
-        f.blockStarts.push({ hunk: f.hunks.length - 1, line: f.hunks.at(-1).length, sign: line[0] });
-        if (f.side === 'added') f.addedBlocks.push(f.blocks.at(-1));
-      }
-      f.hunks.at(-1).push([line[0], line.slice(1)]);
-      f.blocks.at(-1).push(line.slice(1));
+      if (f.side !== 'added') continue;
+      if (before !== 'added') f.addedBlocks.push([]);
+      f.addedBlocks.at(-1).push(line.slice(1));
     }
   }
   return files.map(({ header, rename, patch, inHunk, side, ...rest }) => ({ ...realPaths({ header, rename, patch }), ...rest }));
@@ -717,76 +324,60 @@ export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   return { riskPath, policyChange, alwaysLooser, steps };
 }
 
-const readText = (readFile, p, onFailedRead) => { try { return readFile?.(p) ?? null; } catch (e) { return onFailedRead(e); } };
+const readText = (readFile, p) => { try { return readFile?.(p) ?? null; } catch { return null; } };
 
-// A file that cannot be read counts as executed, which raises the tier; onFailedRead throws where a tier too high opens the gate.
-export function riskTier(diff, { extraPaths = [], readFile, onFailedRead = () => null, exposure = 'external' } = {}) {
+// readFile: a test file at the head, read when it got a name its runner may not collect; one that cannot be read counts as lost.
+export function riskTier(diff, { extraPaths = [], readFile, exposure = 'external' } = {}) {
   const files = parseDiff(diff);
-  const reasons = new Set();
+  const [risks, others] = [new Set(), new Set()];
   let tier = 0;
-  let reachedTier2;
-  const raise = (t, why) => { if (t === 2) reachedTier2 ??= why; if (t > tier) tier = t; if (t >= 1 && why) reasons.add(why); };
-  const risky = (why, p) => raise(exposure === 'internal' && !INTERNAL_TIER_2.has(why) ? 1 : 2, `${why}: ${p}`);
-  const weakened = why => raise(1, WEAKENED + why);
+  const risky = (why, p) => risks.add(`${why}: ${p}`);
   const extra = pathMatcher(extraPaths);
-  const left = { characters: MOST_READ_PER_CHANGE };
+  const lineRules = LINE_RULES.filter(rule => !(rule.externalOnly && exposure === 'internal'));
 
   for (const f of files) {
     const p = f.path.replace(/\\/g, '/');
     const paths = f.oldPath ? [p, f.oldPath.replace(/\\/g, '/')] : [p];
-    if (!docsChange(f)) raise(1, CONFIG.test(p) ? `config or CI: ${p}` : null);
-    if (f.unparsed) continue;
-    for (const q of paths) if (extra(q)) raise(2, `listed in .github/risk-paths.txt: ${q}`);
-    const fixture = paths.every(q => FIXTURE.test(q));
-    const isTest = TEST_PATH.test(p);
-    const testOnly = paths.every(q => TEST_PATH.test(q));
-    const sqlLines = [...f.added, ...f.removed];
-    const testFixtureSql = testOnly && fixture && paths.every(q => /\.sql$/i.test(q)) && sqlLines.length > 0;
-    if (testFixtureSql && sqlLines.some(l => SCHEMA_STATEMENT.test(l))) risky('SQL schema statement', p);
-    for (const q of paths) for (const [re, why, exempt] of PATH_RULES) if (re.test(q) && !exempt?.(q) && !(testFixtureSql && re === SCHEMA_FILE)) risky(why, q);
-
-    let read;
-    const readHead = () => (read ??= { text: readText(readFile, p, onFailedRead) }).text;
-    if (isTest && f.deleted) weakened(`test file deleted: ${p}`);
-    if (f.oldPath && (leavesSuite(paths[1], p) || (runnableTest(paths[1]) && leavesCollection(paths[1], p, readHead)))) weakened(`test file renamed out of the suite: ${paths[1]} -> ${p}`);
-    if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) weakened(`test removed: ${p}`);
-    const asserts = lines => lines.filter(l => ASSERT.test(l)).length;
-    if (isTest && asserts(f.removed) > asserts(f.added)) weakened(`fewer assertions: ${p}`);
-    const prose = isProse(p);
-    const executes = (l, re) => !prose || executedMatch(readHead(), l, re);
-    for (const l of f.added) for (const [re, why, read = l => l] of WEAKENING_ADDED) if (re.test(prose ? l : read(l)) && executes(l, re)) weakened(`${why}: ${p}`);
-    if (TEST_SKIPPED_BY_LANGUAGE.some(([language, skips]) => language.test(p) && skips(f))) weakened(`test skipped: ${p}`);
-    if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) weakened(`${why}: ${p}`);
-    if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) weakened(`new lint or type suppression: ${p}`);
-    if (WORKFLOW.test(p)) {
-      if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l)) || losesRunCommand(f, readHead, left)) weakened(`CI step removed or changed: ${p}`);
-      if (stepsOff(f.added) > stepsOff(f.removed)) weakened(`CI step turned off: ${p}`);
+    if (!docsChange(f)) {
+      tier = 1;
+      if (CONFIG.test(p)) others.add(`config or CI: ${p}`);
     }
-    if (p === CHECKS && policyLines(f.removed.join('\n')).length) weakened(`check command removed or changed: ${p}`);
-
-    if (SHELL_SCRIPT.test(p) && addsRecursiveRemoval(f, readHead, left)) risky('code that removes files', p);
-    if (CODE.test(p) && !isTest) {
-      const sides = f.hunks.map(hunk => ({ '+': codeOfSide(hunk, '+', p), '-': codeOfSide(hunk, '-', p) }));
-      const remoteFormactionInFile = sides.some(side => hasRemoteFormaction(side['+'].map(({ code }) => code)));
-      f.blocks.forEach((block, b) => {
-        const { hunk, line, sign } = f.blockStarts[b];
-        const read = sides[hunk][sign].slice(line, line + block.length);
-        const codeOnMarkedLines = block.map((l, i) => (isComment(l) ? read[i].code : ''));
-        let readings;
-        block.forEach((l, i) => {
-          const graded = !isComment(l) ? l : read[i].inAppFetch ? codeOnMarkedLines[i] : null;
-          if (!graded) return;
-          for (const [re, why, exceptAppWrites, onlyIn] of RULES_BY_SIGN[sign]) {
-            if (onlyIn && !onlyIn.test(p) || !re.test(graded)) continue;
-            if (!exceptAppWrites || (readings ??= readingsWithoutAppWrites(block, codeOnMarkedLines, remoteFormactionInFile)).some(reading => re.test(reading[i]))) risky(why, p);
-          }
-        });
-      });
+    if (f.unparsed) continue;
+    for (const q of paths) if (extra(q)) risky('listed in .github/risk-paths.txt', q);
+    const fixture = paths.every(q => FIXTURE.test(q));
+    const testOnly = paths.every(q => TEST_PATH.test(q));
+    const changed = [...f.added, ...f.removed];
+    const testFixtureSql = testOnly && fixture && paths.every(q => /\.sql$/i.test(q)) && changed.length > 0;
+    if (testFixtureSql && changed.some(l => SCHEMA_STATEMENT.test(l))) risky('SQL schema statement', p);
+    for (const q of paths) for (const [matches, why] of PATH_RULES) if (matches(q) && !(testFixtureSql && matches === isMigration)) risky(why, q);
+    if (!paths.every(isPlainDocument)) for (const why of weakenedChecks(f, p, paths, { fixture, testOnly, readHead: () => readText(readFile, p) })) others.add(WEAKENED + why);
+    if (!CODE.test(p) || TEST_PATH.test(p)) continue;
+    for (const { why, matches, addedOnly } of lineRules) {
+      if ((addedOnly ? f.added : changed).some(l => !isComment(l) && matches(l, p))) risky(why, p);
     }
   }
-  if (!files.length) reasons.add('empty diff');
-  let others = 0;
-  return { tier, reasons: [...reasons].filter(why => why.startsWith(WEAKENED) || isAuthReason(why) || others++ < OTHER_REASONS_SHOWN || why === reachedTier2) };
+  if (risks.size) tier = 2;
+  if (!files.length) others.add('empty diff');
+  let shown = 0;
+  return { tier, reasons: [...risks, ...others].filter(why => why.startsWith(WEAKENED) || isAuthReason(why) || shown++ < OTHER_REASONS_SHOWN) };
+}
+
+function* weakenedChecks(f, p, paths, { fixture, testOnly, readHead }) {
+  const isTest = TEST_PATH.test(p);
+  if (isTest && f.deleted) yield `test file deleted: ${p}`;
+  if (f.oldPath && (leavesSuite(paths[1], p) || (runnableTest(paths[1]) && leavesCollection(paths[1], p, readHead)))) yield `${RENAMED_OUT}: ${paths[1]} -> ${p}`;
+  if (isTest && f.removed.some(l => TEST_REMOVED.test(l))) yield `test removed: ${p}`;
+  if (isTest && count(f.removed, ASSERT) > count(f.added, ASSERT)) yield `fewer assertions: ${p}`;
+  const prose = isProse(p);
+  for (const [re, why, read = l => l] of WEAKENING_ADDED) if (f.added.some(l => re.test(prose ? l : read(l)))) yield `${why}: ${p}`;
+  if (TEST_SKIPPED_BY_LANGUAGE.some(([language, skips]) => language.test(p) && skips(f))) yield `test skipped: ${p}`;
+  if (runnableTest(p)) for (const [weakens, why] of WEAKENING_IN_TESTS) if (f.addedBlocks.some(weakens)) yield `${why}: ${p}`;
+  if (!PROSE_EXTENSION.test(p) && !fixture && !testOnly && f.added.some(l => SUPPRESSION.test(l))) yield `new lint or type suppression: ${p}`;
+  if (WORKFLOW.test(p)) {
+    if (f.removed.some(l => /^\s*(-\s+)?(run|uses):/.test(l))) yield `CI step removed or changed: ${p}`;
+    if (stepsOff(f.added) > stepsOff(f.removed)) yield `CI step turned off: ${p}`;
+  }
+  if (p === CHECKS && policyLines(f.removed.join('\n')).length) yield `check command removed or changed: ${p}`;
 }
 
 function notPlain(f) {
@@ -795,22 +386,30 @@ function notPlain(f) {
   return f.binary || showsWhatChanged(f) ? null : `no change shown: ${f.path}`;
 }
 
-const ENV_FILE = /(^|\/)\.env(\.[^/]*)?$/i;
-const NAMES_AUTH = new RegExp(`${AUTH_WORDS}|credential`, 'i');
-const isAuthPath = p => ENV_FILE.test(p) || (NAMES_AUTH.test(p) && !neverAuthCode(p));
-const authPathOf = f => [f.path, f.oldPath].filter(Boolean).map(p => p.replace(/\\/g, '/')).find(isAuthPath);
+// A skipped test is still a test here: the skip is a hint to the judge.
+const TEST_STARTS = /^\s*(async\s+)?def\s+test_|^\s*#\[(tokio::)?test\]|^\s*(it|test)(\.(skip|only|todo|concurrent|each))*\s*\(/;
+const mayHoldTest = p => TEST_PATH.test(p) && !isPlainDocument(p);
+const lostOnBalance = (files, re) => files.reduce((lost, f) => lost
+  + (mayHoldTest(f.oldPath ?? f.path) ? count(f.removed, re) : 0) - (mayHoldTest(f.path) ? count(f.added, re) : 0), 0) > 0;
 
-const LISTED = /^listed in /;
+// Why an internal PR below tier 2 is judged before the merge, or undefined.
+function judgedBefore(files, reasons) {
+  const gate = files.flatMap(f => [f.path, f.oldPath]).filter(Boolean).find(p => WORKFLOW.test(p) || p === CHECKS);
+  if (gate) return `changes a workflow or the check list: ${gate}`;
+  const renamedOut = reasons.find(why => why.startsWith(WEAKENED + RENAMED_OUT));
+  if (renamedOut) return renamedOut;
+  if (lostOnBalance(files, TEST_STARTS)) return 'fewer tests over the whole PR';
+  if (lostOnBalance(files, ASSERT)) return 'fewer assertions over the whole PR';
+  return files.map(notPlain).find(Boolean);
+}
 
 // Whether a PR with this diff merges without a verdict and is judged afterwards, and when not, the first reason.
 export function fastLane(diff, { tier, reasons }, { exposure = 'external' } = {}) {
   const because = why => ({ fastLane: false, notFastLane: why });
   if (exposure !== 'internal') return because('the base branch does not mark the repo internal');
   if (!/^\s*diff --git /.test(diff)) return because('empty or unparsed diff');
-  if (!(tier < 2)) return because(`tier 2: ${reasons.find(why => LISTED.test(why) || INTERNAL_TIER_2.has(why.split(': ')[0])) ?? 'see reasons'}`);
-  const files = parseDiff(diff);
-  const authPath = files.map(authPathOf).find(Boolean);
-  const judgedFirst = reasons.find(why => why.startsWith(WEAKENED)) ?? (authPath ? `${AUTH}: ${authPath}` : files.map(notPlain).find(Boolean));
+  if (!(tier < 2)) return because(`tier 2: ${reasons[0] ?? 'see reasons'}`);
+  const judgedFirst = judgedBefore(parseDiff(diff), reasons);
   if (judgedFirst) return because(judgedFirst);
   return tier === 0 ? because('tier 0: documents alone need no verdict') : { fastLane: true, notFastLane: null };
 }

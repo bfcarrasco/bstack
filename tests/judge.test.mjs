@@ -19,7 +19,7 @@ const PR5 = 'https://github.com/o/r/pull/5';
 const GREEN = [{ __typename: 'CheckRun', name: 'check', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 const CODE_DIFF = 'diff --git a/app/main.py b/app/main.py\n--- a/app/main.py\n+++ b/app/main.py\n+x = 1\n';
 const DATA_DIFF = 'diff --git a/app/db.py b/app/db.py\n--- a/app/db.py\n+++ b/app/db.py\n+conn.execute("DELETE FROM orders")\n';
-const OUTBOUND_DIFF = 'diff --git a/app/notify.py b/app/notify.py\n--- a/app/notify.py\n+++ b/app/notify.py\n+httpx.post(url, json=payload)\n';
+const WRITE_DIFF = 'diff --git a/app/store.py b/app/store.py\n--- a/app/store.py\n+++ b/app/store.py\n+conn.execute("UPDATE rows SET a = 1")\n';
 const DOCS_DIFF = 'diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n+more words\n';
 const NOT_FOUND = () => new Error('gh: Not Found (HTTP 404)');
 
@@ -115,13 +115,12 @@ test('#254: the reviewer and adversary agents and the interrogate skill are gone
 });
 
 // GitHub as the merge gate and the guard read it.
-function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposure = NOT_FOUND, commits = [], issues = {} } = {}) {
+function github({ diff = CODE_DIFF, comments = [], riskPaths = NOT_FOUND, exposure = NOT_FOUND, commits = [] } = {}) {
   const calls = [];
   const gh = (_cwd, args) => {
     calls.push(args);
     const end = String(args.at(-1));
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR5, headRefOid: SHA, baseRefName: 'main', state: 'OPEN', statusCheckRollup: GREEN, comments });
-    if (args[0] === 'issue' && args[1] === 'view') { const issue = issues[args[2]]; if (!issue) throw NOT_FOUND(); return JSON.stringify(issue); }
     if (isStatusRead(args)) return resultStatuses(comments, PR5, args);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     const policy = value => { if (typeof value === 'function') throw value(); return value; };
@@ -190,8 +189,8 @@ test('the judge starts on opus for tier 2 and risk paths, on sonnet otherwise, w
   assert.equal(startJudge({ diff: CODE_DIFF }), 'sonnet');
   assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'opus'), 'sonnet');
   assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'haiku'), 'opus');
-  assert.equal(startJudge({ diff: OUTBOUND_DIFF }), 'opus');
-  assert.equal(startJudge({ diff: OUTBOUND_DIFF, exposure: 'internal\n' }), 'sonnet', 'an internal repo lowers an outbound call to tier 1');
+  assert.equal(startJudge({ diff: WRITE_DIFF }), 'opus');
+  assert.equal(startJudge({ diff: WRITE_DIFF, exposure: 'internal\n' }), 'sonnet', 'an internal repo lowers SQL that writes to tier 1');
   assert.equal(startJudge({ diff: DATA_DIFF, exposure: 'internal\n' }), 'opus', 'but not a deletion');
   assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'sonnet'), null, 'the model the table gives starts');
   assert.equal(startJudge({ diff: DATA_DIFF }, 'PR 5 in o/r', 'opus'), null);
@@ -203,77 +202,13 @@ test('a judge whose PR cannot be read or named starts on opus', () => {
   assert.equal(startJudge({ diff: '' }), 'opus');
 });
 
-const startWorker = (opts, prompt, model) => askedModel({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt, ...(model ? { model } : {}) }, cwd: '/repo' }, github(opts).d);
-const ticket = tier => ({ body: `## What to build\nX.\n\nExpected tier: ${tier}\n`, url: 'https://github.com/o/r/issues/12' });
-
-test('#132: a worker builds on sonnet for an expected tier 0-1 ticket in an internal repo, else on the session model', () => {
-  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
-  assert.equal(startWorker(internal, 'Build #12.'), 'sonnet');
-  assert.equal(startWorker({ ...internal, issues: { 12: ticket(0) } }, 'Build ticket #12 in o/r.'), 'sonnet');
-  const session = [
-    [{ ...internal, issues: { 12: ticket(2) } }, 'Build #12.'],
-    [{ issues: { 12: ticket(1) } }, 'Build #12.'],
-    [{ exposure: 'external\n', issues: { 12: ticket(1) } }, 'Build #12.'],
-    [{ exposure: () => new Error('HTTP 502'), issues: { 12: ticket(1) } }, 'Build #12.'],
-    [{ ...internal, issues: { 12: { body: 'No tier.', url: 'https://github.com/o/r/issues/12' } } }, 'Build #12.'],
-    [internal, 'Build #13.'],
-    [internal, 'Build #13, see also #12.'],
-    [internal, 'Build https://github.com/o/r/pull/12.'],
-  ];
-  for (const [opts, prompt] of session) {
-    assert.equal(startWorker(opts, prompt), null, `${prompt} keeps the session model`);
-  }
-});
-
-test('#238: a worker builds on sonnet only when every ticket it references, by #n or issue URL, is tier 0-1', () => {
-  const internal = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(1), 14: ticket(0) } };
-  const prompts = ['Build #12, see also #14.', 'After #14 merges, build #12.', 'Build https://github.com/o/r/issues/12.',
-    'Build https://github.com/o/r/issues/12#issuecomment-99.', 'Build https://github.com/o/r/issues/12/ now.', 'Build o/r#12 after #14 merges.'];
-  for (const prompt of prompts) assert.equal(startWorker(internal, prompt), 'sonnet', prompt);
-  const high = { exposure: 'internal\n', issues: { 1: ticket(0), 12: ticket(2), 14: ticket(0) } };
-  for (const prompt of ['After #14 merges, build #12.', 'Step #1: build #12.', 'Build https://github.com/o/r/issues/14 and #12.']) {
-    assert.equal(startWorker(high, prompt), null, `${prompt} keeps the session model: #12 is tier 2`);
-  }
-  for (const prompt of ['Build #12, see also PR #15.', 'Build #12; the button is #333.']) {
-    assert.equal(startWorker(internal, prompt), null, `${prompt} keeps the session model: a reference that is not a readable ticket`);
-  }
-  assert.equal(startWorker(internal, 'Build the thing.'), null, 'no reference keeps the session model');
-  assert.equal(startWorker(internal, 'Build #12.', 'haiku'), null, 'a model the caller names is kept');
-});
-
-test('#238: a worker prompt with many references makes a bounded number of gh calls', () => {
-  const issues = Object.fromEntries(Array.from({ length: 60 }, (_, k) => [100 + k, ticket(0)]));
-  const many = (extra, prompt) => {
-    const { d, calls } = github({ exposure: 'internal\n', issues: { 12: ticket(1), ...issues, ...extra } });
-    const out = askedModel({ tool_name: 'Task', tool_input: { subagent_type: 'bstack:worker', prompt }, cwd: '/repo' }, d);
-    return { model: out, calls: calls.length };
-  };
-  const pasted = `Build #12. Context: ${Array.from({ length: 60 }, (_, k) => `#${100 + k}`).join(' ')}`;
-  const long = many({}, pasted);
-  assert.equal(long.model, null, 'more references than the cap keep the session model');
-  assert.ok(long.calls <= 10, `${long.calls} gh calls for 61 references`);
-  const mixed = many({ 13: ticket(2) }, 'Build #13, then #12, #14 and #15.');
-  assert.equal(mixed.model, null);
-  assert.equal(mixed.calls, 2, 'a tier-2 first reference stops the lookups after its own two reads');
-  const same = many({}, 'Build #12, #100 and #101.');
-  assert.equal(same.model, 'sonnet');
-  assert.equal(same.calls, 4, 'one issue read per reference and one exposure read for the repo');
-});
-
 test('other agents start unchanged and read nothing', () => {
   const { d, calls } = github({});
-  for (const type of ['Explore', 'bstack:reviewer', 'bstack:adversary', 'general-purpose', undefined]) {
+  for (const type of ['Explore', 'bstack:reviewer', 'bstack:adversary', 'general-purpose', 'judge', 'acme:judge', 'bstack:judges', undefined]) {
     assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'PR 5 in o/r, #12', model: 'haiku' }, cwd: '/repo' }, d), null);
   }
   assert.equal(askedModel({ tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: '/repo' }, d), null);
   assert.deepEqual(calls, []);
-});
-
-test('the model choice is one table: judge rows by tier and risk path, worker rows by expected tier and exposure', () => {
-  assert.deepEqual(Object.keys(MODEL_TABLE).sort(), ['judge', 'lane', 'worker']);
-  assert.deepEqual(MODEL_TABLE.judge.map(r => r.model), ['opus', 'opus', 'opus', 'sonnet', 'sonnet']);
-  assert.equal(MODEL_TABLE.judge.at(-1).needed, false);
-  assert.equal(MODEL_TABLE.worker.at(-1).model, null);
 });
 
 test('#227: a workflow stage asks the same table for the model on the command line', async () => {
@@ -282,75 +217,14 @@ test('#227: a workflow stage asks the same table for the model on the command li
   assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: DATA_DIFF }), 'opus');
   assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: CODE_DIFF }), 'sonnet');
   assert.equal(ask(['judge', '5', '-R', 'o/r'], { diff: DOCS_DIFF }), 'none: this change needs no judge. Start none and run land');
-  assert.equal(ask(['worker', '12', '-R', 'o/r'], { exposure: 'internal\n', issues: { 12: ticket(1) } }), 'sonnet');
-  assert.equal(ask(['worker', '12'], { issues: { 12: ticket(1) } }), 'session');
-  for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r'], ['worker', '12', '-R', 'o/r', 'x']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
+  for (const args of [[], ['judge', '5'], ['judge', 'x', '-R', 'o/r'], ['builder', '5', '-R', 'o/r'], ['worker', '12', '-R', 'o/r'], ['lane', 'research'], ['judge', '5', '-R', 'o/r', 'x']]) assert.throws(() => ask(args, {}), /usage: model\.mjs/);
 });
 
-test('#321: a lane starts on the model and effort of its kind, a build lane on the worker row', async () => {
-  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
-  const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
-  const internal = tier => ({ exposure: 'internal\n', issues: { 12: ticket(tier) } });
-  assert.deepEqual(lane(['mechanical']), { model: 'haiku', effort: 'low' });
-  assert.deepEqual(lane(['research']), { model: 'sonnet', effort: 'medium' });
-  assert.deepEqual(lane(['mechanical', '12', '-R', 'o/r'], internal(2)), { model: 'haiku', effort: 'low' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(1)), { model: 'sonnet', effort: 'medium' });
-  assert.deepEqual(lane(['build', '12'], { issues: { 12: ticket(1) } }), { model: 'session', effort: 'medium' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r'], internal(2)), { model: 'session', effort: 'medium' });
-  assert.deepEqual(lane(['build']), { model: 'session', effort: 'medium' }, 'no ticket, no known tier');
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '2'], internal(1)), { model: 'fable', effort: 'high' });
-  assert.deepEqual(lane(['build', '--failed', '3']), { model: 'fable', effort: 'high' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(1)), { model: 'sonnet', effort: 'high' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '1'], internal(2)), { model: 'session', effort: 'high' });
-  assert.deepEqual(lane(['build', '12', '-R', 'o/r', '--failed', '2'], internal(2)), { model: 'fable', effort: 'high' });
-  for (const kind of ['research', 'mechanical']) assert.notEqual(lane([kind, '--failed', '5']).model, 'fable', `${kind} never gets the strongest model`);
-});
-
-test('#321: only a build lane with two failed lanes selects the strongest model, and the lane rows set every effort', () => {
-  const strongest = MODEL_TABLE.lane.filter(r => r.model === 'fable');
-  assert.deepEqual(strongest, [{ kind: 'build', failedLanes: { min: 2 }, model: 'fable', effort: 'high' }]);
-  for (const role of ['judge', 'worker']) assert.ok(MODEL_TABLE[role].every(r => r.model !== 'fable'));
-  assert.ok(MODEL_TABLE.lane.every(r => ['low', 'medium', 'high'].includes(r.effort)));
-});
-
-test('#321: an unknown kind, bad arguments or a ticket that cannot be read exit with the usage line', async () => {
-  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
-  const ask = args => modelOf(['lane', ...args], github({ issues: { 12: ticket(1) } }).d, '/repo');
-  for (const args of [[], ['review'], ['build', 'x'], ['build', '12', '-R'], ['build', '-R', 'o/r', 'x'], ['build', '--failed'], ['build', '--failed', 'two'], ['build', '12', '13'], ['build', '12', '-R', 'o/r', '13']]) {
-    assert.throws(() => ask(args), /usage: model\.mjs/, JSON.stringify(args));
-  }
-  assert.throws(() => ask(['build', '13', '-R', 'o/r']), /cannot read ticket o\/r#13[\s\S]*usage: model\.mjs/);
-});
-
-test('#635: a lane given -R without an issue answers as without -R, and the issue may stand before or after -R', async () => {
-  const { modelOf } = await import('../plugins/bstack/scripts/model.mjs');
-  const lane = (args, opts = {}) => JSON.parse(modelOf(['lane', ...args], github(opts).d, '/repo'));
-  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
-  for (const kind of ['build', 'research', 'mechanical']) {
-    assert.deepEqual(lane([kind, '-R', 'o/r']), lane([kind]), kind);
-    assert.deepEqual(lane([kind, '-R', 'o/r', '--failed', '2']), lane([kind, '--failed', '2']), kind);
-    assert.deepEqual(lane([kind, '-R', 'o/r', '12'], internal), lane([kind, '12', '-R', 'o/r'], internal), kind);
-  }
-  assert.deepEqual(lane(['build', '-R', 'o/r', '12'], internal), { model: 'sonnet', effort: 'medium' });
+test('#333: a repeated flag exits 2 and the message names the flag', () => {
   const script = fileURLToPath(new URL('../plugins/bstack/scripts/model.mjs', import.meta.url));
-  const cli = spawnSync(process.execPath, [script, 'lane', 'research', '-R', 'o/r'], { encoding: 'utf8' });
-  assert.equal(cli.status, 0, cli.stderr);
-  assert.deepEqual(JSON.parse(cli.stdout), { model: 'sonnet', effort: 'medium' });
-});
-
-test('#333: a repeated flag exits 2 and the message names the flag, whatever its second value', () => {
-  const script = fileURLToPath(new URL('../plugins/bstack/scripts/model.mjs', import.meta.url));
-  for (const [flag, args] of [
-    ['--failed', ['lane', 'build', '--failed', '1', '--failed', '2']],
-    ['--failed', ['lane', 'build', '--failed', '1', '--failed', 'two']],
-    ['-R', ['lane', 'build', '12', '-R', 'o/r', '-R', 'o/r']],
-    ['-R', ['judge', '5', '-R', 'o/r', '-R', 'o/r']],
-  ]) {
-    const { status, stdout, stderr } = spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
-    assert.equal(status, 2, args.join(' '));
-    assert.equal(stdout, '');
-    assert.ok(stderr.startsWith(`${flag} is repeated\nusage: model.mjs`), stderr);
-  }
+  const { status, stdout, stderr } = spawnSync(process.execPath, [script, 'judge', '5', '-R', 'o/r', '-R', 'o/r'], { encoding: 'utf8' });
+  assert.deepEqual([status, stdout], [2, '']);
+  assert.ok(stderr.startsWith('-R is repeated\nusage: model.mjs'), stderr);
 });
 
 test('PR 267 F3: a judge on a tier 0 PR starts on the smaller model, and the gate still asks no verdict', () => {
@@ -376,15 +250,6 @@ test('PR 267 round 4: after three blocking rounds a judge FAIL stops for the own
   }
 });
 
-test('PR 267 round 4: only bstack:judge and bstack:worker get a model from the table', () => {
-  const { d, calls } = github({ diff: DATA_DIFF, exposure: 'internal\n', issues: { 12: ticket(1) } });
-  for (const type of ['worker', 'judge', 'acme:worker', 'acme:judge', 'bstack:workers']) {
-    assert.equal(decide({ tool_name: 'Agent', tool_input: { subagent_type: type, prompt: 'Build #12.' }, cwd: '/repo' }, d), null, type);
-  }
-  assert.deepEqual(calls, []);
-  assert.equal(askedModel({ tool_name: 'Agent', tool_input: { subagent_type: 'bstack:worker', prompt: 'Build #12.' }, cwd: '/repo' }, d), 'sonnet');
-});
-
 test('PR 267 round 5 F1: the stop hook records the tier of the judged change in the judge status', () => {
   const judgeHook = diff => {
     const calls = [];
@@ -404,13 +269,6 @@ test('PR 267 round 5 F1: the stop hook records the tier of the judged change in 
   assert.equal(judgeHook(DATA_DIFF), 'description=PASS tier=2 pr=5');
   assert.equal(judgeHook(CODE_DIFF), 'description=PASS tier=1 pr=5');
   assert.equal(judgeHook(''), 'description=PASS pr=5', 'an unreadable diff records no tier');
-});
-
-test('PR 267 round 5 F2: a model the caller names for a worker wins; for a judge the table wins', () => {
-  const internal = { exposure: 'internal\n', issues: { 12: ticket(1) } };
-  for (const model of ['fable', 'haiku', 'opus', 'sonnet']) assert.equal(startWorker(internal, 'Build #12.', model), null, model);
-  assert.equal(startWorker({ ...internal, issues: { 12: ticket(2) } }, 'Build #12.', 'haiku'), null);
-  assert.equal(startJudge({ diff: CODE_DIFF }, 'PR 5 in o/r', 'fable'), 'sonnet');
 });
 
 test('#522: a judge on a wrong or missing model or a wrong effort is refused with the values to name, and the same call with them starts', () => {

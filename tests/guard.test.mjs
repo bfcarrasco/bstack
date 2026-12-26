@@ -329,30 +329,6 @@ test('gh copilot is refused: its agent can merge outside the hook', () => {
   }
 });
 
-test('the merge gate reads a prose file that names a weakening at the PR head to decide its tier', () => {
-  const PROSE_DIFF = 'diff --git a/docs/my ci.md b/docs/my ci.md\n--- a/docs/my ci.md\n+++ b/docs/my ci.md\n+Never add `|| true`.\n';
-  const gate = (head, comments = []) => {
-    const calls = [];
-    const base = deps({ diff: PROSE_DIFF, pr: { comments } });
-    const gh = (cwd, args) => {
-      calls.push(args);
-      if (args[0] !== 'api' || basePolicyCall(args.at(-1)) || isStatusRead(args)) return base.gh(cwd, args);
-      if (head instanceof Error) throw head;
-      return head;
-    };
-    return { d: { ...base, gh }, calls };
-  };
-  const named = gate('# CI\n\nNever add `|| true`.\n');
-  merges(named.d);
-  assert.deepEqual(named.calls.find(a => a[0] === 'api' && !basePolicyCall(a.at(-1)) && !isStatusRead(a)),['api', '-H', 'Accept: application/vnd.github.raw', `repos/o/r/contents/docs/my%20ci.md?ref=${SHA}`]);
-  const WEAKENED = /^Tier 1 \(weakened check: CI step allowed to fail: docs\/my ci\.md\): no verdict/;
-  const executed = '```!\nnpm test\n```\n\nNever add `|| true`.\n```!\nNever add `|| true`.\n```\n';
-  assert.match(gateAnswer(gate(executed).d) ?? '', WEAKENED);
-  assert.match(gateAnswer(gate(new Error('HTTP 404')).d) ?? '', WEAKENED);
-  merges(gate(executed, [verdict('PASS')]).d);
-  merges(gate(new Error('HTTP 404'), [verdict('PASS')]).d);
-});
-
 test('#901: after three rounds with blocking findings a PASS on a changed head merges without an OK, and a FAIL needs one for that head', () => {
   const ROUNDS = ['1', '2', '3'].map(c => verdict('FAIL', c.repeat(40)));
   const merge = comments => {

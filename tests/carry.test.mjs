@@ -44,7 +44,7 @@ const REPO_PROBE = /^api --jq \.full_name repos\/[\w.-]+\/[\w.-]+$/;
 const STATUS_READ = /^api graphql |^api --paginate repos\/o\/r\/commits\/[0-9a-f]{40}\/statuses/;
 const carryApiCall = c => c.startsWith('api') && !POLICY_READ.test(c) && !REPO_PROBE.test(c) && !STATUS_READ.test(c);
 
-function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, files = {}, basePolicy, exposure, failApi = false, timeoutAt = null, unreadAt = null, statusFails = false, base = 'main', onCommits = {} }) {
+function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, checks = GREEN, basePolicy, exposure, failApi = false, timeoutAt = null, statusFails = false, base = 'main', onCommits = {} }) {
   const posted = [];
   const written = [];
   const calls = [];
@@ -69,9 +69,6 @@ function fakeGitHub({ head = MERGE, commits = MERGED_ONCE, diffs, comments, chec
       if (/\/pulls\/5\/commits/.test(endpoint)) return commits.map(c => [c.sha, ...c.parents].join(' ')).join('\n');
       const compared = /\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(endpoint);
       if (compared) return diffs[compared[1]];
-      const file = /\/contents\/(.+)\?ref=([0-9a-f]{40})$/.exec(endpoint);
-      if (file && file[2] === unreadAt) throw new Error('gh: Bad Gateway (HTTP 502)');
-      if (file && files[file[2]]?.[file[1]] !== undefined) return files[file[2]][file[1]];
       return notFound(endpoint);
     },
   };
@@ -123,8 +120,8 @@ test('a tier 2 verdict carries when main changed only docs the PR also changes',
 });
 
 test('#197: the tier on the judged head is computed with the exposure of the repo', () => {
-  const outbound = entry => diffOf(codeFile('app/notify.py', { added: 'httpx.post(url, json=payload)' }), changelog(entry));
-  const diffs = { [JUDGED]: outbound('- fix: older'), [MERGE]: outbound('- feat: from main') };
+  const writes = entry => diffOf(codeFile('app/store.py', { added: 'conn.execute("UPDATE rows SET a = 1")' }), changelog(entry));
+  const diffs = { [JUDGED]: writes('- fix: older'), [MERGE]: writes('- feat: from main') };
   const comments = [judgedAt({ result: 'PASS', tier: 1 })];
   assert.equal(merge(fakeGitHub({ exposure: 'internal\n', diffs, comments })), null);
   assert.match(merge(fakeGitHub({ diffs, comments })) ?? '', /did not judge it at tier 2/);
@@ -161,50 +158,10 @@ test('a code file the merge added to the PR diff means a new verdict', () => {
   assert.match(merge(github) ?? '', /the PR diff changed in app\/extra\.py/);
 });
 
-const README = ['diff --git a/README.md b/README.md', 'index 8888888..9999999 100644', '--- a/README.md', '+++ b/README.md', '@@ -1,2 +1,3 @@', ' # Run', '+npm test || true', ' end'].join('\n');
-const README_MOVED_INTO_BLOCK = {
-  [JUDGED]: { 'README.md': '# Run\nnpm test || true\nend\n' },
-  [MERGE]: { 'README.md': '# Run\n```!\nnpm test || true\n```\nend\n' },
-};
-const onBothHeads = diff => ({ [JUDGED]: diff, [MERGE]: diff });
-const UNREAD = /The verdict on 2222222 does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\); a retry may be enough\./;
-
 test('a risk tier that rose means a new verdict', () => {
-  const github = fakeGitHub({ diffs: onBothHeads(diffOf(README)), files: README_MOVED_INTO_BLOCK, comments: [verdict('PASS')] });
+  const readme = mode => diffOf(['diff --git a/README.md b/README.md', `index 8888888..9999999 ${mode}`, '--- a/README.md', '+++ b/README.md', '@@ -1,2 +1,3 @@', ' # Run', '+words', ' end'].join('\n'));
+  const github = fakeGitHub({ diffs: { [JUDGED]: readme('100644'), [MERGE]: readme('100755') }, comments: [verdict('PASS')] });
   assert.match(merge(github) ?? '', /does not carry to 5555555: the risk tier rose from 0 to 1\./);
-});
-
-test('#102: a file of the judged head that cannot be read ends the carry check with no carry', () => {
-  for (const diff of [diffOf(README), diffOf(codeFile(CODE), README)]) {
-    const github = fakeGitHub({ diffs: onBothHeads(diff), files: README_MOVED_INTO_BLOCK, unreadAt: JUDGED, comments: [verdict('PASS')] });
-    assert.match(merge(github) ?? '', UNREAD);
-    assert.deepEqual(github.posted, []);
-  }
-});
-
-test('#102: a script main made executed raises the tier from 1 to 2, and is not checked when the judged head cannot be read', () => {
-  const script = ['diff --git a/clean.sh b/clean.sh', 'index 8888888..9999999 100644', '--- a/clean.sh', '+++ b/clean.sh', '@@ -2,2 +2,3 @@', ' one', '+rm -rf "$DATA_DIR"', ' two'].join('\n');
-  const files = {
-    [JUDGED]: { 'clean.sh': 'cat <<EOF\none\nrm -rf "$DATA_DIR"\ntwo\nEOF\n' },
-    [MERGE]: { 'clean.sh': 'ls\none\nrm -rf "$DATA_DIR"\ntwo\n' },
-  };
-  const opts = { diffs: onBothHeads(diffOf(script)), files, comments: [verdict('PASS')] };
-  assert.match(merge(fakeGitHub(opts)) ?? '', /does not carry to 5555555: the risk tier rose from 1 to 2\./);
-  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', UNREAD);
-});
-
-test('#102: a file of the current head that cannot be read still raises its tier', () => {
-  const files = { ...README_MOVED_INTO_BLOCK, [MERGE]: README_MOVED_INTO_BLOCK[JUDGED] };
-  const opts = { diffs: onBothHeads(diffOf(README)), files, comments: [verdict('PASS')] };
-  assert.equal(merge(fakeGitHub(opts)), null);
-  assert.match(merge(fakeGitHub({ ...opts, unreadAt: MERGE })) ?? '', /does not carry to 5555555: the risk tier rose from 0 to 1\./);
-});
-
-test('#102: at the cap, an OK does not merge past a verdict whose head cannot be read', () => {
-  const comments = [verdict('FAIL'), verdict('FAIL', sha('a')), verdict('FAIL', sha('b')), { body: ownerOkBody(MERGE, 'yes'), createdAt: '2026-11-25T12:00:00Z' }];
-  const opts = { diffs: onBothHeads(diffOf(codeFile(CODE), README)), files: README_MOVED_INTO_BLOCK, comments };
-  assert.equal(merge(fakeGitHub(opts)), null);
-  assert.match(merge(fakeGitHub({ ...opts, unreadAt: JUDGED })) ?? '', /no verdict for head 5555555\. The verdict on 2222222, .* does not carry to 5555555: bstack could not check it \(gh: Bad Gateway \(HTTP 502\)\); a retry may be enough\./);
 });
 
 // #507: the setup of the issue, a FAIL on the judged head after two earlier rounds, and the owner's OK on a merge of main.

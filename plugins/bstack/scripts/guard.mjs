@@ -3,7 +3,7 @@
 // in prose cannot hold: pushes to the default branch, skipped hooks, force-pushes, merges outside land.mjs,
 // hand-written statuses, cargo builds into a shared target dir without the target lock.
 // Exit 2 with a message that names the right alternative. It never changes a call: auto mode refuses one
-// whose input changed after its review (#522). So a judge or worker that does not name the model from
+// whose input changed after its review (#522). So a judge that does not name the model from
 // MODEL_TABLE is refused with that model.
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -14,12 +14,12 @@ import { prRefs } from './lib/verdicts.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { cargoSubcommand } from './lib/cargo.mjs';
 import { prRisk } from './lib/merge-gate.mjs';
-import { roleOf, rowFor } from './lib/models.mjs';
-import { EXPOSURE, exposureOf } from './risk-tier.mjs';
+import { rowFor } from './lib/models.mjs';
 import { isMain } from './lib/is-main.mjs';
 
 const DEFAULT_BRANCH = /^(main|master)$/;
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
+const JUDGE = 'bstack:judge';
 const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
 const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: once no lane runs on this machine, set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json, and say so. A new session then has the tool.';
 
@@ -48,19 +48,16 @@ export function decide(input, deps) {
   return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd }, deps));
 }
 
-// A judge names the table's model, and no other effort than the table's: without one the agent file gives
-// it. A worker names the table's model or, as a cost choice, any other.
+// A judge names the table's model, and no other effort than the table's: without one the agent file gives it.
 function modelRule({ subagent_type: type, prompt, model, effort }, cwd, deps) {
-  const role = roleOf(type);
-  if (!role || (role === 'worker' && model)) return null;
-  const row = agentRow(role, String(prompt ?? ''), cwd, deps);
+  if (type !== JUDGE) return null;
+  const row = judgeRow(String(prompt ?? ''), cwd, deps);
   const name = [
     row?.model && model !== row.model && `model: "${row.model}"`,
     row?.effort && effort && effort !== row.effort && `effort: "${row.effort}"`,
   ].filter(Boolean).join(', ');
   if (!name) return null;
-  const choice = role === 'worker' ? ' Another model named on purpose also starts.' : '';
-  return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.${choice}`;
+  return `bstack's model table decides what ${type} runs on, and this call does not match it. Nothing was started. Make the same call again with ${name} and everything else unchanged.`;
 }
 
 function shellRule({ command, cwd: start }, deps) {
@@ -82,25 +79,8 @@ const singlePr = prompt => {
   return named.size === 1 ? [...named.values()][0] : null;
 };
 
-// The MODEL_TABLE row for a judge or worker started with this prompt, or null when none applies.
-export const agentRow = (role, prompt, cwd, deps) => (role === 'judge' ? rowFor(role, judgeFacts(prompt, cwd, deps)) : workerRow(prompt, cwd, deps));
-
-const MAX_TICKET_REFS = 5;
-
-function workerRow(prompt, cwd, deps) {
-  const sessionRow = rowFor('worker', {});
-  const refs = [...new Map([...prompt.matchAll(TICKET_REF)].map(m => [`${m[1] ?? m[3] ?? ''}#${m[2] ?? m[4]}`, m])).values()];
-  if (!refs.length || refs.length > MAX_TICKET_REFS) return sessionRow;
-  const exposures = new Map();
-  const exposureOfRepo = repo => exposures.get(repo) ?? exposures.set(repo, repoExposure(repo, cwd, deps)).get(repo);
-  let first = null;
-  for (const ref of refs) {
-    const row = rowFor('worker', workerFacts(ref, cwd, deps, exposureOfRepo));
-    if (row === sessionRow || (first && row !== first)) return sessionRow;
-    first ??= row;
-  }
-  return first;
-}
+// The MODEL_TABLE row for a judge started with this prompt.
+export const judgeRow = (prompt, cwd, deps) => rowFor('judge', judgeFacts(prompt, cwd, deps));
 
 function judgeFacts(prompt, cwd, deps) {
   const named = singlePr(prompt);
@@ -113,33 +93,6 @@ function judgeFacts(prompt, cwd, deps) {
   } catch {
     return { unknown: true };
   }
-}
-
-const TICKET_REF = /https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b|(?:\b([\w.-]+\/[\w.-]*\w))?#(\d+)\b/g;
-const EXPECTED_TIER = /^Expected tier:\s*([0-2])\b/m;
-
-function repoExposure(repo, cwd, deps) {
-  try {
-    return exposureOf(deps.gh(cwd, ['api', '-H', 'Accept: application/vnd.github.raw', `repos/${repo}/contents/${EXPOSURE}`]));
-  } catch {
-    return 'external';
-  }
-}
-
-function workerFacts(ref, cwd, deps, exposureOfRepo) {
-  try {
-    return ticketFacts(ref[2] ?? ref[4], ref[1] ?? ref[3], cwd, deps, exposureOfRepo);
-  } catch {
-    return {};
-  }
-}
-
-// The expected tier and the exposure of a ticket's repo; throws when the ticket cannot be read.
-export function ticketFacts(number, repo, cwd, deps, exposureOfRepo = home => repoExposure(home, cwd, deps)) {
-  const issue = JSON.parse(deps.gh(cwd, ['issue', 'view', number, ...(repo ? ['-R', repo] : []), '--json', 'body,url']));
-  const expectedTier = Number(EXPECTED_TIER.exec(String(issue.body ?? ''))?.[1] ?? NaN);
-  const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+$/.exec(String(issue.url ?? ''))?.[1];
-  return { expectedTier, exposure: home ? exposureOfRepo(home) : 'external' };
 }
 
 const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => os.tmpdir() };
