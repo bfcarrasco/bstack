@@ -5,7 +5,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT } from './shell.mjs';
-import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, readFindings, resultOn, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
+import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, newestOn, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, readFindings, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, prMergeInChain, sameChange, whyMergeBase } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -211,7 +211,7 @@ export function openFail(pr, { diffAt, isDocs, reportOf }) {
   const head = pr.headRefOid;
   if (!pr.results.some(r => r.result === 'FAIL')) return null;
   const sameDiff = r => r.sha === head || !sameChange(diffAt(r.sha), diffAt(head), isDocs).changed.length;
-  const decided = pr.results.filter(r => r.result && r.result !== 'UNPROVEN').sort((a, b) => a.at - b.at || (a.result === 'FAIL') - (b.result === 'FAIL'));
+  const decided = pr.results.filter(r => r.result).sort((a, b) => a.at - b.at || (a.result === 'FAIL') - (b.result === 'FAIL'));
   const newest = decided.findLast(sameDiff);
   if (newest?.result === 'FAIL') return newest;
   let open = [];
@@ -349,7 +349,7 @@ const shortList = paths => paths.slice(0, 3).join(', ') + (paths.length > 3 ? ` 
 function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
   const head = pr.headRefOid;
   const base = pr.baseRefName;
-  const own = resultOn(pr.results, head);
+  const own = newestOn(pr.results, head);
   if (own) return { result: own, from: head };
   const judged = new Set(pr.results.filter(r => r.result).map(r => r.sha));
   if (!judged.size) return { result: null };
@@ -371,7 +371,7 @@ function carrier(pr, risk, { cwd, deps, repo, extraPaths, exposure, diffAt }) {
     if (!from) return { result: null, note: ` ${named}: the commits after it are not only merges of ${base}.` };
     const refused = refusedFor(from);
     if (refused) return { result: null, note: ` The verdict on ${from.slice(0, 7)} does not carry to ${head.slice(0, 7)}: ${refused}.` };
-    return { result: resultOn(pr.results, from), from };
+    return { result: newestOn(pr.results, from), from };
   } catch (e) {
     return { result: null, unread: e, note: ` ${named}: bstack could not check it (${firstLine(e)}); ${e.cutOff ? 'no retry helps' : 'a retry may be enough'}.` };
   }

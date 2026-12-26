@@ -449,6 +449,20 @@ test('PR 923 F1: after three FAILs an UNPROVEN on a merge of main still gives th
   assert.match(answer.question, /could not run this proof here: a phone/);
 });
 
+test('PR 923 F3: an UNPROVEN that withdraws the disputed finding leaves land the question about the missing proof', async () => {
+  const { w } = await opened();
+  w.end('success', '1 command passed');
+  w.hub.reports[71] = commentBody({ result: 'FAIL', tier: 1, blocking: 1 }, w.head(), reportWith([FINDING]));
+  w.judge('FAIL tier=1 blocking=1', w.head(), '', 71);
+  w.tick(1000);
+  w.hub.reports[72] = commentBody({ result: 'UNPROVEN', tier: 1, missing: 'a phone' }, w.head(), reportWith([WITHDRAWN]));
+  w.judge('UNPROVEN tier=1 missing=a phone', w.head(), '', 72);
+  assert.deepEqual(brief(await w.land()), ['owner', 'unproven']);
+  w.tick(1000);
+  w.judge('PASS tier=1');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
 test('#901: a second judge of a disputed FAIL on the same version clears it only when its report names the finding', async () => {
   for (const [ruled, expected] of [[[], ['fix', 'judged-fail']], [[WITHDRAWN], ['done', 'merged']]]) {
     const { w } = await opened();

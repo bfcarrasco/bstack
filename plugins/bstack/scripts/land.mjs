@@ -32,7 +32,7 @@ import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, u
 import { ciState, commentText, diffReader, judgedResults, openFail, whyLooser } from './lib/merge-gate.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
-import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, resultOn, unprovenText } from './lib/verdicts.mjs';
+import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, newestOn, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, unprovenText } from './lib/verdicts.mjs';
 import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
 
@@ -231,7 +231,7 @@ function verdictOf(ctx, deps) {
   const results = judgedResults(pr, ctx.repo, gh);
   const judged = new Set(results.filter(r => r.result).map(r => r.sha));
   const from = judged.size ? carriedFrom(ctx, sha => judged.has(sha), deps) : null;
-  const latest = from && resultOn(results, from);
+  const latest = from && newestOn(results, from);
   const passed = /^PASS/.test(latest?.result ?? '');
   const everBlocked = results.some(r => r.result && !/^PASS/.test(r.result));
   if (!latest && ctx.risk.fastLane && !everBlocked) return { needed: false };

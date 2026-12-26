@@ -75,6 +75,19 @@ test('PR 923 F1, F2: an UNPROVEN after three FAILs names the FAIL that is still 
   assert.equal(merge({ ...world, comments: [...comments, { body: ownerOkBody(HEAD, 'yes'), createdAt: day(23) }] }), null);
 });
 
+test('PR 923 F3: a ruling by number counts also in an UNPROVEN, so the gate and the list for the next judge agree on what is open', () => {
+  const ruled = findings => ({ id: ids++, body: commentBody({ result: 'UNPROVEN', tier: 1, missing: 'a phone' }, HEAD, reportWith(findings)), createdAt: day(11) });
+  const withdrawn2 = { ...F2, blocks: 'no', reason: 'The header row is there.' };
+  const cases = [[[WITHDRAWN, withdrawn2], []], [[WITHDRAWN], ['F2']], [[], ['F1', 'F2']]];
+  for (const [rulings, open, failedOn] of [OLD, HEAD].flatMap(sha => cases.map(c => [...c, sha]))) {
+    const comments = [report('FAIL', [F1, F2], failedOn, day(10)), ruled(rulings)];
+    assert.deepEqual(postedFindings(comments).open.map(f => f.id), open);
+    assert.match(merge({ comments }) ?? '', open.length ? new RegExp(`verdict for ${failedOn.slice(0, 7)} is FAIL`) : /is UNPROVEN/);
+    const passed = merge({ comments: [...comments, report('PASS', [], HEAD, day(12))] });
+    assert.equal(passed === null, !open.length, `open: ${open}`);
+  }
+});
+
 test('#901: after three FAILs the owner OK on a fix no judge has seen still merges it', () => {
   const g = github({ comments: [...THREE_FAILS, { body: ownerOkBody(HEAD, 'yes'), createdAt: day(20) }], changed: FAILED_HEADS });
   assert.equal(guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, g.deps), null);

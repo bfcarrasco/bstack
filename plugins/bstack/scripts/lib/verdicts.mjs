@@ -232,9 +232,14 @@ export function commentResult({ body, createdAt }) {
   return parts ? { sha: parts.sha, at: timeOf(createdAt), ...resultOf(parts) } : null;
 }
 
-// The result that counts for one commit: the newest, but an UNPROVEN never hides a FAIL before it.
+const resultsOn = (results, sha) => (results ?? []).filter(r => r.sha === sha).sort((a, b) => a.at - b.at);
+
+// The newest result for one commit. A FAIL before it can still be open: openFail in merge-gate.mjs says.
+export const newestOn = (results, sha) => resultsOn(results, sha).at(-1) ?? null;
+
+// The result to show for one commit: the newest, but an UNPROVEN never hides a FAIL before it.
 export function resultOn(results, sha) {
-  const mine = (results ?? []).filter(r => r.sha === sha).sort((a, b) => a.at - b.at);
+  const mine = resultsOn(results, sha);
   const newest = mine.at(-1) ?? null;
   const decided = newest?.result === 'UNPROVEN' ? mine.findLast(r => r.result !== 'UNPROVEN') : null;
   return decided?.result === 'FAIL' ? decided : newest;
@@ -263,7 +268,7 @@ export const ownerWordsOn = (comments, sha) => okComments('owner', comments, sha
 // open on its PR diff. One of them other than
 // PASS that came after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
 export function ownerOkFor({ comments, results }, head, from, failed = null) {
-  const seenFrom = Math.max(0, ...[failed, from && resultOn(results, from)].filter(r => r && !/^PASS/.test(r.result)).map(r => r.at));
+  const seenFrom = Math.max(0, ...[failed, from && newestOn(results, from)].filter(r => r && !/^PASS/.test(r.result)).map(r => r.at));
   const taken = results.some(r => r.okOn === head && r.at >= seenFrom);
   return okComments('owner', comments, head).some(c => taken || timeOf(c.createdAt) >= seenFrom);
 }
