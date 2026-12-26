@@ -1,6 +1,6 @@
 # Spec and tickets
 
-The spec is where multi-PR work is going. The tickets are the steps, each one PR. Both are temporary issues: once the code is merged, the code, the tests and the glossary are the truth, and the spec is closed.
+Both are temporary: once merged, the code, the tests and the glossary are the truth, and the spec is closed.
 
 ## Spec
 
@@ -29,7 +29,7 @@ What this work deliberately leaves alone.
 Links to the request issue, the map and the decision tickets, if any.
 ```
 
-Before writing tickets, check the proving boundary with the user.
+The proving boundary is one of the assumptions the user saw.
 
 ## Tickets
 
@@ -60,7 +60,7 @@ Name the types, areas and contracts it touches, not paths. Write the acceptance 
 
 ## Publish
 
-1. Show the breakdown as a numbered list (title, blocked by, what it delivers) and ask once whether granularity and order are right, with your recommendation.
+1. Show the breakdown as a numbered list (title, blocked by, what it delivers) and go on: size and order are yours to decide.
 2. Run `tracker.mjs labels`. Create tickets in dependency order as sub-issues (`--parent <spec>`), then wire `--blocked-by` with the real numbers.
 3. Label each `ready-for-agent`, or `ready-for-human` with the reason.
 4. Leave the spec open. The ticket playbook closes it when its last ticket is merged; when a person does the last ticket, whoever records that closes the spec. The request issue it came from closes with it, as completed, with a link to the spec.

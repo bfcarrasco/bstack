@@ -5,7 +5,7 @@ description: Plan work before building it, with GitHub issues as the memory betw
 
 # Plan
 
-**Goal:** every build session starts from a ticket that says what done looks like, and every decision made on the way is written once, in the issue that made it. The plan is as light as the fog allows.
+**Goal:** every build session starts from a ticket that says what done looks like, and every decision made on the way is written once, in the issue that made it.
 
 ## Size it first
 
@@ -17,11 +17,12 @@ State the size and reason in one line. In doubt, the smaller plan; move up when 
 
 ## Grill
 
-The user's intent is the one input no tool can produce. Interview in rounds:
-- A round asks every question whose prerequisites are settled, numbered, each with your recommended answer, worded so "yes" accepts it. A question that hangs on an open answer waits for a later round.
-- Facts are yours to find (code, tracker, docs, a read-only subagent); never ask the user what you can look up. Decisions are the user's; never answer your own question.
+Interview in rounds:
+- A round opens with your assumptions, a short list the user can correct, your own decisions among them.
+- Then at most three questions, numbered: those the session rules (Autonomy) send to the owner and whose prerequisites are settled. The rest wait for a later round.
+- Facts are yours to find (code, tracker, docs, a read-only subagent).
 - Test the picture with concrete scenarios and edge cases, and check what the user says against the code. Name contradictions.
-- Done when nothing is silently assumed and the user confirms the shared picture. Then write it down. Planning and building are separate sessions.
+- Done when nothing is silently assumed and no question is open. Then write it down. Planning and building are separate sessions.
 
 ## Shared language
 

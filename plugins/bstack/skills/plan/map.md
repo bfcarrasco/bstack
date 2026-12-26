@@ -1,6 +1,6 @@
 # Map
 
-For work where the destination is known but the way is not. The map finds the way; it does not walk it. Each ticket settles a decision, and the map is done when nothing is left to decide before someone builds.
+For work where the destination is known but the way is not. Each ticket settles a decision, and the map is done when nothing is left to decide before someone builds.
 
 ## The map issue
 
@@ -8,7 +8,7 @@ One issue labelled `plan:map`. An index, not a store: each decision lives in its
 
 ```markdown
 ## Destination
-What reaching the end looks like: usually a spec that can be built, sometimes one locked decision or a change made in place. Written for the session that opens the map to see where the work is going.
+What reaching the end looks like: usually a spec that can be built, sometimes one locked decision or a change made in place.
 
 ## Notes
 Domain, constraints, skills every session should use, standing preferences.
@@ -49,8 +49,8 @@ A ticket with the user is resolved only by the user.
 3. Record: the answer as a comment, close the ticket, add the gist line to Decisions so far.
 4. Move the frontier: new tickets for fog that is now sharp (and remove it from Not yet specified), close tickets the answer made moot or out of scope, fix tickets the answer changed.
 
-Research tickets may share a session; every other type gets its own, so each decision has a full context. Other sessions may work the same map; re-read before writing.
+Research tickets may share a session; every other type gets its own. Other sessions may work the same map; re-read before writing.
 
 ## Finish
 
-When every sub-issue is closed (`progress` from `tracker.mjs next <map>` has completed equal to total) and Not yet specified is empty, the way is clear. An empty `next` alone is not enough: the rest may be blocked or claimed. Write the destination: usually a spec from the map ([tickets](tickets.md)), linked from the map and linking back to the decision tickets, so a builder can read the source of any decision. Then close the map.
+When every sub-issue is closed (`progress` from `tracker.mjs next <map>` has completed equal to total) and Not yet specified is empty, the way is clear. An empty `next` alone is not enough: the rest may be blocked or claimed. Write the destination: usually a spec from the map ([tickets](tickets.md)), linked from the map and linking back to the decision tickets. Then close the map.
