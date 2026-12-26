@@ -75,10 +75,10 @@ test('a pick must be an option, however its å is encoded', () => {
 test('technical detail and bstack terms are refused in every field, with the words', () => {
   const cases = {
     'a commit id': ['aab0141', '53BEEF1A2E22B2B6AFB13D7D3E49828D10D89744', 'commit 1234567'],
-    'a file path': ['plugins/bstack', 'land.mjs', '/etc/hosts', '~/noter', 'C:\\temp', 'blåbær/grød.txt', '.gitignore'],
+    'a file name': ['land.mjs', 'grød.txt', '.gitignore'],
     'inline code': ['`x`', 'risk_paths', 'truncate()', '--force'],
-    'an issue number': ['#12', 'PR 818', 'issue 880', 'PR nr. 5', 'GH-7', "PR'en 818", 'issuet 880', 'pr 5'],
-    "bstack's own term": ['lane', 'Lanes', 'lanen', 'head', "head'et", 'tier', 'verdict', 'gaten', 'round cap', 'capped', 'at the cap', 'OK line', 'OK-linjen'],
+    'an issue number': ['#12', 'PR 818', 'issue 880', 'PR nr. 5', 'GH-7', "PR'en 818", 'issuet 880'],
+    "bstack's own term": ['worktree', 'Subagents', 'round cap', 'OK line', 'OK-linjen'],
   };
   for (const [reason, texts] of Object.entries(cases)) {
     for (const text of texts) refused(withText(`Så er ${text} på vej.`), reason, text);
@@ -96,12 +96,14 @@ test('ordinary Danish and English words that look like it pass', () => {
     'Åbent 24/7 og/eller på lørdage, f.eks. den 3/12.', 'Det koster 1234567 kr. eller 99 kr./måned.', 'Prisen er 1.250,50 kr. (inkl. moms).',
     'Kunde(r) på kontoret i planet, planlagt og eftertænksomt.', 'The header loads later, overhead and all.', 'Facade, decade and effaced are words.', 'Skriv til kunde.dk.',
     "Firmaet A/S har 24/7-support, '24/7', for m/k.", 'Det koster 5 kr. pr. 100 kunder.',
+    'Det koster 5 kr pr 100.', 'The gate is at the head of the lane.', 'Skriv morgen/aften eller navn/adresse.',
+    'Se https://example.com/orders/index.html#12 eller www.example.com/a_b.',
   ]) assert.ok(printed(withText(text)), text);
 });
 
 test('every reason is named at once', () => {
-  const text = refused({ situation: `Se #12 i land.mjs ${'ord '.repeat(60)}`, options: [{ choice: 'Ja', means: 'lane' }], pick: 'Nej', why: '`x` aab0141' });
-  for (const reason of ['words', '1 options', 'pick', 'commit id', 'file path', 'inline code', 'issue number', 'own term']) assert.ok(text.includes(reason), reason);
+  const text = refused({ situation: `Se #12 i land.mjs ${'ord '.repeat(60)}`, options: [{ choice: 'Ja', means: 'worktree' }], pick: 'Nej', why: '`x` aab0141' });
+  for (const reason of ['words', '1 options', 'pick', 'commit id', 'file name', 'inline code', 'issue number', 'own term']) assert.ok(text.includes(reason), reason);
 });
 
 test('input of the wrong shape is refused with what is wrong', () => {

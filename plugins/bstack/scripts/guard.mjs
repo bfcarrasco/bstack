@@ -33,7 +33,7 @@ const READ_ONLY = new Set(['grep', 'rg', 'findstr', 'cat', 'type', 'jq', 'less',
 const STARTS_SUBAGENT = new Set(['Agent', 'Task']);
 const WRITES_FILE = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const UNREADABLE = 'The guard cannot read this line to its end: as bash reads it, a quote or a bracket in it never closes, or they nest too deeply. A command after that point would go unchecked. Close it, or run the parts as separate calls.';
-const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: tell the owner, and with their OK set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json. A new session then has the tool.';
+const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool call. Run it with the Bash tool, written as a bash command; on Windows that is Git Bash. If this session has no Bash tool, Claude Code does not find Git Bash: once no lane runs on this machine, set CLAUDE_CODE_GIT_BASH_PATH to the full path of Git\'s bin\\bash.exe under env in settings.json, and say so. A new session then has the tool.';
 
 // --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });

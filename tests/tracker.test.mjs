@@ -89,36 +89,9 @@ test('next without a parent takes the oldest unblocked ready-for-agent issue', (
   assert.deepEqual(out.blocked.map(i => i.number), [21]);
 });
 
-test('next leaves out a ticket whose proof surface is missing here, with the reason, and returns the next one', () => {
-  const issues = {
-    30: issue(30, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body: '## What to build\nx\n\nProof surface: cargo, adb\n' }),
-    31: issue(31, { labels: ['ready-for-agent'], createdAt: '2026-11-02T00:00:00Z', body: 'Proof surface: node' }),
-    32: issue(32, { labels: ['ready-for-agent'], createdAt: '2026-11-03T00:00:00Z', body: 'no line here' }),
-    33: issue(33, { labels: ['ready-for-agent'], createdAt: '2026-11-04T00:00:00Z', body: null }),
-  };
-  const { gh, calls } = fakeGh({ issues });
-  const out = frontier(gh, { has: cmd => cmd === 'node' || cmd === 'cargo' });
-  assert.equal(out.next.number, 31);
-  assert.deepEqual(out.ready.map(i => i.number), [31, 32, 33], 'a ticket without the line is provable');
-  assert.deepEqual(out.unprovable.map(i => [i.number, i.reason]), [[30, 'missing on PATH: adb']]);
-  assert.ok(calls[0].join(' ').includes('body'));
-});
-
-test('a proof surface line ignores parentheses and may sit behind a list or quote marker', () => {
-  const surface = body => frontier(fakeGh({ issues: { 40: issue(40, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body }) } }).gh, { has: cmd => cmd === 'node' }).unprovable.map(i => i.reason);
-  assert.deepEqual(surface('Proof surface: node, adb (cargo, if any)'), ['missing on PATH: adb']);
-  assert.deepEqual(surface('- Proof surface: adb'), ['missing on PATH: adb']);
-  assert.deepEqual(surface('> Proof surface: adb'), ['missing on PATH: adb']);
-  assert.deepEqual(surface('Proof surface: (commands the proof needs, if any)'), [], 'the template copied unedited names no command');
-});
-
-test('a proof surface line counts only command-shaped words, so prose there leaves the ticket provable', () => {
-  const surface = body => frontier(fakeGh({ issues: { 41: issue(41, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body }) } }).gh, { has: cmd => cmd === 'node' || cmd === 'gh' }).unprovable.map(i => i.reason);
-  assert.deepEqual(surface('Proof surface: gh and T3 Code on two machines'), []);
-  assert.deepEqual(surface('Proof surface: `node --test ...` with the temp folder redirected'), []);
-  assert.deepEqual(surface('Proof surface: node, gh, cargo'), ['missing on PATH: cargo'], 'a list of commands still names the missing one');
-  assert.deepEqual(surface('Proof surface: `node`, `cargo`'), ['missing on PATH: cargo'], 'a command in backticks is still a command');
-  assert.deepEqual(surface('Proof surface: node, a browser with devtools'), [], 'prose beside a command is ignored');
+test('#899: next offers a ready ticket whose proof surface names a program that is not installed', () => {
+  const issues = { 30: issue(30, { labels: ['ready-for-agent'], createdAt: '2026-11-01T00:00:00Z', body: 'Proof surface: nosuchtool' }) };
+  assert.equal(frontier(fakeGh({ issues }).gh, {}).next.number, 30);
 });
 
 test('an empty frontier says so instead of guessing', () => {

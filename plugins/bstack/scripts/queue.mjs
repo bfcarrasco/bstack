@@ -22,7 +22,7 @@
 // --running names such a lane as owner/repo#1+2+3.
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { frontier, missingTools } from './tracker.mjs';
+import { frontier } from './tracker.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { capsOf, laneRef, machineName, placedOn, plural, repoOfRef, ticketsIn } from './lib/lane-threads.mjs';
 import { EXPOSURE, exposureOf } from './risk-tier.mjs';
@@ -51,14 +51,14 @@ const issueArg = ref => `https://github.com/${repoOf(ref)}/issues/${ref.slice(re
 const labels = t => (t.labels ?? []).map(l => l.name ?? l);
 const isParent = i => labels(i).some(l => l === 'plan:spec' || l === 'plan:map') || (i.subIssuesSummary?.total ?? 0) > 0;
 
-export function collect(gh, refs, { has } = {}) {
+export function collect(gh, refs) {
   const tickets = new Map();
   const add = (rows, state) => {
     for (const r of rows) {
       const ref = toRef(r.url);
       const blockedBy = (r.blockedBy ?? []).map(b => toRef(b, repoOf(ref)));
       const blockers = state === 'running' ? { blockedBy: [], startedBefore: blockedBy } : { blockedBy };
-      tickets.set(ref, { ref, number: r.number, title: r.title, url: r.url, labels: labels(r), state, ...blockers, reason: r.reason });
+      tickets.set(ref, { ref, number: r.number, title: r.title, url: r.url, labels: labels(r), state, ...blockers });
     }
   };
   const loose = [];
@@ -67,12 +67,12 @@ export function collect(gh, refs, { has } = {}) {
     const head = JSON.parse(gh(['issue', 'view', issueArg(ref), '--json', 'url,labels,subIssues,subIssuesSummary']));
     if (!isParent(head)) { loose.push(issueArg(ref)); order.push(ref); continue; }
     order.push(...(head.subIssues?.nodes ?? []).filter(s => s.url).map(s => toRef(s.url)));
-    const f = frontier(gh, { parent: issueArg(ref), has });
-    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running'); add(f.unprovable, 'owner');
+    const f = frontier(gh, { parent: issueArg(ref) });
+    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
   }
   if (loose.length) {
-    const f = frontier(gh, { tickets: loose, has });
-    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running'); add(f.unprovable, 'owner');
+    const f = frontier(gh, { tickets: loose });
+    add(f.ready, 'ready'); add(f.blocked, 'blocked'); add(f.claimed, 'running');
   }
   const rank = ref => (order.includes(ref) ? order.indexOf(ref) : order.length);
   return [...tickets.values()].sort((a, b) => rank(a.ref) - rank(b.ref));
@@ -320,15 +320,15 @@ function cached(read) {
 }
 
 // The spec of each ticket that may share a PR with another one, read only where two tickets of an internal repo overlap.
-export function batchable(gh, tickets, { areas = {}, has } = {}) {
+export function batchable(gh, tickets, { areas = {} } = {}) {
   const internal = cached(repo => isInternal(gh, repo));
   const isSpec = cached(url => labels(JSON.parse(gh(['issue', 'view', url, '--json', 'labels']))).includes('plan:spec'));
   const listed = withAreas(tickets, areas);
   const sharesAnArea = t => listed.some(other => other.ref !== t.ref && relation(t, other) !== 'apart');
-  const read = listed.filter(t => t.state !== 'owner' && !needsOwnPr(t) && !isWholeRepo(t) && sharesAnArea(t) && internal(repoOf(t.ref)));
+  const read = listed.filter(t => !needsOwnPr(t) && !isWholeRepo(t) && sharesAnArea(t) && internal(repoOf(t.ref)));
   return Object.fromEntries(read.flatMap(t => {
     const { body, parent } = JSON.parse(gh(['issue', 'view', issueArg(t.ref), '--json', 'body,parent']));
-    const fits = EXPECTED_TIER_0_OR_1.test(body ?? '') && !missingTools(body, has).length && parent && isSpec(parent.url);
+    const fits = EXPECTED_TIER_0_OR_1.test(body ?? '') && parent && isSpec(parent.url);
     return fits ? [[t.ref, toRef(parent.url)]] : [];
   }));
 }
@@ -338,7 +338,6 @@ const heldFor = (ref, broken) => `the base of ${repoOf(ref)} is broken: waits fo
 function waitsFor(t, all) {
   const label = labels(t).find(l => OWNER_LABELS[l]);
   if (label) return OWNER_LABELS[label];
-  if (t.reason) return `cannot be proven here: ${t.reason}`;
   return `blocked by ${t.blockedBy.map(b => (all.has(b) ? b : `${b} (outside the queue)`)).join(', ')}`;
 }
 

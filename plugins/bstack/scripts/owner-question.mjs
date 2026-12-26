@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Checks an owner question and prints it ready to show (#880):
-//   owner-question.mjs < {"situation", "options": [{"choice", "means"}], "pick", "why"}
+//   owner-question.mjs < the question as JSON, in the form of FORM; without input it prints that form
 // Exits 1 with one line per reason when it does not fit: too long, too few or too many options, a pick
 // that is no option, technical detail, or bstack's own terms. The word limit is on the text it prints.
 import fs from 'node:fs';
@@ -8,6 +8,7 @@ import { isMain } from './lib/is-main.mjs';
 
 const WORD_LIMIT = 60;
 const OPTIONS = { min: 2, max: 3 };
+const FORM = '{"situation", "options": [{"choice", "means"}], "pick", "why"}, with two or three options and the pick one of their choices';
 const FIELDS = ['situation', 'options', 'pick', 'why'];
 const OPTION_FIELDS = ['choice', 'means'];
 
@@ -17,30 +18,30 @@ const END = String.raw`(?![\p{L}\p{N}])`;
 const whole = body => new RegExp(`${START}(?:${body})${END}`, 'giu');
 
 const EXTENSIONS = 'mjs|cjs|jsx?|tsx?|json|jsonl|md|txt|ya?ml|toml|ini|env|lock|log|py|rs|go|rb|php|java|cs|sh|ps1|sql|css|scss|html?|vue|svelte|xml|csv|xlsx?|docx?|pdf|png|jpe?g|svg|zip';
-const SLASHED = /[^\s"“”()]*[/\\][^\s"“”()]*/g;
-const PLAIN_SLASH = /^['’‘]?(?:[\d.,-]+(?:\/[\d.,-]+)+(?:-\p{L}+)?|\p{L}\/\p{L}|(?:[\d.,]+|kr\.?|km|€)\/\p{L}+|and\/or|either\/or|og\/eller|enten\/eller|yes\/no|ja\/nej|on\/off)['’‘.,;:!?]*$/iu;
+const WEB_ADDRESS = /(?:https?:\/\/|(?<![\p{L}\p{N}])www\.)[^\s`"“”<>]+/giu;
 
 // Danish and English endings; "header" and "later" are ordinary words, so -er needs an apostrophe.
 const ENDING = String.raw`(?:['’]?(?:s|n|r|t|en|et|ens|ets|ne|rne|ene|erne)|['’]er)?`;
 const NUMBER = String.raw`[\s-]*(?:(?:no|nr|number|nummer)\.?\s*)?\d+`;
+// Danish "pr" means "per", so only capitals name a pull request.
+const PR_NUMBER = new RegExp(`${START}PR${ENDING}${NUMBER}${END}`, 'gu');
 const TERMS = [
-  'lane', 'head', 'tier', 'verdict', 'gate', 'judge', 'worktree', 'subagent', 'orchestrator',
-  'capped', String.raw`at\s+the\s+cap`, String.raw`rounds?[\s-]*cap`, String.raw`cap\s+of\s+[\p{L}\p{N}]+\s+rounds?`, String.raw`(?:ok|okay)[\s-]*(?:line|linje)`,
+  'worktree', 'subagent', 'orchestrator', String.raw`rounds?[\s-]*cap`, String.raw`cap\s+of\s+[\p{L}\p{N}]+\s+rounds?`, String.raw`(?:ok|okay)[\s-]*(?:line|linje)`,
 ];
 
 const found = pattern => text => text.match(pattern) ?? [];
 
 const TECHNICAL = {
   'a commit id': found(whole(String.raw`(?=[a-f]*\d)(?=\d*[a-f])[\da-f]{7,40}|[\da-f]{40}|(?:commit|sha)\s+[\da-f]{7,40}`)),
-  'a file path, or words joined by a slash': text => [
-    ...found(SLASHED)(text).filter(token => /[\p{L}\p{N}]/u.test(token) && !PLAIN_SLASH.test(token)),
+  'a file name': text => [
     ...found(whole(String.raw`[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.(?:${EXTENSIONS})`))(text),
     ...found(/(?<!\S)\.[a-z][\w.-]*/g)(text),
   ],
   'inline code': found(/`[^`]*`?|[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+|[\p{L}\p{N}.]+\((?:\)|['"])|(?<!\S)--[a-z][\w-]*/gu),
   'an issue number': text => [
     ...found(/#\s?\d+/g)(text),
-    ...found(whole(`(?:issue|pr|pull request|ticket|gh)${ENDING}${NUMBER}`))(text),
+    ...found(whole(`(?:issue|pull request|ticket|gh)${ENDING}${NUMBER}`))(text),
+    ...found(PR_NUMBER)(text),
   ],
   "bstack's own term": found(whole(`(?:${TERMS.join('|')})${ENDING}`)),
 };
@@ -59,7 +60,7 @@ function show({ situation, options, pick, why }) {
 }
 
 export function ownerQuestion(given) {
-  if (!isObject(given)) return { reasons: [`the question must be a JSON object with ${FIELDS.join(', ')}`] };
+  if (!isObject(given)) return { reasons: [`the question must be a JSON object: ${FORM}`] };
   const list = Array.isArray(given.options) ? given.options : [];
   const options = list.map(o => ({ choice: tidy(o?.choice), means: tidy(o?.means) }));
   const question = { situation: tidy(given.situation), options, pick: tidy(given.pick), why: tidy(given.why) };
@@ -78,7 +79,7 @@ export function ownerQuestion(given) {
   if (question.pick && !choices.includes(question.pick)) reasons.push(`the pick "${question.pick}" is not one of the options`);
   if (length > WORD_LIMIT) reasons.push(`it is ${length} words as printed; at most ${WORD_LIMIT}`);
   for (const [what, find] of Object.entries(TECHNICAL)) {
-    const hits = [...new Set(texts.flatMap(find))];
+    const hits = [...new Set(texts.map(t => t.replace(WEB_ADDRESS, ' ')).flatMap(find))];
     if (hits.length) reasons.push(`it has ${what}: ${hits.join(', ')}`);
   }
   return reasons.length ? { reasons } : { text };
