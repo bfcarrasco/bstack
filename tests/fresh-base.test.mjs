@@ -32,7 +32,7 @@ const CHANGED_DIFF = code({ pre: '5555555', post: '6666666', at: 40, added: 'x =
 const commit = (s, ...parents) => ({ sha: s, parents });
 const MERGED_IN = [commit(PR_COMMIT, BASE_OLD), commit(JUDGED, PR_COMMIT), commit(MERGE, JUDGED, MAIN_TIP)];
 const FIXED_AFTER = [...MERGED_IN, commit(FIX, MERGE)];
-const verdict = (at = JUDGED) => ({ body: commentBody('verdict', 'PASS', at, 'report'), createdAt: '2026-12-07T10:00:00Z' });
+const verdict = (at = JUDGED) => ({ body: commentBody({ result: 'PASS', tier: 1 }, at, 'report'), createdAt: '2026-12-07T10:00:00Z' });
 
 const tempDirs = [];
 after(() => { for (const dir of tempDirs) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -47,10 +47,8 @@ function github({ prs, diffs = {}, checksOn = {}, lock = mergeLock(lockDir()), s
   const deps = {
     mergeLock: lock,
     git: () => { throw new Error('no git'); },
-    pending: { list: () => [], remove: () => {} },
     readFile: () => null,
     postComment: () => {},
-    postStatus: () => {},
     gh: (_cwd, args) => {
       calls.push(args.join(' '));
       if (args[0] === 'pr' && args[1] === 'view') {

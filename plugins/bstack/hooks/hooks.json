@@ -44,7 +44,7 @@
       {
         "matcher": "^SubagentHandback$",
         "hooks": [
-          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs", "handback"], "timeout": 30, "onFailure": "continue" }
+          { "type": "command", "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/verdict.mjs", "handback"], "timeout": 210, "onFailure": "continue" }
         ]
       },
       {

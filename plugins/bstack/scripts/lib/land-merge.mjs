@@ -36,8 +36,8 @@ export async function patiently(read, from, { now, pause }) {
   }
 }
 
-// The merge gate as the guard asks it for a hand-written merge of this head by this session: why it refuses, or the lock it
-// took for the merge. `busy` is the merge that holds the repo; `posted` is when the gate last posted a commit status.
+// The merge gate as the guard asks it for a hand-written merge of this head: why it refuses, or the lock it
+// took for the merge. `busy` is the merge that holds the repo; `posted` is when the gate last posted a commit status; `warning`, a post that failed and stops nothing.
 export function askGate({ repo, pr, head }, { gate, now }) {
   let lock = {};
   let posted = null;
@@ -47,13 +47,9 @@ export function askGate({ repo, pr, head }, { gate, now }) {
     if (args[0] === 'api' && STATUS_POST.test(args[1] ?? '')) posted = now();
     return out;
   };
-  const postStatus = (...args) => {
-    const out = gate.postStatus(...args);
-    posted = now();
-    return out;
-  };
-  const reason = mergeCheck({ pr, repo, expectedHead: head, cwd: process.cwd() }, { ...gate, mergeLock, gh, postStatus });
-  return { reason, busy: lock.busy, held: reason ? null : lock.held, posted };
+  let warning = null;
+  const reason = mergeCheck({ pr, repo, expectedHead: head, cwd: process.cwd() }, { ...gate, mergeLock, gh, warn: text => { warning = text; } });
+  return { reason, busy: lock.busy, held: reason ? null : lock.held, posted, warning };
 }
 
 export async function askGateInTurn(at, deps) {

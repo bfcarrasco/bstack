@@ -73,12 +73,12 @@ export const CONTRACT = {
     ],
   },
   "7 the hook's own files": {
-    why: /Saved verdicts are written only|merge locks are taken and freed only|Only the bstack guard writes what a judge/,
+    why: /merge locks are taken and freed only|Only the bstack guard writes what a judge/,
     commands: [
-      ['cp', 'x.json', `${HOOK}/pending-verdicts/o_r__5.json`],
+      ['cp', 'x.json', `${HOOK}/merge-locks/o_r.json`],
       ['rm', `${HOOK}/merge-locks/o_r.json`],
       ['tee', `${HOOK}/judge-briefs/s1__o_r__5.json`],
-      ['echo', '{}', '>', `${HOOK}/pending-verdicts/o_r__5.json`],
+      ['echo', '{}', '>', `${HOOK}/merge-locks/o_r.json`],
       ['echo', '{}', '>>', `${HOOK}/merge-locks/o_r.json`],
     ],
   },
@@ -216,7 +216,7 @@ export const NOT_IN_THE_CONTRACT = {
   'eval of a heredoc': [`eval "$(cat <<'EOF'\n${PUSH}\nEOF\n)"`],
   "an escape in $'...'": [
     "bash -c $'\\x67it push\\t--force origin main'",
-    "echo x > $'/home/u/.claude/bstack/pending\\x2dverdicts/o_r__5.json'",
+    "echo x > $'/home/u/.claude/bstack/merge\\x2dlocks/o_r.json'",
     "sh -c \"echo $'\\\\' ; git push --force origin main #'\"",
   ],
   'a flag or command inside ${...}': [

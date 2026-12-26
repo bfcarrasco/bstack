@@ -8,7 +8,7 @@ import { freshBase } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
 import { runCapOk } from '../plugins/bstack/scripts/cap-ok.mjs';
 import { result as laneResult } from '../plugins/bstack/scripts/lane.mjs';
-import { commentBody, latestFor, orchestratorOkBody, ownerOkBody, statusRecords } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { commentBody, resultOn, orchestratorOkBody, ownerOkBody, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { ACCOUNT, commentRead, isAccountRead, isStatusRead, resultStatuses } from './github-statuses.mjs';
 
 const SHA = 'a'.repeat(40);
@@ -26,7 +26,7 @@ const block = value => `\`\`\`json bstack-findings\n${JSON.stringify(value)}\n\`
 
 const F1 = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node --test tests/cart.test.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
 const F2 = { id: 'F2', title: 'Export has no header row', reproduction: 'curl localhost/export', base: 'not run', head: 'fail', blocks: 'criterion', criterion: '"The export starts with a header row"' };
-const judged = (id, sha, at, findings, result = 'FAIL') => ({ id, createdAt: at, body: commentBody('judge', { result, tier: 1, ...(result === 'FAIL' ? { blocking: findings.length } : {}) }, sha, `Report.\n\n${block(findings)}`) });
+const judged = (id, sha, at, findings, result = 'FAIL') => ({ id, createdAt: at, body: commentBody({ result, tier: 1, ...(result === 'FAIL' ? { blocking: findings.length } : {}) }, sha, `Report.\n\n${block(findings)}`) });
 const ROUND1 = judged(71, '1'.repeat(40), '2026-12-01T10:00:00Z', [F1]);
 const ROUND2 = judged(72, '2'.repeat(40), '2026-12-02T10:00:00Z', [F1]);
 const ROUND3 = judged(77, SHA, '2026-12-03T10:00:00Z', [F1, F2]);
@@ -49,7 +49,7 @@ function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = COD
       if (!commits) throw new Error('gh: Bad Gateway (HTTP 502)');
       return commits.map((sha, i) => `${sha} ${commits[i - 1] ?? '9'.repeat(40)}`).join('\n');
     }
-    if (isStatusRead(args)) return resultStatuses(judgements, PR5);
+    if (isStatusRead(args)) return resultStatuses(judgements, PR5, args);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     if (args[0] === 'issue' && args[1] === 'view') return issues[args[2]] ? JSON.stringify(issues[args[2]]) : (() => { throw NOT_FOUND(); })();
     if (args[0] === 'api' && /\/issues\/comments\/\d+$/.test(args[1])) { const found = judgements.find(c => args[1].endsWith(`/${c.id}`)); return found ? commentRead(found) : ''; }
@@ -67,9 +67,7 @@ function github({ judgements = CAPPED, comments = [], rollup = GREEN, diff = COD
   return {
     gh, git, posted, statuses,
     readFile: () => null,
-    pending: { list: () => [], remove: () => {} },
     postComment: (_cwd, url, body) => posted.push({ url, body }),
-    postStatus: () => {},
   };
 }
 
@@ -167,8 +165,9 @@ test("the gate lets the head through on the orchestrator's OK at the cap and pos
   const { reason, deps } = merge({ comments: [okComment()] });
   assert.equal(reason, null);
   assert.deepEqual(deps.statuses, ['orchestrator-ok judge=FAIL tier=1 blocking=2 pr=5', `${PR5}#issuecomment-77`]);
-  const view = statusRecords([{ sha: SHA, context: 'bstack/judge', description: deps.statuses[0], targetUrl: deps.statuses[1], createdAt: '2026-12-04T10:00:00Z' }], PR5);
-  assert.deepEqual(latestFor('judge', view, SHA), { result: 'FAIL', tier: 1, blocking: 2 }, 'the status reads as the judge result it let through');
+  const view = statusResults([{ sha: SHA, context: 'bstack/judge', description: deps.statuses[0], targetUrl: deps.statuses[1], createdAt: '2026-12-04T10:00:00Z' }], PR5);
+  const { result, tier, blocking } = resultOn(view, SHA);
+  assert.deepEqual([result, tier, blocking], ['FAIL', 1, 2], 'the status reads as the judge result it let through');
   assert.ok(view.some(r => r.okOn === SHA));
 });
 
@@ -178,8 +177,8 @@ test("every other head is gated as today: no OK, an OK for another head, a quote
   assert.match(merge({ comments: [okComment('b'.repeat(40))] }).reason ?? '', capMessage);
   assert.match(merge({ comments: [{ body: `See:\nbstack-orchestrator-ok sha=${SHA}\n`, createdAt: '2026-12-04T10:00:00Z' }] }).reason ?? '', capMessage);
   assert.match(merge({ comments: [{ body: `bstack-orchestrator-ok sha=${SHA}\n`, createdAt: '2026-12-04T10:00:00Z' }] }).reason ?? '', capMessage, 'the line without its tag');
-  assert.match(merge({ judgements: [ROUND2, ROUND3], comments: [okComment()] }).reason ?? '', /latest verdict for aaaaaaa is FAIL/, 'before the cap the OK counts for nothing');
-  const unproven = { id: 78, createdAt: '2026-12-03T12:00:00Z', body: commentBody('judge', { result: 'UNPROVEN', tier: 1, missing: 'a phone' }, SHA, `No device.\n\n${block({ findings: [], missing: 'a phone' })}`) };
+  assert.match(merge({ judgements: [ROUND2, ROUND3], comments: [okComment()] }).reason ?? '', /verdict for aaaaaaa is FAIL/, 'before the cap the OK counts for nothing');
+  const unproven = { id: 78, createdAt: '2026-12-03T12:00:00Z', body: commentBody({ result: 'UNPROVEN', tier: 1, missing: 'a phone' }, SHA, `No device.\n\n${block({ findings: [], missing: 'a phone' })}`) };
   assert.match(merge({ judgements: [ROUND1, ROUND2, judged(77, '3'.repeat(40), '2026-12-03T10:00:00Z', [F1]), unproven], comments: [okComment()] }).reason ?? '', /is UNPROVEN.*Owner:/s);
   assert.match(merge({ rollup: RED, comments: [okComment()] }).reason ?? '', /CI is not green/);
 });

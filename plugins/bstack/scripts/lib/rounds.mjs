@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { blocks, isAccount, postingAccount, readFindings, reasonedNote, shaOf } from './verdicts.mjs';
+import { blocks, commentResult, isAccount, postingAccount, readFindings, reasonedNote } from './verdicts.mjs';
 import { judgedResults } from './merge-gate.mjs';
 import { transient } from './pending.mjs';
 import { whenFree } from './merge-lock.mjs';
@@ -20,8 +20,8 @@ const fixed = f => !blocks(f) || (PASSING_HEAD_FIXES[f.blocks] && f.head === 'pa
 // Judge reports as { body, createdAt, sha? }. `last` is the newest judged head other than `head`, `next`
 // the first free finding number, `unreadable` true when a report is not a judge report for its head.
 export function postedFindings(reports, head) {
-  const rounds = (reports ?? []).map(r => ({ ...r, sha: r.sha ?? shaOf('judge', r.body) })).filter(r => r.sha && r.sha !== head).sort(byCreation);
-  const read = rounds.map(r => (shaOf('judge', r.body) === r.sha ? readFindings(r.body) : { error: 'not a judge report for its head' }));
+  const rounds = (reports ?? []).map(r => ({ ...r, sha: r.sha ?? commentResult(r)?.sha })).filter(r => r.sha && r.sha !== head).sort(byCreation);
+  const read = rounds.map(r => (commentResult(r)?.sha === r.sha ? readFindings(r.body) : { error: 'not a judge report for its head' }));
   const findings = read.flatMap((r, i) => (r.findings ?? []).map(f => ({ ...f, reportedOn: rounds[i].sha })));
   const next = Math.max(1, ...findings.map(f => idNumber(f) + 1));
   return { last: rounds.at(-1)?.sha ?? null, open: findings.reduce(replaceById, []).filter(f => !fixed(f)), next, unreadable: read.some(r => r.error) };
@@ -37,20 +37,17 @@ const commentText = (repo, id, login, gh) => {
   }
 };
 
-// Only the hook writes judge statuses, and each names the hook's own comment, so per judged head the
-// newest judge status says which comment holds its findings. The guard and the stop hook both read
-// posted findings through this; `pr` is `gh pr view` with number, url and headRefOid. A report another
-// account wrote or GitHub refused is unreadable. Throws when GitHub does not answer or the account is unknown.
+// Only the hook writes judge statuses, and each names the hook's own comment, so the judge statuses of a head say which
+// comments hold its findings. The guard and the stop hook both read posted findings through this; `pr` is `gh pr view` with
+// number, url and headRefOid. A report another account wrote or GitHub refused is unreadable. Throws when GitHub does not
+// answer or the account is unknown.
 export const postedOn = (pr, repo, gh, head = pr.headRefOid) => postedFindings(postedReports(pr, repo, gh), head);
 
 export function postedReports(pr, repo, gh) {
-  const newest = new Map();
-  for (const r of judgedResults(pr, repo, gh)) {
-    const sha = shaOf('judge', r.body);
-    if (sha && !(Date.parse(newest.get(sha)?.createdAt) >= Date.parse(r.createdAt))) newest.set(sha, r);
-  }
-  const login = [...newest.values()].some(r => r.comment) ? postingAccount(gh) : null;
-  return [...newest].map(([sha, r]) => ({ sha, createdAt: r.createdAt, body: r.comment ? commentText(repo, r.comment, login, gh) : '' }));
+  const judged = judgedResults(pr, repo, gh).filter(r => r.result && !r.old);
+  const reports = [...new Map(judged.map(r => [`${r.sha} ${r.comment}`, r])).values()];
+  const login = reports.some(r => r.comment) ? postingAccount(gh) : null;
+  return reports.map(r => ({ sha: r.sha, createdAt: new Date(r.at).toISOString(), body: r.comment ? commentText(repo, r.comment, login, gh) : '' }));
 }
 export const newFindings = (findings, open) => findings.filter(f => !open.some(p => sameFinding(p, f)));
 

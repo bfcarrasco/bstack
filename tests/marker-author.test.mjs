@@ -18,8 +18,8 @@ const F1 = { id: 'F1', title: 'Empty cart crashes checkout', reproduction: 'node
 const report = findings => `Report.\n\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\``;
 
 let ids = 70;
-const judged = (result, { sha = HEAD, login = OWN, kind = 'judge', at = '2026-12-01T10:00:00Z' } = {}) =>
-  ({ id: ids++, author: { login }, createdAt: at, body: commentBody(kind, result, sha, report(result.blocking ? [F1] : [])) });
+const judged = (result, { sha = HEAD, login = OWN, at = '2026-12-01T10:00:00Z' } = {}) =>
+  ({ id: ids++, author: { login }, createdAt: at, body: commentBody(result, sha, report(result.blocking ? [F1] : [])) });
 const comment = (login, body) => ({ author: login && { login }, body, createdAt: '2026-12-05T10:00:00Z' });
 const userOk = login => comment(login, ownerOkBody(HEAD, 'yes'));
 const orchestratorOk = login => comment(login, orchestratorOkBody(HEAD, ['checked']));
@@ -38,7 +38,7 @@ function github({ statused = [], comments = [], account = OWN, diff = DIFF } = {
     if (isBaseRead(args)) return `0\t${BASE_TIP}\n`;
     if (isAccountRead(args)) { if (account instanceof Error) throw account; return `${account}\n`; }
     if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ number: 5, url: PR, state: 'OPEN', headRefOid: HEAD, headRefName: 'fix/cart', baseRefName: 'main', statusCheckRollup: GREEN, comments: all });
-    if (isStatusRead(args)) return resultStatuses(statused, PR);
+    if (isStatusRead(args)) return resultStatuses(statused, PR, args);
     if (args[0] === 'pr' && args[1] === 'diff') return diff;
     const one = /\/issues\/comments\/(\d+)$/.exec(args[1] ?? '');
     if (one) return commentRead(all.find(c => String(c.id) === one[1]));
@@ -48,7 +48,7 @@ function github({ statused = [], comments = [], account = OWN, diff = DIFF } = {
     if (args.at(-1) === 'repos/o/r') return 'o/r';
     throw new Error('gh: Not Found (HTTP 404)');
   };
-  return { gh, posted, mergeLock: FREE_LOCK, git: () => { throw new Error('no git'); }, readFile: () => null, pending: { list: () => [], remove: () => {} }, postComment: (_cwd, _url, body) => posted.push(body), postStatus: () => {} };
+  return { gh, posted, mergeLock: FREE_LOCK, git: () => { throw new Error('no git'); }, readFile: () => null, postComment: (_cwd, _url, body) => posted.push(body) };
 }
 
 const merge = opts => guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 -R o/r --squash --delete-branch' }, cwd: '/repo' }, github(opts));
@@ -72,8 +72,8 @@ test("#109: the orchestrator's and the owner's OK at the round cap count only fr
   }
 });
 
-test('#109: a verdict, interrogate or judge marker another account posted neither lets a merge through nor stops one', () => {
-  const markers = [judged(PASS, { login: STRANGER }), judged({ result: 'PASS' }, { login: STRANGER, kind: 'verdict' }), judged({ confirmed: 0, blocking: 0 }, { login: STRANGER, kind: 'interrogate' })];
+test('#109: a judge marker another account posted neither lets a merge through nor stops one', () => {
+  const markers = [judged(PASS, { login: STRANGER }), judged(FAIL, { login: STRANGER })];
   assert.match(merge({ comments: markers }), /no verdict for head aaaaaaa/);
   assert.equal(merge({ comments: markers }), merge({}));
   assert.equal(merge({ statused: [judged(PASS)] }), null);

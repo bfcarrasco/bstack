@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as tool from '../tools/check-public-text.mjs';
 import * as lib from '../plugins/bstack/scripts/lib/private-names.mjs';
-import { PRIVATE_WORD, deliver, handbackCheck, verdictPost } from '../plugins/bstack/scripts/verdict.mjs';
+import { PRIVATE_WORD, deliver, handbackCheck } from '../plugins/bstack/scripts/verdict.mjs';
 
 const SHA = 'c'.repeat(40);
 const PR = 'https://github.com/o/r/pull/7';
@@ -39,7 +39,7 @@ function github(visibility = 'false') {
 const status = calls => calls.find(a => a[0] === 'api' && String(a[1]).includes('/statuses/'));
 const hits = text => tool.findHits([{ number: 7, kind: 'pr', where: 'comment', text }], tool.parsePatterns(LIST));
 const stop = (text, gh, list = names()) => deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: text },
-  { gh, names: list, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }], save: () => assert.fail('nothing should be saved') });
+  { gh, names: list, read: () => [{ type: 'user', message: { role: 'user', content: 'PR 7 in o/r.' } }] });
 
 test('a report naming a private repo, posted on a public repo, has no hit of the list; the hand-back says so', () => {
   const g = github('false');
@@ -100,14 +100,6 @@ test('a pattern that is not a valid regex is skipped, the others still apply, an
   const out = stop(report([NOTE]), g.gh, names(`(unclosed\n${LIST}`));
   assert.deepEqual(hits(g.comments[0]), []);
   assert.match(out.systemMessage, /private-name patterns 0 are not valid regular expressions/);
-});
-
-test('the verdict command replaces the names too and says so in its answer', () => {
-  const g = github('false');
-  const out = verdictPost({ report: report([NOTE]), repo: 'o/r', cwd: '/repo', by: null }, { gh: g.gh, names: names(), save: () => assert.fail('saved') });
-  assert.equal(out.posted, PR);
-  assert.match(out.note, /3 hits of the private-name list/);
-  assert.deepEqual(hits(g.comments[0]), []);
 });
 
 test('the judge\'s hand-back on a public repo carries a line saying names will be replaced', () => {

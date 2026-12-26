@@ -38,7 +38,7 @@ const issue = (number, where, comments = []) => ({ number, url: issueUrl(number,
 const FINDING = { id: 'F1', title: 'Empty cart crashes', reproduction: 'node cart.mjs', base: 'pass', head: 'fail', blocks: 'regression' };
 const judgedWith = (findings, sha, at, id) => ({
   id, createdAt: at,
-  body: commentBody('judge', { tier: 1, result: 'FAIL', blocking: 1 }, sha, `Broken.\n\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\``),
+  body: commentBody({ tier: 1, result: 'FAIL', blocking: 1 }, sha, `Broken.\n\n\`\`\`json bstack-findings\n${JSON.stringify(findings)}\n\`\`\``),
 });
 
 // GitHub for PR 5 of o/r, whose head moves to `to` right before the call that starts with `movesAt`.
@@ -63,7 +63,7 @@ function github({ head = HEAD, to, movesAt, closes = [], issues = closes, body =
       if (!found) throw new Error(`Command failed: gh ${line}\nGraphQL: Could not resolve to a Repository with the name 'p/q'. (repository)`);
       return JSON.stringify(found);
     }
-    if (isStatusRead(args)) return resultStatuses(comments, PR5);
+    if (isStatusRead(args)) return resultStatuses(comments, PR5, args);
     if (isAccountRead(args)) return ACCOUNT;
     const comment = comments.find(c => line.includes(`issues/comments/${c.id} `));
     if (comment) return commentRead(comment);

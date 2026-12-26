@@ -3,7 +3,7 @@
 //   0  docs only                                        -> nothing
 //   1  code, config, CI, instructions, weakened checks  -> checks + judge verdict, after the merge in the fast lane
 //   2  data, schema, side effects, auth, concurrency, importers -> + the judge breaks it (its tier 2 result)
-// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, flow, steps, fastLane, notFastLane })
+// Usage: node risk-tier.mjs [--pr <n>] [--base <ref>]   (prints JSON: { tier, reasons, exposure, steps, fastLane, notFastLane })
 // The policy files come from the base: the PR's base branch through gh, or <ref> through git.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -701,20 +701,19 @@ const JUDGED = ['checks green', 'judge verdict for the head'];
 const STEPS = {
   0: [],
   1: JUDGED,
-  once: [...JUDGED, 'one tier 2 judge result on a commit of this PR; a blocking finding needs a later commit and a newer verdict'],
-  rounds: [...JUDGED, 'tier 2 judge result for the head without blocking findings (after 3 blocking rounds: the orchestrator\'s or the owner\'s OK)'],
+  2: ['checks green', "judge verdict for the head that judged it at tier 2 (after 3 blocking rounds: the orchestrator's or the owner's OK)"],
 };
 
 const FAST_LANE_STEPS = ['checks green', 'no verdict: the batch judges it after the merge into the default branch'];
 
-// flow is null below tier 2: the judge verdict is the whole gate.
+// riskPath: the diff touches a listed path or what decides about the safety checks.
 export function gatePlan(diff, tier, { extraPaths = [] } = {}) {
   const paths = parseDiff(diff).flatMap(f => [f.path, f.oldPath]).filter(Boolean).map(p => p.replace(/\\/g, '/'));
   const policyChange = tier === 2 && paths.some(p => POLICY_FILES.includes(p));
   const alwaysLooser = tier === 2 && paths.some(p => DECIDES_LOOSER.includes(p));
-  const flow = tier !== 2 ? null : policyChange || alwaysLooser || paths.some(pathMatcher(extraPaths)) ? 'rounds' : 'once';
-  const steps = tier === 2 ? [...STEPS[flow], ...(alwaysLooser ? [OWNER_OK] : policyChange ? [OWNER_OK_IF_LOOSER] : [])] : STEPS[tier];
-  return { flow, policyChange, alwaysLooser, steps };
+  const riskPath = policyChange || alwaysLooser || (tier === 2 && paths.some(pathMatcher(extraPaths)));
+  const steps = [...STEPS[tier], ...(alwaysLooser ? [OWNER_OK] : policyChange ? [OWNER_OK_IF_LOOSER] : [])];
+  return { riskPath, policyChange, alwaysLooser, steps };
 }
 
 const readText = (readFile, p, onFailedRead) => { try { return readFile?.(p) ?? null; } catch (e) { return onFailedRead(e); } };
@@ -847,7 +846,7 @@ function main() {
   const risk = riskTier(diff, { extraPaths, readFile, exposure: exposureOf(exposure) });
   const plan = gatePlan(diff, risk.tier, { extraPaths });
   const lane = fastLane(diff, risk, { exposure: exposureOf(exposure) });
-  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), flow: plan.flow, steps: lane.fastLane ? FAST_LANE_STEPS : plan.steps, ...lane }, null, 2));
+  console.log(JSON.stringify({ ...risk, exposure: exposureOf(exposure), steps: lane.fastLane ? FAST_LANE_STEPS : plan.steps, ...lane }, null, 2));
 }
 
 if (isMain(import.meta.url)) main();

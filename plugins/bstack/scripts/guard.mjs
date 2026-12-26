@@ -15,14 +15,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ASSIGNMENT, UNRESOLVED, parseGit, programName, quoted, readCommands } from './lib/shell.mjs';
-import { INTERROGATE_ROUNDS, RECORD_OK, blockingRounds, kindOf, latestFor, prRefs, statusArgs } from './lib/verdicts.mjs';
+import { RECORD_OK, ROUND_CAP, blockingRounds, isJudge, prRefs, resultOn } from './lib/verdicts.mjs';
 import { BRIEFS_NAME, briefStore, postedOn, prDiffChanges, roundBrief } from './lib/rounds.mjs';
-import { PENDING_NAME, pendingStore } from './lib/pending.mjs';
 import { LOCK_TTL_MS, MERGE_LOCK_NAME, mergeLock } from './lib/merge-lock.mjs';
 import { pathsOn } from './lib/paths.mjs';
 import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { cargoSubcommand, configArgTargetDir, configFileTargetDir, optionValues } from './lib/cargo.mjs';
-import { LABELS, blockingOnHead, ciState, judgedResults, mergeCheck, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
+import { ciState, judgedResults, labelOf, mergeCheck, mergeGate, openBlocking, prRisk } from './lib/merge-gate.mjs';
 import { policyLines, readBasePolicy } from './lib/base-policy.mjs';
 import { roleOf, rowFor } from './lib/models.mjs';
 import { EXPOSURE, RISK_PATHS, exposureOf } from './risk-tier.mjs';
@@ -38,10 +37,9 @@ const USE_BASH = 'The guard reads only bash, so it refuses every PowerShell tool
 // --- guard check: neutral JSON in and out, the same for every caller --------------------------------
 const verdictOf = reason => (reason ? { decision: 'deny', reason } : { decision: 'allow' });
 
-// { kind: 'shell', command, dialect: 'posix', cwd, timeoutMs, background, backgroundOption, session, call }
-// | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, session, call }. backgroundOption names the agent's own
-// way to run a call in the background, for the reason text; session, the asking session's id when its hook
-// names one, for the merge gate; call, the id the agent's hook gets again when this call is over, which then
+// { kind: 'shell', command, dialect: 'posix', cwd, timeoutMs, background, backgroundOption, call }
+// | { kind: 'write', path } | { kind: 'mcp', tool, input, cwd, call }. backgroundOption names the agent's own
+// way to run a call in the background, for the reason text; call, the id the agent's hook gets again when this call is over, which then
 // frees the merge lock (merge-ended.mjs). A request it cannot read is denied: it is an adapter's mistake, and
 // allowing it would switch the guard off unseen.
 export function guardCheck(request, deps) {
@@ -58,12 +56,12 @@ export function decide(input, deps) {
   const given = input.tool_input ?? {};
   const cwd = input.cwd;
   const reasonOf = result => result.reason ?? null;
-  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, session: input.session_id, call: input.tool_use_id }, deps));
+  if (tool.startsWith('mcp__')) return reasonOf(guardCheck({ kind: 'mcp', tool, input: given, cwd, call: input.tool_use_id }, deps));
   if (STARTS_SUBAGENT.has(tool)) return judgedHeadRule(given, cwd || process.cwd(), deps) ?? modelRule(given, cwd || process.cwd(), deps);
   if (WRITES_FILE.test(tool)) return reasonOf(guardCheck({ kind: 'write', path: given.file_path ?? given.notebook_path }, deps));
   if (tool === 'PowerShell') return USE_BASH;
   if (tool !== 'Bash') return null;
-  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', session: input.session_id, call: input.tool_use_id }, deps));
+  return reasonOf(guardCheck({ kind: 'shell', command: given.command, cwd, timeoutMs: given.timeout, background: given.run_in_background, backgroundOption: 'run_in_background', call: input.tool_use_id }, deps));
 }
 
 // A judge names the table's model, and no other effort than the table's: without one the agent file gives
@@ -113,13 +111,13 @@ function shellRule(request, deps) {
   }
 }
 
-function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption, session, call }, deps) {
+function lineRule({ command, cwd: start, timeoutMs, background, backgroundOption, call }, deps) {
   const cwd = start || process.cwd();
   const host = withPaths(deps.host ?? REAL_HOST);
   const line = String(command ?? '');
   const { commands: read, detaches, unreadable } = readCommands(line);
   // A merge the line detaches can outlive the call, so the end of the call must not free its lock.
-  const hostDeps = { ...deps, host, session, call: detaches ? undefined : call };
+  const hostDeps = { ...deps, host, call: detaches ? undefined : call };
   const commands = located(read, cwd, host);
   const filled = filledByLine(commands);
   for (const [i, c] of commands.entries()) {
@@ -136,8 +134,7 @@ const singlePr = prompt => {
 
 // Never refuses on doubt: another agent type, no single PR named, or a PR it cannot read all start.
 function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
-  const kind = typeof type === 'string' ? kindOf(type) : null;
-  const named = kind && typeof prompt === 'string' ? singlePr(prompt) : null;
+  const named = isJudge(type) && typeof prompt === 'string' ? singlePr(prompt) : null;
   if (!named) return null;
   const { pr, repo } = named;
   try {
@@ -146,10 +143,10 @@ function judgedHeadRule({ subagent_type: type, prompt }, cwd, deps) {
     if (!headRefOid) return null;
     const results = judgedResults(view, repo, args => deps.gh(cwd, args));
     const rounds = blockingRounds(results);
-    if (rounds >= INTERROGATE_ROUNDS) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
-    const own = latestFor(kind, results, headRefOid);
+    if (rounds >= ROUND_CAP) return `PR ${pr} in ${repo} had ${rounds} rounds with blocking findings, so ${type} is not started on it. Report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one. The guard merges only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
+    const own = resultOn(results, headRefOid);
     const blocked = openBlockingOrNull({ ...view, results }, repo, cwd, deps);
-    const label = blocked ? `${blocked.label} for ${blocked.on === headRefOid ? 'head ' : ''}${blocked.on.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${LABELS[kind](own)} for head ${headRefOid.slice(0, 7)}` : null;
+    const label = blocked ? `${labelOf(blocked)} for ${blocked.sha === headRefOid ? 'head ' : ''}${blocked.sha.slice(0, 7)}, a blocking result` : own && own.result !== 'UNPROVEN' ? `${labelOf(own)} for head ${headRefOid.slice(0, 7)}` : null;
     return label ? `PR ${pr} in ${repo} already has the ${label}, so ${type} is not started on it. A new judge needs a new head: push the fix first, or merge.` : null;
   } catch {
     return null;
@@ -162,7 +159,8 @@ function openBlockingOrNull(pr, repo, cwd, deps) {
     const extraPaths = policyLines(readBasePolicy(args => deps.gh(cwd, args), repo, pr.baseRefName, RISK_PATHS));
     return openBlocking(pr, { cwd, deps, repo, extraPaths });
   } catch {
-    return blockingOnHead(pr.results, pr.headRefOid)[0] ? { ...blockingOnHead(pr.results, pr.headRefOid)[0], on: pr.headRefOid } : null;
+    const own = resultOn(pr.results, pr.headRefOid);
+    return own?.result === 'FAIL' ? own : null;
   }
 }
 
@@ -224,7 +222,7 @@ function judgeFacts(prompt, cwd, deps) {
   try {
     const view = JSON.parse(deps.gh(cwd, ['pr', 'view', pr, '-R', repo, '--json', 'number,url,headRefOid,baseRefName']));
     const { risk, plan, refused } = prRisk(view, repo, cwd, deps);
-    return refused ? { unknown: true } : { tier: risk.tier, riskPath: plan.flow === 'rounds' };
+    return refused ? { unknown: true } : { tier: risk.tier, riskPath: plan.riskPath };
   } catch {
     return { unknown: true };
   }
@@ -445,11 +443,10 @@ function foregroundWaitRule(c, timeout, background, backgroundOption) {
 }
 
 // --- the hook's own files -----------------------------------------------------------------------
-const SAVED_VERDICTS = 'Saved verdicts are written only by the bstack hook when GitHub does not answer; the guard posts them at the next merge. Run the bstack:judge agent instead.';
 const MERGE_LOCKS = `The merge locks are taken and freed only by the bstack guard: they let one merge at a time through per repo. Wait for the merge that holds it and retry; a lock frees itself once its merge call is over or its PR is no longer open, or after ${LOCK_TTL_MS / 60000} minutes.`;
 const hookPath = name => new RegExp(String.raw`(^|[\\/>=])${name.source}([\\/]|$)`, 'i');
 const JUDGE_BRIEFS = 'Only the bstack guard writes what a judge is told about its fix round; it reads it from the posted verdicts when the judge starts.';
-const HOOK_PATHS = [[PENDING_NAME, SAVED_VERDICTS], [MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
+const HOOK_PATHS = [[MERGE_LOCK_NAME, MERGE_LOCKS], [BRIEFS_NAME, JUDGE_BRIEFS]];
 const SHELL_HOOK_PATHS = HOOK_PATHS.map(([name, reason]) => [hookPath(name), reason]);
 
 const WRITES_FILE_OF = />/;
@@ -671,11 +668,11 @@ const T3_MERGE_INPUT = [
   [({ expectedHeadSha }) => typeof expectedHeadSha === 'string' && /^[0-9a-f]{40}$/.test(expectedHeadSha), 'expectedHeadSha is missing or no full commit SHA, so the merge is not tied to the head the gate checks.'],
 ];
 
-function t3MergeRule({ input, cwd, session, call }, deps) {
+function t3MergeRule({ input, cwd, call }, deps) {
   const refused = T3_MERGE_INPUT.find(([holds]) => !holds(input))?.[1];
   if (refused) return `${refused} ${T3_MERGE_FORM}`;
   const { number: pr, repository: repo, expectedHeadSha: expectedHead } = input;
-  return mergeCheck({ pr, repo, expectedHead, cwd: cwd || process.cwd(), session }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
+  return mergeCheck({ pr, repo, expectedHead, cwd: cwd || process.cwd() }, { ...deps, call, host: withPaths(deps.host ?? REAL_HOST) });
 }
 
 function mcpRule(request, deps) {
@@ -696,8 +693,8 @@ function writeRule(target) {
 }
 
 // --- wiring -----------------------------------------------------------------------------------------
-// hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and one
-// saved-verdict post at 30 + 60 s each.
+// hooks.json gives the shell and MCP guards, which run the merge gate, 300 s: the PR read, the diff and
+// one post at 30 + 60 s each.
 export function retryOnTimeout(run, timeouts = [30000, 60000]) {
   return (cwd, args, input) => {
     try {
@@ -720,11 +717,9 @@ export const agentDeps = run => ({ ...realDeps, gh: (cwd, args) => run(cwd, args
 export const realDeps = {
   git: (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'] }),
   gh,
-  pending: pendingStore(),
   mergeLock: mergeLock(),
   briefs: briefStore(),
   postComment: (cwd, url, body) => gh(cwd, ['pr', 'comment', url, '--body-file', '-'], body),
-  postStatus: (cwd, prUrl, sha, kind, result, carriedFrom, commentUrl, judgedAt, by) => gh(cwd, statusArgs(prUrl, sha, kind, result, carriedFrom, commentUrl, '', judgedAt, by)),
   readFile: file => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } },
 };
 
