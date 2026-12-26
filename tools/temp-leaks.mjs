@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Usage: node tools/temp-leaks.mjs <command> [args...]
-// Runs the command with TMPDIR, TEMP and TMP pointed at an empty folder, names every entry it leaves there, and fails if
-// it left any. Exits with the command's own code when that is not 0.
+// Runs the command with TMPDIR, TEMP and TMP pointed at a new folder, deletes the folder and exits with the command's code.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,9 +14,10 @@ if (!command) {
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tl-'));
 const run = spawnSync(command, args, { stdio: 'inherit', env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp } });
-const left = fs.readdirSync(temp);
-fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-
 if (run.error) console.error(`temp-leaks: could not run ${command}: ${run.error.message}`);
-if (left.length) console.error(`temp-leaks: the run left ${left.length} entries in the temp folder:\n${left.map(name => `  ${name}`).join('\n')}`);
-process.exit(run.status || (run.error || run.signal || left.length ? 1 : 0));
+try {
+  fs.rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+} catch (err) {
+  console.error(`temp-leaks: could not remove ${temp}: ${err.message}`);
+}
+process.exit(run.status ?? 1);

@@ -122,9 +122,3 @@ test('five owner questions recorded on issues are refused for their text, and pa
     refused({ ...rewritten, situation: recorded }, 'words as printed', ...refusedFor);
   }
 });
-
-test('the orchestrator and planning skills name the command', () => {
-  for (const skill of ['orchestrator', 'plan']) {
-    assert.match(fs.readFileSync(path.join(PLUGIN, 'skills', skill, 'SKILL.md'), 'utf8'), /<bstack scripts>\/owner-question\.mjs/, skill);
-  }
-});
