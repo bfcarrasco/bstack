@@ -67,6 +67,14 @@ test('#901: a third FAIL that stands on the head stops as capped, with the choic
   }
 });
 
+test('PR 923 F1, F2: an UNPROVEN after three FAILs names the FAIL that is still open, and an owner OK from before it does not count', () => {
+  const comments = [...THREE_FAILS.slice(1), report('FAIL', [F1], OLD, day(20)), { body: ownerOkBody(HEAD, 'yes'), createdAt: day(21) },
+    { body: commentBody({ result: 'UNPROVEN', tier: 1, missing: 'a phone' }, HEAD, 'Report.'), createdAt: day(22) }];
+  const world = { comments, changed: FAILED_HEADS };
+  assert.match(merge(world) ?? '', /is UNPROVEN\..*The FAIL for bbbbbbb is also still open.*a phone/s);
+  assert.equal(merge({ ...world, comments: [...comments, { body: ownerOkBody(HEAD, 'yes'), createdAt: day(23) }] }), null);
+});
+
 test('#901: after three FAILs the owner OK on a fix no judge has seen still merges it', () => {
   const g = github({ comments: [...THREE_FAILS, { body: ownerOkBody(HEAD, 'yes'), createdAt: day(20) }], changed: FAILED_HEADS });
   assert.equal(guardDecide({ tool_name: 'Bash', tool_input: { command: 'gh pr merge 5 --squash' }, cwd: '/repo' }, g.deps), null);

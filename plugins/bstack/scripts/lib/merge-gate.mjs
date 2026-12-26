@@ -173,7 +173,7 @@ function gate(pr, repo, cwd, deps) {
     return `Tier ${risk.tier}${why}: no verdict for head ${short}.${verdict.note ?? ''}${lane.note ?? ''}${refusedOk} Run the bstack:judge agent on ${pr.url}; its hook posts the verdict.`;
   }
   if (failed && !capped) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and it stays open until a commit changes the PR diff or a later judge passes it and names each of its findings. Fix it, push, and run bstack:judge again; or dispute the finding in the PR text, with proof, and run bstack:judge again on this head.`;
-  if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${from} is UNPROVEN. Report this to the owner, and ask the builder for no fix. Owner: ${unprovenText(verdict.result.missing)}`;
+  if (verdict.result.result === 'UNPROVEN' && !ownerOk) return `The latest verdict for ${from} is UNPROVEN. Report this to the owner, and ask the builder for no fix.${failed ? ` The FAIL for ${failed.sha.slice(0, 7)} is also still open: name its findings.` : ''} Owner: ${unprovenText(verdict.result.missing)}`;
   if (failed && okAtCap) return allow(okAtCap);
   if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and ${rounds} rounds found blocking findings: stop and report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${refusedOk} Going on is a choice: one more round, a smaller change, or closing the PR. The guard merges ${short} as it is only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
   if (risk.tier === 2 && verdict.result.tier !== 2) return `Tier 2${why}: the verdict for ${from} did not judge it at tier 2. Run bstack:judge on ${pr.url} again.`;

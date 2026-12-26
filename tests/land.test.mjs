@@ -433,6 +433,22 @@ test('#901: after three FAILs land stops as capped; a fix gets a fourth judge, a
   assert.deepEqual([...brief(await w.land()), w.hub.merges, answers(w)], ['done', 'merged', 1, []]);
 });
 
+test('PR 923 F1: after three FAILs an UNPROVEN on a merge of main still gives the owner the open findings', async () => {
+  const w = await cappedAt();
+  w.hub.reports[73] = commentBody({ result: 'FAIL', tier: 1, blocking: 1 }, w.head(), reportWith([FINDING]));
+  w.tick(1000);
+  w.judge('FAIL tier=1 blocking=1', w.head(), '', 73);
+  w.baseMoves(LOCKFILE);
+  w.mergeBase();
+  await w.land();
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  w.judge('UNPROVEN tier=1 missing=a phone');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, answer.findings.map(f => f.id)], ['owner', 'capped', ['F1']]);
+  assert.match(answer.question, /could not run this proof here: a phone/);
+});
+
 test('#901: a second judge of a disputed FAIL on the same version clears it only when its report names the finding', async () => {
   for (const [ruled, expected] of [[[], ['fix', 'judged-fail']], [[WITHDRAWN], ['done', 'merged']]]) {
     const { w } = await opened();

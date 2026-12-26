@@ -248,8 +248,8 @@ function verdictOf(ctx, deps) {
     if (ownerOkFor({ comments, results }, ctx.head, from, failed || null) || ((!latest || (failed && !unproven)) && orchestratorOkFor(comments, ctx.head))) return { needed: false, result: 'OK' };
     if (!latest) return { needed: true };
     const ask = (state, question, more) => ({ owner: askOwner(state, question, { why: 'a yes in the chat is enough: put the owner\'s words in the command, which records them on the PR and goes on', command: OWNER_SAID, ...more }) });
+    if (failed) return ask('capped', `${rounds} rounds found blocking findings${unproven ? `, and the last judge could not run this proof here: ${latest.missing}` : ''}. One more round, a smaller change, closing the PR, or merging it as it is?`, { why: 'only a yes to merging it as it is goes in the command, in the owner\'s words; for one more round or a smaller change, push the fix and land asks for a fresh judge', findings: openFindings(pr, ctx, gh) });
     if (unproven) return ask('unproven', unprovenText(latest.missing));
-    if (failed) return ask('capped', `${rounds} rounds found blocking findings. One more round, a smaller change, closing the PR, or merging it as it is?`, { why: 'only a yes to merging it as it is goes in the command, in the owner\'s words; for one more round or a smaller change, push the fix and land asks for a fresh judge', findings: openFindings(pr, ctx, gh) });
     return { result: latest.result, ...ask('owner-ok', `${looser} Ask the owner once, in plain language, what gets looser and what stays; the judge's comment on the PR says why.`) };
   }
   if (!latest) return { needed: true };

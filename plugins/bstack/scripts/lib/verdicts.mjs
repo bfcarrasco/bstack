@@ -260,11 +260,10 @@ export const ownerOkBody = (sha, words) => okBody('owner', sha, words.trim().spl
 export const ownerWordsOn = (comments, sha) => okComments('owner', comments, sha).at(-1)?.body.trim().split(/\r?\n/).slice(3).map(line => line.replace(/^> ?/, '')).join('\n') ?? null;
 
 // Whether the owner's recorded answer lets the head merge. from: the commit whose verdict counts for it, failed: the FAIL that is
-// open on its PR diff. A verdict other than
+// open on its PR diff. One of them other than
 // PASS that came after the answer is one the owner has not seen, unless the gate already took the answer for it (okOn).
 export function ownerOkFor({ comments, results }, head, from, failed = null) {
-  const verdict = failed ?? (from && resultOn(results, from));
-  const seenFrom = verdict && !/^PASS/.test(verdict.result) ? verdict.at : 0;
+  const seenFrom = Math.max(0, ...[failed, from && resultOn(results, from)].filter(r => r && !/^PASS/.test(r.result)).map(r => r.at));
   const taken = results.some(r => r.okOn === head && r.at >= seenFrom);
   return okComments('owner', comments, head).some(c => taken || timeOf(c.createdAt) >= seenFrom);
 }
