@@ -85,7 +85,7 @@ for (const [rule, cases] of Object.entries(READ_AS)) {
 test('assignments before a command are its env, and its wrappers and keywords are its prefix', () => {
   const [c] = commandsIn('X=1 CARGO_TARGET_DIR=/a\\ b sudo -u ci cargo "build"');
   assert.deepEqual([c.cmd, c.args, c.env, c.prefix, c.source], ['cargo', ['build'], { X: '1', CARGO_TARGET_DIR: '/a b' }, ['X=1', 'CARGO_TARGET_DIR=/a b', 'sudo', '-u', 'ci'], '"build"']);
-  assert.equal(commandsIn('sudo --bogus git push')[0].hidden, '--bogus');
+  assert.equal(commandsIn('sudo --bogus git push')[0].cmd, 'git');
 });
 
 test('a redirect keeps its operator and target, and leaves the arguments', () => {

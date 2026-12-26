@@ -83,13 +83,12 @@ Start a new thread in T3 Code, in any project, on your usual model at medium eff
 The guard runs before every `Bash` command, every file write and every MCP tool call. It fails closed. It reads only bash, so it refuses every `PowerShell` tool call and names the Bash tool; on Windows that is Git Bash (see [Install](#install)).
 
 - No direct push to `main` or `master`, no `--all` or `--mirror` pushes.
-- No `--no-verify`. No plain force-push (only `--force-with-lease`). No rebase of a branch that is already pushed.
+- No `--no-verify`. No plain force-push (only `--force-with-lease`).
 - `gh pr merge` only as `--squash`, never `--auto` or `--admin`, and only when the risk tier, computed by `risk-tier.mjs` from the PR diff, is 0 (docs only: no check on the head is needed), or when:
   - the checks are green on the head SHA (no checks, or only skipped checks, is not green), and
   - a judge verdict exists for that exact SHA (or carries to it, see below) and is not FAIL, and for tier 2 the result described under [risk tiers](#risk-tiers), or the PR takes the [fast lane](#fast-lane).
-- No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations, MCP merge or push tools. One MCP merge tool passes the same gate as `gh pr merge` instead: T3 Code's `pull_request_merge`, with `number`, `repository`, `method: squash` and an `expectedHeadSha` that is the PR's head, never `auto` or `stack`.
+- No merging or moving `main` through side doors: `gh api` merge and ref endpoints, the contents API on the default branch, GraphQL merge mutations (also a query the guard cannot read, when its line names a merge or a change of a branch), MCP merge or push tools. One MCP merge tool passes the same gate as `gh pr merge` instead: T3 Code's `pull_request_merge`, with `number`, `repository`, `method: squash` and an `expectedHeadSha` that is the PR's head, never `auto` or `stack`.
 - No commit status or check run written by an agent through `gh api`, an inline GraphQL mutation or a GitHub MCP tool: the merge gate reads them as green CI. Rerun a workflow with `gh run rerun`.
-- No editing or deleting a posted comment through `gh api`, an inline GraphQL mutation or `gh pr|issue comment --edit-last`/`--delete-last`: judge reports and findings are comments. Post a new one.
 - Verdicts are posted by a `SubagentStop` hook when the judge agent finishes, after it checks that the SHA is still the PR head: a commit status on the judged head, which the merge gate reads, and a comment with the report, which it does not. The owner's OK is the comment `land.mjs --owner-said` writes; it counts for the head it names, never quoted among other text. A marker comment (a judge report, the owner's or the orchestrator's OK) counts only from the account `gh` is logged in as, the one the hook posts with; the gate ignores one by any other author, and refuses the merge when it cannot read that account ([ADR 1](docs/adr/0001-markers-count-only-from-the-posting-account.md)).
 - No second judge on a judged head: starting `bstack:judge` with a prompt that names one PR (`PR <n> in owner/repo`) is refused when that PR's head already has a judge result status, or a blocking result of any judge. A new judge needs a new head; for a finding the builder only refutes, an empty commit gives one. On any doubt (no PR named, a PR that cannot be read, any other agent type) the agent starts.
 
@@ -198,10 +197,8 @@ It reads each command line once, as bash, and refuses in it:
 3. `git push` that updates the default branch: `main`, `master`, `HEAD:main`, `+main`, `--all`, `--mirror`, or no branch named while on it.
 4. A push that rewrites shared history: `--force`, `-f` or a `+` before the branch, and `--force-with-lease` to the default branch.
 5. `gh api` writes to commit statuses, check runs, rulesets and branch protection. Only the hook writes verdict statuses.
-6. A posted comment edited or deleted.
-7. Writes to the hook's own files: saved verdicts, merge locks and judge briefs.
-8. `cargo` that writes a shared target dir without the lock script, and a foreground wait on builds or checks that outlasts the context cache.
-9. `kill`, `pkill`, `killall` or `taskkill` aimed at `-1`, or at a pid list built while the line runs (`$(...)`, backticks, `xargs`, a loop, or a variable filled by one of them): it can hit processes the agent did not start.
+6. Writes to the hook's own files: saved verdicts, merge locks and judge briefs.
+7. `cargo` that builds without the lock script in a session with a shared target dir (`CARGO_TARGET_DIR`).
 
 It finds them anywhere in the line: after `&&`, `||`, `;`, `|` or a line break; after `then`, `do`, `{` and the like; after `cd <dir> &&`; behind `env`, `sudo`, `command`, `time`, `nohup` or `VAR=value`; inside `$(...)`, backticks, or the string of `bash -c` or `sh -c`; and with any word in quotes. It refuses a line in which, as bash reads it, a quote or a bracket never closes: what follows could not be checked.
 

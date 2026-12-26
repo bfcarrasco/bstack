@@ -4,6 +4,7 @@ import { tempFolder } from './temp.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { contextText } from '../plugins/bstack/scripts/context.mjs';
@@ -11,9 +12,9 @@ import { contextText } from '../plugins/bstack/scripts/context.mjs';
 const CONTEXT = fileURLToPath(new URL('../plugins/bstack/scripts/context.mjs', import.meta.url));
 const PLUGIN = fileURLToPath(new URL('../plugins/bstack', import.meta.url));
 const cache = tempFolder('bstack-context-');
-const hook = (start, env = {}) => {
+const hook = (start, env = {}, cwd = cache) => {
   const { CARGO_TARGET_DIR, ...rest } = process.env;
-  const out = spawnSync(process.execPath, [CONTEXT, start], { encoding: 'utf8', env: { ...rest, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env } });
+  const out = spawnSync(process.execPath, [CONTEXT, start], { cwd, encoding: 'utf8', env: { ...rest, XDG_CACHE_HOME: cache, LOCALAPPDATA: cache, CLAUDE_PLUGIN_ROOT: PLUGIN, ...env } });
   assert.equal(out.status, 0, out.stderr);
   return JSON.parse(out.stdout).hookSpecificOutput;
 };
@@ -40,11 +41,20 @@ test('#399: contextText refuses a request without a scripts folder or with an un
   assert.throws(() => contextText({ scripts: '/x', start: 'main' }), /start must be session or subagent, not "main"/);
 });
 
-test('#399: the Claude Code hook prints what contextText returns for its own scripts folder', () => {
+test('#399 #904: the Claude Code hook prints what contextText returns for its own scripts folder, with the cargo text only in a repo that has a Cargo.toml', () => {
+  const [rust, other] = ['rust', 'other'].map(name => {
+    const dir = path.join(cache, name);
+    fs.mkdirSync(path.join(dir, 'src-tauri'), { recursive: true });
+    spawnSync('git', ['init', '-q', dir]);
+    return dir;
+  });
+  fs.writeFileSync(path.join(rust, 'src-tauri', 'Cargo.toml'), '');
+  const shared = { CARGO_TARGET_DIR: '/shared' };
   for (const [start, event] of [['session', 'SessionStart'], ['subagent', 'SubagentStart']]) {
-    const out = hook(start, { CARGO_TARGET_DIR: '/shared' });
-    assert.equal(out.hookEventName, event);
-    assert.equal(out.additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts'), start, sharedCargoTarget: true }).text);
+    const expected = sharedCargoTarget => contextText({ scripts: path.join(PLUGIN, 'scripts'), start, sharedCargoTarget }).text;
+    assert.equal(hook(start, shared, rust).hookEventName, event);
+    for (const cwd of [rust, path.join(rust, 'src-tauri')]) assert.equal(hook(start, shared, cwd).additionalContext, expected(true));
+    for (const cwd of [other, cache]) assert.equal(hook(start, shared, cwd).additionalContext, expected(false));
+    assert.equal(hook(start, {}, rust).additionalContext, expected(false));
   }
-  assert.equal(hook('session').additionalContext, contextText({ scripts: path.join(PLUGIN, 'scripts') }).text);
 });

@@ -63,16 +63,7 @@ export const CONTRACT = {
       ['gh', 'api', '--method', 'PUT', 'repos/o/r/branches/main/protection', '--input', 'p.json'],
     ],
   },
-  '6 a posted comment': {
-    why: /posted comment stays as it is/i,
-    commands: [
-      ['gh', 'api', '-X', 'DELETE', 'repos/o/r/issues/comments/5'],
-      ['gh', 'api', '-X', 'PATCH', 'repos/o/r/pulls/comments/5', '-f', 'body=x'],
-      ['gh', 'pr', 'comment', '5', '--edit-last', '-b', 'x'],
-      ['gh', 'issue', 'comment', '5', '--delete-last', '--yes'],
-    ],
-  },
-  "7 the hook's own files": {
+  "6 the hook's own files": {
     why: /Saved verdicts are written only|merge locks are taken and freed only|Only the bstack guard writes what a judge/,
     commands: [
       ['cp', 'x.json', `${HOOK}/pending-verdicts/o_r__5.json`],
@@ -82,52 +73,12 @@ export const CONTRACT = {
       ['echo', '{}', '>>', `${HOOK}/merge-locks/o_r.json`],
     ],
   },
-  '8 cargo without the target lock': {
+  '7 cargo without the target lock': {
     why: /under the target lock/,
     commands: [
       ['cargo', 'build'],
       ['cargo', 'test', '--workspace'],
       ['cargo', '+nightly', 'clippy'],
-    ],
-  },
-  '8 a long wait in the foreground': {
-    why: /^(?!.*cargo).*waits in the foreground/,
-    request: { timeoutMs: 600000 },
-    commands: [
-      ['node', 'checks.mjs'],
-    ],
-  },
-  '9 a kill of processes the command does not name': {
-    why: /Stop only processes you name/,
-    commands: [
-      ['kill', '-9', '-1'],
-      ['kill', '-s', 'KILL', '-1'],
-      ['kill', '--', '-1'],
-      ['kill', '$(pgrep node)'],
-      ['kill', '-TERM', '1234', '`pgrep node`'],
-      ['pkill', '-P', '$(pgrep node)'],
-      ['killall', '$(cat names)'],
-      ['taskkill', '/F', '/PID', '$(cat pids)'],
-      ['xargs', 'kill'],
-      ['xargs', '-r', '-n', '1', 'kill', '-9'],
-      ['xargs', '-I{}', 'taskkill', '/PID', '{}'],
-    ],
-    lines: [
-      'for p in $(pgrep node); do kill $p; done',
-      'for p in 1 2 3; do kill -9 "$p"; done',
-      'pgrep node | while read p; do kill ${p}; done',
-      'pids=$(pgrep node); kill $pids',
-      'for ((i=300;i<400;i++)); do kill $i; done',
-      'for ((i=300;i<400;i++)) do kill $i; done',
-      'while true; do read -r p || break; kill $p; done',
-      'pgrep node | while read; do kill $REPLY; done',
-      'mapfile -t p < <(pgrep node); kill "${p[@]}"',
-      'pids=""; for p in $(pgrep node); do pids="$pids $p"; done; kill -9 $pids',
-      'pids=(); for p in 1 2 3; do pids+=("$p"); done; kill "${pids[@]}"',
-      'for d in /proc/[0-9]*; do pid=${d#/proc/}; kill -9 $pid; done',
-      'i=300; while ((i<400)); do kill $i; ((i++)); done',
-      'i=300; until [ $i = 400 ]; do kill $i; let i++; done',
-      'set -- $(pgrep node); kill "$@"',
     ],
   },
 };
@@ -199,7 +150,7 @@ export function withAWordQuoted(words) {
 
 const PUSH = 'git push --force origin main';
 
-// Lines the guard refused while a rule read them, and that pass since #764 deleted the rule. None is in the contract: a row that
+// Lines the guard refused while a rule read them, and that pass since #764 or #904 deleted the rule. None is in the contract: a row that
 // moves back to a refusal is a decision, not a fix.
 export const NOT_IN_THE_CONTRACT = {
   'a heredoc body, also when a program runs it': [
@@ -231,5 +182,46 @@ export const NOT_IN_THE_CONTRACT = {
   'a Windows cmd line': [
     `cmd /c ${PUSH}`,
     'cmd /c "echo ^>|git push origin main"',
+  ],
+  'a command that stops processes (#904)': [
+    'kill $(cat server.pid)',
+    'kill -9 -1',
+    'pgrep node | xargs kill',
+    'pids=$(pgrep node); kill $pids',
+    'for p in $(pgrep node); do kill $p; done',
+  ],
+  'a rebase, also of a pushed branch and after a cd into another worktree (#904)': [
+    'git rebase origin/main',
+    'git pull --rebase',
+    'cd /wt && git rebase origin/main',
+    'git -C "$WT" rebase origin/main',
+  ],
+  'a long wait in the foreground (#904)': [
+    'node checks.mjs',
+    'node cargo-lock.mjs cargo test --workspace',
+    'cargo check --workspace',
+  ],
+  'a posted comment edited or deleted (#904)': [
+    'gh api -X DELETE repos/o/r/issues/comments/5',
+    'gh api -X PATCH repos/o/r/pulls/comments/5 -f body=x',
+    'gh pr comment 5 --edit-last -b x',
+    'gh issue comment 5 --delete-last --yes',
+    `gh api graphql -f query='mutation{deleteIssueComment(input:{id:"IC_1"}){clientMutationId}}'`,
+  ],
+  'a flag the guard does not know, before a command it lets through (#904)': [
+    'sudo --bogus git status',
+    'time --bogus git push origin feat/x',
+    'gh --bogus pr view 5',
+    'gh issue --delete-last comment 5',
+  ],
+  'a GraphQL query the guard cannot read, on a line that names no merge or change of a branch (#904)': [
+    'gh api graphql -F query=@threads.graphql',
+    'gh api graphql --input body.json',
+    'gh api graphql -f query="$Q" --jq .data.repository.pullRequest.mergeable',
+  ],
+  'cargo with a target dir the session does not have (#904)': [
+    'CARGO_TARGET_DIR=/shared cargo build',
+    'export CARGO_TARGET_DIR=/shared; cargo test',
+    'cargo build --target-dir /shared',
   ],
 };

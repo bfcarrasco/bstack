@@ -2,10 +2,10 @@
 // The always-on rules (and, for the main session, the answer style) every session and subagent starts
 // with, so they hold without anyone remembering to load a skill. One source: rules/*.md.
 // Run directly, this is Claude Code's SessionStart and SubagentStart hook: node context.mjs <session|subagent>
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MAX_WAIT_MS } from './lib/cache.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { startPrune } from './lib/prune-lanes.mjs';
 
@@ -17,15 +17,23 @@ export function contextText({ scripts, start = 'session', sharedCargoTarget = fa
   if (!['session', 'subagent'].includes(start)) throw new Error(`context.text: start must be session or subagent, not ${JSON.stringify(start)}`);
   const folder = scripts.replace(/\\/g, '/').replace(/\/+$/, '');
   let text = readRule('core.md').replaceAll('{{BSTACK_SCRIPTS}}', folder);
-  if (sharedCargoTarget) text += `\n\nCargo: CARGO_TARGET_DIR is shared, so cargo build, test and clippy run as an argument of the lock script, in one command: \`node "${folder}/cargo-lock.mjs" cargo test --workspace\`. Wrong: \`node "${folder}/cargo-lock.mjs"; cargo test\`, a ; or a line break between them is two commands and is stopped. Run it with run_in_background or a timeout of at most ${MAX_WAIT_MS} ms; with that timeout, \`node "${folder}/bounded-run.mjs" run\` right before it returns in time with the decisive lines or a handle to wait on.`;
+  if (sharedCargoTarget) text += `\n\nCargo: CARGO_TARGET_DIR is shared, so cargo build, test and clippy run as an argument of the lock script, in one command: \`node "${folder}/cargo-lock.mjs" cargo test --workspace\`. Wrong: \`node "${folder}/cargo-lock.mjs"; cargo test\`, a ; or a line break between them is two commands and is stopped.`;
   if (start === 'session') text += `\n\n${readRule('style.md')}`;
   return { text };
+}
+
+function repoHasCargo(dir) {
+  try {
+    return execFileSync('git', ['-C', dir, 'ls-files', '-co', '--exclude-standard', '--', ':(top,glob)**/Cargo.toml'], { encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }) !== '';
+  } catch {
+    return fs.existsSync(path.join(dir, 'Cargo.toml'));
+  }
 }
 
 function claudeCodeHook() {
   const root = process.env.CLAUDE_PLUGIN_ROOT || path.dirname(RULES);
   const start = process.argv[2] === 'subagent' ? 'subagent' : 'session';
-  const { text } = contextText({ scripts: path.join(root, 'scripts'), start, sharedCargoTarget: Boolean(process.env.CARGO_TARGET_DIR) });
+  const { text } = contextText({ scripts: path.join(root, 'scripts'), start, sharedCargoTarget: Boolean(process.env.CARGO_TARGET_DIR) && repoHasCargo(process.cwd()) });
   if (start === 'session') {
     try { startPrune(); } catch { /* pruning old lanes waits for the next session */ }
   }
