@@ -99,6 +99,7 @@ const REAL_HOST = { platform: process.platform, env: process.env, tmpdir: () => 
 const withPaths = host => ({ ...host, paths: pathsOn(host.platform) });
 
 const DIR_MOVES = { cd: 'go', chdir: 'go', pushd: 'push', popd: 'pop' };
+const HOME = /^~(?=$|[\\/])/;
 const TILDE = /^~/;
 const STACK_INDEX = /^[+-]\d+$/;
 const POSIX_TEMP = /^\/tmp(?=$|\/)/;
@@ -165,8 +166,9 @@ function lostTrack(shell) {
 function resolvedDir(target, here, paths) {
   if (target === undefined) return here;
   if (UNRESOLVED.test(target)) return UNKNOWN_DIR;
-  if (here === UNKNOWN_DIR && !paths.isAbsolute(target)) return UNKNOWN_DIR;
-  return paths.resolvePath(here ?? '', target);
+  const literal = target.replace(HOME, os.homedir());
+  if (here === UNKNOWN_DIR && !paths.isAbsolute(literal)) return UNKNOWN_DIR;
+  return paths.resolvePath(here ?? '', literal);
 }
 
 const SHARED_TARGET_WRITERS = /^(build|b|test|t|clippy|bench|nextest|llvm-cov|tarpaulin|miri)$/;

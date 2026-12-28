@@ -93,7 +93,7 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     subshell(read);
     const inner = commands;
     ({ commands, heredocs, inSubstitution } = outer);
-    commands.push(...inner);
+    for (const c of inner) commands.push(c);
     return '()';
   }
 

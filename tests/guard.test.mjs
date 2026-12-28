@@ -1379,3 +1379,15 @@ test('#397: guardCheck denies a request it cannot read, so a wrong adapter does 
     assert.match(guardCheck(request, deps()).reason ?? '', /cannot read this request: kind must be shell or mcp/, JSON.stringify(request));
   }
 });
+
+test('PR 936 F1: on Windows a cd to ~ puts the line back on a Windows path, so a push from a folder on main after it is refused', () => {
+  const home = process.env.HOME;
+  process.env.HOME = 'C:\\Users\\u';
+  try {
+    const git = dir => (dir === 'C:\\repo' ? 'main' : 'feat');
+    const check = command => guardCheck({ kind: 'shell', cwd: 'D:\\work', command }, { host: GIT_BASH_HOST, git }).decision;
+    assert.equal(check('cd /usr && cd ~ && cd /c/repo && git push'), 'deny');
+  } finally {
+    process.env.HOME = home;
+  }
+});
