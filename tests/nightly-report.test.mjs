@@ -54,7 +54,7 @@ const stamp = '2026-01-02T03:04:05.1234567Z ';
 const asLog = lines => lines.map(line => stamp + line).join('\r\n');
 const step = (name, ...output) => [`##[group]Run ${name}`, name, '##[endgroup]', ...output, '##[error]Process completed with exit code 1.'];
 const checks = (...output) => ['##[group]Run checks', 'echo script', '##[endgroup]', '##[group]the command', ...output, '##[error]failed: the command', '##[endgroup]',
-  '##[group]another', 'all good', '##[endgroup]', '##[error]Process completed with exit code 1.'];
+  '##[group]another', 'all good, ignoring RUSTSEC-2024-0436', '##[endgroup]', '##[error]Process completed with exit code 1.'];
 const log = asLog([
   ...checks('FAILED tests/test_a.py::test_age[two words] - AssertionError: 1013.9 hours', 'test result: FAILED. 3 passed; finished in 1.21s'),
   ...step('pip-audit', 'Found 1 known vulnerability', '\x1b[31mpillow 13.0.0  CVE-2026-1\x1b[0m'),

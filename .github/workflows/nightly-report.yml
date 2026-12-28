@@ -39,15 +39,15 @@ jobs:
 
           // What a failed job's log says: the commands of the checks file that failed, the advisories, and an excerpt to read.
           function readLog(log) {
-            const commands = [], excerpt = [];
+            const commands = [], advisories = [], excerpt = [];
             let output = [];
             const settle = () => {
               const telling = output.filter(line => TELLING.test(line) || line.match(ADVISORY));
+              advisories.push(...output.flatMap(line => line.match(ADVISORY) ?? []));
               excerpt.push(...(telling.length ? telling.slice(0, MOST_LINES) : output.slice(-MOST_LINES / 2)));
               output = [];
             };
-            const beforeCleanup = log.split(/^\S+ Post job cleanup\./m)[0];
-            for (const raw of beforeCleanup.split(/\r?\n/)) {
+            for (const raw of log.split(/^\S+ Post job cleanup\./m)[0].split(/\r?\n/)) {
               const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /, '').replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
               if (line.startsWith('##[group]') || line === '##[endgroup]') {
                 output = [];
@@ -61,7 +61,7 @@ jobs:
                 output.push(line);
               }
             }
-            return { commands, advisories: beforeCleanup.match(ADVISORY) ?? [], excerpt };
+            return { commands, advisories, excerpt };
           }
 
           const failed = conclusion => conclusion && !['success', 'skipped', 'neutral'].includes(conclusion);
