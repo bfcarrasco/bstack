@@ -19,6 +19,7 @@ const whole = body => new RegExp(`${START}(?:${body})${END}`, 'giu');
 
 const EXTENSIONS = 'mjs|cjs|jsx?|tsx?|json|jsonl|md|txt|ya?ml|toml|ini|env|lock|log|py|rs|go|rb|php|java|cs|sh|ps1|sql|css|scss|html?|vue|svelte|xml|csv|xlsx?|docx?|pdf|png|jpe?g|svg|zip';
 const WEB_ADDRESS = /(?:https?:\/\/|(?<![\p{L}\p{N}])www\.)[^\s`"“”<>]+/giu;
+const HIDDEN_FILE = /(?<![^\s"'“”„‘’«»([])(?:[^\s\\/]*[\\/])*\.[a-z][\w.-]*/g;
 
 // Danish and English endings; "header" and "later" are ordinary words, so -er needs an apostrophe.
 const ENDING = String.raw`(?:['’]?(?:s|n|r|t|en|et|ens|ets|ne|rne|ene|erne)|['’]er)?`;
@@ -35,7 +36,7 @@ const TECHNICAL = {
   'a commit id': found(whole(String.raw`(?=[a-f]*\d)(?=\d*[a-f])[\da-f]{7,40}|[\da-f]{40}|(?:commit|sha)\s+[\da-f]{7,40}`)),
   'a file name': text => [
     ...found(whole(String.raw`[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*\.(?:${EXTENSIONS})`))(text),
-    ...found(/(?<!\S)\.[a-z][\w.-]*/g)(text),
+    ...found(HIDDEN_FILE)(text),
   ],
   'inline code': found(/`[^`]*`?|[\p{L}\p{N}]+(?:_[\p{L}\p{N}]+)+|[\p{L}\p{N}.]+\((?:\)|['"])|(?<!\S)--[a-z][\w-]*/gu),
   'an issue number': text => [

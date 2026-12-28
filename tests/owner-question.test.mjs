@@ -75,7 +75,7 @@ test('a pick must be an option, however its å is encoded', () => {
 test('technical detail and bstack terms are refused in every field, with the words', () => {
   const cases = {
     'a commit id': ['aab0141', '53BEEF1A2E22B2B6AFB13D7D3E49828D10D89744', 'commit 1234567'],
-    'a file name': ['land.mjs', 'grød.txt', '.gitignore'],
+    'a file name': ['land.mjs', 'grød.txt', '.gitignore', 'config/.env', '~/.gitignore', './.env', '/srv/app/.env.local', 'config\\.env'],
     'inline code': ['`x`', 'risk_paths', 'truncate()', '--force'],
     'an issue number': ['#12', 'PR 818', 'issue 880', 'PR nr. 5', 'GH-7', "PR'en 818", 'issuet 880'],
     "bstack's own term": ['worktree', 'Subagents', 'round cap', 'OK line', 'OK-linjen'],
@@ -83,6 +83,7 @@ test('technical detail and bstack terms are refused in every field, with the wor
   for (const [reason, texts] of Object.entries(cases)) {
     for (const text of texts) refused(withText(`Så er ${text} på vej.`), reason, text);
   }
+  for (const text of ['".env"', '(.env)']) refused(withText(`Så er ${text} på vej.`), 'a file name: .env');
   const [first, second] = DANISH.options;
   for (const question of [
     { ...DANISH, situation: 'Se #12.' },
@@ -97,7 +98,7 @@ test('ordinary Danish and English words that look like it pass', () => {
     'Kunde(r) på kontoret i planet, planlagt og eftertænksomt.', 'The header loads later, overhead and all.', 'Facade, decade and effaced are words.', 'Skriv til kunde.dk.',
     "Firmaet A/S har 24/7-support, '24/7', for m/k.", 'Det koster 5 kr. pr. 100 kunder.',
     'Det koster 5 kr pr 100.', 'The gate is at the head of the lane.', 'Skriv morgen/aften eller navn/adresse.',
-    'Se https://example.com/orders/index.html#12 eller www.example.com/a_b.',
+    'Se https://example.com/orders/index.html#12 eller www.example.com/a_b.', 'Se https://example.com/.well-known/x i dag.',
   ]) assert.ok(printed(withText(text)), text);
 });
 
