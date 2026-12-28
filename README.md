@@ -96,7 +96,7 @@ All are in `.github/`. Land reads the two policy files, `risk-paths.txt` and `bs
 - `bstack-checks.txt`: the commands that gate a PR, one per line, such as lint, types and tests. Without it, the repo's workflows are the checks.
 - `risk-paths.txt`: globs for paths that are always tier 2. Add one only for a risk the tiers above miss.
 - `bstack-exposure.txt`: the one word `internal` marks the repo as internal. SQL that writes data is then not tier 2, and the fast lane is open. Without the file, or with any other text, the repo is external.
-- `workflows/nightly.yml`: a copy of [this template](plugins/bstack/skills/mode/nightly.yml). It runs the checks on the default branch each night and keeps one issue open while they fail. The issue gets a comment only when something new fails.
+- `workflows/nightly.yml`: a copy of [this template](plugins/bstack/skills/mode/nightly.yml). It runs the checks on the default branch each night and keeps one issue open while they fail. The issue gets a comment only when something new fails, not when something is fixed.
 
 ## Repo protection
 
