@@ -1,0 +1,112 @@
+# The report of every repo's nightly run, called as its last job (see plugins/bstack/skills/mode/nightly.yml).
+# One open issue per branch. Each comment is a mail to the owner, so it writes only when a step, a command or an
+# advisory fails that its last report does not list, and on Mondays as a reminder. A green run closes the issue.
+# A second failure inside a command that is already red shows on Monday: the log's text is not compared.
+name: Nightly report
+
+on:
+  workflow_call:
+    inputs:
+      mention:
+        description: The login that gets a mail. Without it only those who follow the repo or the issue do.
+        type: string
+        default: ''
+
+permissions:
+  actions: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Keep one issue in step with the result
+        shell: node {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MENTION: ${{ inputs.mention }}
+        run: |
+          const { execFileSync } = require('node:child_process');
+          const { GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: runId, GITHUB_RUN_ATTEMPT: attempt, GITHUB_REF_NAME: branch,
+            GITHUB_SERVER_URL: server, GITHUB_SHA: sha, MENTION: mention } = process.env;
+          const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 2 ** 30, stdio: ['ignore', 'pipe', 'inherit'] });
+          const HEADER = 'The nightly run failed:';
+          const ADVISORY = /\b(?:CVE-\d{4}-\d+|PYSEC-\d{4}-\d+|RUSTSEC-\d{4}-\d+|GHSA(?:-[a-z0-9]{4}){3})\b/g;
+          const TELLING = /\bFAILED\b|^(?:✖ (?!failing tests)|not ok |\d+\) \[|E )|panicked at|\b[Aa]ssert(?:ion|ionError)\b|\b[Ee]rror\b|Error:/;
+          const PASSED = /\b0 (?:failed|errors?)\b/;
+          const MOST_ADVISORIES = 500;
+          const MOST_TELLING = 30;
+          const TAIL = 10;
+          const MOST_LINES = 80;
+
+          // What a failed job's log says: the commands of the checks file that failed, the advisories, and an excerpt to read.
+          function readLog(log) {
+            const commands = [], advisories = [], excerpt = [];
+            let output = [];
+            const settle = () => {
+              const telling = output.filter((line, i) => !PASSED.test(line)
+                && (TELLING.test(line) || line.match(ADVISORY) || output[i - 1]?.includes('panicked at')));
+              advisories.push(...output.flatMap(line => line.match(ADVISORY) ?? []));
+              excerpt.push(...telling.slice(0, MOST_TELLING), ...output.slice(-TAIL));
+              output = [];
+            };
+            for (const raw of log.split(/^\S+ Post job cleanup\./m)[0].split(/\r?\n/)) {
+              const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /, '').replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+              if (line.startsWith('##[group]') || line === '##[endgroup]') {
+                output = [];
+              } else if (line.startsWith('##[error]failed: ')) {
+                commands.push(line.slice('##[error]failed: '.length));
+                settle();
+              } else if (line.startsWith('##[error]')) {
+                if (!line.includes('Process completed with exit code')) output.push(line.slice('##[error]'.length));
+                settle();
+              } else if (line && !line.startsWith('##[')) {
+                output.push(line);
+              }
+            }
+            return { commands, advisories, excerpt };
+          }
+
+          const failed = conclusion => conclusion && !['success', 'skipped', 'neutral'].includes(conclusion);
+          const unique = lines => [...new Set(lines)];
+          const title = `Nightly failed on ${branch}`;
+          const run = `Run: ${server}/${repo}/actions/runs/${runId} (commit ${sha})`;
+          const issue = JSON.parse(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '1000', '--json', 'number,title'))
+            .filter(i => i.title === title).map(i => i.number).sort((a, b) => a - b)[0];
+          const jobs = gh('api', '--paginate', `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`, '--jq', '.jobs[] | @json')
+            .split('\n').filter(Boolean).map(line => JSON.parse(line)).filter(job => failed(job.conclusion));
+
+          if (!jobs.length) {
+            if (issue) gh('issue', 'close', String(issue), '-R', repo, '--comment', `The nightly run is green again. ${run}`);
+            process.exit(0);
+          }
+
+          const failures = [], excerpt = [];
+          for (const job of jobs) {
+            const steps = (job.steps ?? []).filter(step => failed(step.conclusion)).map(step => step.name);
+            failures.push(...(steps.length ? steps : ['stopped']).map(step => `- ${job.name}: ${step}`));
+            try {
+              const log = readLog(gh('api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/${job.id}/logs`));
+              failures.push(...log.commands.map(command => `- command: ${command}`));
+              failures.push(...unique(log.advisories).slice(0, MOST_ADVISORIES).map(id => `- advisory: ${id}`));
+              excerpt.push(...log.excerpt);
+            } catch (err) {
+              console.log(`::warning::no log for ${job.name}: ${err.message}`);
+            }
+          }
+          const lines = unique(excerpt).slice(0, MOST_LINES).join('\n').replaceAll('```', '~~~');
+          const told = lines && `\n\nFrom the log:\n\`\`\`\n${lines}\n\`\`\``;
+          const body = `${HEADER}\n${unique(failures).sort().join('\n')}${told}\n\n${run}${mention ? `\n\ncc @${mention}` : ''}`;
+
+          if (!issue) {
+            const labels = JSON.parse(gh('label', 'list', '-R', repo, '--limit', '1000', '--json', 'name')).map(l => l.name);
+            gh('issue', 'create', '-R', repo, '--title', title, '--body', body, ...(labels.includes('needs-triage') ? ['--label', 'needs-triage'] : []));
+            process.exit(0);
+          }
+          const { body: opening, comments } = JSON.parse(gh('issue', 'view', String(issue), '-R', repo, '--json', 'body,comments'));
+          const last = [opening, ...comments.filter(c => c.author?.login === 'github-actions').map(c => c.body)].filter(text => text.startsWith(HEADER)).at(-1) ?? '';
+          const listed = new Set(last.split(/\r?\n/));
+          const monday = new Date().getUTCDay() === 1;
+          if (monday || failures.some(line => !listed.has(line))) gh('issue', 'comment', String(issue), '-R', repo, '--body', body);
+          else console.log(`Nothing new since the last report on #${issue}.`);
