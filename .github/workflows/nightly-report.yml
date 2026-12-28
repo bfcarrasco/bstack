@@ -1,6 +1,7 @@
 # The report of every repo's nightly run, called as its last job (see plugins/bstack/skills/mode/nightly.yml).
-# One open issue per branch. Each comment is a mail to the owner, so it writes only when a finding is not in
-# its last report, and closes the issue when a run is green.
+# One open issue per branch. Each comment is a mail to the owner, so it writes only when a step, a command or an
+# advisory fails that its last report does not list, and on Mondays as a reminder. A green run closes the issue.
+# A second failure inside a command that is already red shows on Monday: the log's text is not compared.
 name: Nightly report
 
 on:
@@ -31,64 +32,40 @@ jobs:
             GITHUB_SERVER_URL: server, GITHUB_SHA: sha, MENTION: mention } = process.env;
           const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 2 ** 30, stdio: ['ignore', 'pipe', 'inherit'] });
           const HEADER = 'The nightly run failed:';
-          const LONGEST_LIST = 150;
-          const LONGEST_LINE = 160;
-          const TAIL = 30;
+          const ADVISORY = /\b(?:CVE-\d{4}-\d+|PYSEC-\d{4}-\d+|RUSTSEC-\d{4}-\d+|GHSA(?:-[a-z0-9]{4}){3})\b/g;
+          const TELLING = /\bFAILED\b|^(?:✖|not ok|\d+\) \[)|\berror\b/i;
+          const MOST_ADVISORIES = 500;
+          const MOST_LINES = 40;
 
-          // Lines that name one failed test, one advisory or one compile error. What varies between runs is cut off.
-          const NAMED = [
-            [/^((?:FAILED|ERROR) \S+\.py.*?)(?: - .*)?$/, '$1'],
-            [/^(test .+ \.\.\. FAILED)$/, '$1'],
-            [/^(.+ > .+ FAILED)$/, '$1'],
-            [/^not ok \d+ - (.+?)(?: # .*)?$/, 'not ok - $1'],
-            [/^✖ (?!failing tests:)(.+?)(?: \([\d.]+m?s\))?$/, '✖ $1'],
-            [/^\d+\) (\[[^\]]+\] › [^:]+)(?::\d+)*(.*?)[ ─]*$/, '$1$2'],
-            [/^(?!URL:)(.*\b(?:CVE|GHSA|PYSEC|RUSTSEC)-\d*[\w-]+.*)$/, '$1'],
-            [/^(error(?:\[E\d+\])?: .+)$/, '$1'],
-          ];
-          const named = line => {
-            const rule = NAMED.find(([pattern]) => pattern.test(line));
-            return rule && line.replace(...rule);
-          };
-          const withoutNumbers = line => line.replace(/\b[0-9a-f]{7,}\b|\d+(?:[.:]\d+)*/g, '#');
-
-          // A failed command is known by the lines above, or else by the end of its output.
+          // What a failed job's log says: the commands of the checks file that failed, the advisories, and an excerpt to read.
           function readLog(log) {
-            const names = [], tails = [];
-            let output = [], inHeader = false, commandFailed = false;
+            const commands = [], excerpt = [];
+            let output = [];
             const settle = () => {
-              const found = output.map(named).filter(Boolean);
-              if (found.length) names.push(...found); else tails.push(...output.slice(-TAIL));
+              const telling = output.filter(line => TELLING.test(line) || line.match(ADVISORY));
+              excerpt.push(...(telling.length ? telling.slice(0, MOST_LINES) : output.slice(-MOST_LINES / 2)));
               output = [];
             };
-            for (const raw of log.split(/\r?\n/)) {
-              const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /, '').replace(/\x1b\[[0-9;]*m/g, '')
-                .replace(/\s+/g, ' ').trim().slice(0, LONGEST_LINE);
-              if (line.startsWith('##[group]')) {
+            const beforeCleanup = log.split(/^\S+ Post job cleanup\./m)[0];
+            for (const raw of beforeCleanup.split(/\r?\n/)) {
+              const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z /, '').replace(/\x1b\[[0-9;]*m/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+              if (line.startsWith('##[group]') || line === '##[endgroup]') {
                 output = [];
-                inHeader = line.startsWith('##[group]Run ');
-                if (inHeader) commandFailed = false;
-              } else if (line === '##[endgroup]') {
-                if (inHeader) output = [];
-                inHeader = false;
               } else if (line.startsWith('##[error]failed: ')) {
-                names.push(line.slice('##[error]'.length));
+                commands.push(line.slice('##[error]failed: '.length));
                 settle();
-                commandFailed = true;
-              } else if (line.startsWith('##[error]Process completed')) {
-                if (!commandFailed) settle();
               } else if (line.startsWith('##[error]')) {
-                output.push(line.slice('##[error]'.length));
+                if (!line.includes('Process completed with exit code')) output.push(line.slice('##[error]'.length));
+                settle();
               } else if (line && !line.startsWith('##[')) {
                 output.push(line);
               }
             }
-            if (!names.length && !tails.length) settle();
-            return { names, tails };
+            return { commands, advisories: beforeCleanup.match(ADVISORY) ?? [], excerpt };
           }
 
           const failed = conclusion => conclusion && !['success', 'skipped', 'neutral'].includes(conclusion);
-          const unique = lines => [...new Set(lines)].sort();
+          const unique = lines => [...new Set(lines)];
           const title = `Nightly failed on ${branch}`;
           const run = `Run: ${server}/${repo}/actions/runs/${runId} (commit ${sha})`;
           const issue = JSON.parse(gh('issue', 'list', '-R', repo, '--state', 'open', '--limit', '1000', '--json', 'number,title'))
@@ -101,26 +78,22 @@ jobs:
             process.exit(0);
           }
 
-          const steps = [], names = [], tails = [];
+          const failures = [], excerpt = [];
           for (const job of jobs) {
-            const bad = (job.steps ?? []).filter(step => failed(step.conclusion)).map(step => step.name);
-            steps.push(...(bad.length ? bad : ['stopped']).map(step => `- ${job.name}: ${step}`));
+            const steps = (job.steps ?? []).filter(step => failed(step.conclusion)).map(step => step.name);
+            failures.push(...(steps.length ? steps : ['stopped']).map(step => `- ${job.name}: ${step}`));
             try {
               const log = readLog(gh('api', '--allow-escape-sequences', `repos/${repo}/actions/jobs/${job.id}/logs`));
-              names.push(...log.names);
-              tails.push(...log.tails);
+              failures.push(...log.commands.map(command => `- command: ${command}`));
+              failures.push(...unique(log.advisories).slice(0, MOST_ADVISORIES).map(id => `- advisory: ${id}`));
+              excerpt.push(...log.excerpt);
             } catch (err) {
               console.log(`::warning::no log for ${job.name}: ${err.message}`);
             }
           }
-          const block = lines => {
-            const all = unique(lines);
-            const more = all.length > LONGEST_LIST ? `\nand ${all.length - LONGEST_LIST} more, see the run` : '';
-            return all.length ? `\n\n\`\`\`\n${all.slice(0, LONGEST_LIST).join('\n').replaceAll('```', '~~~')}\n\`\`\`${more}` : '';
-          };
-          const tail = [...new Map(tails.map(line => [withoutNumbers(line), line])).values()];
-          const findings = `${HEADER}\n${unique(steps).join('\n')}${block(names)}${block(tail)}`;
-          const body = `${findings}\n\n${run}${mention ? `\n\ncc @${mention}` : ''}`;
+          const lines = unique(excerpt).slice(0, 2 * MOST_LINES).join('\n').replaceAll('```', '~~~');
+          const told = lines && `\n\nFrom the log:\n\`\`\`\n${lines}\n\`\`\``;
+          const body = `${HEADER}\n${unique(failures).sort().join('\n')}${told}\n\n${run}${mention ? `\n\ncc @${mention}` : ''}`;
 
           if (!issue) {
             const labels = JSON.parse(gh('label', 'list', '-R', repo, '--limit', '1000', '--json', 'name')).map(l => l.name);
@@ -129,9 +102,7 @@ jobs:
           }
           const { body: opening, comments } = JSON.parse(gh('issue', 'view', String(issue), '-R', repo, '--json', 'body,comments'));
           const last = [opening, ...comments.map(c => c.body)].filter(text => text.startsWith(HEADER)).at(-1) ?? '';
-          const reported = last.split(/\r?\n/);
-          const exact = new Set(reported), loose = new Set(reported.map(withoutNumbers));
-          const isNew = line => !exact.has(line) && (named(line) || line.startsWith('failed: ') || line.startsWith('- ') || !loose.has(withoutNumbers(line)));
-          const news = findings.split('\n').filter(isNew);
-          if (news.length) gh('issue', 'comment', String(issue), '-R', repo, '--body', body);
+          const listed = new Set(last.split(/\r?\n/));
+          const monday = new Date().getUTCDay() === 1;
+          if (monday || failures.some(line => !listed.has(line))) gh('issue', 'comment', String(issue), '-R', repo, '--body', body);
           else console.log(`Nothing new since the last report on #${issue}.`);

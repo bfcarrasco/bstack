@@ -9,7 +9,9 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const lastScript = yaml => yaml.slice(yaml.lastIndexOf('run: |\n') + 7).replace(/^ {10}/gm, '');
-const report = [process.execPath, '-e', lastScript(read('.github/workflows/nightly-report.yml'))];
+const reportScript = lastScript(read('.github/workflows/nightly-report.yml'));
+const reportOn = weekday => [process.execPath, '-e', `Date.prototype.getUTCDay = () => ${weekday};\n${reportScript}`];
+const report = reportOn(2);
 const moved = /run: \|\n([\s\S]*?)\n\n/.exec(read('plugins/bstack/skills/mode/nightly.yml'))[1].replace(/^ {10}/gm, '');
 
 // Answers reads from the fixture folder, through the caller's own --jq filter, and records writes.
@@ -60,8 +62,9 @@ const log = asLog([
 const open = [{ number: 9, title: 'Nightly failed on main' }, { number: 3, title: 'Nightly failed on main-2' }];
 const base = { 'jobs.json': red, log, 'issues.json': [], 'labels.json': [{ name: 'needs-triage' }] };
 const bodyOf = write => write[write.indexOf('--body') + 1];
-const night = (fixtures, before) => run(report, { ...base, ...fixtures, ...(before && { 'issues.json': open, 'issue.json': { body: before, comments: [{ body: 'Triage.' }] } }) }).writes;
-const twoNights = (one, two) => night(two, bodyOf(night(one)[0]));
+const night = (fixtures, before, script = report) =>
+  run(script, { ...base, ...fixtures, ...(before && { 'issues.json': open, 'issue.json': { body: before, comments: [{ body: 'Triage.' }] } }) }).writes;
+const twoNights = (one, two, script) => night(two, bodyOf(night(one)[0]), script);
 
 test('the first failed night opens one issue that says what failed and mentions the owner', () => {
   const [write, ...others] = night();
@@ -69,12 +72,15 @@ test('the first failed night opens one issue that says what failed and mentions 
   assert.deepEqual(write.slice(0, 2), ['issue', 'create']);
   assert.deepEqual(write.slice(-2), ['--label', 'needs-triage']);
   assert.equal(bodyOf(write), `The nightly run failed:
+- advisory: CVE-2026-1
+- command: the command
 - nightly: Advisories
 - nightly: Tests
 
+From the log:
 \`\`\`
-FAILED tests/test_a.py::test_age[two words]
-failed: the command
+FAILED tests/test_a.py::test_age[two words] - AssertionError: 1013.9 hours
+test result: FAILED. 3 passed; finished in 1.21s
 pillow 13.0.0 CVE-2026-1
 \`\`\`
 
@@ -83,36 +89,42 @@ Run: https://github.com/o/r/actions/runs/7 (commit abc)
 cc @owner`);
 });
 
-// Per tool: what a night with one failure prints, the same failure on a later night, and a second failure.
-const TOOLS = {
-  pytest: [['FAILED tests/a.py::one[a b] - 10 hours'], ['FAILED tests/a.py::one[a b] - 34 hours'], 'FAILED tests/a.py::one[a c] - x'],
-  cargo: [['test a::one ... FAILED', 'finished in 1.2s'], ['test a::one ... FAILED', 'finished in 3.4s'], 'test a::two ... FAILED'],
-  rustc: [['error[E0308]: mismatched types', 'error: could not compile'], ['error[E0308]: mismatched types', 'error: could not compile'], 'error[E0425]: cannot find value `x`'],
-  gradle: [['com.x.ATest > first FAILED', 'BUILD FAILED in 12s'], ['com.x.ATest > first FAILED', 'BUILD FAILED in 40s'], 'com.x.BTest > second FAILED'],
-  playwright: [['  1) [desktop] › test/a.spec.js:3:1 › old ────'], ['  1) [desktop] › test/a.spec.js:5:1 › old ────'], '  2) [desktop] › test/a.spec.js:9:1 › new ────'],
-  node: [['✖ opens (12.5ms)', '✖ failing tests:'], ['✖ opens (99ms)', '✖ failing tests:'], '✖ closes (1ms)'],
-  'a tool the report does not know': [['ERROR 03:04:05 up in 12s', 'x.js 4:2 no-undef a is not defined'], ['ERROR 04:05:06 up in 9s', 'x.js 7:2 no-undef a is not defined'], 'x.js 9:1 no-undef b is not defined'],
-};
-for (const [tool, [first, later, second]] of Object.entries(TOOLS)) {
-  test(`${tool}: the same failure on a later night writes nothing, a second one is a comment, and a fixed one is not`, () => {
-    for (const wrap of [checks, (...output) => step('tool', ...output)]) {
-      const one = { log: asLog(wrap(...first)) }, same = { log: asLog(wrap(...later)) }, two = { log: asLog(wrap(...later, second)) };
-      assert.deepEqual(twoNights(one, same), []);
-      const [write, ...others] = twoNights(one, two);
-      assert.deepEqual(others, []);
-      assert.deepEqual(write.slice(0, 3), ['issue', 'comment', '9']);
-      assert.deepEqual(twoNights(two, one), []);
-    }
-  });
-}
+test('a later night with the same failures writes nothing, whatever the log says, except on a Monday', () => {
+  const later = { log: log.replace('1013.9', '1037.9').replace('1.21s', '9s').replace('Found 1', 'another line\r\nFound 1') };
+  assert.deepEqual(twoNights({}, later), []);
+  const [write, ...others] = twoNights({}, later, reportOn(1));
+  assert.deepEqual(others, []);
+  assert.deepEqual(write.slice(0, 3), ['issue', 'comment', '9']);
+  assert.match(bodyOf(write), /1037\.9 hours/);
+});
 
-test('a failure among very many is not lost, and the order of the jobs does not count', () => {
-  const many = n => asLog(checks(...Array.from({ length: n }, (_, i) => `test t${i} ... FAILED`)));
-  assert.deepEqual(twoNights({ log: many(100) }, { log: many(100) }), []);
-  assert.equal(twoNights({ log: many(100) }, { log: many(101) }).length, 1);
-  assert.ok(bodyOf(night({ log: many(5000) })[0]).length < 65536);
+test('a new step, command or advisory is a comment; one that is fixed is not, nor another order of the jobs', () => {
   const [a, b] = ['a', 'b'].map(name => ({ ...job('failure', ['Tests', 'failure']), name }));
+  const command = name => asLog(checks('x').map(line => line.replace('failed: the command', `failed: ${name}`)));
+  const more = {
+    step: [{ 'jobs.json': jobs(a) }, { 'jobs.json': jobs(b, a) }],
+    command: [{ log: command('ruff check .') }, { log: `${command('ruff check .')}\r\n${command('pytest -q')}` }],
+    advisory: [{}, { log: `${log}\r\n${asLog(step('pip-audit', 'urllib3 2.1.0 PYSEC-2026-141'))}` }],
+    'npm advisory': [{}, { log: `${log}\r\n${asLog(step('npm audit', 'semver - https://github.com/advisories/GHSA-rfgr-cjwv-66j6'))}` }],
+  };
+  for (const [what, [one, two]] of Object.entries(more)) {
+    assert.deepEqual(twoNights(one, two).map(write => write.slice(0, 3)), [['issue', 'comment', '9']], what);
+    assert.deepEqual(twoNights(two, one), [], `${what} fixed`);
+  }
   assert.deepEqual(twoNights({ 'jobs.json': jobs(a, b) }, { 'jobs.json': jobs(b, a) }), []);
+});
+
+test('a failed action is told by its error, not by the cleanup after it', () => {
+  const failedAction = id => ({ log: asLog(['##[group]Run docker/build-push-action@v6', 'with:', '##[endgroup]', 'building', '##[error]buildx failed with: exit code: 1',
+    'Post job cleanup.', `Temporarily overriding HOME='/tmp/${id}'`]) });
+  const body = bodyOf(night(failedAction('a1'))[0]);
+  assert.match(body, /```\nbuildx failed with: exit code: 1\n```/);
+  assert.deepEqual(twoNights(failedAction('a1'), failedAction('b2')), []);
+});
+
+test('very many failures still fit in an issue', () => {
+  const lines = Array.from({ length: 5000 }, (_, i) => `test ${'t'.repeat(300)}${i} ... FAILED CVE-2026-${1000 + i}`);
+  assert.ok(bodyOf(night({ log: asLog(checks(...lines)) })[0]).length < 65536);
 });
 
 test('a green run closes the open issue, and writes nothing without one', () => {
