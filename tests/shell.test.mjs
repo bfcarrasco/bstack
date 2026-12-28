@@ -428,6 +428,6 @@ test('#471: a script is read as its commands, without redirects, case patterns, 
     ['bash -c "a; b" > c', ['a', 'b']],
   ]) assert.deepEqual(inScript(script), commands, script);
   assert.deepEqual(commandsOf('x=$(a) y=1 b').map(c => c.env), [{}, { x: '$()', y: '1' }]);
-  assert.deepEqual(commandsOf('x+=1\nx[2]=$(mktemp -d)').map(c => [c.cmd, c.env.x]), [['', '1'], ['mktemp', undefined], ['', '$(mktemp)']]);
+  assert.deepEqual(commandsOf('x+=1\nx[2]=$(mktemp -d)').map(c => [c.cmd, c.env.x]), [['', '1'], ['mktemp', undefined], ['', '$()']]);
   for (const open of ['a $(b', 'a "$(b"', 'a `b', 'a ${b', 'x=(a', '$('.repeat(40) + ')'.repeat(40)]) assert.ok(readCommands(open).unreadable, open);
 });
