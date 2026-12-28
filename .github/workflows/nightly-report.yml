@@ -1,0 +1,74 @@
+# The report of every repo's nightly run, called as its last job (see plugins/bstack/skills/mode/nightly.yml).
+# One open issue per branch. It writes only when the findings differ from its last report, because each
+# comment is a mail to the owner, and closes the issue when a run is green.
+name: Nightly report
+
+on:
+  workflow_call:
+    inputs:
+      mention:
+        description: The login that gets a mail. Without it only those who follow the repo or the issue do.
+        type: string
+        default: ''
+
+permissions:
+  actions: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Keep one issue in step with the result
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MENTION: ${{ inputs.mention }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          export title="Nightly failed on $GITHUB_REF_NAME"
+          run="Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (commit $GITHUB_SHA)"
+          number=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 1000 --json number,title \
+            --jq '[.[] | select(.title == env.title) | .number] | min // empty')
+
+          failed=$(gh api --paginate "$repo/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '
+            def bad: . != null and . != "success" and . != "skipped" and . != "neutral";
+            .jobs[] | select(.conclusion | bad)
+            | [.id, "- \(.name): \([.steps[]? | select(.conclusion | bad) | .name] | join("; ") | if . == "" then "stopped" else . end)"] | @tsv')
+          if [ -z "$failed" ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" -R "$GITHUB_REPOSITORY" --comment "The nightly run is green again. $run"
+            fi
+            exit 0
+          fi
+
+          # The lines that name a failed test, an advisory or a failed command, without what varies between runs.
+          details=$(while IFS=$'\t' read -r job _; do
+            gh api "$repo/actions/jobs/$job/logs" || echo "::warning::no log for job $job" >&2
+          done <<< "$failed" | sed -E 's/\r$//; s/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z //; s/\x1b\[[0-9;]*m//g; s/ \([0-9.]+m?s\)$//' \
+            | grep -aoE '^(FAILED|ERROR) [^ ]+|^test .+ \.\.\. FAILED$|^ *(not ok [0-9]+ - |✖ ).+|[A-Za-z0-9_.-]+ +[0-9][^ ]* +(CVE|GHSA|PYSEC)-[0-9A-Za-z-]+|RUSTSEC-[0-9]+-[0-9]+|https://github.com/advisories/GHSA-[a-z0-9-]+|^##\[error\]failed: .+' \
+            | sed -E 's/^ +//; s/ +/ /g; s/^##\[error\]//' | LC_ALL=C sort -u || true)
+          count=$(grep -c . <<< "$details" || true)
+          findings="The nightly run failed:"$'\n'"$(cut -f2- <<< "$failed")"
+          if [ "$count" -gt 0 ]; then
+            findings+=$'\n\n```\n'"$(sed -n 1,30p <<< "$details")"$'\n```'
+          fi
+          if [ "$count" -gt 30 ]; then
+            findings+=$'\n'"and $((count - 30)) more lines like these in the log"
+          fi
+          body="$findings"$'\n\n'"$run"
+          if [ -n "$MENTION" ]; then body+=$'\n\n'"cc @$MENTION"; fi
+
+          if [ -n "$number" ]; then
+            last=$(gh issue view "$number" -R "$GITHUB_REPOSITORY" --json body,comments \
+              --jq '[.body, .comments[].body] | map(select(startswith("The nightly run failed:"))) | last // ""')
+            if [ "${last%%$'\n\nRun: '*}" = "$findings" ]; then
+              echo "Nothing new since the last report on #$number."
+            else
+              gh issue comment "$number" -R "$GITHUB_REPOSITORY" --body "$body"
+            fi
+            exit 0
+          fi
+          label=$(gh label list -R "$GITHUB_REPOSITORY" --limit 1000 --json name --jq '.[].name | select(. == "needs-triage")')
+          gh issue create -R "$GITHUB_REPOSITORY" --title "$title" --body "$body" ${label:+--label "$label"}
