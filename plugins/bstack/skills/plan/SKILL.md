@@ -36,7 +36,7 @@ Interview in rounds:
 GitHub issues in the repo where the work lands, through `gh` (2.94 or newer for sub-issues and blocking).
 - Before the first issue write in a repo: `node "<bstack scripts>/tracker.mjs" labels` (only creates missing labels).
 - What can start now: `node "<bstack scripts>/tracker.mjs" next [<parent>]` lists, in order, open tickets with no open blocker or assignee. Trust it over your eye.
-- Children are sub-issues (`gh issue create --parent`), order is blocking (`--blocked-by`), wired in a second pass with real numbers: a guessed `#n` links an unrelated issue.
+- Children are sub-issues (`gh issue create --parent`), order is blocking (`gh issue edit --add-blocked-by`), wired in a second pass with real numbers: a guessed `#n` links an unrelated issue.
 - To the user, name issues by title with the link inside, not bare numbers.
 - Claim by assigning yourself before any work: a session is on it now. The ticket playbook says how to stop.
 - The issue holds the question or contract; the answer goes in a comment, then close it. Link prototypes and long research.
