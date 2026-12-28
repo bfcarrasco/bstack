@@ -33,18 +33,22 @@ jobs:
           const gh = (...args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 2 ** 30, stdio: ['ignore', 'pipe', 'inherit'] });
           const HEADER = 'The nightly run failed:';
           const ADVISORY = /\b(?:CVE-\d{4}-\d+|PYSEC-\d{4}-\d+|RUSTSEC-\d{4}-\d+|GHSA(?:-[a-z0-9]{4}){3})\b/g;
-          const TELLING = /\bFAILED\b|^(?:✖|not ok|\d+\) \[)|\berror\b/i;
+          const TELLING = /\bFAILED\b|^(?:✖ (?!failing tests)|not ok |\d+\) \[|E )|panicked at|\b[Aa]ssert(?:ion|ionError)\b|\b[Ee]rror\b|Error:/;
+          const PASSED = /\b0 (?:failed|errors?)\b/;
           const MOST_ADVISORIES = 500;
-          const MOST_LINES = 40;
+          const MOST_TELLING = 30;
+          const TAIL = 10;
+          const MOST_LINES = 80;
 
           // What a failed job's log says: the commands of the checks file that failed, the advisories, and an excerpt to read.
           function readLog(log) {
             const commands = [], advisories = [], excerpt = [];
             let output = [];
             const settle = () => {
-              const telling = output.filter(line => TELLING.test(line) || line.match(ADVISORY));
+              const telling = output.filter((line, i) => !PASSED.test(line)
+                && (TELLING.test(line) || line.match(ADVISORY) || output[i - 1]?.includes('panicked at')));
               advisories.push(...output.flatMap(line => line.match(ADVISORY) ?? []));
-              excerpt.push(...(telling.length ? telling.slice(0, MOST_LINES) : output.slice(-MOST_LINES / 2)));
+              excerpt.push(...telling.slice(0, MOST_TELLING), ...output.slice(-TAIL));
               output = [];
             };
             for (const raw of log.split(/^\S+ Post job cleanup\./m)[0].split(/\r?\n/)) {
@@ -91,7 +95,7 @@ jobs:
               console.log(`::warning::no log for ${job.name}: ${err.message}`);
             }
           }
-          const lines = unique(excerpt).slice(0, 2 * MOST_LINES).join('\n').replaceAll('```', '~~~');
+          const lines = unique(excerpt).slice(0, MOST_LINES).join('\n').replaceAll('```', '~~~');
           const told = lines && `\n\nFrom the log:\n\`\`\`\n${lines}\n\`\`\``;
           const body = `${HEADER}\n${unique(failures).sort().join('\n')}${told}\n\n${run}${mention ? `\n\ncc @${mention}` : ''}`;
 
@@ -101,7 +105,7 @@ jobs:
             process.exit(0);
           }
           const { body: opening, comments } = JSON.parse(gh('issue', 'view', String(issue), '-R', repo, '--json', 'body,comments'));
-          const last = [opening, ...comments.map(c => c.body)].filter(text => text.startsWith(HEADER)).at(-1) ?? '';
+          const last = [opening, ...comments.filter(c => c.author?.login === 'github-actions').map(c => c.body)].filter(text => text.startsWith(HEADER)).at(-1) ?? '';
           const listed = new Set(last.split(/\r?\n/));
           const monday = new Date().getUTCDay() === 1;
           if (monday || failures.some(line => !listed.has(line))) gh('issue', 'comment', String(issue), '-R', repo, '--body', body);

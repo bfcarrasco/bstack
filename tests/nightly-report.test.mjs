@@ -82,6 +82,7 @@ From the log:
 FAILED tests/test_a.py::test_age[two words] - AssertionError: 1013.9 hours
 test result: FAILED. 3 passed; finished in 1.21s
 pillow 13.0.0 CVE-2026-1
+Found 1 known vulnerability
 \`\`\`
 
 Run: https://github.com/o/r/actions/runs/7 (commit abc)
@@ -118,8 +119,24 @@ test('a failed action is told by its error, not by the cleanup after it', () => 
   const failedAction = id => ({ log: asLog(['##[group]Run docker/build-push-action@v6', 'with:', '##[endgroup]', 'building', '##[error]buildx failed with: exit code: 1',
     'Post job cleanup.', `Temporarily overriding HOME='/tmp/${id}'`]) });
   const body = bodyOf(night(failedAction('a1'))[0]);
-  assert.match(body, /```\nbuildx failed with: exit code: 1\n```/);
+  assert.match(body, /```\nbuilding\nbuildx failed with: exit code: 1\n```/);
   assert.deepEqual(twoNights(failedAction('a1'), failedAction('b2')), []);
+});
+
+test('the excerpt names the failed test and why, also after many that passed', () => {
+  const passed = Array.from({ length: 60 }, (_, i) => `test result: ok. ${i} passed; 0 failed; finished in 0.1s`);
+  const body = bodyOf(night({ log: asLog(checks(...passed, 'test parse_config ... FAILED', "thread 'parse_config' panicked at src/a.rs:5:5:", 'left is not right', 'note: run with RUST_BACKTRACE=1',
+    ...Array.from({ length: 20 }, (_, i) => `test later_${i} ... ok`))) })[0]);
+  assert.match(body, /test parse_config \.\.\. FAILED\nthread 'parse_config' panicked at src\/a\.rs:5:5:\nleft is not right\n/);
+  assert.doesNotMatch(body, /0 failed/);
+});
+
+test("only the workflow's own comments count as a report", () => {
+  const two = { log: `${log}\r\n${asLog(step('pip-audit', 'urllib3 2.1.0 PYSEC-2026-141'))}` };
+  const [first, second] = [bodyOf(night()[0]), bodyOf(night(two)[0])];
+  const after = login => run(report, { ...base, ...two, 'issues.json': open, 'issue.json': { body: first, comments: [{ author: { login }, body: second }] } }).writes.length;
+  assert.equal(after('someone'), 1);
+  assert.equal(after('github-actions'), 0);
 });
 
 test('very many failures still fit in an issue', () => {
