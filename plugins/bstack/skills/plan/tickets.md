@@ -49,7 +49,7 @@ With several sources: links to all, and the line "Report where the sources disag
 ## Acceptance criteria
 - [ ] Each criterion checkable on its own, on the real surface; a target number or a failing test where one exists
 
-Expected tier: 0|1|2 (2: schema, deletions, risk-paths; external repos also writes, auth, external calls)
+Expected tier: 0|1|2 (2: schema, deletions, sign-in and secrets code, risk-paths; external repos also SQL that writes data)
 Proof surface: (commands the proof needs, if any)
 
 ## Out of scope
@@ -61,6 +61,6 @@ Name the types, areas and contracts it touches, not paths. Write the acceptance 
 ## Publish
 
 1. Show the breakdown as a numbered list (title, blocked by, what it delivers) and go on: size and order are yours to decide.
-2. Run `tracker.mjs labels`. Create tickets in dependency order as sub-issues (`--parent <spec>`), then wire `--blocked-by` with the real numbers.
+2. Run `tracker.mjs labels`. Create tickets in dependency order as sub-issues (`--parent <spec>`), then wire the order with the real numbers (`gh issue edit <n> --add-blocked-by <m>`).
 3. Label each `ready-for-agent`, or `ready-for-human` with the reason.
 4. Leave the spec open. The ticket playbook closes it when its last ticket is merged and no question in it is open; when a person does the last ticket, whoever records that closes the spec. The request issue it came from closes with it, as completed, with a link to the spec.
