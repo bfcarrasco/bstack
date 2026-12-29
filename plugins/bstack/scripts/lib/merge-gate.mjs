@@ -4,7 +4,7 @@
 // when risk-tier.mjs says it takes the fast lane: a scheduled batch judges it after the merge.
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, newestOn, okStatusArgs, orchestratorOkFor, ownerOkFor, postingAccount, readFindings, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
+import { JUDGE_CONTEXT, OLD_CONTEXT, RECORD_OK, ROUND_CAP, blockingRounds, blocks, commentResult, commentsBy, docsOnlyStatusArgs, fastLaneStatusArgs, isAccount, loosensAnswers, newestOn, okStatusArgs, orchestratorOkFor, ownerOkFor, ownerOkTimes, postingAccount, readFindings, statusArgs, statusResults, unprovenText } from './verdicts.mjs';
 import { firstLine, repoOfUrl, transient } from './pending.mjs';
 import { PLAIN_BRANCH, prMergeInChain, sameChange, whyMergeBase } from './carry.mjs';
 import { policyLines, readBasePolicy } from './base-policy.mjs';
@@ -97,7 +97,8 @@ function gate(pr, repo, cwd, deps) {
   const verdict = carrier(pr, risk, { cwd, deps, repo: prRepo, extraPaths, exposure, diffAt });
   const from = verdict.from?.slice(0, 7);
   let failed = null;
-  try { failed = verdict.result && openFail(pr, { diffAt, isDocs: tierZeroDocs(extraPaths), reportOf: r => r.body ?? commentText(prRepo, r.comment, pr.account, gh) }); }
+  const readers = { diffAt, isDocs: tierZeroDocs(extraPaths), reportOf: r => r.body ?? commentText(prRepo, r.comment, pr.account, gh) };
+  try { failed = verdict.result && openFail(pr, readers); }
   catch (e) { return `bstack could not check whether a FAIL on ${pr.url} is still open (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
   const ownerOk = ownerOkFor(pr, sha, verdict.from, failed);
   const allow = (by = ownerOk ? 'owner' : null) => {
@@ -120,10 +121,15 @@ function gate(pr, repo, cwd, deps) {
   if (failed && okAtCap) return allow(okAtCap);
   if (failed) return `The verdict for ${failed.sha.slice(0, 7)} is FAIL, and ${rounds} rounds found blocking findings: stop and report what is fixed, what is open and your recommendation; a lane stops with state capped and its open findings, and asks no one.${refusedOk} Going on is a choice: one more round, a smaller change, or closing the PR. Land merges ${short} as it is only after the orchestrator's OK or the owner's. ${RECORD_OK}`;
   if (risk.tier === 2 && verdict.result.tier !== 2) return `Tier 2${why}: the verdict for ${from} did not judge it at tier 2. Run bstack:judge on ${pr.url} again.`;
+  if (verdict.result.result === 'UNPROVEN') return allow();
   let looser;
-  try { looser = whyLooser(plan, pr, verdict.from, { extraPaths, diffAt }); }
+  let okToLooser;
+  try {
+    looser = whyLooser(plan, pr, verdict.from, readers);
+    okToLooser = looser && ownerOkToLooser(plan, pr, readers);
+  }
   catch (e) { return `bstack could not read what the judges said about whether ${pr.url} loosens a check (${firstLine(e)}). Retry the merge; the gate fails closed.`; }
-  if (looser && !ownerOk) return `${looser} Land merges ${short} only after the owner's OK. ${RECORD_OK}`;
+  if (looser && !okToLooser) return `${looser} Land merges ${short} only after the owner's OK. ${RECORD_OK}`;
   return allow();
 }
 
@@ -148,12 +154,13 @@ export function commentText(repo, id, login, gh) {
   }
 }
 
+const sameDiffAsHead = ({ headRefOid: head }, { diffAt, isDocs }) => ({ sha }) => sha === head || !sameChange(diffAt(sha), diffAt(head), isDocs).changed.length;
+
 // The newest FAIL on this PR diff, on whatever commit, with a finding that no later judge of the same diff ruled on by its number,
 // or null. reportOf: the text of a result's comment. A FAIL whose findings cannot be read stays open. Throws when GitHub does not answer.
 export function openFail(pr, { diffAt, isDocs, reportOf }) {
-  const head = pr.headRefOid;
   if (!pr.results.some(r => r.result === 'FAIL')) return null;
-  const sameDiff = r => r.sha === head || !sameChange(diffAt(r.sha), diffAt(head), isDocs).changed.length;
+  const sameDiff = sameDiffAsHead(pr, { diffAt, isDocs });
   const decided = pr.results.filter(r => r.result).sort((a, b) => a.at - b.at || (a.result === 'FAIL') - (b.result === 'FAIL'));
   const newest = decided.findLast(sameDiff);
   if (newest?.result === 'FAIL') return newest;
@@ -172,16 +179,24 @@ export function openFail(pr, { diffAt, isDocs, reportOf }) {
 // Why a change to the safety checks counts as looser, so that the owner has to OK it, or null (#881). plan: gatePlan's. from: the
 // commit whose verdict counts for the head. Every judge of this PR diff has to have said no, on whatever commit: a later judge
 // never clears what an earlier one said, only a commit that changes the PR diff does. Throws when GitHub does not answer.
-export function whyLooser({ policyChange, alwaysLooser }, pr, from, { extraPaths, diffAt }) {
+export function whyLooser({ policyChange, alwaysLooser }, pr, from, { diffAt, isDocs }) {
   if (alwaysLooser) return 'This PR changes the code or rule that decides who approves a change to the safety checks, which always counts as looser.';
   if (!policyChange) return null;
-  const others = [...new Set(pr.results.filter(r => r.result && r.sha !== from).map(r => r.sha))];
-  const headDiff = others.length ? diffAt(pr.headRefOid) : null;
-  const sameDiff = others.filter(sha => sha === pr.headRefOid || !sameChange(diffAt(sha), headDiff, tierZeroDocs(extraPaths)).changed.length);
-  const judged = [from, ...sameDiff];
+  const others = pr.results.filter(r => r.result && r.sha !== from).filter(sameDiffAsHead(pr, { diffAt, isDocs }));
+  const judged = [from, ...others.map(r => r.sha)];
   const said = loosensAnswers(pr.results, judged);
   if (loosensAnswers(pr.results, [from]).length && said.every(answer => answer === 'no')) return null;
   return `This PR changes ${RISK_PATHS} or ${EXPOSURE}, and ${said.includes('yes') ? 'a judge says it loosens a check' : 'a judge did not say whether it loosens a check, which counts as looser'}.`;
+}
+
+// Whether the owner's recorded yes answers the question about a loosened check (#917): when it was recorded, the newest judge of this
+// PR diff had passed it and that question was the open one. A yes to an UNPROVEN or to an open FAIL answers another question.
+export function ownerOkToLooser(plan, pr, readers) {
+  return ownerOkTimes(pr.comments, pr.headRefOid).some(at => {
+    const then = { ...pr, results: pr.results.filter(r => r.at <= at) };
+    const newest = then.results.filter(r => r.result).sort((a, b) => a.at - b.at).findLast(sameDiffAsHead(pr, readers));
+    return /^PASS/.test(newest?.result ?? '') && Boolean(whyLooser(plan, then, newest.sha, readers)) && !openFail(then, readers);
+  });
 }
 
 // Every judge result posted on a commit: GitHub's GraphQL answer has only the newest.

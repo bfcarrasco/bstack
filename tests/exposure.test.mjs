@@ -240,6 +240,15 @@ test('#881: a later no never erases the yes or the silence of an earlier judge o
   assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, failHistory: true, comments: [later] })) ?? '', /could not read the verdict statuses.*fails closed/);
 });
 
+test('#917: the gate takes a yes for a loosened check only when a judge had passed the change as looser before it', () => {
+  const gate = (...comments) => merge(github({ diff: EXPOSURE_ON_HEAD, comments }));
+  const [unproven, looser] = [judge(HEAD, 1, { ...UNPROVEN, loosens: 'no' }), judge(HEAD, 3, { loosens: 'yes' })];
+  for (const loosens of ['no', 'yes', undefined]) assert.equal(gate(judge(HEAD, 1, { ...UNPROVEN, loosens }), userOk(HEAD, 2)), null, 'a yes to the unproven change merges it');
+  assert.match(gate(unproven, userOk(HEAD, 2), looser) ?? '', /a judge says it loosens a check.*land\.mjs --owner-said/);
+  assert.equal(gate(unproven, userOk(HEAD, 2), looser, userOk(HEAD, 4)), null);
+  assert.equal(gate(looser, userOk(HEAD, 4), judge(HEAD, 5, { loosens: 'yes' })), null);
+});
+
 test('#881: the answer of an earlier head does not count after a commit of the PR itself', () => {
   assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' })] })) ?? '', /no verdict for head aaaaaaa/);
   assert.match(merge(github({ diff: EXPOSURE_ON_HEAD, comments: [judge(EARLIER, 1, { loosens: 'no' }), judge(HEAD, 2)] })) ?? '', NEEDS_OK);
