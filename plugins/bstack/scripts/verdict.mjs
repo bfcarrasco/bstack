@@ -95,8 +95,9 @@ export function readSettled(file, { pause = sleep, step = 100, quiet = 500, limi
   return entries;
 }
 
-// A run that ends with the SubagentHandback call arrives with no last_assistant_message.
-const stopTexts = (input, entries) => [input.last_assistant_message, ...reportTexts(entries)].filter(Boolean);
+// A run that ends with the SubagentHandback call has its report in that call: its last_assistant_message is missing, or
+// is the handed-back message with what the hand-back hook added after the result line.
+const stopTexts = (input, entries) => [...(endsWithHandback(entries) ? [] : [input.last_assistant_message]), ...reportTexts(entries)].filter(Boolean);
 
 // A directory as a pattern that matches it with any separators, also JSON-escaped ones and the
 // /c/... form of a drive.
