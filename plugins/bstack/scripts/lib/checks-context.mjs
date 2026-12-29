@@ -1,4 +1,5 @@
 import { repoOfUrl } from './pending.mjs';
+import { hasChanges } from './worktrees.mjs';
 
 export const CHECKS_CONTEXT = 'bstack/checks';
 export const BROWSER_CONTEXT = 'bstack/browser';
@@ -9,7 +10,7 @@ const short = sha => String(sha).slice(0, 7);
 export const ghFirstLine = err => String(err?.stderr || err?.message || err).trim().split(/\r?\n/)[0];
 
 export function headState({ pr, repo }, { git, gh }) {
-  const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: git(['status', '--porcelain']).trim() !== '', pr: null, prError: '' };
+  const state = { head: git(['rev-parse', 'HEAD']).trim(), dirty: hasChanges(git), pr: null, prError: '' };
   try {
     state.pr = JSON.parse(gh(['pr', 'view', ...(pr ? [pr] : []), ...(repo ? ['-R', repo] : []), '--json', PR_FIELDS]));
   } catch (err) {
