@@ -115,22 +115,35 @@ function dirPattern(dir) {
   return [first, ...parts.slice(1)].join('[\\\\/]+');
 }
 
+// A path starts where no name runs on before it, or right after a line break or tab that a findings block writes as \n, \r or \t.
+const PATH_START = '(?:(?<![\\w.-])|(?<=(?<!\\\\)\\\\[nrt]))';
 const PATH_END = '(?![\\w.-])';
 const IN_WEB_URL = /https?:\/\/[^\s"'`<>]*$/i;
 // The known machine dirs are replaced wherever they stand, also after file:/// or a colon. A path
 // that only looks like a worktree starts at ~, a drive or a root slash, and never inside a web URL.
-const replacing = (pattern, by, keepInUrl = false) => (pattern ? text => text.replace(new RegExp(`(?<![\\w.-])${pattern}${PATH_END}`, 'gi'),
+const replacing = (pattern, by, keepInUrl = false) => (pattern ? text => text.replace(new RegExp(`${PATH_START}${pattern}${PATH_END}`, 'gi'),
   (match, ...rest) => (keepInUrl && IN_WEB_URL.test(rest.at(-1).slice(0, rest.at(-2))) ? match : by)) : text => text);
 const WORKTREE = '(?:~|[A-Za-z]:|(?<=file:\\/\\/)\\/|(?<![:/\\\\])[\\\\/])[^\\s"\'`<>]*?[\\\\/]+\\.claude[\\\\/]+worktrees[\\\\/]+[\\w.@+-]+';
 
+// Claude Code names a project folder after its working directory, every other character a dash, so
+// one under the home dir starts with the home dir written that way and goes on with the folder names.
+const projectPattern = home => {
+  const dashed = String(home ?? '').replace(/[^A-Za-z0-9]/g, '-');
+  return /[A-Za-z0-9]/.test(dashed) ? `${dashed}(?![A-Za-z0-9])[\\w.-]*` : null;
+};
+const PROFILE = '~[\\\\/]+\\.claude-[\\w.-]+';
+
 // Reports are posted on GitHub, where machine paths mean nothing and name the user: the session
-// scratch dir, the temp dir, the home dir and agent worktrees are replaced first.
+// scratch dir, the temp dir, project folders, the home dir, a profile's config dir and agent
+// worktrees are replaced first.
 export function withoutMachinePaths(text, home = os.homedir(), tmp = os.tmpdir()) {
   const tmpDir = dirPattern(tmp);
   return [
     replacing(tmpDir && `${tmpDir}[\\\\/]+claude[^\\\\/\\s"'\`]*(?:[\\\\/]+[^\\\\/\\s"'\`]+)*?[\\\\/]+scratchpad`, '<scratchpad>'),
     replacing(tmpDir, '<tmp>'),
+    replacing(projectPattern(home), '<project>'),
     replacing(dirPattern(home), '~'),
+    replacing(PROFILE, '<claude-config>'),
     replacing(WORKTREE, '<worktree>', true),
   ].reduce((out, replace) => replace(out), String(text));
 }

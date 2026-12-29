@@ -12,6 +12,7 @@ import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts
 import { land, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { leftoverFolders } from '../plugins/bstack/scripts/lib/leftover-folders.mjs';
+import { lastPacketIn } from '../plugins/bstack/scripts/judge-packet.mjs';
 import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { FINDING, WITHDRAWN, isBaseRead, reportWith } from './github-statuses.mjs';
@@ -233,6 +234,18 @@ test('#831: a comment baseline without a checks file starts no checks run, and a
   assert.deepEqual([answer.next, answer.state, w.hub.merges, w.runs.started.length], ['done', 'merged', 1, 0]);
 });
 
+test('a green status from elsewhere is no check of a repo with no checks file and no workflow: the judged PR does not merge', async () => {
+  const preview = state => [{ __typename: 'StatusContext', context: 'deploy/preview', state }];
+  const { w } = await opened({ base: { '.github/bstack-checks.txt': null } });
+  w.hub.rollup = preview('SUCCESS');
+  w.judge('PASS tier=1');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['fix', 'no-checks', 0]);
+  assert.match(answer.why, /nothing can gate this PR/);
+  w.hub.rollup = preview('FAILURE');
+  assert.equal((await w.land()).answer.state, 'checks-failed');
+});
+
 test('a PR someone closed is a question for the owner, and nothing is pushed', async () => {
   const { w } = await opened();
   w.hub.prs[0].state = 'CLOSED';
@@ -296,6 +309,34 @@ test('checks that ended without a status on the head are a fix with the reason, 
   assert.match(answer.lines.join('\n'), /HTTP 403/);
   assert.match(answer.command, /checks\.mjs" --pr 1 -R o\/r$/);
   assert.equal(w.runs.started.length, 1);
+});
+
+for (const [what, code, log, failed] of [
+  ['passed', 'success', 'bstack/checks: 2 commands passed\nnot posted: a check changed the tree\n'],
+  ['failed', 'failure', 'not ok 3 - adds\nFAILED (exit 1): npm test\nbstack/checks: 1 of 2 failed: npm test\nnot posted: a check changed the tree\n', 'npm test'],
+]) {
+  test(`#876: checks that ${what} and posted nothing give the result and the reason, not the names of passing tests`, async () => {
+    const { w } = await opened();
+    const passing = Array.from({ length: 263 }, (_, i) => `# Subtest: ${i}: a FAIL is a round of fixes\nok ${i} - ${i}: a FAIL is a round of fixes\n`).join('');
+    w.end(code, null, `${passing}${log}`);
+    const { answer } = await w.land();
+    assert.equal(answer.state, 'checks-not-posted');
+    assert.deepEqual(answer.lines, log.trim().split('\n').slice(-2));
+    assert.equal(answer.failed?.[0].command, failed);
+    if (failed) assert.ok(answer.failed[0].lines.includes('not ok 3 - adds'));
+  });
+}
+
+test('#875: land starts the checks and merges beside the worktree of an agent, which the repo does not ignore, on real git', async () => {
+  const w = world({ real: true });
+  const agent = path.join(w.repo.main, '.claude/worktrees/agent-a1');
+  w.repo.git(['worktree', 'add', '-q', '--detach', agent, 'main']);
+  assert.equal((await w.land(...OPEN)).answer.state, 'checks-running');
+  w.end('success', '1 command passed');
+  w.judge('PASS');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.state, answer.left], ['merged', undefined]);
+  assert.ok(fs.existsSync(agent));
 });
 
 test('a commit made while the checks run leads to land, with the check that failed when one did', async () => {
@@ -752,6 +793,59 @@ test('the clean-up on real git: branch, worktree and remote branch are gone, the
   assert.deepEqual(cleanUp(merged, deps), { removed: ['origin/feat/it', tree, 'feat/it'], gone: [], left: [] });
   assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree)], [null, false]);
   assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+});
+
+test('#871, #873: the worktrees and branches the judges of the merged PR left are gone, on real git; what may hold work, or is not theirs, stays', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  repo.branch('feat/it');
+  const first = repo.commit('change', { 'b.js': 'b\n' });
+  const head = repo.commit('fix', { 'b.js': 'c\n' });
+  repo.push('feat/it');
+  repo.checkout('main');
+  repo.commit('not pushed', { 'c.js': 'c\n' });
+  const main = repo.main.replaceAll('\\', '/');
+  const [url, other] = [7, 8].map(n => `https://github.com/o/r/pull/${n}`);
+  const agent = (id, judged, sha = head) => {
+    const tree = `${main}/.claude/worktrees/agent-${id}`;
+    repo.git(['worktree', 'add', '-q', '-b', `worktree-agent-${id}`, tree, 'main']);
+    const inTree = args => repo.git(['-C', tree, ...args]);
+    inTree(['checkout', '-q', '--detach', sha]);
+    if (judged) {
+      const dir = path.resolve(tree, inTree(['rev-parse', '--git-path', 'bstack-judge-packet']).trim());
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'last.json'), JSON.stringify({ url: judged, head: sha }));
+    }
+    return { tree, inTree, branch: `worktree-agent-${id}` };
+  };
+  const rounds = [agent('a1', url, first), agent('a2', url)];
+  const running = agent('b1', url);
+  repo.git(['worktree', 'lock', '--reason', 'claude agent b1', running.tree]);
+  const changed = agent('b2', url);
+  fs.writeFileSync(path.join(changed.tree, 'notes.txt'), 'x\n');
+  const committed = agent('b3', url);
+  committed.inTree(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'work']);
+  const foreign = [agent('c1', other), agent('c2', null), agent('c3', url)];
+  const stopped = [];
+  const deps = { git: repo.git, judgedIn: tree => lastPacketIn(tree, repo.git), folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: tree => { stopped.push(tree); return null; } };
+  const merged = { url, branch: 'feat/it', head, baseName: 'main', usedBy: [], here: foreign[2].tree };
+  const branches = () => repo.git(['branch', '--list', 'worktree-agent-*', '--format=%(refname:short)']).trim().split('\n');
+
+  const { removed, left } = cleanUp(merged, deps);
+  assert.deepEqual(removed, ['origin/feat/it', ...rounds.flatMap(r => [r.tree, r.branch]), 'feat/it']);
+  assert.deepEqual(left.map(l => l.what), [running.tree, changed.tree, committed.tree]);
+  assert.match(left.map(l => l.why).join('\n'), /locked.*claude agent b1\n.*uncommitted or untracked.*\n.*commit that is on no other branch/);
+  assert.deepEqual(stopped, rounds.map(r => r.tree), 'the preview of a judge that still runs is not stopped');
+  assert.deepEqual([...rounds, running, changed, committed, ...foreign].map(t => fs.existsSync(t.tree)), [false, false, true, true, true, true, true, true]);
+  assert.deepEqual(branches(), [running, changed, committed, ...foreign].map(t => t.branch));
+
+  repo.git(['worktree', 'unlock', running.tree]);
+  fs.rmSync(path.join(changed.tree, 'notes.txt'));
+  committed.inTree(['checkout', '-q', '--detach', head]);
+  assert.deepEqual(cleanUp(merged, deps).left, []);
+  assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+  assert.deepEqual(branches(), foreign.map(t => t.branch));
 });
 
 test('#639: two tickets as two PRs from one lane worktree, on real git: the worktree the shell stands in stays for the next branch', () => {
