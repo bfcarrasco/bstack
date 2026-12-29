@@ -35,20 +35,8 @@ const ASSIGNMENT = /^([A-Za-z_]\w*)(?:\[[^\]]*\])?\+?=(.*)$/s;
 export const UNRESOLVED = /[$`]/;
 export const quoted = word => `'${word.replaceAll("'", "'\\''")}'`;
 
-export function programName(word) {
+function programName(word) {
   return word.replace(/\\/g, '/').split('/').pop().toLowerCase().replace(/\.(exe|cmd|bat)$/, '');
-}
-
-const PRINTS_NOTHING = new Set(['', 'exit', 'return', 'umask', 'cd', 'mkdir', 'set', 'test', '[', '[[', ':', 'true', 'false', 'trap', 'fi', '}']);
-const PRINTS_ITS_WORDS = new Set(['echo', 'printf', 'which', 'type']);
-const FUNCTION_START = /^[\w-]+\(\)$/;
-const printsElsewhere = c => c.redirects.some(({ op, target }) => /^1?>/.test(op) && /^(2|\/dev\/(null|stderr))$/.test(target.text));
-
-// Whether all a substitution prints is the name mktemp made, so that what holds it is a temp dir.
-function printsTempName(commands) {
-  const programs = commands.filter(c => !c.nested && !printsElsewhere(c) && !FUNCTION_START.test(c.cmd))
-    .map(({ cmd, args }) => (!PRINTS_ITS_WORDS.has(cmd) && args.some(a => programName(a) === 'mktemp') ? 'mktemp' : cmd));
-  return programs.includes('mktemp') && programs.every(cmd => cmd === 'mktemp' || PRINTS_NOTHING.has(cmd));
 }
 
 const SKIPPED = /(?:[ \t\r]+|\\\n)*/y;
@@ -105,8 +93,8 @@ function readSource(src, shared, scopeOutside, depthOutside) {
     subshell(read);
     const inner = commands;
     ({ commands, heredocs, inSubstitution } = outer);
-    for (const c of inner) commands.push({ ...c, nested: true });
-    return printsTempName(inner) ? '(mktemp)' : '()';
+    for (const c of inner) commands.push(c);
+    return '()';
   }
 
   // A backslash in backticks also escapes a backtick, a $ and a backslash, and in double quotes a quote.
