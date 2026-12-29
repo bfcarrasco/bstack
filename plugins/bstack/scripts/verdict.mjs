@@ -95,8 +95,15 @@ export function readSettled(file, { pause = sleep, step = 100, quiet = 500, limi
   return entries;
 }
 
-// A run that ends with the SubagentHandback call arrives with no last_assistant_message.
-const stopTexts = (input, entries) => [input.last_assistant_message, ...reportTexts(entries)].filter(Boolean);
+// A run that ends with the SubagentHandback call has its report in that call: its last_assistant_message is missing, or
+// is the handed-back message with what the hand-back hook added after the result line. A message that does not start
+// with the newest text in the transcript is newer than the transcript, and is read first.
+function stopTexts(input, entries) {
+  const written = reportTexts(entries);
+  const said = input.last_assistant_message;
+  const edited = endsWithHandback(entries) && said && written[0] && said.startsWith(written[0]);
+  return [...(edited ? [] : [said]), ...written].filter(Boolean);
+}
 
 // A directory as a pattern that matches it with any separators, also JSON-escaped ones and the
 // /c/... form of a drive.
