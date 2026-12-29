@@ -12,6 +12,7 @@ import { newHandle, runningNow, start, stateOf } from '../plugins/bstack/scripts
 import { land, withClosesKept } from '../plugins/bstack/scripts/land.mjs';
 import { addsOnlyBase, cleanUp } from '../plugins/bstack/scripts/lib/land-cleanup.mjs';
 import { leftoverFolders } from '../plugins/bstack/scripts/lib/leftover-folders.mjs';
+import { lastPacketIn } from '../plugins/bstack/scripts/judge-packet.mjs';
 import { LOCK_TTL_MS, mergeLock } from '../plugins/bstack/scripts/lib/merge-lock.mjs';
 import { commentBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { FINDING, WITHDRAWN, isBaseRead, reportWith } from './github-statuses.mjs';
@@ -752,6 +753,59 @@ test('the clean-up on real git: branch, worktree and remote branch are gone, the
   assert.deepEqual(cleanUp(merged, deps), { removed: ['origin/feat/it', tree, 'feat/it'], gone: [], left: [] });
   assert.deepEqual([repo.remote('feat/it'), fs.existsSync(tree)], [null, false]);
   assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+});
+
+test('#871, #873: the worktrees and branches the judges of the merged PR left are gone, on real git; what may hold work, or is not theirs, stays', () => {
+  const repo = realRepo(path.join(tmp, String(made++)));
+  repo.commit('base', { 'a.js': 'a\n' });
+  repo.push('main');
+  repo.branch('feat/it');
+  const first = repo.commit('change', { 'b.js': 'b\n' });
+  const head = repo.commit('fix', { 'b.js': 'c\n' });
+  repo.push('feat/it');
+  repo.checkout('main');
+  repo.commit('not pushed', { 'c.js': 'c\n' });
+  const main = repo.main.replaceAll('\\', '/');
+  const [url, other] = [7, 8].map(n => `https://github.com/o/r/pull/${n}`);
+  const agent = (id, judged, sha = head) => {
+    const tree = `${main}/.claude/worktrees/agent-${id}`;
+    repo.git(['worktree', 'add', '-q', '-b', `worktree-agent-${id}`, tree, 'main']);
+    const inTree = args => repo.git(['-C', tree, ...args]);
+    inTree(['checkout', '-q', '--detach', sha]);
+    if (judged) {
+      const dir = path.resolve(tree, inTree(['rev-parse', '--git-path', 'bstack-judge-packet']).trim());
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, 'last.json'), JSON.stringify({ url: judged, head: sha }));
+    }
+    return { tree, inTree, branch: `worktree-agent-${id}` };
+  };
+  const rounds = [agent('a1', url, first), agent('a2', url)];
+  const running = agent('b1', url);
+  repo.git(['worktree', 'lock', '--reason', 'claude agent b1', running.tree]);
+  const changed = agent('b2', url);
+  fs.writeFileSync(path.join(changed.tree, 'notes.txt'), 'x\n');
+  const committed = agent('b3', url);
+  committed.inTree(['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'work']);
+  const foreign = [agent('c1', other), agent('c2', null), agent('c3', url)];
+  const stopped = [];
+  const deps = { git: repo.git, judgedIn: tree => lastPacketIn(tree, repo.git), folder: { exists: fs.existsSync, hasFiles: () => true }, stopPreview: tree => { stopped.push(tree); return null; } };
+  const merged = { url, branch: 'feat/it', head, baseName: 'main', usedBy: [], here: foreign[2].tree };
+  const branches = () => repo.git(['branch', '--list', 'worktree-agent-*', '--format=%(refname:short)']).trim().split('\n');
+
+  const { removed, left } = cleanUp(merged, deps);
+  assert.deepEqual(removed, ['origin/feat/it', 'feat/it', ...rounds.flatMap(r => [r.tree, r.branch])]);
+  assert.deepEqual(left.map(l => l.what), [running.tree, changed.tree, committed.tree]);
+  assert.match(left.map(l => l.why).join('\n'), /locked.*claude agent b1\n.*uncommitted or untracked.*\n.*commit that is on no other branch/);
+  assert.deepEqual(stopped, rounds.map(r => r.tree), 'the preview of a judge that still runs is not stopped');
+  assert.deepEqual([...rounds, running, changed, committed, ...foreign].map(t => fs.existsSync(t.tree)), [false, false, true, true, true, true, true, true]);
+  assert.deepEqual(branches(), [running, changed, committed, ...foreign].map(t => t.branch));
+
+  repo.git(['worktree', 'unlock', running.tree]);
+  fs.rmSync(path.join(changed.tree, 'notes.txt'));
+  committed.inTree(['checkout', '-q', '--detach', head]);
+  assert.deepEqual(cleanUp(merged, deps).left, []);
+  assert.deepEqual(cleanUp(merged, deps), { removed: [], gone: ['origin/feat/it', 'feat/it'], left: [] });
+  assert.deepEqual(branches(), foreign.map(t => t.branch));
 });
 
 test('#639: two tickets as two PRs from one lane worktree, on real git: the worktree the shell stands in stays for the next branch', () => {

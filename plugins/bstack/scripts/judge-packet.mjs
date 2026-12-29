@@ -143,9 +143,13 @@ function foreignWorktree(pr, git, cwd) {
 
 const headMoved = (from, to) => new Stop(`the head moved from ${from} to ${to} while the packet was read: run the same command again`);
 
-// What the previous packet in this worktree was for, so the next one says when the head moved between them.
+// What the previous packet in this worktree was for, so the next one says when the head moved between them, and land finds the
+// worktrees a merged PR was judged in.
+const PACKET = 'bstack-judge-packet';
 const LAST = 'last.json';
+const packetDir = (git, cwd) => path.resolve(cwd, git(['rev-parse', '--git-path', PACKET]).trim());
 const readLast = dir => { try { return JSON.parse(fs.readFileSync(path.join(dir, LAST), 'utf8')); } catch { return null; } };
+export const lastPacketIn = (tree, git) => readLast(packetDir(args => git(['-C', tree, ...args]), tree));
 
 export function packet({ number, repo, cwd }, deps) {
   const gh = args => deps.gh(cwd, args);
@@ -166,7 +170,7 @@ export function packet({ number, repo, cwd }, deps) {
   const { headRefOid: now } = JSON.parse(gh(['pr', 'view', number, '-R', repo, '--json', 'headRefOid']));
   if (now !== head) throw headMoved(head, now);
 
-  const dir = path.resolve(cwd, git(['rev-parse', '--git-path', 'bstack-judge-packet']).trim());
+  const dir = packetDir(git, cwd);
   fs.mkdirSync(dir, { recursive: true });
   const last = readLast(dir);
   const changedHere = git(['status', '--porcelain', '--untracked-files=no']).trimEnd();

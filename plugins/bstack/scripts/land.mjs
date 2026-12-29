@@ -34,6 +34,7 @@ import { mergeLock } from './lib/merge-lock.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, newestOn, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, unprovenText } from './lib/verdicts.mjs';
+import { lastPacketIn } from './judge-packet.mjs';
 import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
 
@@ -501,7 +502,7 @@ async function clean({ repo, pr }, deps) {
   const usedBy = JSON.parse(gh(['pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number,isCrossRepository'])).filter(p => !p.isCrossRepository).map(p => p.number);
   fetchBase(baseName, deps);
   attempt(() => git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]));
-  const { left, ...cleaned } = cleanUp({ branch, head, baseName, usedBy, here: topOf(git), holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
+  const { left, ...cleaned } = cleanUp({ url: view.url, branch, head, baseName, usedBy, here: topOf(git), holds: tip => addsOnlyBase(git, `origin/${baseName}`, head, tip) }, deps);
   const [closed, open] = [true, false].map(is => tickets.filter(t => t.closed === is));
   const done = { ...facts, commit: view.mergeCommit?.oid ?? null, tickets: closed.map(t => t.name), ...cleaned };
   if (!left.length && !open.length) return { state: 'merged', next: 'done', ...done };
@@ -650,8 +651,9 @@ export function realDeps() {
       throw Object.assign(e, { asked: `${program} ${args.slice(0, 2).join(' ')}` });
     }
   };
+  const git = capture('git', 10 * 60 * 1000, { GIT_TERMINAL_PROMPT: '0' });
   return {
-    git: capture('git', 10 * 60 * 1000, { GIT_TERMINAL_PROMPT: '0' }),
+    git, judgedIn: tree => lastPacketIn(tree, git),
     gh: capture('gh', 60 * 1000, {}),
     readFile: file => attempt(() => fs.readFileSync(file, 'utf8')),
     judgeModel: (pr, repo) => modelOf(['judge', String(pr), '-R', repo], guardDeps, process.cwd()),

@@ -1,6 +1,6 @@
 // What land takes away after a merge (#596): the branch on GitHub, the worktree and the local branch, each only while its tip is
-// the head that was merged, or one that `holds` says has no work the merge lacks. Each step first looks at what is left, so it
-// can run again after a stop anywhere.
+// the head that was merged, or one that `holds` says has no work the merge lacks; and the worktrees its judges left (#871). Each
+// step first looks at what is left, so it can run again after a stop anywhere.
 import { mergeInChain } from './carry.mjs';
 import { firstLine } from './pending.mjs';
 
@@ -26,7 +26,9 @@ export function addsOnlyBase(git, base, merged, tip) {
 export function worktreesOf(git) {
   return git(['worktree', 'list', '--porcelain']).split(/\r?\n\r?\n/).filter(block => block.trim()).map((block, i) => ({
     path: /^worktree (.+)$/m.exec(block)[1].trim(),
+    head: /^HEAD (.+)$/m.exec(block)?.[1].trim() ?? null,
     branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1].trim() ?? null,
+    locked: /^locked\b ?(.*)$/m.exec(block)?.[1].trim() ?? null,
     main: i === 0,
   }));
 }
@@ -94,10 +96,39 @@ function localBranch(merged, deps) {
   return [...steps, { what: branch, removed: true }];
 }
 
+const AGENT_TREE = /\/\.claude\/worktrees\/(agent-[^/]+)$/;
+
+// Whether a commit is the judged head, or on another branch or tag than the agent's own.
+const isKept = (git, commit, judged, own) => git(['rev-list', '-1', commit, '--not', judged, `--exclude=${own}`, '--branches', '--tags', '--remotes']).trim() === '';
+
+// Claude Code keeps the worktree and branch it made for a judge, as the judge ends on the PR's commits. A locked one is still in use.
+function judgeTree(tree, main, judged, deps) {
+  const what = tree.path;
+  const git = args => deps.git(['-C', main, ...args]);
+  if (tree.locked !== null) return [{ what, left: `it is locked, so its judge may still run${tree.locked ? `: ${tree.locked}` : ''}` }];
+  const branch = `worktree-${AGENT_TREE.exec(what)[1]}`;
+  const ref = `refs/heads/${branch}`;
+  const tip = attempt(() => git(['rev-parse', '--verify', '-q', ref]).trim());
+  if (![tree.head, tip].filter(Boolean).every(commit => isKept(git, commit, judged, branch))) return [{ what, left: 'it has a commit that is on no other branch' }];
+  const removed = removeWorktree(tree, main, deps);
+  if (removed.left || !tip) return [removed];
+  git(['update-ref', '-d', ref, tip]);
+  return [removed, { what: branch, removed: true }];
+}
+
+function judgeTrees({ url, here }, deps) {
+  const trees = worktreesOf(deps.git);
+  return trees.filter(t => AGENT_TREE.test(t.path) && t.path !== here).flatMap(tree => {
+    const packet = attempt(() => deps.judgedIn(tree.path));
+    if (packet?.url !== url) return [];
+    try { return judgeTree(tree, trees[0].path, packet.head, deps); } catch (e) { return [{ what: tree.path, left: firstLine(e) }]; }
+  });
+}
+
 // One step that fails does not keep the next from running. Returns { removed, gone, left: [{ what, why }], kept?: [{ what, why,
 // command }], emptyFolder? }.
 export function cleanUp(merged, deps) {
-  const steps = [[`origin/${merged.branch}`, remoteBranch], [merged.branch, localBranch]].flatMap(([what, step]) => {
+  const steps = [[`origin/${merged.branch}`, remoteBranch], [merged.branch, localBranch], ['the judges\' worktrees', judgeTrees]].flatMap(([what, step]) => {
     try { return step(merged, deps); } catch (e) { return [{ what, left: firstLine(e) }]; }
   });
   const named = kind => steps.filter(s => s[kind]).map(s => s.what);
