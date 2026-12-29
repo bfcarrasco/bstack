@@ -234,6 +234,18 @@ test('#831: a comment baseline without a checks file starts no checks run, and a
   assert.deepEqual([answer.next, answer.state, w.hub.merges, w.runs.started.length], ['done', 'merged', 1, 0]);
 });
 
+test('a green status from elsewhere is no check of a repo with no checks file and no workflow: the judged PR does not merge', async () => {
+  const preview = state => [{ __typename: 'StatusContext', context: 'deploy/preview', state }];
+  const { w } = await opened({ base: { '.github/bstack-checks.txt': null } });
+  w.hub.rollup = preview('SUCCESS');
+  w.judge('PASS tier=1');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.next, answer.state, w.hub.merges], ['fix', 'no-checks', 0]);
+  assert.match(answer.why, /nothing can gate this PR/);
+  w.hub.rollup = preview('FAILURE');
+  assert.equal((await w.land()).answer.state, 'checks-failed');
+});
+
 test('a PR someone closed is a question for the owner, and nothing is pushed', async () => {
   const { w } = await opened();
   w.hub.prs[0].state = 'CLOSED';
