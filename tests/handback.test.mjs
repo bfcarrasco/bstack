@@ -294,3 +294,39 @@ test('#900: a verdict GitHub does not take is told in the hand-back the session 
     assert.equal(updatedInput.message, `${report([NOTE])}\n\nbstack: nothing was posted for ${why} Run a fresh bstack:judge agent for it.`);
   }
 });
+
+// The stop hook of a run that handed back gets the handed-back message, with what the hand-back hook added to it.
+const stopAfter = (agent, said, gh, names = NO_NAMES) => deliver({ agent_type: 'bstack:judge', cwd: '/repo', stop_hook_active: false, agent_transcript_path: agent, last_assistant_message: said }, { gh, names });
+
+test('a verdict GitHub did not take at the hand-back is posted by the stop hook, which reads the report without the hook\'s own line', () => {
+  const text = report([NOTE]);
+  const s = session([prompt, handback(text)]);
+  const down = () => { throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }); };
+  const said = handbackCheck(preToolUse(s.main, text), down).hookSpecificOutput.updatedInput.message;
+  assert.match(said, /\n\nbstack: nothing was posted for PR 7 in o\/r\. GitHub did not answer\./);
+  s.write([prompt, handback(text), delivered]);
+  const { gh, comments } = github();
+  assert.deepEqual(stopAfter(s.agent, said, gh), { systemMessage: `bstack: verdict posted on ${PR7}` });
+  assert.equal(comments.length, 1);
+});
+
+test('a verdict the hand-back posted with a line of its own is not called unposted by the stop hook', () => {
+  const text = report([{ ...NOTE, title: 'Slow in Acme' }]);
+  const names = { patterns: [/acme/], invalid: [] };
+  const s = session([prompt, handback(text)]);
+  const { gh, comments } = github();
+  const said = check(preToolUse(s.main, text), gh, names).hookSpecificOutput.updatedInput.message;
+  assert.match(said, /\n\nbstack: 1 hits of the private-name list/);
+  s.write([prompt, handback(text), delivered]);
+  assert.equal(stopAfter(s.agent, said, gh, names), null);
+  assert.equal(comments.length, 1);
+});
+
+test('PR 939 F1: a corrected report the transcript does not hold yet is the one posted, not the refused one before it', () => {
+  const refusedReport = `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  const corrected = `Broken.\n\n${block([{ ...NOTE, base: 'pass', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  const s = session([prompt, handback(refusedReport)]);
+  const { gh, posted } = github();
+  stopAfter(s.agent, corrected, gh);
+  assert.equal(statusOf(posted), 'description=FAIL blocking=1 pr=7');
+});

@@ -325,6 +325,7 @@ function workflowFailures({ repo }, checks, { gh }) {
 }
 
 // A documents-only head needs no checks. Only once GitHub refused its merge for a required workflow (`required`) do workflows count.
+// A status from elsewhere (a deploy preview) can hold a PR, but green it is no check of a repo with no checks file and no workflow.
 function checksOf(ctx, view, deps) {
   const docsOnly = ctx.risk.tier === 0;
   if (docsOnly && !ctx.required) return { status: 'green' };
@@ -334,6 +335,7 @@ function checksOf(ctx, view, deps) {
   const has = status => parts.some(p => p.status === status);
   if (!parts.length) return ctx.checks.workflows ? { status: 'running', unseen: true } : { status: docsOnly ? 'green' : 'ungated' };
   const status = ['running', 'lost', 'none', 'unposted', 'failed'].find(has) ?? 'green';
+  if (status === 'green' && !docsOnly && !ctx.checks.own && !ctx.checks.workflows) return { status: 'ungated' };
   return { status, own, flows, local: own?.status === 'running' && own.local };
 }
 
