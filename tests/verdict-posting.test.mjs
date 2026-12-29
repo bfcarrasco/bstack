@@ -107,6 +107,23 @@ test('the posted report names no absolute machine path: home, scratch dir and wo
   assert.equal(back.findings[0].title, `log in ~${sep}notes${sep}run.log`);
 });
 
+test('the posted report names no project folder and no profile: the folder names Claude Code gives them become placeholders', () => {
+  const home = os.homedir();
+  const project = `${home.replace(/[^A-Za-z0-9]/g, '-')}-Work-Client-Acme-shop`;
+  const transcript = path.join(home, '.claude-client-acme', 'projects', project, '3f2a', 'agent-1.jsonl');
+  const findings = [{ ...finding(1), reproduction: `grep -c refused ${transcript}`, title: `refusals in ${project}` }];
+  const github = hookGitHub();
+  run(`Read ${transcript}.${block(findings)}${judgeLine('PASS+NOTES')}`, github);
+  const [body] = github.comments;
+  for (const raw of [project, 'Client-Acme', 'client-acme']) assert.ok(!body.includes(raw), `${raw} is in the posted report`);
+  const sep = path.sep;
+  const shown = `<claude-config>${sep}projects${sep}<project>${sep}3f2a${sep}agent-1.jsonl`;
+  assert.ok(body.includes(`Read ${shown}.`), body);
+  const back = readFindings(body);
+  assert.equal(back.findings[0].reproduction, `grep -c refused ${shown}`);
+  assert.equal(back.findings[0].title, 'refusals in <project>');
+});
+
 const PASS_REPORT = `Works.${NONE}${judgeLine()}`;
 const FAIL_REPORT = `Broken.${block([finding(1, 'regression')])}${judgeLine('FAIL')}`;
 
