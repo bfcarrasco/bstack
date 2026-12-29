@@ -321,3 +321,12 @@ test('a verdict the hand-back posted with a line of its own is not called unpost
   assert.equal(stopAfter(s.agent, said, gh, names), null);
   assert.equal(comments.length, 1);
 });
+
+test('PR 939 F1: a corrected report the transcript does not hold yet is the one posted, not the refused one before it', () => {
+  const refusedReport = `Works.\n\n${block([NOTE])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  const corrected = `Broken.\n\n${block([{ ...NOTE, base: 'pass', blocks: 'regression' }])}\n${LINE.replace('PASS+NOTES', 'FAIL')}`;
+  const s = session([prompt, handback(refusedReport)]);
+  const { gh, posted } = github();
+  stopAfter(s.agent, corrected, gh);
+  assert.equal(statusOf(posted), 'description=FAIL blocking=1 pr=7');
+});
