@@ -27,7 +27,8 @@ function world({ file = 'npm run lint\nnpm test\n', pr = PR, head = HEAD, tree =
       const call = args.join(' ');
       if (call === 'rev-parse --show-toplevel') return '/repo\n';
       if (call === 'rev-parse HEAD') return `${head}\n`;
-      if (call === 'status --porcelain') return tree;
+      if (call === 'status --porcelain -z --untracked-files=all') return tree;
+      if (call === 'worktree list --porcelain') return `worktree /repo\nHEAD ${head}\n\n`;
       if (call === `merge-base HEAD origin/${pr?.baseRefName}`) {
         if (!mergeBase) throw new Error('fatal: Not a valid object name');
         return `${mergeBase}\n`;
@@ -301,6 +302,32 @@ test('the CLI runs every command in a real repo and reports why nothing was post
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+for (const [what, change, posts] of [
+  ['the worktree of an agent', repo => repo.git(['worktree', 'add', '-q', '--detach', '.claude/worktrees/agent-a1']), true],
+  ['an untracked file beside the worktree of an agent', repo => { repo.git(['worktree', 'add', '-q', '--detach', '.claude/worktrees/agent-a1']); repo.leave('.claude/notes'); }, false],
+  ['a changed tracked file beside the worktree of an agent', repo => { repo.git(['worktree', 'add', '-q', '--detach', '.claude/worktrees/agent-a1']); repo.leave('a.js'); }, false],
+  ['a folder that only looks like the worktree of an agent', repo => { fs.mkdirSync(path.join(repo.main, '.claude/worktrees/agent-a1'), { recursive: true }); repo.leave('.claude/worktrees/agent-a1/x'); }, false],
+  ['another repo in the place of an agent worktree', repo => repo.git(['init', '-q', '.claude/worktrees/agent-a1']), false],
+  ['a worktree in another place', repo => repo.git(['worktree', 'add', '-q', '--detach', 'mine/agent-a1']), false],
+]) {
+  test(`#875: ${what}, made during the checks or before them, ${posts ? 'does not keep' : 'keeps'} the result from being posted, on real git`, () => {
+    for (const before of [false, true]) {
+      const dir = tempFolder('bstack-checks-tree-');
+      try {
+        const repo = realRepo(dir);
+        const head = repo.commit('base', { 'a.js': 'a\n' });
+        const w = world({ file: 'npm test\n', pr: { ...PR, headRefOid: head } });
+        if (before) change(repo);
+        const run = () => { if (!before) change(repo); return 0; };
+        checks([], { ...w.deps, git: repo.git, run });
+        assert.deepEqual([w.posts().length, w.notPosted()], posts ? [1, []] : [0, [`not posted: ${before ? 'uncommitted or untracked changes' : 'a check changed the tree'}`]]);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+}
 
 test('a cargo command runs under the target lock, any other command as written', async () => {
   const { underTargetLock } = await import('../plugins/bstack/scripts/checks.mjs');

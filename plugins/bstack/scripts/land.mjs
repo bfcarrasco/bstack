@@ -26,7 +26,7 @@ import { configFileTargetDir } from './lib/cargo.mjs';
 import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { isMain } from './lib/is-main.mjs';
-import { addsOnlyBase, chainOf, cleanUp, worktreesOf } from './lib/land-cleanup.mjs';
+import { addsOnlyBase, chainOf, cleanUp } from './lib/land-cleanup.mjs';
 import { leftoverFolders } from './lib/leftover-folders.mjs';
 import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, unreachable } from './lib/land-merge.mjs';
 import { ciState, commentText, diffReader, judgedResults, openFail, whyLooser } from './lib/merge-gate.mjs';
@@ -34,6 +34,7 @@ import { mergeLock } from './lib/merge-lock.mjs';
 import { firstLine } from './lib/pending.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, newestOn, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, unprovenText } from './lib/verdicts.mjs';
+import { hasChanges, worktreesOf } from './lib/worktrees.mjs';
 import { lastPacketIn } from './judge-packet.mjs';
 import { modelOf } from './model.mjs';
 import { DIFF_PREFIXES, EXPOSURE, RISK_PATHS, exposureOf, gatePlan, riskTier, tierZeroDocs, fastLane } from './risk-tier.mjs';
@@ -140,7 +141,7 @@ function needFreeTree(ctx, deps) {
 const otherChecks = ({ handle }, why, ctx) => new Stop({ state: 'other-checks-running', next: 'wait', ...inBackground(`node "${BOUNDED_RUN}" wait ${handle}`, why), ...factsOf(ctx) });
 
 function needCleanTree({ git }) {
-  if (git(['status', '--porcelain']).trim()) refuse('uncommitted or untracked changes: commit them or take them away, the checks post nothing on a changed tree');
+  if (hasChanges(git)) refuse('uncommitted or untracked changes: commit them or take them away, the checks post nothing on a changed tree');
 }
 
 // The repo's policy and check files at a commit, all of which live in .github.
@@ -298,7 +299,8 @@ function decisiveIn(text) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
-const resultIn = text => linesOf(text).findLast(line => line.startsWith(`${CHECKS_CONTEXT}: `))?.slice(CHECKS_CONTEXT.length + 2) ?? '';
+const isResult = line => line.startsWith(`${CHECKS_CONTEXT}: `);
+const resultIn = text => linesOf(text).findLast(isResult)?.slice(CHECKS_CONTEXT.length + 2) ?? '';
 
 // The log of the run land started says nothing about a later run by hand, whose result the head then has.
 function ownFailure(posted) {
@@ -361,13 +363,20 @@ function failedAnswer(ctx, checks, verdict, deps) {
   return { state: 'checks-failed', next: 'fix', failed, ...(verdict.findings ? { findings: verdict.findings } : {}) };
 }
 
+// What checks.mjs says after the commands: its result and why it posted nothing. A log without a result is searched instead.
+function lastWords(log) {
+  const lines = linesOf(fs.readFileSync(log, 'utf8')).filter(Boolean);
+  const from = lines.findLastIndex(isResult);
+  return from < 0 ? decisiveLines(log, { failed: true }) : lines.slice(from);
+}
+
 // The checks ended and the head has no result: a commit made meanwhile, or GitHub refused it.
 function unposted(ctx, run, { git }) {
   const description = resultIn(fs.readFileSync(run.log, 'utf8'));
   const failed = / failed: /.test(description) ? { failed: ownFailure({ ...run, description }) } : {};
   const now = git(['rev-parse', 'HEAD']).trim();
   if (now !== ctx.head) return { state: failed.failed ? 'checks-failed' : 'head-moved', next: 'fix', ...failed, command: AGAIN, why: `the worktree is at ${short(now)}, so the checks of ${short(ctx.head)} posted no result: land pushes and checks the new commit` };
-  return { state: 'checks-not-posted', next: 'fix', ...failed, command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: decisiveLines(run.log, { failed: true }), why: 'the checks ended without a status on the head: run this command once the reason is gone' };
+  return { state: 'checks-not-posted', next: 'fix', ...failed, command: `node "${CHECKS_SCRIPT}" --pr ${ctx.pr} -R ${ctx.repo}`, lines: lastWords(run.log), why: 'the checks ended without a status on the head: run this command once the reason is gone' };
 }
 
 function greenAnswer() {

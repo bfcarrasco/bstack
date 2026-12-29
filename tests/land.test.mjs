@@ -311,6 +311,34 @@ test('checks that ended without a status on the head are a fix with the reason, 
   assert.equal(w.runs.started.length, 1);
 });
 
+for (const [what, code, log, failed] of [
+  ['passed', 'success', 'bstack/checks: 2 commands passed\nnot posted: a check changed the tree\n'],
+  ['failed', 'failure', 'not ok 3 - adds\nFAILED (exit 1): npm test\nbstack/checks: 1 of 2 failed: npm test\nnot posted: a check changed the tree\n', 'npm test'],
+]) {
+  test(`#876: checks that ${what} and posted nothing give the result and the reason, not the names of passing tests`, async () => {
+    const { w } = await opened();
+    const passing = Array.from({ length: 263 }, (_, i) => `# Subtest: ${i}: a FAIL is a round of fixes\nok ${i} - ${i}: a FAIL is a round of fixes\n`).join('');
+    w.end(code, null, `${passing}${log}`);
+    const { answer } = await w.land();
+    assert.equal(answer.state, 'checks-not-posted');
+    assert.deepEqual(answer.lines, log.trim().split('\n').slice(-2));
+    assert.equal(answer.failed?.[0].command, failed);
+    if (failed) assert.ok(answer.failed[0].lines.includes('not ok 3 - adds'));
+  });
+}
+
+test('#875: land starts the checks and merges beside the worktree of an agent, which the repo does not ignore, on real git', async () => {
+  const w = world({ real: true });
+  const agent = path.join(w.repo.main, '.claude/worktrees/agent-a1');
+  w.repo.git(['worktree', 'add', '-q', '--detach', agent, 'main']);
+  assert.equal((await w.land(...OPEN)).answer.state, 'checks-running');
+  w.end('success', '1 command passed');
+  w.judge('PASS');
+  const { answer } = await w.land();
+  assert.deepEqual([answer.state, answer.left], ['merged', undefined]);
+  assert.ok(fs.existsSync(agent));
+});
+
 test('a commit made while the checks run leads to land, with the check that failed when one did', async () => {
   for (const [log, state, failed] of [['bstack/checks: 1 command passed\n', 'head-moved'], ['FAILED (exit 1): npm test\nbstack/checks: 1 of 1 failed: npm test\n', 'checks-failed', 'npm test']]) {
     const { w } = await opened();
@@ -805,7 +833,7 @@ test('#871, #873: the worktrees and branches the judges of the merged PR left ar
   const branches = () => repo.git(['branch', '--list', 'worktree-agent-*', '--format=%(refname:short)']).trim().split('\n');
 
   const { removed, left } = cleanUp(merged, deps);
-  assert.deepEqual(removed, ['origin/feat/it', 'feat/it', ...rounds.flatMap(r => [r.tree, r.branch])]);
+  assert.deepEqual(removed, ['origin/feat/it', ...rounds.flatMap(r => [r.tree, r.branch]), 'feat/it']);
   assert.deepEqual(left.map(l => l.what), [running.tree, changed.tree, committed.tree]);
   assert.match(left.map(l => l.why).join('\n'), /locked.*claude agent b1\n.*uncommitted or untracked.*\n.*commit that is on no other branch/);
   assert.deepEqual(stopped, rounds.map(r => r.tree), 'the preview of a judge that still runs is not stopped');
