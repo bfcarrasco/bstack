@@ -108,11 +108,13 @@ function dirPattern(dir) {
   return [first, ...parts.slice(1)].join('[\\\\/]+');
 }
 
+// A path starts where no name runs on before it, or right after a line break or tab that a findings block writes as \n, \r or \t.
+const PATH_START = '(?:(?<![\\w.-])|(?<=(?<!\\\\)\\\\[nrt]))';
 const PATH_END = '(?![\\w.-])';
 const IN_WEB_URL = /https?:\/\/[^\s"'`<>]*$/i;
 // The known machine dirs are replaced wherever they stand, also after file:/// or a colon. A path
 // that only looks like a worktree starts at ~, a drive or a root slash, and never inside a web URL.
-const replacing = (pattern, by, keepInUrl = false) => (pattern ? text => text.replace(new RegExp(`(?<![\\w.-])${pattern}${PATH_END}`, 'gi'),
+const replacing = (pattern, by, keepInUrl = false) => (pattern ? text => text.replace(new RegExp(`${PATH_START}${pattern}${PATH_END}`, 'gi'),
   (match, ...rest) => (keepInUrl && IN_WEB_URL.test(rest.at(-1).slice(0, rest.at(-2))) ? match : by)) : text => text);
 const WORKTREE = '(?:~|[A-Za-z]:|(?<=file:\\/\\/)\\/|(?<![:/\\\\])[\\\\/])[^\\s"\'`<>]*?[\\\\/]+\\.claude[\\\\/]+worktrees[\\\\/]+[\\w.@+-]+';
 

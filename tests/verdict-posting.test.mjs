@@ -124,6 +124,17 @@ test('the posted report names no project folder and no profile: the folder names
   assert.equal(back.findings[0].title, 'refusals in <project>');
 });
 
+test('PR 941 F1: a machine path that starts a line of a finding is replaced, also where the block writes the line break as \\n', () => {
+  const home = os.homedir();
+  const project = `${home.replace(/[^A-Za-z0-9]/g, '-')}-Work-Client-Acme-shop`;
+  const listing = `listing:\n${project}\n${path.join(home, 'notes')}\r\n${project}\tdone`;
+  const github = hookGitHub();
+  run(`Works.${block([{ ...finding(1), title: listing }])}${judgeLine('PASS+NOTES')}`, github);
+  const [body] = github.comments;
+  for (const raw of [project, home, JSON.stringify(home).slice(1, -1)]) assert.ok(!body.includes(raw), `${raw} is in the posted report`);
+  assert.equal(readFindings(body).findings[0].title, `listing:\n<project>\n~${path.sep}notes\r\n<project>\tdone`);
+});
+
 const PASS_REPORT = `Works.${NONE}${judgeLine()}`;
 const FAIL_REPORT = `Broken.${block([finding(1, 'regression')])}${judgeLine('FAIL')}`;
 
