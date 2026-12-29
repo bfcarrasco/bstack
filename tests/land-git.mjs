@@ -167,6 +167,6 @@ export function memoryRepo() {
     hasTree: () => at.tree,
     standIn: dir => { at.shell = dir; },
     merge: branch => move(add([heads[at.branch], heads[branch]], merged(heads[at.branch], heads[branch]).tree)),
-    leave: file => { at.left = `?? ${file}\n`; },
+    leave: file => { at.left = `?? ${file}\0`; },
   };
 }

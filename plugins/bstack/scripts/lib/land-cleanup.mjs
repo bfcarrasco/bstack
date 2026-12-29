@@ -3,6 +3,7 @@
 // step first looks at what is left, so it can run again after a stop anywhere.
 import { mergeInChain } from './carry.mjs';
 import { firstLine } from './pending.mjs';
+import { AGENT_TREE, hasChanges, worktreesOf } from './worktrees.mjs';
 
 const attempt = read => { try { return read(); } catch { return null; } };
 const short = sha => sha.slice(0, 7);
@@ -22,17 +23,6 @@ export function addsOnlyBase(git, base, merged, tip) {
   } catch { return false; }
 }
 
-// The main checkout comes first.
-export function worktreesOf(git) {
-  return git(['worktree', 'list', '--porcelain']).split(/\r?\n\r?\n/).filter(block => block.trim()).map((block, i) => ({
-    path: /^worktree (.+)$/m.exec(block)[1].trim(),
-    head: /^HEAD (.+)$/m.exec(block)?.[1].trim() ?? null,
-    branch: /^branch refs\/heads\/(.+)$/m.exec(block)?.[1].trim() ?? null,
-    locked: /^locked\b ?(.*)$/m.exec(block)?.[1].trim() ?? null,
-    main: i === 0,
-  }));
-}
-
 function remoteBranch({ branch, head, usedBy, holds }, { git }) {
   const what = `origin/${branch}`;
   const [tip] = git(['ls-remote', 'origin', `refs/heads/${branch}`]).trim().split(/\s+/);
@@ -43,7 +33,6 @@ function remoteBranch({ branch, head, usedBy, holds }, { git }) {
   return [{ what, removed: true }];
 }
 
-const dirty = (tree, git) => git(['-C', tree.path, 'status', '--porcelain']).trim() !== '';
 
 function leaveBranch(tree, baseName, git) {
   if (!tree.main || attempt(() => git(['-C', tree.path, 'switch', '-q', baseName])) === null) git(['-C', tree.path, 'switch', '-q', '--detach', `origin/${baseName}`]);
@@ -54,7 +43,7 @@ function leaveBranch(tree, baseName, git) {
 function removeWorktree(tree, main, { git, folder, stopPreview, leftovers }) {
   const what = tree.path;
   if (!folder.exists(what)) { git(['-C', main, 'worktree', 'remove', what]); return { what, gone: true }; }
-  if (dirty(tree, git)) return { what, left: 'it has uncommitted or untracked changes' };
+  if (git(['-C', what, 'status', '--porcelain']).trim()) return { what, left: 'it has uncommitted or untracked changes' };
   const running = stopPreview(what);
   if (running) return { what, left: `its preview server could not be stopped: ${running}` };
   try { git(['-C', main, 'worktree', 'remove', what]); } catch (e) {
@@ -71,7 +60,7 @@ function removeWorktree(tree, main, { git, folder, stopPreview, leftovers }) {
 function freeWorktree(tree, main, { baseName, here }, deps) {
   const what = tree.path;
   if (!tree.main && what !== here) return removeWorktree(tree, main, deps);
-  if (dirty(tree, deps.git)) return { what, left: 'it has uncommitted or untracked changes' };
+  if (hasChanges(args => deps.git(['-C', what, ...args]))) return { what, left: 'it has uncommitted or untracked changes' };
   leaveBranch(tree, baseName, deps.git);
   if (tree.main) return {};
   deps.leftovers.add(what);
@@ -95,8 +84,6 @@ function localBranch(merged, deps) {
   attempt(() => inMain(['config', '--remove-section', `branch.${branch}`]));
   return [...steps, { what: branch, removed: true }];
 }
-
-const AGENT_TREE = /\/\.claude\/worktrees\/(agent-[^/]+)$/;
 
 // Whether a commit is the judged head, or on another branch or tag than the agent's own.
 const isKept = (git, commit, judged, own) => git(['rev-list', '-1', commit, '--not', judged, `--exclude=${own}`, '--branches', '--tags', '--remotes']).trim() === '';
@@ -128,7 +115,7 @@ function judgeTrees({ url, here }, deps) {
 // One step that fails does not keep the next from running. Returns { removed, gone, left: [{ what, why }], kept?: [{ what, why,
 // command }], emptyFolder? }.
 export function cleanUp(merged, deps) {
-  const steps = [[`origin/${merged.branch}`, remoteBranch], [merged.branch, localBranch], ['the judges\' worktrees', judgeTrees]].flatMap(([what, step]) => {
+  const steps = [[`origin/${merged.branch}`, remoteBranch], ['the judges\' worktrees', judgeTrees], [merged.branch, localBranch]].flatMap(([what, step]) => {
     try { return step(merged, deps); } catch (e) { return [{ what, left: firstLine(e) }]; }
   });
   const named = kind => steps.filter(s => s[kind]).map(s => s.what);
