@@ -9,7 +9,7 @@ import { deliver } from '../plugins/bstack/scripts/verdict.mjs';
 import { decide as guardDecide } from '../plugins/bstack/scripts/guard.mjs';
 import { freshBase, gateAnswer } from './github-statuses.mjs';
 const decide = (input, d) => guardDecide(input, freshBase(d));
-import { commentBody, isJudge, ownerOkBody, resultOn, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
+import { FINDINGS_TAG, commentBody, isJudge, ownerOkBody, readFindings, resultOn, statusArgs, statusResults } from '../plugins/bstack/scripts/lib/verdicts.mjs';
 import { MODEL_TABLE } from '../plugins/bstack/scripts/lib/models.mjs';
 import { isStatusRead, resultStatuses } from './github-statuses.mjs';
 
@@ -287,4 +287,11 @@ test('#522: the judge rows and the agent file give the same effort', () => {
   const agent = fs.readFileSync(new URL('../plugins/bstack/agents/judge.md', import.meta.url), 'utf8');
   const [effort] = /(?<=^effort: )\w+/m.exec(agent);
   assert.deepEqual([...new Set(MODEL_TABLE.judge.map(r => r.effort))], [effort]);
+});
+
+test('the agent file states the rule the hook holds a regression label to', () => {
+  const agent = fs.readFileSync(new URL('../plugins/bstack/agents/judge.md', import.meta.url), 'utf8');
+  const refused = readFindings(`\`\`\`${FINDINGS_TAG}\n${JSON.stringify([{ id: 'F1', title: 'A new page crashes', reproduction: 'node new.mjs', base: 'not run', head: 'fail', blocks: 'regression' }])}\n\`\`\``);
+  assert.deepEqual(refused.problems, ['F1: blocks regression needs base pass and head fail.']);
+  assert.match(agent, /`regression` \(base `pass` and head `fail`; a defect in code the PR adds cannot pass on base and is a `criterion`\)/);
 });
