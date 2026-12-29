@@ -273,6 +273,9 @@ export function ownerOkFor({ comments, results }, head, from, failed = null) {
   return okComments('owner', comments, head).some(c => taken || timeOf(c.createdAt) >= seenFrom);
 }
 
+// When the owner's answers on this head were recorded.
+export const ownerOkTimes = (comments, sha) => okComments('owner', comments, sha).map(c => timeOf(c.createdAt));
+
 export const RECORD_OK = 'A yes in the chat is enough: land.mjs --owner-said "<the owner\'s words>" records it on the PR and goes on.';
 
 // UNPROVEN is for the owner: the builder has nothing to fix.

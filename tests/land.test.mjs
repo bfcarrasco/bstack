@@ -625,6 +625,41 @@ test('PR 914 F1: the owner\'s yes to a loosened check does not cover a judge FAI
   assert.deepEqual([...brief(await w.land()), w.hub.merges], ['owner', 'capped', 0]);
 });
 
+// A policy change in a file that main changes too: the owner answers `before`, land merges main in, and a new judge answers `after`.
+const answeredThenJudged = async (before, after) => {
+  const { w } = await opened({ real: true, base: { 'shared.js': lined('// base', '// base') }, files: { '.github/risk-paths.txt': 'a.js\n', 'shared.js': lined('// base', '// pr') } });
+  w.judge(before);
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  const asked = brief(await w.land());
+  w.baseMoves({ 'shared.js': lined('// moved', '// base') });
+  assert.deepEqual(brief(await w.land('--owner-said', YES)), ['wait', 'checks-running']);
+  assert.equal(answers(w).length, 2);
+  w.see();
+  w.end('success', '1 command passed');
+  w.tick(1000);
+  w.judge(after);
+  return { w, asked };
+};
+
+test('#917: a yes to an unproven policy change does not cover a loosened check a later judge reports', async () => {
+  for (const loosens of ['', ' loosens=no', ' loosens=yes']) {
+    const { w, asked } = await answeredThenJudged(`UNPROVEN tier=2${loosens} missing=a phone`, 'PASS tier=2 loosens=yes');
+    assert.deepEqual(asked, ['owner', 'unproven']);
+    const { answer } = await w.land();
+    assert.deepEqual([answer.next, answer.state, w.hub.merges], ['owner', 'owner-ok', 0], loosens);
+    assert.match(answer.question, /loosens a check/);
+    w.tick(1000);
+    assert.deepEqual(brief(await w.land('--owner-said', YES)), ['done', 'merged']);
+  }
+});
+
+test('#917: a yes to a loosened check holds when land merges main in and the new judge says the same', async () => {
+  const { w, asked } = await answeredThenJudged('PASS tier=2 loosens=yes', 'PASS tier=2 loosens=yes');
+  assert.deepEqual(asked, ['owner', 'owner-ok']);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
 test('a change of the risk policy needs the owner after its verdict', async () => {
   const { w, first } = await opened({ files: { '.github/risk-paths.txt': 'a.js\n' } });
   assert.deepEqual([first.answer.next, first.answer.tier], ['judge', 2]);
