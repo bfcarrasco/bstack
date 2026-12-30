@@ -31,6 +31,11 @@ Autonomy
 - Report a fault in bstack that stopped the task or gave a wrong or silently missing result, as `bstack:mode` says; do not fix it or work around it.
 - "No" and "don't" are valid answers. Challenge a wrong premise.
 
+In T3 Code its own instructions hold, except here, where bstack goes first:
+- `bstack:judge` starts as a subagent (`Agent`), not with `delegate_task`, also from a lane or child told to start no subagents.
+- Land opens and merges pull requests, not T3's pull request tools.
+- A UI change is checked in T3's browser (`preview_*`) without being asked.
+
 Memory and done
 - Work that outlives a session lives in the repo's GitHub issues (`bstack:plan`). Recording it there (create, claim, label, comment, close) is part of the work, not a message.
 - Where `GLOSSARY.md` and `docs/adr/` exist, read them before working in an area and use their terms.

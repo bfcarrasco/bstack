@@ -27,17 +27,28 @@ Look at the open tickets (`node "<bstack scripts>/tracker.mjs" next <spec> -R <o
 
 ## Start a lane
 
-Every lane, on any machine, starts with `delegate_task`, never `t3_thread_launch`:
+A lane starts in the project of the repo it builds, so the judge can start there. With `delegate_task` when that is this thread's own project or on another machine; with `t3_thread_launch` when it is another project on this machine ([below](#another-project-on-this-machine)). For both:
 - `task`, the brief: build this ticket (its link) through the bstack ticket and ship playbooks until land answers `done`; ask no one, put questions in the result; plus what the owner fixed for it, in the owner's own words. Say what, never how. An open task (research, a question) gets a goal and a done-when only.
 - The brief ends with "Result form: your last message is one JSON object with" these fields: `ticket` (all of them when several), `pr`, `state` (`merged`, `capped`, `blocked` or `needs_owner`), `head`, `open_findings` (`id` and `title` of each), `questions`, `decisions`.
 - `title`: `<owner/repo>#<n> <ticket title>`, with several tickets `<owner/repo>#<n>+<n>`. It is how lanes are found again.
-- `mode: "async"`, and `isolation: "worktree"` on this machine only; a linked one gives the lane its own anyway.
-- `target`: `environmentId` (left out on this machine), `projectId`, `providerInstanceId`, `model`, `options: { "effort": ... }`. Build and mechanical lanes take the lean profile (`<id>-lean`) where the machine has one; research, planning and work the owner looks at take the normal one. When T3 refuses the `projectId` ("A local task runs in this thread's project"), leave it out and add to the brief: "Work in your own git worktree of <the repo's clone>, made from origin's default branch in a folder inside your session folder. `cd` into it before you start: the judge starts only from a shell inside a git repo, and a `cd` out of the session folder does not last. Remove it when done."
+- Provider instance: build and mechanical lanes take the lean profile (`<id>-lean`) where the machine has one; research, planning and work the owner looks at take the normal one.
 - Model: Sonnet at medium effort for research, and for a ticket with expected tier 0 or 1 in an internal repo; else the orchestrator's own model at medium. After a failed lane on the ticket: high effort. After two: the strongest model, never before. Map the family to the provider's model id from `orchestrator_capabilities`. Use another provider only when the owner names it; without the guard, its lane never merges.
+
+`delegate_task` takes these as `task`, `title` and `target`: `providerInstanceId`, `model`, `options: { "effort": ... }`, and on another machine also `environmentId` and `projectId`. Add `mode: "async"`, and `isolation: "worktree"` on this machine only; a linked one gives the lane its own anyway.
 
 Then note the machine on each ticket, by id only, since a ticket can be public: `gh issue comment` with `Placement: machine <first 8 characters of its environmentId>`.
 
 End the turn. T3 wakes the orchestrator when a lane finishes or asks; never poll (`task_status` on a running lane, sleeps, watchers).
+
+### Another project on this machine
+
+`t3_thread_launch` takes the brief as `message`, and:
+- `title`, `projectId`, and `modelSelection`: `instanceId`, `model`, `options: { "effort": ... }`.
+- `workspaceStrategy: { "type": "worktree", "baseRef": "origin/<default branch>", "startFromOrigin": true }`.
+- `outputSchema` with the fields of the result form, and `notifyOnCompletion: true`. The checked result is the `output` of `t3_thread_wait` with the `runId` the launch returned and `untilOutput: true`; the lane's last message holds the same.
+- In the brief: "T3 reports only your first result. When you finish after a later message, or after T3 resumed you from a usage limit, also send the JSON object to thread <this thread's id> with `t3_thread_send`." (`t3_thread_configure` without arguments gives the id.)
+
+It is a thread of its own, not a child: the list of lanes finds it by its title, T3 does not wake this thread when it asks, and stopping this thread does not stop it.
 
 ## When a lane wakes it
 
@@ -47,9 +58,11 @@ A lane on another machine is read, answered and settled with that machine's `env
 - `needs_owner` or `blocked` with `questions`, or a pending question in the lane (`t3_pending_request list` on its thread): test each question by the session rules (Autonomy), also one the lane calls the owner's.
   - **Yours**: answer it, send the answer to the lane's thread with `t3_thread_send`, and record it on the ticket in one comment (the question, the answer, why).
   - **The owner's**: collect it; the other lanes go on.
+- A lane that waits on a permission (`pendingRequestCount` above 0 in the lane list, while `t3_pending_request list` shows no question): no agent can answer it, and T3 wakes nobody for it, so look each time another lane wakes you. Give the owner the lane's link and what it asks for, and go on with the rest.
 - `capped`: see [At the cap](#at-the-cap).
 - A judge verdict UNPROVEN (the lane reports what proof could not run where it is): the gate stays shut. Start a fresh judge where that proof can run, as a lane on a machine that has it, with the goal "Run bstack:judge on PR <n> in <owner/repo>" and done when its verdict for the head is posted. Only when no machine has it is it the owner's: their yes, which land records.
-- A lane that failed on the account limit (its result starts with `Claude API rate limit reached`): start it again on another account, or after the reset. Its brief adds "Continue from the pushed branch <branch> and its PR; do not start over", with the branch from `gh pr list -R <repo> --search "Closes #<n> in:body" --json number,headRefName` or the ticket's status comment. No pushed branch: start from the default branch.
+- A lane that failed on the account limit (its result starts with `Claude API rate limit reached`) stays the ticket's only builder: leave its thread unsettled, and T3 resumes it there when the limit resets. When the reset has passed and it does not run, send it "Continue where you left off." (`t3_thread_send`).
+- Move such a lane to another account only when the reset is more than five hours off (a weekly limit): settle its thread first (`t3_thread_organize`), since T3 resumes no settled thread, then start a new lane whose brief adds "Continue from the pushed branch <branch> and its PR; do not start over", with the branch from `gh pr list -R <repo> --search "Closes #<n> in:body" --json number,headRefName` or the ticket's status comment. No pushed branch: start from the default branch.
 
 After each result, start what can start now, without the owner. When the last ticket is done, read the spec back as closed (`gh issue view`), or close it as the ticket playbook says; with an open question left in it, plan on (`bstack:plan`). When nothing runs and nothing can start, the last message lists each ticket left with what it waits for, and the owner questions.
 
