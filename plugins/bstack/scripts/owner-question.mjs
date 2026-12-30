@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Checks an owner question and prints it ready to show (#880):
 //   owner-question.mjs < the question as JSON, in the form of FORM; without input it prints that form
+//   owner-question.mjs card < the same: prints it as one entry of `questions` for the AskUserQuestion tool (#950)
 // Exits 1 with one line per reason when it does not fit: too long, too few or too many options, a pick
 // that is no option, technical detail, or bstack's own terms. The word limit is on the text it prints.
 import fs from 'node:fs';
@@ -60,7 +61,14 @@ function show({ situation, options, pick, why }) {
   return [situation, '', ...options.map(o => `- **${o.choice}**: ${o.means}`), '', `**★ ${pick}**: ${why}`, ''].join('\n');
 }
 
-export function ownerQuestion(given) {
+// The card shows the first option as the one to press, so the pick goes first and carries the why.
+function card({ situation, options, pick, why }) {
+  const picked = options.find(o => o.choice === pick);
+  const entries = [{ label: `★ ${pick}`, description: `${picked.means.replace(/\.$/, '')}. ${why}` }, ...options.filter(o => o !== picked).map(o => ({ label: o.choice, description: o.means }))];
+  return `${JSON.stringify({ question: situation, options: entries, multiSelect: false })}\n`;
+}
+
+export function ownerQuestion(given, form = show) {
   if (!isObject(given)) return { reasons: [`the question must be a JSON object: ${FORM}`] };
   const list = Array.isArray(given.options) ? given.options : [];
   const options = list.map(o => ({ choice: tidy(o?.choice), means: tidy(o?.means) }));
@@ -83,7 +91,7 @@ export function ownerQuestion(given) {
     const hits = [...new Set(texts.map(t => t.replace(WEB_ADDRESS, ' ')).flatMap(find))];
     if (hits.length) reasons.push(`it has ${what}: ${hits.join(', ')}`);
   }
-  return reasons.length ? { reasons } : { text };
+  return reasons.length ? { reasons } : { text: form(question) };
 }
 
 function parse(input) {
@@ -91,7 +99,7 @@ function parse(input) {
 }
 
 if (isMain(import.meta.url)) {
-  const { text, reasons } = ownerQuestion(parse(fs.readFileSync(0, 'utf8')));
+  const { text, reasons } = ownerQuestion(parse(fs.readFileSync(0, 'utf8')), process.argv[2] === 'card' ? card : show);
   if (text) process.stdout.write(text);
   else {
     process.stderr.write(`owner-question: not ready to ask:\n${reasons.map(r => `- ${r}\n`).join('')}`);

@@ -19,7 +19,7 @@ State the size and reason in one line. In doubt, the smaller plan; move up when 
 
 Interview in rounds:
 - A round opens with your assumptions, a short list the user can correct, your own decisions among them.
-- Then at most three questions, numbered: those the session rules (Autonomy) send to the owner and whose prerequisites are settled. The rest wait for a later round. Put each, in the user's language, through `node "<bstack scripts>/owner-question.mjs"` with the question as JSON on stdin (`< /dev/null` prints the form), and show what it prints, unchanged; when it refuses, rewrite the question for each reason it names.
+- Then at most three questions, numbered: those the session rules (Autonomy) send to the owner and whose prerequisites are settled. The rest wait for a later round. Put each, in the user's language, through `node "<bstack scripts>/owner-question.mjs"` with the question as JSON on stdin (`< /dev/null` prints the form), and show what it prints, unchanged; when it refuses, rewrite the question for each reason it names. With the `AskUserQuestion` tool, ask the round as one card instead: the same command with `card` prints each entry for its `questions`, and you add only the `header`. The card can hide what you wrote before it, so in T3 Code send the assumptions with `send_to_user` first.
 - Facts are yours to find (code, tracker, docs, a read-only subagent).
 - Test the picture with concrete scenarios and edge cases, and check what the user says against the code. Name contradictions.
 - Done when nothing is silently assumed and no question is open. Then write it down.
