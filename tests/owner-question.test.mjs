@@ -11,7 +11,7 @@ const PLUGIN = path.join(ROOT, 'plugins', 'bstack');
 const SCRIPT = path.join(PLUGIN, 'scripts', 'owner-question.mjs');
 const RECORDED = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'fixtures', 'owner-questions.json'), 'utf8'));
 
-const run = input => spawnSync(process.execPath, [SCRIPT], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
+const run = (input, ...args) => spawnSync(process.execPath, [SCRIPT, ...args], { input: typeof input === 'string' ? input : JSON.stringify(input), encoding: 'utf8' });
 
 const DANISH = {
   situation: 'Kunder får i dag først besked, når varen er på lager igen.',
@@ -51,6 +51,23 @@ test('a question that fits is printed ready to show, with nothing in another lan
   assert.match(printed(ENGLISH), /\n\*\*★ Tell them earlier\*\*: It is what most of them call about\.\n$/);
   const short = { situation: 'Kunder får besked for sent. Send mail hver dag?', options: [{ choice: 'Ja', means: 'flere mails' }, { choice: 'Nej', means: 'færre mails' }], pick: 'Ja', why: 'Kunderne spørger ofte.' };
   assert.equal(printed(short), `${short.situation}\n\n- **Ja**: flere mails\n- **Nej**: færre mails\n\n**★ Ja**: ${short.why}\n`);
+});
+
+test('#950: as a card the pick comes first with its reason, the other options keep their order, and a question that does not fit is refused the same way', () => {
+  const three = { ...DANISH, options: [{ choice: 'Behold', means: 'kunderne må selv spørge.' }, { choice: 'Stop', means: 'ingen mails' }, DANISH.options[0]] };
+  const r = run(three, 'card');
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), {
+    question: DANISH.situation,
+    options: [
+      { label: '★ Send også før', description: 'flere mails, men færre spørgsmål. Det er det, de oftest ringer om.' },
+      { label: 'Behold', description: 'kunderne må selv spørge.' },
+      { label: 'Stop', description: 'ingen mails' },
+    ],
+    multiSelect: false,
+  });
+  const refusal = run(withText('se a.mjs'), 'card');
+  assert.deepEqual([refusal.status, refusal.stdout, refusal.stderr], [1, '', run(withText('se a.mjs')).stderr]);
 });
 
 test('60 printed words pass and 61 do not, and a word with æ, ø or å is one word', () => {
