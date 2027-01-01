@@ -19,7 +19,7 @@ import { withoutMachinePaths } from './verdict.mjs';
 import { readBasePolicy } from './lib/base-policy.mjs';
 import { isMain } from './lib/is-main.mjs';
 import { FAST_LANE, FAST_LANE_JUDGED } from './lib/merge-gate.mjs';
-import { OUTCOME_VALUES, blocks, readFindings } from './lib/verdicts.mjs';
+import { OUTCOME_VALUES, blocks, readFindings, tooLong } from './lib/verdicts.mjs';
 
 const FINDING_LABELS = ['bug', 'ready-for-agent'];
 // Not gh pr list: with a label it asks the search index, which misses a PR merged seconds ago.
@@ -88,6 +88,8 @@ export function readReport(text, prs) {
   for (const l of lines) if (l.result === 'UNPROVEN' && !l.missing) problems.push(`#${l.pr}: UNPROVEN needs missing=<the tool, device or access the proof needs>.`);
   const read = readFindings(body.replace(RESULT_LINE, '').trim());
   if (read.error) return { problems: [...problems, read.error] };
+  const long = tooLong(body.replace(RESULT_LINE, ''), read.findings.length, lines.length);
+  if (long) problems.push(long.join(' '));
   const report = reportId(body);
   const blocking = read.findings.filter(f => blocks({ ...f, reason: undefined }) && !fixedSince(f));
   for (const f of read.findings) if (!lines.some(l => l.pr === f.pr)) problems.push(`${f.id}: pr must be the number of a PR with a result line.`);

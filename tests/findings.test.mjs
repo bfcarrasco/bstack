@@ -208,9 +208,10 @@ test('round 4 F2: a report that quotes its own result line earlier is read by it
 });
 
 test('#901: a report too long for a GitHub comment is sent back to be shortened, and not posted', () => {
-  const send = prose => handle({ agent_type: 'bstack:judge', last_assistant_message: report(prose, [REGRESSION], judgeLine('FAIL')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
+  const send = (prose, asked = false) => handle({ agent_type: 'bstack:judge', stop_hook_active: asked, last_assistant_message: report(prose, [REGRESSION], judgeLine('FAIL')) }, () => JSON.stringify({ number: 7, url: PR7, headRefOid: SHA }));
   const long = send('a'.repeat(COMMENT_LIMIT));
   assert.equal(long.post, undefined);
   assert.match(long.block, /The report makes a comment of 65\d{3} characters, and GitHub takes 65536\. Shorten it/);
-  assert.ok(send('a'.repeat(COMMENT_LIMIT - 2000)).post.body.includes('a'.repeat(COMMENT_LIMIT - 2000)), 'one that fits is posted whole');
+  assert.match(send('a'.repeat(COMMENT_LIMIT - 2000)).block, /its form allows 2,200/, '#962: one that fits GitHub is first sent back for its form');
+  assert.ok(send('a'.repeat(COMMENT_LIMIT - 2000), true).post.body.includes('a'.repeat(COMMENT_LIMIT - 2000)), 'and is posted whole once the judge was asked');
 });

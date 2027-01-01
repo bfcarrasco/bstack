@@ -10,7 +10,7 @@ Title: `type(scope): subject`, imperative; it becomes the squash commit.
 
 The body has three parts:
 - **Change**, under the heading `## Change`: the change record, which land writes as the body of the squash commit. One or two plain sentences on what changes for the user, then the lines `Why: <the reason>` and `Audience: user` when users see the change, else `Audience: internal`. At most 400 characters; land refuses a PR without one and adds the `Spec:` and `Closes:` lines itself.
-- **Request**: the user's ask, verbatim. For a ticket only its link and `Closes #<issue>`, or `Part of #<issue>` for one the PR leaves open: the judge reads the criteria from the ticket as it stands, so never quote them.
+- **Request**: the user's ask, verbatim. For a ticket only its link and `Closes #<issue>`, or `Part of #<issue>` for one the PR leaves open: the judge reads the criteria from the ticket as it stands, so never quote them. A PR that delivers part of a ticket names the criteria it delivers by their place in the list (`Part of #12, criteria 1 to 3`), since the judge holds it to those.
 - **Proof**: commands and the decisive output lines. Long evidence goes in a comment.
 
 A fourth part only for a trade-off, a criterion not met or narrowed, a loosened check, or another system that reads the change (other apps, n8n, stored data). The judge may block when that is left out.
