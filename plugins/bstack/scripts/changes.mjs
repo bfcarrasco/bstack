@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Reads the history of changes from git alone: one entry per commit on the default branch, with the change record
 // that land wrote as the commit body (#958). A commit without a record prints its title, marked. The default branch is
-// fetched first, so the list holds what is merged now; when that fails the answer says so. The closed specs are the
-// layer above the changes, and the only list read from GitHub.
+// fetched first, so the list holds what is merged now; when that fails the answer says so. A commit from before the
+// change record gets its record from the backfill file on the default branch, which backfill-changes.mjs writes once
+// (#963). The closed specs are the layer above the changes, and the only list read from GitHub.
 //
 //   node changes.mjs list [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--audience user|internal]
 //   node changes.mjs show <pull request number> [--full]     --full adds the pull request text, from GitHub
@@ -22,6 +23,8 @@ const WRITERS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const FIELD = /^(Why|Audience|Spec|Closes):\s*(.*)$/;
 const [ENTRY, PART] = ['\x1e', '\x1f'];
+// One line of JSON per commit that has no record of its own: { commit, number, effect, why, audience, spec, closes }.
+export const BACKFILL_FILE = '.github/bstack-change-records.jsonl';
 
 class Refused extends Error {}
 
@@ -37,13 +40,34 @@ export function readRecord(body) {
   return record.effect && record.why && AUDIENCES.includes(record.audience) ? record : null;
 }
 
-// One change per commit: { id, day, title, number, record }. `number` is the pull request, null for a commit pushed without one.
+// One change per commit: { id, commit, day, title, number, record }. `number` is the pull request, null for a commit pushed without one.
 export function parseLog(log) {
   return log.split(ENTRY).filter(entry => entry.trim()).map(entry => {
-    const [sha, day, subject, body] = entry.split(PART);
+    const [sha, commit, day, subject, body] = entry.split(PART);
     const [, title, number] = /^(.*?)\s*\(#(\d+)\)$/.exec(subject) ?? [null, subject, null];
-    return { id: number ? `#${number}` : sha, day, title, number: number ? Number(number) : null, record: readRecord(body ?? '') };
+    return { id: number ? `#${number}` : sha, commit, day, title, number: number ? Number(number) : null, record: readRecord(body ?? '') };
   });
+}
+
+const isText = value => typeof value === 'string' && value.trim() !== '';
+
+// The records of a backfill file by commit. A line that is no record is left out, so its commit lists as one with no record.
+export function readBackfill(text) {
+  const records = new Map();
+  for (const line of text.split('\n')) {
+    let stored;
+    try { stored = JSON.parse(line); } catch { continue; }
+    const { commit, effect, why, audience, spec, closes } = stored ?? {};
+    if (![commit, effect, why].every(isText) || !AUDIENCES.includes(audience)) continue;
+    records.set(commit, { effect, why, audience, ...(isText(spec) ? { spec } : {}), ...(isText(closes) ? { closes } : {}) });
+  }
+  return records;
+}
+
+function backfillOn(cwd, ref) {
+  try {
+    return readBackfill(git(cwd, ['show', `${ref}:${BACKFILL_FILE}`]));
+  } catch { return new Map(); }
 }
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -73,7 +97,9 @@ function fetched(cwd, after = 0) {
 export function readChanges(cwd) {
   const { ref, stale } = defaultBranch(cwd);
   try {
-    return { changes: parseLog(git(cwd, ['log', '--first-parent', `--format=${ENTRY}%h${PART}%cs${PART}%s${PART}%b`, ref, '--'])), stale };
+    const changes = parseLog(git(cwd, ['log', '--first-parent', `--format=${ENTRY}%h${PART}%H${PART}%cs${PART}%s${PART}%b`, ref, '--']));
+    const backfill = changes.some(c => !c.record) ? backfillOn(cwd, ref) : new Map();
+    return { changes: changes.map(c => (c.record ? c : { ...c, record: backfill.get(c.commit) ?? null })), stale };
   } catch (e) {
     throw new Refused(`git log failed: ${String(e.stderr || e.message).trim().split('\n')[0]}`);
   }

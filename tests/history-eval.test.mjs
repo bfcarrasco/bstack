@@ -67,6 +67,13 @@ test('the stored questions are at least five about a period and five about one c
   for (const q of questions) assert.ok(q.expected.length > 40, q.id);
 });
 
+test('one stored question asks what several months built, at the level of the closed specs', () => {
+  const specs = loadQuestions(QUESTIONS).filter(q => q.kind === 'specs');
+  assert.deepEqual(specs.map(q => q.id), ['specs-autumn']);
+  assert.match(specs[0].question, /specs .* closed in November and December 2026/);
+  assert.match(specs[0].expected, /^Exactly these 18 specs /);
+});
+
 test('no tracked file holds an expected answer as text, so the agent under test cannot find it in the repo', () => {
   const questions = loadQuestions(QUESTIONS);
   const files = spawnSync('git', ['-C', repo, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
@@ -158,7 +165,7 @@ test('the agent may read history and write none of it', () => {
   assert.ok(READ_ONLY_TOOLS.includes('Bash(git log:*)'));
   assert.ok(READ_ONLY_TOOLS.includes('Bash(gh pr view:*)'));
   const changes = path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs');
-  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), [`Bash(node "${changes}" list*)`, `Bash(node ${changes} list*)`, `Bash(node "${changes}" show*)`, `Bash(node ${changes} show*)`]);
+  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), ['list', 'show', 'specs'].flatMap(c => [`Bash(node "${changes}" ${c}*)`, `Bash(node ${changes} ${c}*)`]));
   for (const tool of READ_ONLY_TOOLS) assert.doesNotMatch(tool, /^Bash\(node \*/, tool);
   assert.deepEqual(REFUSED_COMMANDS, ['Bash(*--output*)', 'Bash(*--ext-diff*)']);
   assert.ok(gradeArgs('p', opts).includes('--json-schema'));
@@ -229,7 +236,7 @@ test('a questions file with a missing answer, a repeated id or an unknown kind i
   const refused = {
     'expected_base64 is missing': [{ ...good, expected: undefined }],
     'id is used twice': [good, good],
-    'kind is one of period, change, month': [{ ...good, kind: 'year' }],
+    'kind is one of period, change, month, specs': [{ ...good, kind: 'year' }],
     'id must be lower-case': [{ ...good, id: '../a' }],
     'no questions': [],
   };
@@ -255,7 +262,7 @@ test('flags choose questions by id and kind, and unknown flags or values are ref
   assert.deepEqual(selectQuestions(questions, parseArgs(['--kind', 'change'])).map(q => q.kind), Array(5).fill('change'));
   assert.deepEqual(selectQuestions(questions, parseArgs(['--question', 'period-antigravity'])).map(q => q.id), ['period-antigravity']);
   assert.throws(() => selectQuestions(questions, parseArgs(['--question', 'nope'])), /no question matches/);
-  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change, month/);
+  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change, month, specs/);
   assert.throws(() => parseArgs(['--runs', '0']), /--runs needs a whole number of 1 or more/);
   assert.throws(() => parseArgs(['--runs', '2.5']), /--runs needs a whole number/);
   assert.equal(parseArgs([]).runs, '3');
