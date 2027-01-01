@@ -390,16 +390,15 @@ function postVerdict({ post, unread }, agentType, cwd, gh) {
   let commentUrl;
   try { commentUrl = String(gh(cwd, commentArgs(post), post.body) ?? '').trim(); }
   catch (e) { return { unposted: nothingPosted(pr, `${failureText('comment', e)}.`, agentType) }; }
-  const unhidden = hideOlder(post.older, cwd, gh);
   try { gh(cwd, statusArgs(pr, sha, result, { commentUrl })); }
   catch (e) {
     const left = result.result === 'FAIL' ? 'The FAIL in it still blocks the merge: fix it.' : `The merge gate does not read it: run a fresh ${agentType} agent for it.`;
     return { unposted: `bstack: only the comment was posted for ${pr}. ${failureText('status', e)}. ${left}` };
   }
-  return { posted: pr, unhidden };
+  return { posted: pr, unhidden: hideOlder(post.older, cwd, gh) };
 }
 
-// Hides the older verdict comments. Returns what to say about those GitHub did not hide, which stay shown and count as before.
+// Hides the older verdict comments, once the new verdict is whole on the PR: GitHub hanging here loses nothing. Returns what to say about those GitHub did not hide, which stay shown and count as before.
 function hideOlder(ids = [], cwd, gh) {
   const failed = ids.flatMap(id => { try { gh(cwd, hideArgs(id)); return []; } catch (e) { return [firstLine(e)]; } });
   return failed.length ? `bstack: ${failed.length} older verdict${failed.length === 1 ? '' : 's'} could not be hidden as outdated (${failed[0]}).` : '';

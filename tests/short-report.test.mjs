@@ -122,8 +122,8 @@ test('after a newer verdict is posted, the older verdict comments of this accoun
   const hub = github(comments);
   assert.deepEqual(stop(report(FIVE_MET), hub), { systemMessage: `bstack: verdict posted on ${PR}` });
   assert.deepEqual(hub.hidden(), ['id=IC_first', 'id=IC_second']);
-  const order = hub.calls.map(c => c.args[1]);
-  assert.ok(order.indexOf('comment') < order.indexOf('graphql'), 'the new verdict is on the PR before an older one is hidden');
+  const order = hub.calls.map(c => (c.args[1].includes('/statuses/') ? 'status' : c.args[1]));
+  assert.deepEqual(order.slice(order.indexOf('comment')), ['comment', 'status', 'graphql', 'graphql'], 'PR 970 F1: the comment and the status are posted before an older verdict is hidden');
   assert.match(hub.calls.find(c => c.args[1] === 'graphql').args[3], /minimizeComment\(input: \{subjectId: \$id, classifier: OUTDATED\}\)/);
 });
 
@@ -135,7 +135,16 @@ test('a first verdict hides nothing, and a verdict GitHub will not hide is still
   const hub = github([{ ...OWN, id: 'IC_first', body: verdictOn(OLD) }], { hideFails: true });
   const said = stop(report(FIVE_MET), hub).systemMessage;
   assert.match(said, /^bstack: verdict posted on \S+ bstack: 1 older verdict could not be hidden as outdated \(gh: Resource not accessible/);
-  assert.ok(hub.calls.some(c => c.args[0] === 'api' && c.args[1].includes('/statuses/')), 'the status is posted');
+  const calls = hub.calls.map(c => c.args[1]);
+  assert.ok(calls.findIndex(c => c.includes('/statuses/')) < calls.indexOf('graphql'), 'PR 970 F1: the status is posted before GitHub is asked to hide anything');
+});
+
+test('PR 970 F1: when the status is refused, no older verdict is hidden', () => {
+  const hub = github([{ ...OWN, id: 'IC_first', body: verdictOn(OLD) }]);
+  const gh = (cwd, args, input) => { if (args[0] === 'api' && args[1].includes('/statuses/')) throw new Error('gh: Resource not accessible (HTTP 403)'); return hub.gh(cwd, args, input); };
+  const out = deliver({ agent_type: 'bstack:judge', cwd: '/repo', last_assistant_message: report(FIVE_MET) }, { gh, names: NO_NAMES, read: () => [PROMPT] });
+  assert.match(out.reason, /only the comment was posted/);
+  assert.deepEqual(hub.hidden(), []);
 });
 
 // The merge gate's GitHub: PR 5 with these comments, each also a status as the hook posts it.
@@ -194,6 +203,8 @@ test('the judges\' instructions ask for the short form, and name the limit the h
   assert.match(judge, /A later round .* names a criterion only when its result changed or the PR changed the part it rests on/);
   assert.ok(judge.includes(`over ${PROSE_LIMIT.report.toLocaleString('en-US')} characters apart from the block, with ${PROSE_LIMIT.finding} more for each finding`));
   assert.doesNotMatch(judge, /each criterion and its proof|the hypotheses you dropped;/);
+  assert.match(judge, /checks that are green; a full run that is pending, missing or red is still said in one line \(step 7\)/, 'PR 970 F3: one rule about a missing full run');
+  assert.doesNotMatch(judge, /and the state of the checks/);
 
   const batchJudge = read('agents/batch-judge.md');
   assert.match(batchJudge, /in the form of a judge's report: one line per PR naming what you proved and the proof/);
