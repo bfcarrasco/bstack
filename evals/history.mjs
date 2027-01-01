@@ -2,10 +2,11 @@
 // Asks an agent a fixed set of questions about a repo's history and prints, per question, the tokens
 // it read and whether its answer matches the expected one. The agent runs headless in the repo with
 // the repo's own plugin and read-only git and gh; a second model grades each answer. Tokens read is
-// the largest context the agent reached, less the context of a run that reads one line.
+// the largest context the agent reached, less the context of a run that reads one line. Each question is
+// asked several times, and the table gives the mean.
 //
-//   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--question <id>] [--kind period|change]
-//                          [--repo <dir>] [--questions <file>] [--max-cost-usd <usd per question>] [--claude <bin>]
+//   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--runs 3] [--question <id>] [--kind period|change|month]
+//                          [--repo <dir>] [--questions <file>] [--max-cost-usd <usd per run>] [--claude <bin>]
 //   node evals/history.mjs --from <result.json>     print the table of an earlier run
 //   node evals/history.mjs --answers yes            print the expected answers as text
 //   node evals/history.mjs --encode "<answer>"      print an expected answer as it is stored
@@ -18,7 +19,11 @@ import { cacheRoot } from './run.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const QUESTIONS = path.join(repoRoot, 'evals', 'history', 'questions.json');
-export const KINDS = ['period', 'change'];
+// `month` asks for the changes of a whole month by audience; `period` for a few days or one subject.
+export const KINDS = ['period', 'change', 'month'];
+
+// The plugin's read command for history, by the one path the rules give the agent, so that no other node program matches.
+const CHANGES = path.join(repoRoot, 'plugins', 'bstack', 'scripts', 'changes.mjs');
 
 // What the agent may run: reading history, never writing it. A read command the repo gets later is added here.
 // `git grep` and `git tag` are left out: the first runs any program with -O, the second deletes tags.
@@ -26,13 +31,14 @@ export const READ_ONLY_TOOLS = [
   'Read', 'Grep', 'Glob',
   ...['log', 'show', 'diff', 'blame', 'rev-list', 'rev-parse', 'cat-file', 'ls-files'].map(c => `Bash(git ${c}:*)`),
   ...['pr view', 'pr list', 'pr diff', 'pr checks', 'issue view', 'issue list', 'search', 'repo view'].map(c => `Bash(gh ${c}:*)`),
+  ...['list', 'show'].flatMap(c => [`"${CHANGES}"`, CHANGES].map(script => `Bash(node ${script} ${c}*)`)),
 ];
 // Options of the allowed git commands that write a file or run a program.
 export const REFUSED_COMMANDS = ['--output', '--ext-diff'].map(option => `Bash(*${option}*)`);
 
 export function parseArgs(argv) {
-  const opts = { model: 'opus', grader: 'sonnet', concurrency: '4', question: null, kind: null, repo: repoRoot, questions: QUESTIONS, maxCost: '10', claude: 'claude', from: null, answers: null, encode: null };
-  const takes = { '--model': 'model', '--grader': 'grader', '-j': 'concurrency', '--question': 'question', '--kind': 'kind', '--repo': 'repo', '--questions': 'questions', '--max-cost-usd': 'maxCost', '--claude': 'claude', '--from': 'from', '--answers': 'answers', '--encode': 'encode' };
+  const opts = { model: 'opus', grader: 'sonnet', concurrency: '4', runs: '3', question: null, kind: null, repo: repoRoot, questions: QUESTIONS, maxCost: '10', claude: 'claude', from: null, answers: null, encode: null };
+  const takes = { '--model': 'model', '--grader': 'grader', '-j': 'concurrency', '--runs': 'runs', '--question': 'question', '--kind': 'kind', '--repo': 'repo', '--questions': 'questions', '--max-cost-usd': 'maxCost', '--claude': 'claude', '--from': 'from', '--answers': 'answers', '--encode': 'encode' };
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i];
     if (!(flag in takes)) throw new Error(`unknown argument ${flag}`);
@@ -41,6 +47,7 @@ export function parseArgs(argv) {
   }
   if (opts.kind && !KINDS.includes(opts.kind)) throw new Error(`--kind is one of ${KINDS.join(', ')}`);
   if (!(Number(opts.concurrency) >= 1)) throw new Error('-j needs a number of 1 or more');
+  if (!/^[1-9]\d*$/.test(opts.runs)) throw new Error('--runs needs a whole number of 1 or more');
   opts.repo = path.resolve(opts.repo);
   if (!fs.existsSync(path.join(opts.repo, '.git'))) throw new Error(`--repo ${opts.repo} is no git checkout`);
   return opts;
@@ -64,6 +71,7 @@ export function loadQuestions(file) {
     for (const field of ['question', 'expected_base64']) {
       if (typeof q[field] !== 'string' || !q[field].trim()) throw new Error(`${name}: ${field} is missing`);
     }
+    if ('changes' in q && !(Number.isInteger(q.changes) && q.changes > 0)) throw new Error(`${name}: changes is the number of changes in the period asked about`);
     if ('expected' in q) throw new Error(`${name}: the expected answer is stored as text; store it as expected_base64 (--encode)`);
     if (encodeAnswer(decodeAnswer(q.expected_base64)) !== q.expected_base64 || !decodeAnswer(q.expected_base64).trim()) throw new Error(`${name}: expected_base64 is not base64 of a text`);
   }
@@ -184,11 +192,11 @@ export function sawAnswers(trace, questions) {
   return questions.some(q => [q.expected, q.stored].some(text => results.includes(inJson(text.slice(0, 60)))));
 }
 
-async function askOne(q, questions, opts, runDir, baseContext) {
+async function askOne({ q, run: nth }, questions, opts, runDir, baseContext) {
   const asked = await run(opts.claude, answerArgs(answerPrompt(q.question), opts), opts.repo);
-  fs.writeFileSync(path.join(runDir, 'traces', `${q.id}.jsonl`), asked.stdout);
+  fs.writeFileSync(path.join(runDir, 'traces', `${q.id}-${nth}.jsonl`), asked.stdout);
   const read = readTrace(asked.stdout);
-  const row = { id: q.id, kind: q.kind, tokensRead: tokensRead(read, baseContext), requests: read.requests, costUsd: read.costUsd, answer: read.answer, correct: false, why: '', error: read.error };
+  const row = { id: q.id, kind: q.kind, run: nth, ...(q.changes ? { changes: q.changes } : {}), tokensRead: tokensRead(read, baseContext), requests: read.requests, costUsd: read.costUsd, answer: read.answer, correct: false, why: '', error: read.error };
   if (!row.error && sawAnswers(asked.stdout, questions)) return { ...row, error: 'the agent read an expected answer' };
   if (row.error) return { ...row, error: [row.error, asked.stderr.trim().split('\n').pop()].filter(Boolean).join(': ') };
   const verdict = readVerdict((await run(opts.claude, gradeArgs(gradePrompt(q, read.answer), opts), runDir)).stdout);
@@ -214,20 +222,37 @@ export async function runEval(opts, runDir) {
   const questions = selectQuestions(all, opts);
   fs.mkdirSync(path.join(runDir, 'traces'), { recursive: true });
   const baseContext = await measureBase(opts, runDir);
-  const rows = await pool(questions, Number(opts.concurrency), q => askOne(q, all, opts, runDir, baseContext));
+  const asks = questions.flatMap(q => Array.from({ length: Number(opts.runs) }, (_, i) => ({ q, run: i + 1 })));
+  const rows = await pool(asks, Number(opts.concurrency), ask => askOne(ask, all, opts, runDir, baseContext));
   return { model: opts.model, grader: opts.grader, head: gitHead(opts.repo), baseContext, questions: rows };
 }
 
+// One row per question: the mean of the tokens its runs read, and how many of them answered correctly.
+function perQuestion(runs) {
+  const byId = Map.groupBy(runs, r => r.id);
+  return [...byId.values()].map(of => ({
+    id: of[0].id,
+    kind: of[0].kind,
+    changes: of[0].changes ?? null,
+    runs: of.length,
+    tokensRead: Math.round(of.reduce((sum, r) => sum + r.tokensRead, 0) / of.length),
+    correct: of.filter(r => r.correct).length,
+    errors: [...new Set(of.map(r => r.error).filter(Boolean))],
+  }));
+}
+
 export function summarize(result) {
-  const total = rows => ({
-    questions: rows.length,
-    tokensRead: rows.reduce((sum, r) => sum + r.tokensRead, 0),
-    correct: rows.filter(r => r.correct).length,
+  const rows = perQuestion(result.questions);
+  const total = of => ({
+    questions: of.length,
+    runs: of.reduce((sum, r) => sum + r.runs, 0),
+    tokensRead: of.reduce((sum, r) => sum + r.tokensRead, 0),
+    correct: of.reduce((sum, r) => sum + r.correct, 0),
   });
   return {
-    rows: result.questions,
-    kinds: KINDS.map(kind => ({ kind, ...total(result.questions.filter(r => r.kind === kind)) })).filter(k => k.questions > 0),
-    all: total(result.questions),
+    rows,
+    kinds: KINDS.map(kind => ({ kind, ...total(rows.filter(r => r.kind === kind)) })).filter(k => k.questions > 0),
+    all: total(rows),
     costUsd: result.questions.reduce((sum, r) => sum + r.costUsd + (r.graderCostUsd ?? 0), 0),
     model: result.model,
     grader: result.grader,
@@ -239,14 +264,18 @@ export function summarize(result) {
 const count = n => n.toLocaleString('en-US');
 
 export function formatTable(summary) {
-  const verdict = r => (r.error ? `wrong (${r.error})` : r.correct ? 'correct' : 'wrong');
+  const reasons = r => (r.errors.length ? ` (${r.errors.join('; ')})` : '');
+  const verdict = r => (r.runs > 1 ? `${r.correct} of ${r.runs} correct${reasons(r)}` : r.correct ? 'correct' : `wrong${reasons(r)}`);
+  const perChange = summary.rows.filter(r => r.changes);
   return [
     '| question | kind | tokens read | answer |',
     '| - | - | -: | - |',
     ...summary.rows.map(r => `| ${r.id} | ${r.kind} | ${count(r.tokensRead)} | ${verdict(r)} |`),
-    ...summary.kinds.map(k => `| total ${k.kind} | ${k.kind} | ${count(k.tokensRead)} | ${k.correct} of ${k.questions} correct |`),
-    `| total | all | ${count(summary.all.tokensRead)} | ${summary.all.correct} of ${summary.all.questions} correct |`,
+    ...summary.kinds.map(k => `| total ${k.kind} | ${k.kind} | ${count(k.tokensRead)} | ${k.correct} of ${k.runs} correct |`),
+    `| total | all | ${count(summary.all.tokensRead)} | ${summary.all.correct} of ${summary.all.runs} correct |`,
     '',
+    ...perChange.map(r => `${r.id}: ${count(r.tokensRead)} tokens read for the ${count(r.changes)} changes of its period, ${(r.tokensRead / r.changes).toFixed(1)} per change.`),
+    ...(summary.all.runs > summary.all.questions ? [`Tokens read is the mean of a question's runs (${summary.all.runs} runs of ${summary.all.questions} questions).`] : []),
     `Answered on ${summary.model}, graded on ${summary.grader}, at commit ${summary.head ?? 'unknown'}. Cost $${summary.costUsd.toFixed(2)}.`,
     `Not counted: the ${count(summary.baseContext)} tokens of rules, tools and prompt that a run holds before it reads history.`,
   ].join('\n');

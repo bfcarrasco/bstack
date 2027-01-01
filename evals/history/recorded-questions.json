@@ -1,0 +1,16 @@
+[
+  {
+    "id": "month-recorded-users",
+    "kind": "month",
+    "changes": 30,
+    "question": "Which changes for users arrived in March 2026? Name each pull request and what it gives.",
+    "expected_base64": "RXhhY3RseSBuaW5lOiAjMjAxLCBhIGN1c3RvbWVyIGNhbiBtb3ZlIGEgYm9va2luZyB0byBhbm90aGVyIGRheTsgIzIwNSwgdGhlIHJlbWluZGVyIGlzIHNlbnQgaW4gdGhlIGN1c3RvbWVyJ3MgbGFuZ3VhZ2U7ICMyMTAsIHRoZSBwcmljZSBvZiBhIHJlcGFpciBpcyBzaG93biBiZWZvcmUgdGhlIGN1c3RvbWVyIGJvb2tzOyAjMjE2LCB0d28gYm9va2luZ3Mgb2YgdGhlIHNhbWUgc2xvdCBhcmUgcmVmdXNlZDsgIzIyMCwgdGhlIGN1c3RvbWVyIGlzIHJlbWluZGVkIGJ5IHRleHQgbWVzc2FnZTsgIzIyNSwgYSBsb2FuIGJpa2UgY2FuIGJlIGJvb2tlZCB3aXRoIHRoZSByZXBhaXI7ICMyMjgsIHRoZSBkaXNjb3VudCBmb3IgbWVtYmVycyBpcyBjb3VudGVkIG9uY2U7ICMyMzQsIG9ubHkgdGltZXMgdGhlIHNob3AgaXMgb3BlbiBhcmUgc2hvd24gb24gYSBob2xpZGF5OyAjMjM4LCB0aGUgY3VzdG9tZXIgaXMgdG9sZCB3aGVuIHRoZSBiaWtlIGlzIHJlYWR5Lg=="
+  },
+  {
+    "id": "month-recorded-counts",
+    "kind": "month",
+    "changes": 30,
+    "question": "How many changes arrived in March 2026, and how many of them were for users and how many internal?",
+    "expected_base64": "MzAgY2hhbmdlczogOSBmb3IgdXNlcnMgYW5kIDIxIGludGVybmFsLg=="
+  }
+]

@@ -1,0 +1,221 @@
+import { tempFolder } from './temp.mjs';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { commitBody } from '../plugins/bstack/scripts/lib/change-record.mjs';
+import { readRecord } from '../plugins/bstack/scripts/changes.mjs';
+
+const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'scripts', 'changes.mjs');
+
+const record = (effect, why, audience, refs) => commitBody(`${effect}\n\nWhy: ${why}\nAudience: ${audience}`, refs);
+const HISTORY = [
+  { day: '2026-11-30', subject: 'feat(import): read orders from a CSV file (#3)', body: '* feat(import): read orders\n\n* fix(import): keep the header row' },
+  { day: '2026-12-01', subject: 'feat(export): send the monthly report by mail (#4)', body: record('Customers get the monthly report by mail on the first of the month.', 'they asked for it without signing in.', 'user', { specs: ['#1'], closes: ['#2'] }) },
+  { day: '2026-12-10', subject: 'refactor(db): read orders through one query (#5)', body: record('Orders are read through one query.', 'the two old queries disagreed on cancelled orders.', 'internal', { closes: ['#6'] }) },
+  { day: '2026-12-15', subject: 'chore: bump the lockfile', body: '' },
+  { day: '2026-12-31', subject: 'fix(cart): keep the basket after sign-in (#7)', body: record('The basket is kept when a customer signs in.', 'it was emptied, and customers ordered less.', 'user') },
+  { day: '2027-01-02', subject: 'feat(search): find orders by customer name (#8)', body: record('Orders can be found by customer name.', 'support looked them up by hand.', 'user') },
+];
+
+// A repo with HISTORY on its default branch, a branch beside it, and a gh that records every call and answers with a PR text.
+function fixture() {
+  const dir = tempFolder('c-');
+  const repo = path.join(dir, 'repo');
+  const bin = path.join(dir, 'bin');
+  const calls = path.join(dir, 'gh-calls');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n');\nif (process.env.FAKE_GH_FAILS) { console.error('gh: not signed in'); process.exit(1); }\nconsole.log('## Proof\\nthe long text of the pull request');\n`, { mode: 0o755 });
+  const git = (args, day = '2026-11-01') => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: `${day}T12:00:00Z`, GIT_COMMITTER_DATE: `${day}T12:00:00Z` },
+  });
+  git(['init', '-q', '-b', 'main']);
+  for (const { day, subject, body } of HISTORY) git(['commit', '-q', '--allow-empty', '-m', subject, ...(body ? ['-m', body] : [])], day);
+  const run = (args, env = {}) => spawnSync(process.execPath, [script, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, ...env } });
+  return { repo, git, run, ghCalls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8').trim().split('\n') : []) };
+}
+
+test('listing a period with audience user prints only those changes, from git alone', () => {
+  const { run, ghCalls } = fixture();
+  const listed = run(['list', '--since', '2026-12-01', '--until', '2026-12-31', '--audience', 'user']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout, [
+    '4 changes from 2026-12-01 to 2026-12-31: 2 for users, 1 internal, 1 with no record. A change with no record has no stored audience: list without --audience for the titles.',
+    '',
+    '#7 2026-12-31 fix(cart): keep the basket after sign-in',
+    'The basket is kept when a customer signs in.',
+    'Why: it was emptied, and customers ordered less.',
+    '',
+    '#4 2026-12-01 feat(export): send the monthly report by mail',
+    'Customers get the monthly report by mail on the first of the month.',
+    'Why: they asked for it without signing in.',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+  ].join('\n'));
+  assert.deepEqual(ghCalls(), []);
+  const internal = run(['list', '--since', '2026-12-01', '--until', '2026-12-31', '--audience', 'internal']);
+  assert.match(internal.stdout, /\n\n#5 2026-12-10 refactor\(db\): read orders through one query\n/);
+  assert.doesNotMatch(internal.stdout, /#4|#7|#8/);
+});
+
+test('a commit with no record is listed by its title and marked, also one pushed without a pull request', () => {
+  const { run, git, ghCalls } = fixture();
+  const sha = git(['rev-parse', '--short', 'HEAD~2']).trim();
+  const listed = run(['list', '--until', '2026-12-20']);
+  assert.equal(listed.stdout, [
+    '4 changes until 2026-12-20: 1 for users, 1 internal, 2 with no record.',
+    '',
+    `${sha} 2026-12-15 chore: bump the lockfile (no record)`,
+    '',
+    '#5 2026-12-10 refactor(db): read orders through one query',
+    'Orders are read through one query.',
+    'Why: the two old queries disagreed on cancelled orders.',
+    'Audience: internal',
+    'Closes: #6',
+    '',
+    '#4 2026-12-01 feat(export): send the monthly report by mail',
+    'Customers get the monthly report by mail on the first of the month.',
+    'Why: they asked for it without signing in.',
+    'Audience: user',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+    '#3 2026-11-30 feat(import): read orders from a CSV file (no record)',
+    '',
+  ].join('\n'));
+  assert.equal(run(['list']).stdout.split('\n').filter(line => /^(#\d+|[0-9a-f]{7,}) \d{4}-/.test(line)).length, HISTORY.length);
+  assert.match(run(['list']).stdout, /^6 changes: 3 for users, 1 internal, 2 with no record\.\n/);
+  assert.equal(run(['list', '--since', '2027-02-01']).stdout, '0 changes since 2027-02-01: 0 for users, 0 internal, 0 with no record.\n');
+  assert.equal(run(['list', '--since', '2027-01-02', '--audience', 'user']).stdout.split('\n')[0], '1 change since 2027-01-02: 1 for users, 0 internal, 0 with no record.');
+  assert.deepEqual(ghCalls(), []);
+});
+
+test('asking about one change prints its record, and the pull request text only with --full', () => {
+  const { run, ghCalls } = fixture();
+  const shown = run(['show', '4']);
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(shown.stdout, [
+    '#4 2026-12-01 feat(export): send the monthly report by mail',
+    'Customers get the monthly report by mail on the first of the month.',
+    'Why: they asked for it without signing in.',
+    'Audience: user',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+  ].join('\n'));
+  assert.equal(run(['show', '#3']).stdout, '#3 2026-11-30 feat(import): read orders from a CSV file (no record)\n');
+  assert.deepEqual(ghCalls(), []);
+  const full = run(['show', '4', '--full']);
+  assert.equal(full.stdout, `${shown.stdout}\nPull request text:\n## Proof\nthe long text of the pull request\n`);
+  assert.deepEqual(ghCalls(), ['pr view 4 --json body --jq .body']);
+  const failed = run(['show', '4', '--full'], { FAKE_GH_FAILS: '1' });
+  assert.equal(failed.status, 2);
+  assert.equal(failed.stderr, 'the pull request text could not be read: gh: not signed in\n');
+});
+
+test('the history is the default branch, not the branch that is checked out', () => {
+  const { run, git, repo } = fixture();
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', repo, origin]);
+  git(['remote', 'add', 'origin', origin]);
+  git(['fetch', '-q', 'origin']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  git(['checkout', '-q', '-b', 'work']);
+  git(['commit', '-q', '--allow-empty', '-m', 'wip: not merged yet'], '2027-01-03');
+  assert.doesNotMatch(run(['list']).stdout, /wip/);
+  assert.match(run(['list']).stdout, /^6 changes: .*\n\n#8 2027-01-02 /);
+});
+
+test('a wrong day, audience, number or command is refused with what to write, and nothing runs', () => {
+  const { run, ghCalls } = fixture();
+  const refused = {
+    'list --since 2026-13-01': '--since 2026-13-01 is no day: write YYYY-MM-DD',
+    'list --until yesterday': '--until yesterday is no day: write YYYY-MM-DD',
+    'list --audience admin': '--audience is one of user, internal',
+    'list --audience': '--audience needs a value',
+    'list --since=2026-12-01': 'unknown argument --since=2026-12-01',
+    'show 999': 'no commit on the default branch has pull request #999 in its title',
+    'show --output=/tmp/x': 'usage: changes.mjs list',
+    'show 4 5': 'usage: changes.mjs list',
+    'show': 'usage: changes.mjs list',
+    'log': 'usage: changes.mjs list',
+    '': 'usage: changes.mjs list',
+  };
+  for (const [args, message] of Object.entries(refused)) {
+    const run1 = run(args ? args.split(' ') : []);
+    assert.equal(run1.status, 2, args);
+    assert.ok(run1.stderr.startsWith(message), `${args}: ${run1.stderr}`);
+    assert.equal(run1.stdout, '', args);
+  }
+  assert.deepEqual(ghCalls(), []);
+  const outside = spawnSync(process.execPath, [script, 'list'], { cwd: tempFolder('n-'), encoding: 'utf8', env: { ...process.env, GIT_CEILING_DIRECTORIES: path.dirname(tempFolder('x-')) } });
+  assert.equal(outside.status, 2);
+  assert.match(outside.stderr, /^git log failed: /);
+});
+
+test('a commit body is a record only with an effect, a reason and a known audience', () => {
+  assert.deepEqual(readRecord('Two lines\nof effect.\n\nWhy: a reason.\nAudience: user\nSpec: #1\nCloses: #2, #3'), { effect: 'Two lines of effect.', why: 'a reason.', audience: 'user', spec: '#1', closes: '#2, #3' });
+  assert.equal(readRecord('* feat: one\n\n* fix: two'), null);
+  assert.equal(readRecord('Effect.\n\nWhy: a reason.\nAudience: everyone'), null);
+  assert.equal(readRecord('Effect.\n\nAudience: user'), null);
+  assert.equal(readRecord('Why: a reason.\nAudience: user'), null);
+  assert.equal(readRecord(''), null);
+  assert.equal(readRecord('Effect.\n\nWhy: a reason.\nAudience: internal\n\nCo-authored-by: A <a@example.invalid>').effect, 'Effect.');
+});
+
+test('a list longer than a pipe holds reaches a reader whole', () => {
+  const { run, git, repo } = fixture();
+  const message = path.join(path.dirname(repo), 'message');
+  fs.writeFileSync(message, `feat(cart): a long record (#9)\n\n${record('The basket is kept. '.repeat(20000).trim(), 'a pipe holds 64 KB.', 'user')}\n`);
+  git(['commit', '-q', '--allow-empty', '-F', message], '2027-01-05');
+  const listed = run(['list', '--since', '2027-01-05']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.ok(listed.stdout.length > 400000, String(listed.stdout.length));
+  assert.ok(listed.stdout.endsWith('Why: a pipe holds 64 KB.\nAudience: user\n'), listed.stdout.slice(-80));
+});
+
+test('a shallow clone is refused, since its list would miss changes', () => {
+  const { repo } = fixture();
+  const shallow = path.join(tempFolder('s-'), 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo}`, shallow], { stdio: 'ignore' });
+  const listed = spawnSync(process.execPath, [script, 'list'], { cwd: shallow, encoding: 'utf8' });
+  assert.equal(listed.status, 2);
+  assert.equal(listed.stdout, '');
+  assert.match(listed.stderr, /^this clone is shallow, so older changes are missing/);
+});
+
+test('a change merged on the origin since the last fetch is listed, and a fetch that fails is said in the answer', () => {
+  const { run, git, repo } = fixture();
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', repo, origin]);
+  git(['remote', 'add', 'origin', origin]);
+  git(['fetch', '-q', 'origin']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit-tree', '-p', 'main', '-m', 'feat(cart): pay by card (#9)', '-m', record('Customers can pay by card.', 'half of them carry no cash.', 'user'), 'main^{tree}'], { cwd: origin, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: '2027-01-05T12:00:00Z' } })
+    .trim().split('\n').forEach(sha => execFileSync('git', ['update-ref', 'refs/heads/main', sha], { cwd: origin }));
+  assert.match(run(['list', '--since', '2027-01-05']).stdout, /^1 change since 2027-01-05: 1 for users, 0 internal, 0 with no record\.\n\n#9 2027-01-05 feat\(cart\): pay by card\n/);
+  assert.match(run(['show', '9']).stdout, /^#9 2027-01-05 /);
+  git(['remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git')]);
+  const stale = 'The fetch of origin failed, so changes merged since the last fetch are missing.';
+  assert.equal(run(['list', '--since', '2027-01-05', '--audience', 'internal']).stdout, `1 change since 2027-01-05: 1 for users, 0 internal, 0 with no record. ${stale}\n`);
+  assert.equal(run(['show', '10']).stderr, `no commit on the default branch has pull request #10 in its title. ${stale}\n`);
+});
+
+test('a fetch that fails once, as when two reads fetch at the same moment, is run once more', () => {
+  const { run, git, repo } = fixture();
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', repo, origin]);
+  git(['remote', 'add', 'origin', origin]);
+  git(['fetch', '-q', 'origin']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const failedOnce = path.join(path.dirname(repo), 'failed-once');
+  fs.writeFileSync(path.join(path.dirname(repo), 'bin', 'git'), `#!/bin/sh\nif [ "$1" = fetch ] && [ ! -e "${failedOnce}" ]; then : > "${failedOnce}"; exit 1; fi\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const listed = run(['list', '--since', '2027-01-02']);
+  assert.ok(fs.existsSync(failedOnce));
+  assert.equal(listed.stdout.split('\n')[0], '1 change since 2027-01-02: 1 for users, 0 internal, 0 with no record.');
+});

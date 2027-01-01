@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RECORDED_CHANGES, buildRecordedRepo } from '../evals/history/recorded-repo.mjs';
+import { RECORD_LIMIT } from '../plugins/bstack/scripts/lib/change-record.mjs';
 import { CALIBRATION_PROMPT, QUESTIONS, READ_ONLY_TOOLS, REFUSED_COMMANDS, answerArgs, encodeAnswer, sawAnswers, formatTable, gradeArgs, gradePrompt, loadQuestions, parseArgs, readTrace, readVerdict, selectQuestions, summarize, tokensRead } from '../evals/history.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -50,7 +52,7 @@ function fakeRun(questions, extra = [], env = {}) {
   fs.writeFileSync(claude, FAKE_CLAUDE, { mode: 0o755 });
   const log = path.join(dir, 'calls.jsonl');
   const cache = path.join(dir, 'cache');
-  const run = spawnSync(process.execPath, [script, '--claude', claude, '--questions', writeQuestions(questions), ...extra], {
+  const run = spawnSync(process.execPath, [script, '--claude', claude, '--questions', writeQuestions(questions), ...(extra.includes('--runs') ? [] : ['--runs', '1']), ...extra], {
     encoding: 'utf8',
     env: { ...process.env, FAKE_CLAUDE_LOG: log, FAKE_CALIBRATION: CALIBRATION_PROMPT, XDG_CACHE_HOME: cache, ...env },
   });
@@ -117,8 +119,8 @@ test('a run writes its result, table and traces under the cache dir, and --from 
   const runDir = /^run dir: (.*)$/m.exec(run.stdout)[1];
   assert.ok(runDir.startsWith(path.join(run.cache, 'bstack-evals', 'history-')), runDir);
   assert.deepEqual(fs.readdirSync(runDir).sort(), ['result.json', 'table.md', 'traces']);
-  assert.deepEqual(fs.readdirSync(path.join(runDir, 'traces')).sort(), ['c-one.jsonl', 'calibration.jsonl']);
-  assert.match(fs.readFileSync(path.join(runDir, 'traces', 'c-one.jsonl'), 'utf8'), /"tool_result"/);
+  assert.deepEqual(fs.readdirSync(path.join(runDir, 'traces')).sort(), ['c-one-1.jsonl', 'calibration.jsonl']);
+  assert.match(fs.readFileSync(path.join(runDir, 'traces', 'c-one-1.jsonl'), 'utf8'), /"tool_result"/);
   const again = spawnSync(process.execPath, [script, '--from', path.join(runDir, 'result.json')], { encoding: 'utf8' });
   assert.equal(again.stdout.trim(), run.stdout.slice(run.stdout.indexOf('| question')).trim());
 });
@@ -155,6 +157,9 @@ test('the agent may read history and write none of it', () => {
   }
   assert.ok(READ_ONLY_TOOLS.includes('Bash(git log:*)'));
   assert.ok(READ_ONLY_TOOLS.includes('Bash(gh pr view:*)'));
+  const changes = path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs');
+  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), [`Bash(node "${changes}" list*)`, `Bash(node ${changes} list*)`, `Bash(node "${changes}" show*)`, `Bash(node ${changes} show*)`]);
+  for (const tool of READ_ONLY_TOOLS) assert.doesNotMatch(tool, /^Bash\(node \*/, tool);
   assert.deepEqual(REFUSED_COMMANDS, ['Bash(*--output*)', 'Bash(*--ext-diff*)']);
   assert.ok(gradeArgs('p', opts).includes('--json-schema'));
 });
@@ -224,7 +229,7 @@ test('a questions file with a missing answer, a repeated id or an unknown kind i
   const refused = {
     'expected_base64 is missing': [{ ...good, expected: undefined }],
     'id is used twice': [good, good],
-    'kind is one of period, change': [{ ...good, kind: 'year' }],
+    'kind is one of period, change, month': [{ ...good, kind: 'year' }],
     'id must be lower-case': [{ ...good, id: '../a' }],
     'no questions': [],
   };
@@ -250,8 +255,11 @@ test('flags choose questions by id and kind, and unknown flags or values are ref
   assert.deepEqual(selectQuestions(questions, parseArgs(['--kind', 'change'])).map(q => q.kind), Array(5).fill('change'));
   assert.deepEqual(selectQuestions(questions, parseArgs(['--question', 'period-antigravity'])).map(q => q.id), ['period-antigravity']);
   assert.throws(() => selectQuestions(questions, parseArgs(['--question', 'nope'])), /no question matches/);
-  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change/);
-  assert.throws(() => parseArgs(['--runs', '3']), /unknown argument --runs/);
+  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change, month/);
+  assert.throws(() => parseArgs(['--runs', '0']), /--runs needs a whole number of 1 or more/);
+  assert.throws(() => parseArgs(['--runs', '2.5']), /--runs needs a whole number/);
+  assert.equal(parseArgs([]).runs, '3');
+  assert.throws(() => parseArgs(['--rounds', '3']), /unknown argument --rounds/);
   assert.throws(() => parseArgs(['--model']), /--model needs a value/);
   assert.throws(() => parseArgs(['-j', '0']), /-j needs a number/);
 });
@@ -263,4 +271,53 @@ test('the table marks an errored question as wrong with its reason', () => {
   assert.match(table, /\| a \| change \| 1,234,567 \| wrong \(the agent stopped: error_max_budget_usd\) \|/);
   assert.match(table, /\| total \| all \| 1,234,567 \| 0 of 1 correct \|/);
   assert.doesNotMatch(table, /total period/);
+});
+
+test('each question is asked --runs times, and the table gives the mean of the tokens and the correct runs', () => {
+  const run = fakeRun([
+    { id: 'p-one', kind: 'period', question: 'What arrived in a long month?', expected: 'Two things.' },
+    { id: 'c-one', kind: 'change', question: 'Why was it changed, answered wrongly?', expected: 'Because.' },
+  ], ['--runs', '3']);
+  assert.equal(run.status, 0, run.stderr);
+  const lines = run.stdout.split('\n');
+  assert.ok(lines.includes('| p-one | period | 39,800 | 3 of 3 correct |'), run.stdout);
+  assert.ok(lines.includes('| c-one | change | 1,000 | 0 of 3 correct |'), run.stdout);
+  assert.ok(lines.includes('| total | all | 40,800 | 3 of 6 correct |'), run.stdout);
+  assert.ok(lines.includes("Tokens read is the mean of a question's runs (6 runs of 2 questions)."), run.stdout);
+  assert.equal(run.calls.filter(c => c.args.includes('stream-json')).length, 7);
+  const runDir = /^run dir: (.*)$/m.exec(run.stdout)[1];
+  assert.deepEqual(fs.readdirSync(path.join(runDir, 'traces')).sort(), ['c-one-1.jsonl', 'c-one-2.jsonl', 'c-one-3.jsonl', 'calibration.jsonl', 'p-one-1.jsonl', 'p-one-2.jsonl', 'p-one-3.jsonl']);
+  const mixed = formatTable(summarize({ model: 'opus', grader: 'sonnet', head: 'abc1234', questions: [
+    { id: 'a', kind: 'period', run: 1, tokensRead: 100, costUsd: 1, correct: true, error: null },
+    { id: 'a', kind: 'period', run: 2, tokensRead: 301, costUsd: 1, correct: false, error: 'the grader gave no verdict' },
+  ] }));
+  assert.match(mixed, /\| a \| period \| 201 \| 1 of 2 correct \(the grader gave no verdict\) \|/);
+});
+
+test('a month question names the changes of its period, and the table gives the tokens read per change', () => {
+  const questions = [{ id: 'm-one', kind: 'month', changes: 40, question: 'Which changes for users arrived in a long month?', expected: 'Two.' }];
+  const run = fakeRun(questions);
+  const lines = run.stdout.split('\n');
+  assert.ok(lines.includes('| m-one | month | 39,800 | correct |'), run.stdout);
+  assert.ok(lines.includes('| total month | month | 39,800 | 1 of 1 correct |'), run.stdout);
+  assert.ok(lines.includes('m-one: 39,800 tokens read for the 40 changes of its period, 995.0 per change.'), run.stdout);
+  for (const changes of [0, -1, 1.5, '40']) assert.throws(() => loadQuestions(writeQuestions([{ ...questions[0], changes }])), /changes is the number of changes/);
+  const stored = loadQuestions(QUESTIONS).filter(q => q.kind === 'month');
+  assert.ok(stored.length >= 2);
+  assert.deepEqual(stored.map(q => [q.id, q.changes]), [['month-users-november', 86], ['month-users-december', 278]]);
+});
+
+test('the recorded repo holds a month of changes that all have a record, and its questions count them', () => {
+  const dir = path.join(tempFolder('r-'), 'recorded');
+  const changes = JSON.parse(fs.readFileSync(RECORDED_CHANGES, 'utf8'));
+  assert.equal(buildRecordedRepo(dir), changes.length);
+  const read = args => spawnSync(process.execPath, [path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs'), ...args], { cwd: dir, encoding: 'utf8' }).stdout;
+  assert.match(read(['list']), /^30 changes: 9 for users, 21 internal, 0 with no record\.\n/);
+  const users = read(['list', '--since', '2026-03-01', '--until', '2026-03-31', '--audience', 'user']).split('\n').filter(line => /^#\d+ /.test(line));
+  assert.equal(users.length, changes.filter(c => c.audience === 'user').length);
+  for (const c of changes) assert.ok(`${c.effect}\n\nWhy: ${c.why}\nAudience: ${c.audience}`.length <= RECORD_LIMIT, `#${c.number}`);
+  const questions = loadQuestions(path.join(repo, 'evals', 'history', 'recorded-questions.json'));
+  assert.deepEqual(questions.map(q => [q.kind, q.changes]), [['month', changes.length], ['month', changes.length]]);
+  for (const c of changes.filter(c => c.audience === 'user')) assert.ok(questions[0].expected.includes(`#${c.number},`), `#${c.number}`);
+  assert.throws(() => buildRecordedRepo(dir), /is not empty/);
 });

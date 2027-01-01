@@ -38,6 +38,7 @@ In T3 Code its own instructions hold, except here, where bstack goes first:
 
 Memory and done
 - Work that outlives a session lives in the repo's GitHub issues (`bstack:plan`). Recording it there (create, claim, label, comment, close) is part of the work, not a message.
+- What changed, and why, is read from git, not from GitHub: `node "{{BSTACK_SCRIPTS}}/changes.mjs" list --since <YYYY-MM-DD> --until <YYYY-MM-DD>` prints the change records of a period, with `--audience user` or `--audience internal` only those, and `show <pr>` one change. It fetches the default branch, and its first line counts every change of the period by audience, so the list is complete: read no `git log` or pull request for the same period as well. `show <pr> --full` adds the pull request text: only for what the record does not answer, or for a change listed with no record.
 - Where `GLOSSARY.md` and `docs/adr/` exist, read them before working in an area and use their terms.
 - Done means the PR is squash-merged and read back as merged, and the branch and worktree are removed. End with what goes live at the next deploy. In a repo marked internal, asking for the OK to deploy names the merged PRs no judge has seen yet: `node "{{BSTACK_SCRIPTS}}/fast-lane-batch.mjs" waiting -R owner/repo`.
 
