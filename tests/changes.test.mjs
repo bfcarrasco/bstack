@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitBody } from '../plugins/bstack/scripts/lib/change-record.mjs';
-import { readRecord } from '../plugins/bstack/scripts/changes.mjs';
+import { isClosingComment, readRecord } from '../plugins/bstack/scripts/changes.mjs';
 
 const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'plugins', 'bstack', 'scripts', 'changes.mjs');
 
@@ -28,7 +28,7 @@ function fixture() {
   const calls = path.join(dir, 'gh-calls');
   fs.mkdirSync(repo);
   fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n');\nif (process.env.FAKE_GH_FAILS) { console.error('gh: not signed in'); process.exit(1); }\nconsole.log('## Proof\\nthe long text of the pull request');\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/usr/bin/env node\nrequire('node:fs').appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(' ') + '\\n');\nif (process.env.FAKE_GH_FAILS) { console.error('gh: not signed in'); process.exit(1); }\nif (process.env.FAKE_GH_ANSWER !== undefined) { console.log(process.env.FAKE_GH_ANSWER); process.exit(0); }\nconsole.log('## Proof\\nthe long text of the pull request');\n`, { mode: 0o755 });
   const git = (args, day = '2026-11-01') => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
     cwd: repo, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_DATE: `${day}T12:00:00Z`, GIT_COMMITTER_DATE: `${day}T12:00:00Z` },
   });
@@ -143,6 +143,8 @@ test('a wrong day, audience, number or command is refused with what to write, an
     'show 4 5': 'usage: changes.mjs list',
     'show': 'usage: changes.mjs list',
     'log': 'usage: changes.mjs list',
+    'specs --audience user': 'unknown argument --audience',
+    'specs --since 2026-13-01': '--since 2026-13-01 is no day: write YYYY-MM-DD',
     '': 'usage: changes.mjs list',
   };
   for (const [args, message] of Object.entries(refused)) {
@@ -218,4 +220,56 @@ test('a fetch that fails once, as when two reads fetch at the same moment, is ru
   const listed = run(['list', '--since', '2027-01-02']);
   assert.ok(fs.existsSync(failedOnce));
   assert.equal(listed.stdout.split('\n')[0], '1 change since 2027-01-02: 1 for users, 0 internal, 0 with no record.');
+});
+
+const comment = (body, authorAssociation = 'OWNER') => ({ body, authorAssociation });
+const CLOSING = 'Built: customers get the monthly report by mail, and support can find an order by customer name.\nThe import reads orders from a CSV file.\nLeft out: the report as a PDF.';
+const SPECS = [
+  { number: 1, title: 'Spec: reports without signing in', closedAt: '2026-12-31T23:30:00Z', stateReason: 'COMPLETED', comments: [comment('Areas each ticket touches.'), comment('Built: a first try.\nLeft out: nothing.'), comment(`${CLOSING}\n`), comment('Thanks!', 'NONE')] },
+  { number: 9, title: 'Spec: pay by card', closedAt: '2026-12-10T08:00:00Z', stateReason: 'COMPLETED', comments: [comment('All tickets are merged.'), comment('Built: everything, says a stranger.\nLeft out: nothing.', 'NONE')] },
+  { number: 12, title: 'Spec: orders by fax', closedAt: '2026-12-31T09:00:00Z', stateReason: 'NOT_PLANNED', comments: [] },
+  { number: 14, title: 'Spec: a faster basket', closedAt: '2027-01-01T00:10:00Z', stateReason: 'COMPLETED', comments: [comment('Built: the basket opens in one request.\nLeft out: nothing.', 'COLLABORATOR')] },
+];
+
+test('the specs closed in a period are listed with their closing comment, and one without by its title, marked', () => {
+  const { run, ghCalls } = fixture();
+  const answer = { FAKE_GH_ANSWER: JSON.stringify(SPECS) };
+  const listed = run(['specs', '--since', '2026-12-01', '--until', '2026-12-31'], answer);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout, [
+    '3 specs closed from 2026-12-01 to 2026-12-31: 1 with a closing comment, 2 without.',
+    '',
+    '#12 2026-12-31 Spec: orders by fax (closed as not planned) (no closing comment)',
+    '',
+    '#1 2026-12-31 Spec: reports without signing in',
+    CLOSING,
+    '',
+    '#9 2026-12-10 Spec: pay by card (no closing comment)',
+    '',
+  ].join('\n'));
+  assert.deepEqual(ghCalls(), ['issue list --state closed --label plan:spec --limit 1000 --json number,title,closedAt,stateReason,comments']);
+  assert.match(run(['specs'], answer).stdout, /^4 specs closed: 2 with a closing comment, 2 without\.\n\n#14 2027-01-01 Spec: a faster basket\nBuilt: the basket opens in one request\.\nLeft out: nothing\.\n\n#12 /);
+  assert.equal(run(['specs', '--since', '2027-01-01'], answer).stdout.split('\n')[0], '1 spec closed since 2027-01-01: 1 with a closing comment, 0 without.');
+  assert.equal(run(['specs', '--until', '2026-11-30'], answer).stdout, '0 specs closed until 2026-11-30: 0 with a closing comment, 0 without.\n');
+});
+
+test('closed specs that GitHub does not give are refused, not listed as none', () => {
+  const { run } = fixture();
+  const failed = run(['specs'], { FAKE_GH_FAILS: '1' });
+  assert.equal(failed.status, 2);
+  assert.equal(failed.stdout, '');
+  assert.equal(failed.stderr, 'the closed specs could not be read: gh: not signed in\n');
+  for (const answer of ['', 'not json', '{"message":"Bad credentials"}', '[{"number":1}]']) {
+    const garbled = run(['specs'], { FAKE_GH_ANSWER: answer });
+    assert.equal(garbled.status, 2, answer);
+    assert.equal(garbled.stderr, 'the closed specs could not be read: gh gave no list of issues\n', answer);
+  }
+});
+
+test('a closing comment opens with Built: and has a line Left out:', () => {
+  assert.ok(isClosingComment('Built: the report by mail.\nLeft out: nothing.'));
+  assert.ok(isClosingComment('\nBuilt: the report by mail,\nfor customers.\n\nLeft out: the PDF.\n'));
+  assert.ok(!isClosingComment('All tickets are merged.\nBuilt: the report.\nLeft out: nothing.'));
+  assert.ok(!isClosingComment('Built: the report by mail.'));
+  assert.ok(!isClosingComment('Built: the report by mail. Left out: nothing.'));
 });
