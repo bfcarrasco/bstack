@@ -41,6 +41,7 @@ export function parseLog(log) {
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
 const FETCH_MS = 60 * 1000;
+const REFETCH_MS = 1000;
 const STALE = 'The fetch of origin failed, so changes merged since the last fetch are missing.';
 
 // The ref of the default branch, fetched: `origin/HEAD`, or `HEAD` in a repo that names no default branch of an origin.
@@ -48,10 +49,16 @@ function defaultBranch(cwd) {
   try {
     git(cwd, ['rev-parse', '--verify', '--quiet', 'origin/HEAD']);
   } catch { return { ref: 'HEAD', stale: false }; }
+  return { ref: 'origin/HEAD', stale: !fetched(cwd) && !fetched(cwd, REFETCH_MS) };
+}
+
+// Two reads at the same moment fetch at the same moment, and git refuses the second while the first holds a ref lock.
+function fetched(cwd, after = 0) {
+  if (after) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, after);
   try {
     execFileSync('git', ['fetch', '--quiet', 'origin'], { cwd, stdio: 'ignore', timeout: FETCH_MS });
-    return { ref: 'origin/HEAD', stale: false };
-  } catch { return { ref: 'origin/HEAD', stale: true }; }
+    return true;
+  } catch { return false; }
 }
 
 // { changes, stale }: `stale` when the origin could not be fetched.

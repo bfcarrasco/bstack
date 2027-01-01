@@ -204,3 +204,18 @@ test('a change merged on the origin since the last fetch is listed, and a fetch 
   assert.equal(run(['list', '--since', '2027-01-05', '--audience', 'internal']).stdout, `1 change since 2027-01-05: 1 for users, 0 internal, 0 with no record. ${stale}\n`);
   assert.equal(run(['show', '10']).stderr, `no commit on the default branch has pull request #10 in its title. ${stale}\n`);
 });
+
+test('a fetch that fails once, as when two reads fetch at the same moment, is run once more', () => {
+  const { run, git, repo } = fixture();
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', repo, origin]);
+  git(['remote', 'add', 'origin', origin]);
+  git(['fetch', '-q', 'origin']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  const failedOnce = path.join(path.dirname(repo), 'failed-once');
+  fs.writeFileSync(path.join(path.dirname(repo), 'bin', 'git'), `#!/bin/sh\nif [ "$1" = fetch ] && [ ! -e "${failedOnce}" ]; then : > "${failedOnce}"; exit 1; fi\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const listed = run(['list', '--since', '2027-01-02']);
+  assert.ok(fs.existsSync(failedOnce));
+  assert.equal(listed.stdout.split('\n')[0], '1 change since 2027-01-02: 1 for users, 0 internal, 0 with no record.');
+});
