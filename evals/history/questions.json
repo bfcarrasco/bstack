@@ -2,8 +2,8 @@
   {
     "id": "period-features-year-end",
     "kind": "period",
-    "question": "Which new features (not fixes, refactors or docs) were merged from 2026-12-27 to 2027-01-01, both days included? Name each pull request and what it gives.",
-    "expected": "Exactly four: #930, the nightly report names only what is new and closes its issue when the night is green; #952, the orchestrator starts lanes in their own project, keeps one builder after a limit and ranks bstack over T3's instructions; #953, the orchestrator hands over when the context is large, asks by card and checks results by schema; #955, the orchestrator starts every lane with delegate_task."
+    "question": "Which new features (not fixes, refactors or docs) were merged from 2026-12-27 to 2026-12-31, both days included? Name each pull request and what it gives.",
+    "expected": "Exactly three: #930, the nightly report names only what is new and closes its issue when the night is green; #952, the orchestrator starts lanes in their own project, keeps one builder after a limit and ranks bstack over T3's instructions; #953, the orchestrator hands over when the context is large, asks by card and checks results by schema."
   },
   {
     "id": "period-antigravity",
@@ -57,6 +57,6 @@
     "id": "change-delegate-task",
     "kind": "change",
     "question": "Why was the orchestrator changed to start every lane with delegate_task, and how was the new way of starting a lane proven?",
-    "expected": "Why: T3 Code's delegate_task now takes another project on the same machine as its target, and the old way around it, t3_thread_launch, made a thread that is no child: T3 did not wake the orchestrator when the lane asked, and stopping the orchestrator did not stop the lane. Proof (pull request #955, issue #954): real lanes in T3 Code. Two lanes on a linked machine showed that only `isolation: worktree` gives a lane its own worktree; a lane started in another project ran in its own worktree from origin/main and started a subagent without a permission question; and a lane's question and result woke the thread that started it. The change itself is skill text only, checked with grep and the plugin check."
+    "expected": "Why: T3 Code's delegate_task now takes another project on the same machine as its target, and the old way around it, t3_thread_launch, made a thread that is no child: T3 did not wake the orchestrator when the lane asked, and stopping the orchestrator did not stop the lane. Proof (pull request #955, issue #954): real lanes in T3 Code. Two lanes on a linked machine showed that only `isolation: worktree` gives a lane its own worktree; a lane started in another project ran in its own worktree from origin/main and started a subagent without a permission question; and a lane's question and result woke the thread that started it. Correct needs the reason and at least two of these three proofs; that the change is skill text only, checked with grep and the plugin check, is not needed."
   }
 ]

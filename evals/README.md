@@ -70,5 +70,5 @@ The table gives per question the tokens read and correct or wrong, and the total
 - **Tokens read** is how much the agent's context grew while it answered: what its commands returned, plus the commands themselves. The harness adds a fixed block to every run after the first request (about 18,000 tokens); one calibration run that reads nothing measures it, and it is subtracted. So an answer that needed one short command reads close to 0.
 - A question whose agent crashed or hit the cost ceiling, or whose grader gave no verdict, counts as wrong, with the reason in the table.
 - One run per question: a single run can be lucky or unlucky, so compare totals, not single rows.
-- The expected answers are fixed dates and pull requests of this repo, so they stay true as history grows. A question about "today" (whether something is still supported) is the exception: correct it when that changes.
+- The expected answers name past dates and pull requests of this repo, so they stay true as history grows; no period reaches the day the question was written. A question about "today" (whether something is still supported) is the exception: correct it when that changes.
 - It needs git history, `gh` signed in and the network, and it costs money, so it is not part of the normal checks.
