@@ -60,12 +60,18 @@ function fakeRun(questions, extra = [], env = {}) {
   return { ...run, calls, cache };
 }
 
-test('the stored questions are at least five about a period, five about one change and one about the specs of several months, each with an expected answer', () => {
+test('the stored questions are at least five about a period and five about one change, each with an expected answer', () => {
   const questions = loadQuestions(QUESTIONS);
   assert.ok(questions.filter(q => q.kind === 'period').length >= 5);
   assert.ok(questions.filter(q => q.kind === 'change').length >= 5);
-  assert.ok(questions.filter(q => q.kind === 'specs').length >= 1);
   for (const q of questions) assert.ok(q.expected.length > 40, q.id);
+});
+
+test('one stored question asks what several months built, at the level of the closed specs', () => {
+  const specs = loadQuestions(QUESTIONS).filter(q => q.kind === 'specs');
+  assert.deepEqual(specs.map(q => q.id), ['specs-autumn']);
+  assert.match(specs[0].question, /specs .* closed in November and December 2026/);
+  assert.match(specs[0].expected, /^Exactly these 18 specs /);
 });
 
 test('no tracked file holds an expected answer as text, so the agent under test cannot find it in the repo', () => {
