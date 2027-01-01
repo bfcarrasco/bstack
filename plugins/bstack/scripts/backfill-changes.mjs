@@ -70,8 +70,9 @@ export function writePrompt(sources) {
   ].join('\n\n');
 }
 
-export function writeArgs(prompt, opts) {
-  return ['-p', prompt, '--model', opts.model, '--output-format', 'json', '--no-session-persistence', '--setting-sources', 'project', '--tools', '', '--json-schema', JSON.stringify(RECORDS_SCHEMA)];
+// The prompt goes to the agent on its input: a batch of pull request texts can be longer than a command line may be.
+export function writeArgs(opts) {
+  return ['-p', '--model', opts.model, '--output-format', 'json', '--no-session-persistence', '--setting-sources', 'project', '--tools', '', '--json-schema', JSON.stringify(RECORDS_SCHEMA)];
 }
 
 // The records of an agent's reply by id; a reply that is no list of records gives none.
@@ -93,9 +94,13 @@ export function whyRefused({ effect, why, audience }) {
   return length > RECORD_LIMIT ? `it is ${length} characters and the limit is ${RECORD_LIMIT}` : null;
 }
 
-function run(command, args, cwd) {
+function run(command, args, cwd, input = null) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(command, args, { cwd, stdio: [input === null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+    if (input !== null) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
     const out = [];
     const err = [];
     child.stdout.on('data', chunk => out.push(chunk));
@@ -148,19 +153,22 @@ const storedLine = (source, record) => JSON.stringify({
 
 const readFile = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '');
 
-// The file in the order of the history, newest first, one line per commit that is on the default branch.
+// The file in the order of the history, newest first, one line per commit; a line of a commit that is not on the
+// default branch stays, after the others.
 function sortFile(file, changes) {
   const lines = new Map();
   for (const line of readFile(file).split('\n')) {
     try { lines.set(JSON.parse(line).commit, line); } catch { /* no line of the file */ }
   }
-  const sorted = changes.map(c => lines.get(c.commit)).filter(Boolean);
+  const onBranch = changes.filter(c => lines.has(c.commit)).map(c => c.commit);
+  const sorted = [...onBranch, ...[...lines.keys()].filter(commit => !onBranch.includes(commit))].map(commit => lines.get(commit));
   if (sorted.length) fs.writeFileSync(file, `${sorted.join('\n')}\n`);
 }
 
 export async function backfill(opts, { cwd = process.cwd(), log = console.log } = {}) {
   const top = (await run('git', ['rev-parse', '--show-toplevel'], cwd)).stdout.trim();
   if (!top) throw new Refused('this is no git checkout');
+  if ((await run('git', ['rev-parse', '--is-shallow-repository'], top)).stdout.trim() === 'true') throw new Refused('this clone is shallow, so older changes are missing: run `git fetch --unshallow` first');
   const file = path.join(top, BACKFILL_FILE);
   const { changes, stale } = readChanges(top);
   if (stale) throw new Refused('the fetch of origin failed, so the changes merged since the last fetch are unknown: run it again');
@@ -181,7 +189,7 @@ export async function backfill(opts, { cwd = process.cwd(), log = console.log } 
         try { sources.push(await sourceOf(change, top, parents)); } catch (e) { failed.push(`${change.id}: it could not be read: ${e.message}`); }
       }
       if (!sources.length) return;
-      const reply = await run(opts.claude, writeArgs(writePrompt(sources), opts), emptyDir);
+      const reply = await run(opts.claude, writeArgs(opts), emptyDir, writePrompt(sources));
       const records = new Map(readReply(reply.stdout).map(r => [oneLine(r.id), { effect: oneLine(r.effect), why: oneLine(r.why).replace(/^why:\s*/i, ''), audience: oneLine(r.audience) }]));
       for (const source of sources) {
         const record = records.get(source.id);

@@ -32,14 +32,14 @@ fs.appendFileSync(process.env.FAKE_GH_LOG, args.join(' ') + '\\n');
 if (args[0] === 'pr') {
   const pr = ${JSON.stringify(PULL_REQUESTS)}[args[2]];
   if (!pr || process.env.FAKE_GH_FAILS === args[2]) { console.error('gh: no pull request ' + args[2]); process.exit(1); }
-  console.log(JSON.stringify(pr));
+  console.log(JSON.stringify(process.env.FAKE_GH_BODY_BYTES ? { ...pr, body: 'æ'.repeat(Number(process.env.FAKE_GH_BODY_BYTES) / 2) } : pr));
 } else console.log(JSON.stringify({ parent: ${JSON.stringify(PARENTS)}[args[2]] ? { url: ${JSON.stringify(PARENTS)}[args[2]] } : null }));
 `;
 // Stands in for the claude command: writes one record per change id in the prompt, and none for an id in FAKE_SILENT.
 const FAKE_CLAUDE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-const prompt = args[args.indexOf('-p') + 1];
+const prompt = fs.readFileSync(0, 'utf8');
 const ids = [...prompt.matchAll(/<change id="([^"]+)">/g)].map(m => m[1]);
 fs.appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify({ ids, cwd: process.cwd(), files: fs.readdirSync('.') }) + '\\n');
 if (process.env.FAKE_CRASH) { console.error('API Error: overloaded'); process.exit(1); }
@@ -113,7 +113,7 @@ test('the agent reads the pull request text, or the commit when there is none, i
   assert.ok(prompt.length < 8000);
   assert.match(prompt, /<change id="abc1234">\nTitle: chore: bump the lockfile\n\nTwo of the new versions fix security faults\./);
   assert.ok(prompt.includes(`may not pass ${RECORD_LIMIT} characters`));
-  const args = writeArgs(prompt, { model: 'sonnet' });
+  const args = writeArgs({ model: 'sonnet' });
   assert.equal(args[args.indexOf('--tools') + 1], '');
   assert.equal(args[args.indexOf('--model') + 1], 'sonnet');
 });
@@ -182,4 +182,37 @@ test('wrong flags are refused with the usage, and nothing is asked', () => {
   }
   assert.deepEqual(f.asked(), []);
   assert.equal(f.stored().length, 0);
+});
+
+test('a shallow clone is refused, and the records already in its file stay', () => {
+  const f = fixture();
+  assert.equal(f.backfill().status, 0);
+  f.commit();
+  const shallow = path.join(path.dirname(f.repo), 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '2', `file://${f.repo}`, shallow], { stdio: 'ignore' });
+  const before = fs.readFileSync(path.join(shallow, BACKFILL), 'utf8');
+  assert.equal(before.trim().split('\n').length, 4);
+  const ran = spawnSync(process.execPath, [path.join(scripts, 'backfill-changes.mjs')], { cwd: shallow, encoding: 'utf8', env: { ...process.env, PATH: `${path.join(path.dirname(f.repo), 'bin')}${path.delimiter}${process.env.PATH}`, FAKE_GH_LOG: path.join(shallow, '..', 'gh-2'), FAKE_CLAUDE_LOG: path.join(shallow, '..', 'claude-2') } });
+  assert.equal(ran.status, 2);
+  assert.equal(ran.stdout, '');
+  assert.match(ran.stderr, /^this clone is shallow, so older changes are missing: run `git fetch --unshallow` first/);
+  assert.equal(fs.readFileSync(path.join(shallow, BACKFILL), 'utf8'), before);
+});
+
+test('a line of the file whose commit is not on the default branch is kept', () => {
+  const f = fixture();
+  const foreign = JSON.stringify({ commit: 'f'.repeat(40), effect: 'A change of another branch.', why: 'it was written there.', audience: 'user' });
+  fs.mkdirSync(path.join(f.repo, '.github'));
+  fs.writeFileSync(path.join(f.repo, BACKFILL), `${foreign}\n`);
+  assert.equal(f.backfill().status, 0);
+  assert.equal(f.stored().length, 5);
+  assert.deepEqual(f.stored().at(-1), JSON.parse(foreign));
+});
+
+test('the pull request texts reach the agent on its input, so a long batch is no too long command line', () => {
+  const f = fixture();
+  const ran = f.backfill(['--batch', '4'], { FAKE_GH_BODY_BYTES: '900000' });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(f.stored().length, 4);
+  assert.ok(!writeArgs({ model: 'sonnet' }).some(arg => arg.length > 2000));
 });
