@@ -28,7 +28,7 @@ Look at the open tickets (`node "<bstack scripts>/tracker.mjs" next <spec> -R <o
 
 ## Start a lane
 
-A lane starts in the project of the repo it builds, so the judge can start there. With `delegate_task` when that is this thread's own project or on another machine; with `t3_thread_launch` when it is another project on this machine ([below](#another-project-on-this-machine)). For both:
+A lane starts in the project of the repo it builds, so the judge can start there. Start every lane with `delegate_task`, `mode: "async"` and `isolation: "worktree"`; without that isolation it works in a checkout others use. It takes:
 - `task`, the brief: build this ticket (its link) through the bstack ticket and ship playbooks until land answers `done`; ask no one, put questions in the result; plus what the owner fixed for it, in the owner's own words. Say what, never how. An open task (research, a question) gets a goal and a done-when only.
 - The brief ends with "Result form: your last message is one JSON object with" these fields: `ticket` (all of them when several), `pr`, `state` (`merged`, `capped`, `blocked` or `needs_owner`), `head`, `open_findings` (`id` and `title` of each), `questions`, `decisions`.
 - `title`: `<owner/repo>#<n> <ticket title>`, with several tickets `<owner/repo>#<n>+<n>`. It is how lanes are found again.
@@ -36,21 +36,14 @@ A lane starts in the project of the repo it builds, so the judge can start there
 - Provider instance: build and mechanical lanes take the lean profile (`<id>-lean`) where the machine has one; research, planning and work the owner looks at take the normal one.
 - Model: Sonnet at medium effort for research, and for a ticket with expected tier 0 or 1 in an internal repo; else the orchestrator's own model at medium. After a failed lane on the ticket: high effort. After two: the strongest model, never before. Map the family to the provider's model id from `orchestrator_capabilities`. Use another provider only when the owner names it; without the guard, its lane never merges.
 
-`delegate_task` takes these as `task`, `title` and `target`: `providerInstanceId`, `model`, `options: { "effort": ... }`, and on another machine also `environmentId` and `projectId`. Add `mode: "async"`, and `isolation: "worktree"` on this machine only; a linked one gives the lane its own anyway.
+`target` holds `providerInstanceId`, `model` and `options: { "effort": ... }`, and where the lane runs:
+- This thread's own project: nothing more. The worktree starts from this thread's commit.
+- Another project on this machine: also `projectId` (`t3_project_list`). The worktree starts from that project's default branch.
+- A linked machine: also `environmentId`, and the `projectId` from that machine's list. The worktree starts from the default branch there.
 
 Then note the machine on each ticket, by id only, since a ticket can be public: `gh issue comment` with `Placement: machine <first 8 characters of its environmentId>`.
 
 End the turn. T3 wakes the orchestrator when a lane finishes or asks; never poll (`task_status` on a running lane, sleeps, watchers).
-
-### Another project on this machine
-
-`t3_thread_launch` takes the brief as `message`, and:
-- `title`, `projectId`, and `modelSelection`: `instanceId`, `model`, `options: { "effort": ... }`.
-- `workspaceStrategy: { "type": "worktree", "baseRef": "origin/<default branch>", "startFromOrigin": true }`.
-- `outputSchema` with the fields of the result form, and `notifyOnCompletion: true`. The checked result is the `output` of `t3_thread_wait` with the `runId` the launch returned and `untilOutput: true`; the lane's last message holds the same.
-- In the brief: "T3 reports only your first result. When you finish after a later message, or after T3 resumed you from a usage limit, also send the JSON object to thread <this thread's id> with `t3_thread_send`." (`t3_thread_configure` without arguments gives the id.)
-
-It is a thread of its own, not a child: the list of lanes finds it by its title, T3 does not wake this thread when it asks, and stopping this thread does not stop it.
 
 ## When a lane wakes it
 
@@ -83,7 +76,7 @@ Never merge over an open finding about data loss, security or access: that goes 
 
 ## Handover
 
-After a finished goal (its report is sent), or between two results when the context is large, start fresh: `t3_thread_send` to this thread (`t3_thread_configure` without arguments gives its id) with `freshContext: true`, `mode: "queue"` and the message `Load the bstack:orchestrator skill and rebuild the picture from GitHub and the T3 thread list.` When T3 refuses, `t3_thread_launch` a successor in the same project with the same message and the ids of the earlier orchestrator threads, give the owner its link, and settle this thread. Lanes it started still wake this thread: send their result on to the successor.
+After a finished goal (its report is sent), or between two results when the context is large, start fresh: `t3_thread_send` to this thread (`t3_thread_configure` without arguments gives its id) with `freshContext: true`, `mode: "queue"` and the message `Load the bstack:orchestrator skill and rebuild the picture from GitHub and the T3 thread list.` When T3 refuses, `t3_thread_launch` a successor in the same project with the same message and the ids of the earlier orchestrator threads, and give the owner its link. Lanes this thread started still wake it: send their result on to the successor. The successor settles an earlier orchestrator thread only when none of its lanes runs, waits for a limit to reset or can still be sent on: T3 does not resume a lane at its limit when the thread that started it is settled, and tells nobody.
 
 Any handover while a goal still runs carries the spec's link, every instruction of the owner that still holds, in the owner's own words, the questions the owner has not answered, and what the report needs of the lanes that are done. Never an OK for a hard stop: that needs the owner's own message. It goes in the message only, never in a comment.
 
