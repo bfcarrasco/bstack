@@ -7,6 +7,8 @@
 //   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--question <id>] [--kind period|change]
 //                          [--repo <dir>] [--questions <file>] [--max-cost-usd <usd per question>] [--claude <bin>]
 //   node evals/history.mjs --from <result.json>     print the table of an earlier run
+//   node evals/history.mjs --answers yes            print the expected answers as text
+//   node evals/history.mjs --encode "<answer>"      print an expected answer as it is stored
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,15 +21,18 @@ export const QUESTIONS = path.join(repoRoot, 'evals', 'history', 'questions.json
 export const KINDS = ['period', 'change'];
 
 // What the agent may run: reading history, never writing it. A read command the repo gets later is added here.
+// `git grep` and `git tag` are left out: the first runs any program with -O, the second deletes tags.
 export const READ_ONLY_TOOLS = [
   'Read', 'Grep', 'Glob',
-  ...['log', 'show', 'diff', 'grep', 'blame', 'shortlog', 'rev-list', 'rev-parse', 'cat-file', 'ls-files', 'tag', 'describe'].map(c => `Bash(git ${c}:*)`),
+  ...['log', 'show', 'diff', 'blame', 'rev-list', 'rev-parse', 'cat-file', 'ls-files'].map(c => `Bash(git ${c}:*)`),
   ...['pr view', 'pr list', 'pr diff', 'pr checks', 'issue view', 'issue list', 'search', 'repo view'].map(c => `Bash(gh ${c}:*)`),
 ];
+// Options of the allowed git commands that write a file or run a program.
+export const REFUSED_COMMANDS = ['--output', '--ext-diff'].map(option => `Bash(*${option}*)`);
 
 export function parseArgs(argv) {
-  const opts = { model: 'opus', grader: 'sonnet', concurrency: '4', question: null, kind: null, repo: repoRoot, questions: QUESTIONS, maxCost: '10', claude: 'claude', from: null };
-  const takes = { '--model': 'model', '--grader': 'grader', '-j': 'concurrency', '--question': 'question', '--kind': 'kind', '--repo': 'repo', '--questions': 'questions', '--max-cost-usd': 'maxCost', '--claude': 'claude', '--from': 'from' };
+  const opts = { model: 'opus', grader: 'sonnet', concurrency: '4', question: null, kind: null, repo: repoRoot, questions: QUESTIONS, maxCost: '10', claude: 'claude', from: null, answers: null, encode: null };
+  const takes = { '--model': 'model', '--grader': 'grader', '-j': 'concurrency', '--question': 'question', '--kind': 'kind', '--repo': 'repo', '--questions': 'questions', '--max-cost-usd': 'maxCost', '--claude': 'claude', '--from': 'from', '--answers': 'answers', '--encode': 'encode' };
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i];
     if (!(flag in takes)) throw new Error(`unknown argument ${flag}`);
@@ -36,8 +41,15 @@ export function parseArgs(argv) {
   }
   if (opts.kind && !KINDS.includes(opts.kind)) throw new Error(`--kind is one of ${KINDS.join(', ')}`);
   if (!(Number(opts.concurrency) >= 1)) throw new Error('-j needs a number of 1 or more');
+  opts.repo = path.resolve(opts.repo);
+  if (!fs.existsSync(path.join(opts.repo, '.git'))) throw new Error(`--repo ${opts.repo} is no git checkout`);
   return opts;
 }
+
+// The expected answers are stored as base64, so that the agent under test, which searches this repo and
+// its history, does not find them with its questions.
+export const encodeAnswer = text => Buffer.from(text, 'utf8').toString('base64');
+export const decodeAnswer = stored => Buffer.from(stored, 'base64').toString('utf8');
 
 export function loadQuestions(file) {
   const questions = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -49,11 +61,13 @@ export function loadQuestions(file) {
     if (seen.has(q.id)) throw new Error(`${name}: id is used twice`);
     seen.add(q.id);
     if (!KINDS.includes(q.kind)) throw new Error(`${name}: kind is one of ${KINDS.join(', ')}`);
-    for (const field of ['question', 'expected']) {
+    for (const field of ['question', 'expected_base64']) {
       if (typeof q[field] !== 'string' || !q[field].trim()) throw new Error(`${name}: ${field} is missing`);
     }
+    if ('expected' in q) throw new Error(`${name}: the expected answer is stored as text; store it as expected_base64 (--encode)`);
+    if (encodeAnswer(decodeAnswer(q.expected_base64)) !== q.expected_base64 || !decodeAnswer(q.expected_base64).trim()) throw new Error(`${name}: expected_base64 is not base64 of a text`);
   }
-  return questions;
+  return questions.map(({ expected_base64: stored, ...q }) => ({ ...q, expected: decodeAnswer(stored), stored }));
 }
 
 export function selectQuestions(questions, opts) {
@@ -71,10 +85,11 @@ export function answerArgs(prompt, opts) {
     '--output-format', 'stream-json', '--verbose',
     '--no-session-persistence',
     '--setting-sources', 'project',
-    '--plugin-dir', path.join(opts.repo, 'plugins', 'bstack'),
+    '--plugin-dir', path.join(repoRoot, 'plugins', 'bstack'),
     '--max-budget-usd', opts.maxCost,
     '--tools', 'Bash', 'Read', 'Grep', 'Glob',
     '--allowedTools', ...READ_ONLY_TOOLS,
+    '--disallowedTools', ...REFUSED_COMMANDS,
   ];
 }
 
@@ -161,11 +176,20 @@ async function measureBase(opts, runDir) {
 
 export const tokensRead = (read, baseContext) => (read.requests > 1 ? Math.max(0, read.context - baseContext) : 0);
 
-async function askOne(q, opts, runDir, baseContext) {
+// True when a tool result of the run holds the start of any expected answer, as text or as stored.
+export function sawAnswers(trace, questions) {
+  const results = parseLines(trace).flatMap(e => (e.type === 'user' && Array.isArray(e.message?.content) ? e.message.content : []))
+    .filter(block => block.type === 'tool_result').map(block => JSON.stringify(block.content)).join('\n');
+  const inJson = text => JSON.stringify(text).slice(1, -1);
+  return questions.some(q => [q.expected, q.stored].some(text => results.includes(inJson(text.slice(0, 60)))));
+}
+
+async function askOne(q, questions, opts, runDir, baseContext) {
   const asked = await run(opts.claude, answerArgs(answerPrompt(q.question), opts), opts.repo);
   fs.writeFileSync(path.join(runDir, 'traces', `${q.id}.jsonl`), asked.stdout);
   const read = readTrace(asked.stdout);
   const row = { id: q.id, kind: q.kind, tokensRead: tokensRead(read, baseContext), requests: read.requests, costUsd: read.costUsd, answer: read.answer, correct: false, why: '', error: read.error };
+  if (!row.error && sawAnswers(asked.stdout, questions)) return { ...row, error: 'the agent read an expected answer' };
   if (row.error) return { ...row, error: [row.error, asked.stderr.trim().split('\n').pop()].filter(Boolean).join(': ') };
   const verdict = readVerdict((await run(opts.claude, gradeArgs(gradePrompt(q, read.answer), opts), runDir)).stdout);
   return { ...row, correct: verdict.correct, why: verdict.why, error: verdict.error, graderCostUsd: verdict.costUsd };
@@ -186,10 +210,11 @@ async function pool(items, size, work) {
 const gitHead = repo => spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).stdout?.trim() || null;
 
 export async function runEval(opts, runDir) {
-  const questions = selectQuestions(loadQuestions(opts.questions), opts);
+  const all = loadQuestions(opts.questions);
+  const questions = selectQuestions(all, opts);
   fs.mkdirSync(path.join(runDir, 'traces'), { recursive: true });
   const baseContext = await measureBase(opts, runDir);
-  const rows = await pool(questions, Number(opts.concurrency), q => askOne(q, opts, runDir, baseContext));
+  const rows = await pool(questions, Number(opts.concurrency), q => askOne(q, all, opts, runDir, baseContext));
   return { model: opts.model, grader: opts.grader, head: gitHead(opts.repo), baseContext, questions: rows };
 }
 
@@ -231,7 +256,15 @@ if (isMain(import.meta.url)) {
   let opts;
   try {
     opts = parseArgs(process.argv.slice(2));
-    if (!opts.from) selectQuestions(loadQuestions(opts.questions), opts);
+    if (opts.encode !== null) {
+      console.log(encodeAnswer(opts.encode));
+      process.exit(0);
+    }
+    const questions = opts.from ? [] : selectQuestions(loadQuestions(opts.questions), opts);
+    if (opts.answers) {
+      for (const q of questions) console.log(`${q.id}\n${q.question}\n${q.expected}\n`);
+      process.exit(0);
+    }
   } catch (e) {
     console.error(e.message);
     process.exit(2);

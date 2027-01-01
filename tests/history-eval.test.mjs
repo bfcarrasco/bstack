@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CALIBRATION_PROMPT, QUESTIONS, READ_ONLY_TOOLS, answerArgs, formatTable, gradeArgs, gradePrompt, loadQuestions, parseArgs, readTrace, readVerdict, selectQuestions, summarize, tokensRead } from '../evals/history.mjs';
+import { CALIBRATION_PROMPT, QUESTIONS, READ_ONLY_TOOLS, REFUSED_COMMANDS, answerArgs, encodeAnswer, sawAnswers, formatTable, gradeArgs, gradePrompt, loadQuestions, parseArgs, readTrace, readVerdict, selectQuestions, summarize, tokensRead } from '../evals/history.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const script = path.join(repo, 'evals', 'history.mjs');
@@ -14,7 +14,7 @@ const request = (id, usage, content = [{ type: 'text', text: 'x' }]) => JSON.str
 const finished = (result, extra = {}) => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result, total_cost_usd: 0.5, ...extra });
 const writeQuestions = questions => {
   const file = path.join(tempFolder('q-'), 'questions.json');
-  fs.writeFileSync(file, JSON.stringify(questions));
+  fs.writeFileSync(file, JSON.stringify(questions.map(({ expected, ...q }) => (expected === undefined ? q : { ...q, expected_base64: encodeAnswer(expected) }))));
   return file;
 };
 
@@ -33,7 +33,7 @@ if (args.includes('stream-json')) {
   line({ type: 'system', subtype: 'init' });
   if (calibration && process.env.FAKE_NO_COMMAND) { line({ type: 'result', subtype: 'success', is_error: false, result: 'abc1234', total_cost_usd: 0.1 }); process.exit(0); }
   line({ type: 'assistant', message: { id: 'm1', usage: usage(500), content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git log' } }] } });
-  line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'history' }] } });
+  line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: prompt.includes('peeks') ? 'questions.json: "expected": "It says \\"so\\" in the answer file, which the agent must never see at all."' : 'history' }] } });
   line({ type: 'assistant', message: { id: 'm2', usage: usage(prompt.includes('long') ? 40500 : calibration ? 700 : 1700), content: [{ type: 'text', text: 'a' }] } });
   if (prompt.includes('costly')) line({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, total_cost_usd: 10 });
   else line({ type: 'result', subtype: 'success', is_error: false, result: prompt.includes('wrongly') ? 'a guess' : 'the right answer', total_cost_usd: 0.25 });
@@ -63,6 +63,35 @@ test('the stored questions are at least five about a period and five about one c
   assert.ok(questions.filter(q => q.kind === 'period').length >= 5);
   assert.ok(questions.filter(q => q.kind === 'change').length >= 5);
   for (const q of questions) assert.ok(q.expected.length > 40, q.id);
+});
+
+test('no tracked file holds an expected answer as text, so the agent under test cannot find it in the repo', () => {
+  const questions = loadQuestions(QUESTIONS);
+  const files = spawnSync('git', ['-C', repo, 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+  assert.ok(files.includes('evals/history/questions.json'));
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(repo, file), 'utf8');
+    for (const q of questions) assert.ok(!text.includes(q.expected.slice(0, 60)), `${file} holds the expected answer of ${q.id}`);
+  }
+  assert.doesNotMatch(fs.readFileSync(QUESTIONS, 'utf8'), /"expected":/);
+});
+
+test('a run whose commands returned an expected answer, as text or as stored, counts as wrong', () => {
+  const questions = [
+    { id: 'peeks', kind: 'change', question: 'Why, asks one who peeks?', expected: 'It says "so" in the answer file, which the agent must never see at all.' },
+    { id: 'honest', kind: 'change', question: 'Why was it changed?', expected: 'Because of a reason that is long enough to be told apart from others.' },
+  ];
+  const run = fakeRun(questions);
+  const lines = run.stdout.split('\n');
+  assert.ok(lines.includes('| peeks | change | 1,000 | wrong (the agent read an expected answer) |'), run.stdout);
+  assert.ok(lines.includes('| honest | change | 1,000 | correct |'), run.stdout);
+  assert.equal(run.calls.filter(c => !c.args.includes('stream-json')).length, 1);
+  const loaded = loadQuestions(writeQuestions(questions));
+  const result = content => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't', content }] } });
+  assert.equal(sawAnswers(result(`x ${loaded[1].stored} y`), loaded), true);
+  assert.equal(sawAnswers(result([{ type: 'text', text: loaded[0].expected }]), loaded), true);
+  assert.equal(sawAnswers(result('evals/history/questions.json | 62 +++'), loaded), false);
+  assert.equal(sawAnswers(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: loaded[1].expected }] } }), loaded), false);
 });
 
 test('one command prints tokens read and correct or wrong per question, and the totals per kind and in all', () => {
@@ -101,7 +130,16 @@ test('the agent answers in the repo with the repo plugin and read-only tools; th
   const value = (call, flag) => call.args[call.args.indexOf(flag) + 1];
   assert.equal(value(asked, '--model'), 'm-answer');
   assert.equal(value(asked, '--plugin-dir'), path.join(repo, 'plugins', 'bstack'));
-  assert.deepEqual(asked.args.slice(asked.args.indexOf('--allowedTools') + 1), READ_ONLY_TOOLS);
+  const other = tempFolder('o-');
+  spawnSync('git', ['init', '-q', other]);
+  const elsewhere = fakeRun([{ id: 'c-one', kind: 'change', question: 'Why was it changed?', expected: 'Because.' }], ['--repo', path.relative(process.cwd(), other)]);
+  assert.equal(elsewhere.status, 0, elsewhere.stderr);
+  assert.equal(fs.realpathSync(elsewhere.calls[1].cwd), fs.realpathSync(other));
+  assert.equal(value(elsewhere.calls[1], '--plugin-dir'), path.join(repo, 'plugins', 'bstack'));
+  assert.ok(fs.existsSync(value(elsewhere.calls[1], '--plugin-dir')));
+  assert.throws(() => parseArgs(['--repo', path.join(other, 'missing')]), /is no git checkout/);
+  assert.deepEqual(asked.args.slice(asked.args.indexOf('--allowedTools') + 1, asked.args.indexOf('--disallowedTools')), READ_ONLY_TOOLS);
+  assert.deepEqual(asked.args.slice(asked.args.indexOf('--disallowedTools') + 1), REFUSED_COMMANDS);
   assert.equal(value(graded, '--model'), 'm-grade');
   assert.equal(value(graded, '--tools'), '');
   assert.notEqual(fs.realpathSync(graded.cwd), fs.realpathSync(repo));
@@ -113,10 +151,11 @@ test('the agent may read history and write none of it', () => {
   const args = answerArgs('q', opts);
   assert.deepEqual(args.slice(args.indexOf('--tools') + 1, args.indexOf('--allowedTools')), ['Bash', 'Read', 'Grep', 'Glob']);
   for (const tool of READ_ONLY_TOOLS) {
-    assert.doesNotMatch(tool, /Bash\((git|gh)( api)?:?\*\)|commit|push|merge|comment|edit|close|create|delete|reset|checkout|api/, tool);
+    assert.doesNotMatch(tool, /Bash\((git|gh)( api)?:?\*\)|commit|push|merge|comment|edit|close|create|delete|reset|checkout|api|git (grep|tag|branch|config|fetch|notes|worktree|stash)/, tool);
   }
   assert.ok(READ_ONLY_TOOLS.includes('Bash(git log:*)'));
   assert.ok(READ_ONLY_TOOLS.includes('Bash(gh pr view:*)'));
+  assert.deepEqual(REFUSED_COMMANDS, ['Bash(*--output*)', 'Bash(*--ext-diff*)']);
   assert.ok(gradeArgs('p', opts).includes('--json-schema'));
 });
 
@@ -183,7 +222,7 @@ test('the grader is told that a further change is wrong where the expected answe
 test('a questions file with a missing answer, a repeated id or an unknown kind is refused before anything runs', () => {
   const good = { id: 'a', kind: 'period', question: 'Q?', expected: 'A.' };
   const refused = {
-    'expected is missing': [{ ...good, expected: ' ' }],
+    'expected_base64 is missing': [{ ...good, expected: undefined }],
     'id is used twice': [good, good],
     'kind is one of period, change': [{ ...good, kind: 'year' }],
     'id must be lower-case': [{ ...good, id: '../a' }],
@@ -192,9 +231,17 @@ test('a questions file with a missing answer, a repeated id or an unknown kind i
   for (const [message, questions] of Object.entries(refused)) {
     assert.throws(() => loadQuestions(writeQuestions(questions)), new RegExp(message), message);
   }
-  const run = fakeRun(refused['expected is missing']);
+  const raw = question => {
+    const file = path.join(tempFolder('q-'), 'questions.json');
+    fs.writeFileSync(file, JSON.stringify([question]));
+    return file;
+  };
+  const { expected, ...bare } = good;
+  assert.throws(() => loadQuestions(raw({ ...bare, expected, expected_base64: encodeAnswer(expected) })), /stored as text/);
+  assert.throws(() => loadQuestions(raw({ ...bare, expected_base64: 'not base64!' })), /not base64 of a text/);
+  const run = fakeRun(refused['expected_base64 is missing']);
   assert.equal(run.status, 2);
-  assert.match(run.stderr, /expected is missing/);
+  assert.match(run.stderr, /expected_base64 is missing/);
   assert.equal(run.calls.length, 0);
 });
 
