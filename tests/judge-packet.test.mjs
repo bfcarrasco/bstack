@@ -112,6 +112,46 @@ test('every closed issue is printed with its body and comments, also from anothe
   assert.match(section(hidden.out, `Closes ${issueUrl(8, 'p/q')}`), /^could not be read: GraphQL: Could not resolve/);
 });
 
+test('#961: every issue the PR text names as Part of is printed too, once, and not one named in a code fence', () => {
+  const issues = [issue(1), issue(3), issue(8, 'p/q')];
+  const body = `Part of #3\nPart of: p/q#8, part of ${issueUrl(3)} and Part of #1\n\n\`\`\`\nPart of #7\n\`\`\`\nCloses #1`;
+  const { code, out, err } = judge({ closes: issues.slice(0, 1), issues, body });
+  assert.equal(code, 0, err);
+  assert.match(section(out, `Closes ${issueUrl(1)} (OPEN)`), /criterion of o\/r#1/);
+  assert.match(section(out, `Part of ${issueUrl(3)} (OPEN): Issue 3`), /criterion of o\/r#3/);
+  assert.match(section(out, `Part of ${issueUrl(8, 'p/q')} (OPEN)`), /criterion of p\/q#8/);
+  assert.deepEqual(out.match(/^===== (?:Closes|Part of) \S+/gm), [`===== Closes ${issueUrl(1)}`, `===== Part of ${issueUrl(3)}`, `===== Part of ${issueUrl(8, 'p/q')}`]);
+  assert.doesNotMatch(out, /no issue: the Request/);
+  const hidden = judge({ issues: [], body: 'Part of #3' });
+  assert.equal(hidden.code, 0);
+  assert.match(section(hidden.out, `Part of ${issueUrl(3)}`), /^could not be read/);
+});
+
+test('#961: an issue named after Part of is printed however it is written, and the prose "part of" names none', () => {
+  const issues = [issue(3), issue(4)];
+  const printed = body => judge({ issues, body }).out.match(/^===== Part of \S+/gm)?.map(l => l.split('/').at(-1)) ?? [];
+  assert.deepEqual(printed('Part of #3 and #4'), ['3', '4']);
+  assert.deepEqual(printed('Part of spec #3'), ['3']);
+  assert.deepEqual(printed(`Part of [#3](${issueUrl(3)})`), ['3']);
+  assert.deepEqual(printed('Part of `#3`.\nThis is part of the work.\n#4 is another matter.'), []);
+});
+
+test('#961: beside a Part of issue the Request in the PR body still counts', () => {
+  const { out } = judge({ issues: [{ ...issue(3), body: 'no criteria' }], body: '## Request\nThe ask.\n\nPart of #3' });
+  assert.equal(section(out, 'Closes'), 'no issue: the Request in the PR body is the contract, with what it claims of each issue it is part of');
+  assert.equal(section(out, `Part of ${issueUrl(3)} (OPEN)`), 'no criteria');
+});
+
+test('#961: a criterion edited on the ticket after the PR was opened is the one the packet prints', () => {
+  const ticket = issue(1);
+  const body = `${issueUrl(1)}\n\nCloses #1`;
+  assert.match(section(judge({ closes: [ticket], body }).out, `Closes ${issueUrl(1)}`), /^- \[ \] criterion of o\/r#1$/);
+  const edited = { ...ticket, body: '- [ ] the list shows 20 orders' };
+  const { out } = judge({ closes: [edited], body });
+  assert.equal(section(out, `Closes ${issueUrl(1)}`), '- [ ] the list shows 20 orders');
+  assert.doesNotMatch(out, /criterion of o\/r#1/);
+});
+
 test('a head that moves while the packet is read prints no packet; one that moved since the last packet is named', () => {
   for (const movesAt of ['pr checkout', 'pr diff', 'api graphql']) {
     const moved = judge({ head: FIRST, to: HEAD, movesAt });

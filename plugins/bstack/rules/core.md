@@ -12,7 +12,7 @@ Change
 - Name the data shape before writing logic: a model, a table or a registry beats a chain of branches.
 - Make the smallest change the evidence supports. Delete before adding. Revert what only "might help".
 - A comment that explains your own code means rename or extract instead.
-- One pull request is one change, except look-and-feel tweaks (`bstack:mode`) and small related tickets, each claimed, quoted and closed; a higher-risk one gets its own. Push when it is ready to be judged.
+- One pull request is one change, except look-and-feel tweaks (`bstack:mode`) and small related tickets, each claimed and closed; a higher-risk one gets its own. Push when it is ready to be judged.
 - Never weaken a check to get green: no deleted or skipped tests, no new suppressions, no loosened CI, unless that is the task and the PR says why.
 - Temp files go in a folder of your own (`mktemp -d`).
 

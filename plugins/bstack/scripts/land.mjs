@@ -33,6 +33,7 @@ import { UNCOUNTED_STATUS, askGate, askGateInTurn, patiently, settled, squash, u
 import { ciState, commentText, diffReader, judgedResults, openFail, ownerOkToLooser, whyLooser } from './lib/merge-gate.mjs';
 import { mergeLock } from './lib/merge-lock.mjs';
 import { firstLine } from './lib/pending.mjs';
+import { closedBy, readBody } from './lib/pr-text.mjs';
 import { postedOn } from './lib/rounds.mjs';
 import { ROUND_CAP, blockingRounds, blocks, commentsBy, orchestratorOkFor, newestOn, ownerOkBody, ownerOkFor, ownerWordsOn, postingAccount, unprovenText } from './lib/verdicts.mjs';
 import { hasChanges, worktreesOf } from './lib/worktrees.mjs';
@@ -44,7 +45,6 @@ const SELF = fileURLToPath(import.meta.url).replace(/\\/g, '/');
 const BOUNDED_RUN = path.join(path.dirname(SELF), 'bounded-run.mjs').replace(/\\/g, '/');
 const CHECKS_SCRIPT = path.join(path.dirname(SELF), 'checks.mjs').replace(/\\/g, '/');
 const USAGE = 'usage: land.mjs [--body <file>] [--title "<title>"] [--base <branch>] [--owner-said "<words>"] | land.mjs wait <pr> <head> | land.mjs clean <pr>';
-const CLOSES = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+((?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)\b/gi;
 const RUN_NOTE = /^running on (\S+) as ([0-9a-f]{8})/;
 const LOST_AFTER_MS = 3 * 60 * 60 * 1000;
 const WAIT_MS = 60 * 60 * 1000;
@@ -92,20 +92,6 @@ export function parseArgs(argv) {
 }
 
 const linesOf = text => String(text ?? '').split(/\r?\n/);
-
-// The lines of a body outside code fences and HTML comments.
-function readBody(body) {
-  let fence = null;
-  return linesOf(String(body ?? '').replace(/<!--[\s\S]*?-->/g, '')).map(text => {
-    const mark = /^\s*(`{3,}|~{3,})/.exec(text)?.[1];
-    const fenced = Boolean(fence || mark);
-    if (!fence) fence = mark ?? null;
-    else if (mark?.startsWith(fence)) fence = null;
-    return { text, fenced };
-  });
-}
-
-const closedBy = body => readBody(body).filter(line => !line.fenced).flatMap(({ text }) => [...text.replace(/`[^`]*`/g, '').matchAll(CLOSES)].map(m => m[1]));
 
 export function withClosesKept(body, before) {
   const named = new Set(closedBy(body));
@@ -473,21 +459,24 @@ async function freshBase(ctx, opts, deps) {
 
 const ticketName = (url, repo) => { const [, home, number] = TICKET.exec(url); return `${home === repo ? '' : home}#${number}`; };
 
-// The change record with the tickets GitHub closes at the merge, and the parent of each as its spec.
-function squashBody({ repo, pr, record }, { gh }) {
-  const tickets = JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', 'closingIssuesReferences'])).closingIssuesReferences.map(t => t.url);
+// The squash commit. Its subject is the PR title with the number, as GitHub writes it for a PR of several commits: for one
+// commit GitHub would take that commit's title (#966). Its body is the change record with the tickets GitHub closes at the
+// merge, and the parent of each as its spec.
+function squashCommit({ repo, pr, record }, { gh }) {
+  const { title, closingIssuesReferences } = JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', 'title,closingIssuesReferences']));
+  const tickets = closingIssuesReferences.map(t => t.url);
   const parents = tickets.map(url => JSON.parse(gh(['issue', 'view', url, '--json', 'parent'])).parent?.url).filter(Boolean);
-  return commitBody(record, { specs: parents.map(url => ticketName(url, repo)), closes: tickets.map(url => ticketName(url, repo)) });
+  return { subject: `${title} (#${pr})`, body: commitBody(record, { specs: parents.map(url => ticketName(url, repo)), closes: tickets.map(url => ticketName(url, repo)) }) };
 }
 
 async function merge(ctx, opts, deps) {
   if (whyStale(ctx, deps)) return freshBase(ctx, opts, deps);
   needCleanTree(deps);
-  const body = squashBody(ctx, deps);
+  const commit = squashCommit(ctx, deps);
   const { reason, busy, held, posted, warning } = await askGateInTurn(ctx, deps);
   const warned = warning ? { warning } : {};
   if (busy) return { state: 'other-merge-running', next: 'wait', ...inBackground(AGAIN, reason), ...factsOf(ctx) };
-  const refused = reason ?? (held ? squash({ ...ctx, body }, held, deps, posted) : null);
+  const refused = reason ?? (held ? squash({ ...ctx, ...commit }, held, deps, posted) : null);
   if (refused) {
     fetchBase(ctx.baseName, deps);
     if (whyStale(ctx, deps)) return freshBase(ctx, opts, deps);

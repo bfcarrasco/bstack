@@ -10,6 +10,7 @@ import { isMain } from './lib/is-main.mjs';
 import { sameChange } from './lib/carry.mjs';
 import { ciState, diffReader } from './lib/merge-gate.mjs';
 import { firstLine, transient } from './lib/pending.mjs';
+import { issueUrl, partOf } from './lib/pr-text.mjs';
 import { postedFindings, postedReports } from './lib/rounds.mjs';
 import { readFindings } from './lib/verdicts.mjs';
 import { DIFF_PREFIXES, WEAKENED, gatePlan, parseDiff, riskTier, tierZeroDocs } from './risk-tier.mjs';
@@ -53,13 +54,19 @@ function readIssue({ url }, gh) {
   }
 }
 
-function issueSections(issue) {
-  if (issue.unread) return [{ title: `Closes ${issue.url}`, text: `could not be read: ${issue.unread}` }];
+const issueSections = relation => issue => {
+  if (issue.unread) return [{ title: `${relation} ${issue.url}`, text: `could not be read: ${issue.unread}` }];
   const comments = issue.comments.map(c => `--- ${c.author?.login ?? 'unknown'}, ${c.createdAt}:\n${c.body}`);
   return [
-    { title: `Closes ${issue.url} (${issue.state}): ${issue.title}`, text: issue.body || '(no body)' },
+    { title: `${relation} ${issue.url} (${issue.state}): ${issue.title}`, text: issue.body || '(no body)' },
     ...(comments.length ? [{ title: `Comments on ${issue.url}`, text: comments.join('\n') }] : []),
   ];
+};
+
+// The issues the PR text names as `Part of` and does not close.
+function partOfIssues(pr, repo, gh) {
+  const closed = new Set(pr.closingIssuesReferences.map(issue => issue.url));
+  return [...new Set(partOf(pr.body).map(ref => issueUrl(ref, repo)))].filter(url => !closed.has(url)).map(url => readIssue({ url }, gh));
 }
 
 function fileLines(pr, files, diff, git) {
@@ -164,7 +171,8 @@ export function packet({ number, repo, cwd }, deps) {
 
   const diff = readDiff(pr, gh, git);
   const files = jsonLines(gh(['api', '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`, '--jq', FILE_LINES]));
-  const issues = pr.closingIssuesReferences.map(issue => readIssue(issue, gh));
+  const closes = pr.closingIssuesReferences.map(issue => readIssue(issue, gh)).flatMap(issueSections('Closes'));
+  const parts = partOfIssues(pr, repo, gh).flatMap(issueSections('Part of'));
   const reports = postedReports(pr, repo, gh);
   const rounds = roundLines(reports, head, diffReader(pr, repo, gh), diff);
   const { headRefOid: now } = JSON.parse(gh(['pr', 'view', number, '-R', repo, '--json', 'headRefOid']));
@@ -185,7 +193,8 @@ export function packet({ number, repo, cwd }, deps) {
       ].join('\n'),
     },
     { title: 'PR body', text: pr.body || '(empty)' },
-    ...(issues.length ? issues.flatMap(issueSections) : [{ title: 'Closes', text: 'no issue: the Request in the PR body is the contract' }]),
+    ...(closes.length ? closes : [{ title: 'Closes', text: `no issue: the Request in the PR body is the contract${parts.length ? ', with what it claims of each issue it is part of' : ''}` }]),
+    ...parts,
     { title: 'Checks on the head', text: listed(checkLines(pr.statusCheckRollup)) },
     { title: 'Weakened checks', text: listed(weakenedChecks(diff, p => git(['show', `${head}:${p}`]))) },
     ...(changesSafetyChecks(diff) ? [{ title: 'Does it loosen a check?', text: LOOSENS_QUESTION }] : []),
