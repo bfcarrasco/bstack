@@ -46,6 +46,7 @@ The commands you may want to run yourself are in `plugins/bstack/scripts/`; the 
 | `land.mjs` | Takes a committed branch to a merged PR and says what comes next. |
 | `checks.mjs` | Runs the repo's checks and posts the result on the PR. |
 | `risk-tier.mjs` | Prints the risk tier of a change, with the reasons. |
+| `changes.mjs` | Lists what changed in a period, or shows one change, from the change records in git. |
 | `tracker.mjs` | Lists the next ticket and what is in flight, and creates the labels. |
 | `fast-lane-batch.mjs` | Lists the merged PRs no judge has seen yet, and files what the batch finds. |
 | `install-status.mjs` | Says whether an install is behind `main`, and how to update it. |
