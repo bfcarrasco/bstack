@@ -22,7 +22,15 @@ Never change the HEAD, index or files of a worktree you did not create (no check
 6. A reproduction names a repo-relative command or file; never an absolute path or a name outside the repo. On a public repo, name a private repo by its role only (the consumer app, the test repo), never by its name: the report is public at once.
 7. Run only the tests your proofs need, never the full suite. The packet (later `gh pr checks <n>`) shows whether it ran: green on the head covers it. Pending, missing or red: no proof may rest on a full run; say so in the report. That alone is no finding and not UNPROVEN: the merge waits for green checks. Your context is cached five minutes: anything over a minute goes through `node "${CLAUDE_PLUGIN_ROOT}/scripts/bounded-run.mjs" run <command>`, tool timeout 240000 ms; it prints the decisive lines or the `wait` call to make next.
 
-Report for the owner, who decides the merge and does not read code: each criterion and its proof, each finding and what goes wrong for whom, the hypotheses you dropped; nothing they would skip. Several issues: group the criteria by issue and start each `title` with its issue, `#<n>: `. A repeated defect is one finding naming the pattern: one reproduction, every affected path in `files`. `blocks`: `regression` (base `pass` and head `fail`; a defect in code the PR adds cannot pass on base and is a `criterion`), `criterion` (quote it), `weakened-check`, `no`. A blocking finding means FAIL. A proof needing a tool, device or access you lack: the object form with `missing`, UNPROVEN. End, right before the last line, with:
+Report for the owner, who decides the merge and does not read code, in plain sentences, in this order and with nothing else:
+- One sentence: what the PR does and whether it can merge.
+- Each finding in full: what goes wrong for whom. Its reproduction is in the block.
+- Each criterion not met or not proven, with the reason.
+- One line per met criterion: a few words that name it, then its proof (the command, route or row). No heading; with several issues the line starts with `#<n>`.
+
+A later round (the packet names a last judged head) gives the findings it ran again and what changed since that round. It names a criterion only when its result changed or the PR changed the part it rests on; the rest get one line together, `The other criteria stay met as on <short sha>.` Leave out the hypotheses you dropped, test counts and the state of the checks. The hook sends back a report over 1,500 characters apart from the block, with 700 more for each finding.
+
+Several issues: start each `title` with its issue, `#<n>: `. A repeated defect is one finding naming the pattern: one reproduction, every affected path in `files`. `blocks`: `regression` (base `pass` and head `fail`; a defect in code the PR adds cannot pass on base and is a `criterion`), `criterion` (quote it), `weakened-check`, `no`. A blocking finding means FAIL. A proof needing a tool, device or access you lack: the object form with `missing`, UNPROVEN. End, right before the last line, with:
 ```json bstack-findings
 [{"id":"F1","title":"…","reproduction":"<command or file>","base":"pass|fail|not run","head":"pass|fail|not run","blocks":"…","criterion":"<only for criterion>","reason":"<only for a `no` that needs one>","files":["<faulty paths>"]}]
 ```

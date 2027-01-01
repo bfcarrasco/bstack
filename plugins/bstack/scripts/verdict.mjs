@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { BLOCKS_VALUES, FINDINGS_TAG, COMMENT_LIMIT, OUTCOME_VALUES, commentBody, computeResult, disagreements, isJudge, unprovenText, parseReport, prRefs, readFindings, reasonedNote, statusArgs } from './lib/verdicts.mjs';
+import { BLOCKS_VALUES, FINDINGS_TAG, COMMENT_LIMIT, OUTCOME_VALUES, commentBody, computeResult, disagreements, hideArgs, isJudge, unprovenText, parseReport, prRefs, readFindings, reasonedNote, shownVerdicts, statusArgs, tooLong } from './lib/verdicts.mjs';
 import { isHandback, reportTexts } from './transcripts.mjs';
 import { firstLine, repoOfUrl, transient } from './lib/pending.mjs';
 import { prMergeInChain } from './lib/carry.mjs';
@@ -266,13 +266,13 @@ export function handbackCheck(input, gh, names = loadPatterns()) {
   const entries = file && fs.existsSync(file) ? readTranscript(file) : null;
   const out = readVerdict({ agentType, texts: [message, ...reportTexts(entries ?? [])], prompt: promptText(entries ?? []), cwd: input.cwd, names }, gh);
   const { posted, problems = [] } = out.disagree ?? {};
-  const sendBack = out.sendBack ?? out.lost?.slice(1) ?? (problems.length ? [problems.join(' '), 'The hook posts the result the findings block gives.'] : null);
+  const sendBack = out.sendBack ?? out.lost?.slice(1) ?? (problems.length ? [problems.join(' '), 'The hook posts the result the findings block gives.'] : out.shorten ?? null);
   if (sendBack && entries && sentBackBefore(entries) < HANDBACK_RETRIES) {
     return handbackDecision({ permissionDecision: 'deny', permissionDecisionReason: `${SENT_BACK} ${sendBack.join(' ')}\nThen call SubagentHandback again with the whole report.` });
   }
   const pr = promptedPr(entries ?? []);
-  const { unposted } = out.sendBack || out.lost ? { unposted: nothingPosted(out.lost?.[0] ?? pr, sendBack[0], agentType) } : postVerdict(out, agentType, input.cwd, gh);
-  const notes = [unposted ?? (problems.length ? `bstack: the hook posts ${posted} for ${pr}, not the result line above. ${sendBack[0]}` : ''), out.note].filter(Boolean);
+  const { unposted, unhidden } = out.sendBack || out.lost ? { unposted: nothingPosted(out.lost?.[0] ?? pr, sendBack[0], agentType) } : postVerdict(out, agentType, input.cwd, gh);
+  const notes = [unposted ?? (problems.length ? `bstack: the hook posts ${posted} for ${pr}, not the result line above. ${sendBack[0]}` : ''), unhidden, out.note].filter(Boolean);
   return notes.length ? handbackDecision({ permissionDecision: 'allow', updatedInput: { ...input.tool_input, message: `${message}\n\n${notes.join(' ')}` } }) : null;
 }
 
@@ -280,12 +280,14 @@ const nothingPosted = (where, why, agentType) => `bstack: nothing was posted for
 
 // The checks a judge report passes before it is posted. texts: what the judge wrote, newest first; the newest with a result
 // line is the report. Returns { sendBack: [problem, ask] } or { lost: [where, problem, ask] } when it cannot be posted,
-// { unread } when GitHub did not answer, {} when the same comment is already on the PR, or { post }.
+// { unread } when GitHub did not answer, {} when the same comment is already on the PR, or { post }. shorten: what to tell a
+// judge whose report is longer than its form allows; it is asked while it can still answer, and the report is posted after that.
 function readVerdict({ agentType, texts: written, prompt = '', cwd, names = NO_NAMES }, gh) {
   const texts = written.map(text => withoutMachinePaths(text));
   const read = readReport(agentType, texts);
   if (read.sendBack) return read;
   const disagree = disagreements(read.report, read.judged);
+  const shorten = tooLong(read.report.body, readFindings(read.report.body).findings.length)?.concat('End with the block and the result line again.');
   const repo = repoFor(read.report.pr, [...texts, prompt]);
   const { pr, lost, unread } = judgedPr(read.report, repo, cwd, gh);
   if (unread) return { unread: repo ? `PR ${read.report.pr} in ${repo}` : `PR ${read.report.pr}`, disagree };
@@ -303,7 +305,7 @@ function readVerdict({ agentType, texts: written, prompt = '', cwd, names = NO_N
   const body = commentBody(result, report.sha, text);
   if (body.length > COMMENT_LIMIT) return { sendBack: [`The report makes a comment of ${body.length} characters, and GitHub takes ${COMMENT_LIMIT}.`, 'Shorten it, keep every blocking finding, and end with the block and the result line again.'] };
   if ((pr.comments ?? []).some(c => String(c.body ?? '').trim() === body.trim())) return { disagree, note };
-  return { post: { pr: pr.url, repo, body, sha: report.sha, head: pr.headRefOid, result }, disagree, note };
+  return { post: { pr: pr.url, repo, body, sha: report.sha, head: pr.headRefOid, result, older: shownVerdicts(pr.comments) }, disagree, note, shorten };
 }
 
 // What readVerdict returns for a judge that stopped, or { block: reason } for the agent, or { warn } when it was asked before.
@@ -312,9 +314,10 @@ export function handle(input, gh, read = readTranscript, names = NO_NAMES) {
   const entries = read(input.agent_transcript_path);
   const out = readVerdict({ agentType: input.agent_type, texts: stopTexts(input, entries), prompt: promptText(entries), cwd: input.cwd, names }, gh);
   const [where, problem, ask] = out.lost ?? (out.sendBack ? [promptedPr(entries), ...out.sendBack] : []);
-  if (!problem) return out;
   // After a hand-back the run is over: a block reaches the agent only if someone resumes it.
-  return !input.stop_hook_active && !endsWithHandback(entries) ? { block: `${problem} ${ask}` } : { warn: nothingPosted(where, problem, input.agent_type) };
+  const canAsk = !input.stop_hook_active && !endsWithHandback(entries);
+  if (!problem) return out.shorten && canAsk ? { block: out.shorten.join(' ') } : out;
+  return canAsk ? { block: `${problem} ${ask}` } : { warn: nothingPosted(where, problem, input.agent_type) };
 }
 
 // The judged PR as GitHub has it, { lost: [where, problem, ask] } when no verdict can be posted for
@@ -387,12 +390,19 @@ function postVerdict({ post, unread }, agentType, cwd, gh) {
   let commentUrl;
   try { commentUrl = String(gh(cwd, commentArgs(post), post.body) ?? '').trim(); }
   catch (e) { return { unposted: nothingPosted(pr, `${failureText('comment', e)}.`, agentType) }; }
+  const unhidden = hideOlder(post.older, cwd, gh);
   try { gh(cwd, statusArgs(pr, sha, result, { commentUrl })); }
   catch (e) {
     const left = result.result === 'FAIL' ? 'The FAIL in it still blocks the merge: fix it.' : `The merge gate does not read it: run a fresh ${agentType} agent for it.`;
     return { unposted: `bstack: only the comment was posted for ${pr}. ${failureText('status', e)}. ${left}` };
   }
-  return { posted: pr };
+  return { posted: pr, unhidden };
+}
+
+// Hides the older verdict comments. Returns what to say about those GitHub did not hide, which stay shown and count as before.
+function hideOlder(ids = [], cwd, gh) {
+  const failed = ids.flatMap(id => { try { gh(cwd, hideArgs(id)); return []; } catch (e) { return [firstLine(e)]; } });
+  return failed.length ? `bstack: ${failed.length} older verdict${failed.length === 1 ? '' : 's'} could not be hidden as outdated (${failed[0]}).` : '';
 }
 
 // A session sees only the last message of the judge it started, so the judge says what the hook cannot.
@@ -413,9 +423,9 @@ export function deliver(input, { gh, read = readSettled, names = loadPatterns() 
   if (textOf(entries.findLast(e => e.type === 'user' && textOf(e))).includes(TELL)) return null;
   const out = handled(input, gh, entries, names);
   if (out.block) return { decision: 'block', reason: out.block };
-  const { posted, unposted } = out.warn ? { unposted: out.warn } : postVerdict(out, input.agent_type, input.cwd, gh);
+  const { posted, unposted, unhidden } = out.warn ? { unposted: out.warn } : postVerdict(out, input.agent_type, input.cwd, gh);
   if (unposted && !endsWithHandback(entries)) return { decision: 'block', reason: `${unposted}\n${TELL}` };
-  const said = [unposted ?? (posted ? `bstack: verdict posted on ${posted}` : ''), out.note].filter(Boolean).join(' ');
+  const said = [unposted ?? (posted ? `bstack: verdict posted on ${posted}` : ''), unhidden, out.note].filter(Boolean).join(' ');
   return said && (posted || unposted) ? { systemMessage: said } : null;
 }
 

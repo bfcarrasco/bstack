@@ -18,7 +18,7 @@ The prompt gives `owner/repo`, a report path and the bstack scripts folder (`<sc
 5. A finding already in the PR's `filed` list: set `issue` to its number. A new defect on a PR with filed issues: `"issue": null`.
 6. A proof you cannot run (a tool, device or access is missing): that PR is UNPROVEN, the others are still judged.
 
-Write the report to the given path: per PR what you proved and how, then this block, `[]` when there is nothing, then one line per PR:
+Write the report to the given path, in the form of a judge's report: one line per PR naming what you proved and the proof, and nothing more on what held; each finding in full in this block, `[]` when there is nothing; then one result line per PR. The `file` command refuses a report over 1,500 characters apart from the block, with 300 more for each further PR and 700 for each finding:
 ```json bstack-findings
 [{"id":"F1","pr":12,"title":"…","harm":"<what goes wrong for whom>","reproduction":"<commands that run as written in a fresh clone of the default branch>","base":"pass|fail|not run","merge":"pass|fail|not run","head":"pass|fail|not run","blocks":"regression|criterion|weakened-check|no","criterion":"<quoted, only for criterion>","files":["<faulty paths>"]}]
 ```

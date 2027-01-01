@@ -93,6 +93,24 @@ export function readFindings(text) {
   return { findings, missing: wrapped && filled(value.missing) ? value.missing : null, ...(wrapped && value.loosens ? { loosens: value.loosens } : {}) };
 }
 
+// How long a report may be apart from its findings block (#962): a met criterion is one line, and only a finding, or a
+// criterion that is not met or not proven, is told in full. A batch report judges several PRs.
+export const PROSE_LIMIT = { report: 1500, finding: 700, pr: 300 };
+const spelled = n => n.toLocaleString('en-US');
+
+// Null, or what to tell a judge whose report is longer than its form allows: [problem, ask].
+export function tooLong(body, findings, prs = 1) {
+  const text = String(body ?? '');
+  const block = [...text.matchAll(FINDINGS_FENCE)].at(-1);
+  const prose = (block ? `${text.slice(0, block.index)}${text.slice(block.index + block[0].length)}` : text).trim().length;
+  const limit = PROSE_LIMIT.report + PROSE_LIMIT.finding * findings + PROSE_LIMIT.pr * (prs - 1);
+  if (prose <= limit) return null;
+  return [
+    `The report is ${spelled(prose)} characters apart from the findings block, and its form allows ${spelled(limit)}: ${spelled(PROSE_LIMIT.report)}, and ${PROSE_LIMIT.finding} more for each finding${prs > 1 ? `, ${PROSE_LIMIT.pr} for each further PR` : ''}.`,
+    'Keep the verdict sentence, each finding, and each criterion not met or not proven with its reason. A met criterion is one line naming its proof. Leave out what an earlier round passed on a part that did not change.',
+  ];
+}
+
 // A regression labelled `no` blocks unless the judge gives a reason: the measured failure is a judge
 // naming one and calling it non-blocking.
 const regressed = f => f.base === 'pass' && f.head === 'fail';
@@ -143,6 +161,12 @@ const STATUS_DESCRIPTION = 140;
 export const commentBody = (result, sha, report) => `${TAG}\nbstack-judge: ${resultText(result)} sha=${sha}\n\n${report}\n`;
 // GitHub refuses a longer comment.
 export const COMMENT_LIMIT = 65536;
+
+// A verdict on an older head is hidden as outdated once a newer one is posted (#962). GitHub still gives a hidden comment
+// to every reader, so which verdict counts does not change (docs/adr/0001). `comments` are those of `gh pr view`: the ids
+// of the judge comments this account wrote that are still shown.
+export const shownVerdicts = comments => (comments ?? []).filter(c => c.viewerDidAuthor && !c.isMinimized && c.id && commentResult(c)).map(c => c.id);
+export const hideArgs = id => ['api', 'graphql', '-f', 'query=mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: OUTDATED}) { minimizedComment { isMinimized } } }', '-f', `id=${id}`];
 
 // Each result is also a commit status on the judged head, beside bstack/checks.
 export const JUDGE_CONTEXT = 'bstack/judge';
