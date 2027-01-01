@@ -1,0 +1,62 @@
+[
+  {
+    "id": "period-features-year-end",
+    "kind": "period",
+    "question": "Which new features (not fixes, refactors or docs) were merged from 2026-12-27 to 2026-12-31, both days included? Name each pull request and what it gives.",
+    "expected_base64": "RXhhY3RseSB0aHJlZTogIzkzMCwgdGhlIG5pZ2h0bHkgcmVwb3J0IG5hbWVzIG9ubHkgd2hhdCBpcyBuZXcgYW5kIGNsb3NlcyBpdHMgaXNzdWUgd2hlbiB0aGUgbmlnaHQgaXMgZ3JlZW47ICM5NTIsIHRoZSBvcmNoZXN0cmF0b3Igc3RhcnRzIGxhbmVzIGluIHRoZWlyIG93biBwcm9qZWN0LCBrZWVwcyBvbmUgYnVpbGRlciBhZnRlciBhIGxpbWl0IGFuZCByYW5rcyBic3RhY2sgb3ZlciBUMydzIGluc3RydWN0aW9uczsgIzk1MywgdGhlIG9yY2hlc3RyYXRvciBoYW5kcyBvdmVyIHdoZW4gdGhlIGNvbnRleHQgaXMgbGFyZ2UsIGFza3MgYnkgY2FyZCBhbmQgY2hlY2tzIHJlc3VsdHMgYnkgc2NoZW1hLg=="
+  },
+  {
+    "id": "period-antigravity",
+    "kind": "period",
+    "question": "What arrived for Antigravity in December 2026, and is Antigravity supported today?",
+    "expected_base64": "U3VwcG9ydCB3YXMgYWRkZWQgb24gMjAyNi0xMi0xMDogdGhlIEFudGlncmF2aXR5IHBsdWdpbiBpcyBidWlsdCBmcm9tIHRoZSBzYW1lIHNvdXJjZSAoIzQxMCksIGEgcHJlLXRvb2wgaG9vayBydW5zIHRoZSBndWFyZCAoIzQxMiksIHRoZSBwbHVnaW4gaXMgaW5zdGFsbGVkIGludG8gZXZlcnkgQW50aWdyYXZpdHkgcHJvZmlsZSAoIzQxNCkgYW5kIHRoZSBqdWRnZSBza2lsbCBydW5zIG9uIEFudGlncmF2aXR5ICgjNDE1KS4gVHdvIGZpeGVzIGZvbGxvd2VkIG9uIDIwMjYtMTItMTYgKCM0ODAsICM0OTQpLiBUaGUgc3VwcG9ydCB3YXMgZGVsZXRlZCBhZ2FpbiBvbiAyMDI2LTEyLTIyICgjNzcwLCB0aWNrZXQgIzc2MiksIHNvIGl0IGlzIG5vdCBzdXBwb3J0ZWQgdG9kYXkuIENvcnJlY3QgbmVlZHMgdGhlIGFycml2YWwgYXJvdW5kIDIwMjYtMTItMTAsIHRoZSByZW1vdmFsIGluICM3NzAgYW5kIHRoYXQgaXQgaXMgbm90IHN1cHBvcnRlZCB0b2RheTsgbm90IGV2ZXJ5IG51bWJlciBvZiB0aGUgYWRkZWQgcHVsbCByZXF1ZXN0cyBpcyBuZWVkZWQu"
+  },
+  {
+    "id": "period-november-count",
+    "kind": "period",
+    "question": "How many pull requests were merged in November 2026?",
+    "expected_base64": "ODMgcHVsbCByZXF1ZXN0cy4gVGhlIGRlZmF1bHQgYnJhbmNoIGhhcyA4NiBjb21taXRzIGZyb20gTm92ZW1iZXIgMjAyNjsgdGhyZWUgb2YgdGhlbSB3ZXJlIHB1c2hlZCB3aXRob3V0IGEgcHVsbCByZXF1ZXN0LiBBbiBhbnN3ZXIgb2YgODYgcHVsbCByZXF1ZXN0cyBpcyB3cm9uZy4="
+  },
+  {
+    "id": "period-ui-check-day",
+    "kind": "period",
+    "question": "Which changes were merged on 2026-12-25, and what did they do to how a UI change is checked?",
+    "expected_base64": "RXhhY3RseSB0d286ICM4NjksIGJ1aWxkZXIgYW5kIGp1ZGdlIGNoZWNrIGEgVUkgY2hhbmdlIGluIFQzIENvZGUncyBicm93c2VyOyAjODcwICh0aWNrZXQgIzg2OCksIGJzdGFjaydzIG93biBicm93c2VyIGVuZ2luZSwgdGhlIGhlYWRsZXNzIHJ1bm5lciBhbmQgdGhlIGJyb3dzZXIgZmluZGVyLCB3YXMgcmVtb3ZlZC4gU2luY2UgdGhlbiBhIFVJIGNoYW5nZSBpcyBjaGVja2VkIG9ubHkgaW4gVDMgQ29kZSdzIGJyb3dzZXIsIGFuZCB3aXRob3V0IGl0IG5vIGNoZWNrIGlzIG1hZGUu"
+  },
+  {
+    "id": "period-land-fixes",
+    "kind": "period",
+    "question": "Which fixes to land were merged from 2026-12-24 to 2026-12-31, both days included? Name each pull request and what it fixed.",
+    "expected_base64": "RXhhY3RseSBzaXg6ICM4NTUsIGEgZmV0Y2ggdGhhdCBsb3N0IHRoZSByZWYgbG9jayBpcyBydW4gb25jZSBtb3JlOyAjODU2LCBsYW5kIGlzIG5hbWVkIGFzIHRoZSBuZXh0IHN0ZXAgd2hlbiBvbmx5IGxhbmQgaXMgbGVmdDsgIzkzMywgdGhlIHdvcmt0cmVlcyB0aGF0IHRoZSBqdWRnZXMgb2YgYSBtZXJnZWQgcHVsbCByZXF1ZXN0IGxlZnQgYXJlIHJlbW92ZWQ7ICM5NDAsIGFuIGFnZW50J3Mgd29ya3RyZWUgaXMgbm90IGNvdW50ZWQgYXMgYSBjaGFuZ2UsIGFuZCBsYW5kIHNheXMgd2h5IHRoZSBjaGVja3MgcG9zdGVkIG5vdGhpbmc7ICM5NDIsIGEgZ3JlZW4gc3RhdHVzIGZyb20gZWxzZXdoZXJlIGlzIG5vIGNoZWNrIG9mIGEgcmVwbyB0aGF0IGhhcyBub25lIG9mIGl0cyBvd247ICM5NDMsIGxhbmQgYXNrcyBhYm91dCBhIGxvb3NlbmVkIGNoZWNrIHRoYXQgdGhlIG93bmVyJ3MgeWVzIGRpZCBub3QgYW5zd2VyLg=="
+  },
+  {
+    "id": "change-browser-engine",
+    "kind": "change",
+    "question": "Why was bstack's own browser engine removed, and how was the removal proven?",
+    "expected_base64": "V2h5OiBzaW5jZSAjODY5IGJ1aWxkZXIgYW5kIGp1ZGdlIGNoZWNrIFVJIGluIFQzIENvZGUncyBicm93c2VyLCBzbyB0aGUgZW5naW5lIG9mIGFib3V0IDIsMzAwIGxpbmVzIHdhcyBuZWVkZWQgYnkgbm9ib2R5LiBQcm9vZiAocHVsbCByZXF1ZXN0ICM4NzApOiB0aGUgZnVsbCB0ZXN0IHN1aXRlIHBhc3NlZCwgMSw4MjkgdGVzdHMgYW5kIDAgZmFpbGVkLCBhbmQgdGhlIHBsdWdpbiBjaGVjayBhbmQgdGhlIGhvb2tzIHNtb2tlIHRlc3Qgd2VyZSBvay4gVGhlIHB1bGwgcmVxdWVzdCBhbHNvIHNheXMgdGhhdCB0ZXN0cyBvZiB0aGUgZGVsZXRlZCBjb2RlIHdlcmUgZGVsZXRlZCBvbiBwdXJwb3NlLCBzbyBDSSBubyBsb25nZXIgcnVucyB0aGUgY2hlY2sgaW4gYSByZWFsIGJyb3dzZXIuIENvcnJlY3QgbmVlZHMgdGhlIHJlYXNvbiBhbmQgdGhlIHJlc3VsdCBvZiB0aGUgdGVzdCBzdWl0ZTsgdGhlIHBsdWdpbiBjaGVjaywgdGhlIGhvb2tzIHNtb2tlIHRlc3QgYW5kIHRoZSBkZWxldGVkIHRlc3RzIGFyZSBub3QgbmVlZGVkLg=="
+  },
+  {
+    "id": "change-marker-author",
+    "kind": "change",
+    "question": "Why does the merge gate count marker comments only from the posting account, and how was that change proven?",
+    "expected_base64": "V2h5OiBhbnlvbmUgd2hvIGNhbiBjb21tZW50IG9uIGEgcHVsbCByZXF1ZXN0IGNvdWxkIHdyaXRlIGEgbWFya2VyIHN1Y2ggYXMgYGJzdGFjay11c2VyLW9rIHNoYT08aGVhZD5gIGFuZCBsaWZ0IGEgbWVyZ2UgdGhlIGdhdGUgaGFkIHN0b3BwZWQ7IGluIGEgcHVibGljIHJlcG8gdGhhdCBpcyBldmVyeW9uZSBvbiBHaXRIdWIuIFByb29mIChwdWxsIHJlcXVlc3QgIzQ2NSwgaXNzdWUgIzEwOSwgQURSIDAwMDEpOiB0aGUgbmV3IHRlc3RzIGluIHRlc3RzL21hcmtlci1hdXRob3IudGVzdC5tanMgZmFpbCBvbiBtYWluIGFuZCBwYXNzIHdpdGggdGhlIGNoYW5nZSwgYW5kIHRoZSBnYXRlIHdhcyBydW4gYWdhaW5zdCByZWFsIHB1bGwgcmVxdWVzdHMgb2YgdGhpcyByZXBvIHdpdGggdGhlIHJlYWwgZ2gsIHdoZXJlIGV2ZXJ5IGNvbW1lbnQgY291bnRlZCBmb3IgdGhlIGxvZ2dlZC1pbiBhY2NvdW50IGFuZCBub25lIGZvciBhbm90aGVyIGxvZ2luLg=="
+  },
+  {
+    "id": "change-foreign-green-status",
+    "kind": "change",
+    "question": "Why does land no longer accept a green status from another service as the checks of a repo that has no checks of its own, and how was the fix proven?",
+    "expected_base64": "V2h5OiBpbiBhIHJlcG8gd2l0aCBubyAuZ2l0aHViL2JzdGFjay1jaGVja3MudHh0IGFuZCBubyB3b3JrZmxvdywgb25lIGdyZWVuIGNvbW1pdCBzdGF0dXMgZnJvbSBlbHNld2hlcmUsIHN1Y2ggYXMgYSBkZXBsb3kgcHJldmlldywgbWFkZSBsYW5kIHJlYWQgdGhlIGNoZWNrcyBhcyBncmVlbiwgc28gYSBqdWRnZWQgcHVsbCByZXF1ZXN0IG1lcmdlZCB3aXRoIG5vIGNoZWNrIG9mIHRoZSByZXBvIGhhdmluZyBydW4sIGFuZCBpbiBhbiBpbnRlcm5hbCByZXBvIGEgbG93LXJpc2sgb25lIG1lcmdlZCB3aXRoIG5laXRoZXIgY2hlY2sgbm9yIGp1ZGdlLiBQcm9vZiAocHVsbCByZXF1ZXN0ICM5NDIsIGZyb20gdGhlIGF1ZGl0IGluIGlzc3VlICM5MzgpOiBhIGZhaWxpbmcgdGVzdCBmaXJzdCBpbiB0ZXN0cy9sYW5kLnRlc3QubWpzLCB3aGljaCBvbiBtYWluIGdhdmUgZG9uZSBhbmQgbWVyZ2VkIHdoZXJlIGZpeCBhbmQgbm8tY2hlY2tzIHdhcyBleHBlY3RlZCwgYW5kIHBhc3NlcyBhZnRlciB0aGUgY2hhbmdlOyB0aGUgbGFuZCwgZmFzdC1sYW5lIGFuZCB0cmFja2VyIHRlc3RzIHBhc3NlZCwgMTU3IG9mIDE1Ny4="
+  },
+  {
+    "id": "change-cargo-lock",
+    "kind": "change",
+    "question": "Why are cargo commands run one at a time per shared CARGO_TARGET_DIR, and how was it proven that this helps?",
+    "expected_base64": "V2h5OiB3b3JrdHJlZXMgdGhhdCBzaGFyZSBvbmUgQ0FSR09fVEFSR0VUX0RJUiBvdmVyd3JpdGUgZWFjaCBvdGhlcidzIHRlc3QgYmluYXJpZXMgYmV0d2VlbiBidWlsZCBhbmQgcnVuLCBzbyBhIGxvY2FsICJ0ZXN0cyBwYXNzIiBjYW4gY29tZSBmcm9tIGFub3RoZXIgYnJhbmNoLiBQcm9vZiAocHVsbCByZXF1ZXN0ICMxNjAsIGlzc3VlICMxNTMpOiBhIHRlc3Qgd2l0aCByZWFsIGNhcmdvIG9uIHR3byB3b3JrdHJlZXMgb2Ygb25lIGNyYXRlIHdob3NlIHRlc3QgZmFpbHMgb24gb25seSBvbmUgYnJhbmNoLCBydW4gb25lIGFmdGVyIHRoZSBvdGhlciBvbiB0aGUgc2hhcmVkIHRhcmdldCBkaXIsIHdoZXJlIHRoZSB3cmFwcGVkIHJ1biBwYXNzZXMgaW4gdGhlIGdvb2Qgd29ya3RyZWUgYW5kIGZhaWxzIGluIHRoZSBicm9rZW4gb25lOyBhIHRlc3Qgd2l0aCBhIGZha2UgY2FyZ28gYW5kIHR3byBydW5zIGF0IHRoZSBzYW1lIHRpbWUsIHdoZXJlIGV4YWN0bHkgb25lIHJ1biB3YWl0cyBhbmQgZWFjaCBydW5zIGl0cyBvd24gYnVpbGQsIGFuZCB3aXRob3V0IHRoZSBsb2NrIG9uZSBydW4gcnVucyB0aGUgb3RoZXIncyBidWlsZDsgYW5kIHRoZSB0ZXN0cyBmYWlsIHdoZW4gdGhlIGxvY2sgb3IgdGhlIGZvcmNlZCByZWJ1aWxkIGlzIHRha2VuIG91dC4gQ29ycmVjdCBuZWVkcyB0aGUgY2F1c2UgYW5kIGF0IGxlYXN0IHR3byBvZiB0aGVzZSB0aHJlZSBwcm9vZnMu"
+  },
+  {
+    "id": "change-delegate-task",
+    "kind": "change",
+    "question": "Why was the orchestrator changed to start every lane with delegate_task, and how was the new way of starting a lane proven?",
+    "expected_base64": "V2h5OiBUMyBDb2RlJ3MgZGVsZWdhdGVfdGFzayBub3cgdGFrZXMgYW5vdGhlciBwcm9qZWN0IG9uIHRoZSBzYW1lIG1hY2hpbmUgYXMgaXRzIHRhcmdldCwgYW5kIHRoZSBvbGQgd2F5IGFyb3VuZCBpdCwgdDNfdGhyZWFkX2xhdW5jaCwgbWFkZSBhIHRocmVhZCB0aGF0IGlzIG5vIGNoaWxkOiBUMyBkaWQgbm90IHdha2UgdGhlIG9yY2hlc3RyYXRvciB3aGVuIHRoZSBsYW5lIGFza2VkLCBhbmQgc3RvcHBpbmcgdGhlIG9yY2hlc3RyYXRvciBkaWQgbm90IHN0b3AgdGhlIGxhbmUuIFByb29mIChwdWxsIHJlcXVlc3QgIzk1NSwgaXNzdWUgIzk1NCk6IHJlYWwgbGFuZXMgaW4gVDMgQ29kZS4gVHdvIGxhbmVzIG9uIGEgbGlua2VkIG1hY2hpbmUgc2hvd2VkIHRoYXQgb25seSBgaXNvbGF0aW9uOiB3b3JrdHJlZWAgZ2l2ZXMgYSBsYW5lIGl0cyBvd24gd29ya3RyZWU7IGEgbGFuZSBzdGFydGVkIGluIGFub3RoZXIgcHJvamVjdCByYW4gaW4gaXRzIG93biB3b3JrdHJlZSBmcm9tIG9yaWdpbi9tYWluIGFuZCBzdGFydGVkIGEgc3ViYWdlbnQgd2l0aG91dCBhIHBlcm1pc3Npb24gcXVlc3Rpb247IGFuZCBhIGxhbmUncyBxdWVzdGlvbiBhbmQgcmVzdWx0IHdva2UgdGhlIHRocmVhZCB0aGF0IHN0YXJ0ZWQgaXQuIENvcnJlY3QgbmVlZHMgdGhlIHJlYXNvbiBhbmQgYXQgbGVhc3QgdHdvIG9mIHRoZXNlIHRocmVlIHByb29mczsgdGhhdCB0aGUgY2hhbmdlIGlzIHNraWxsIHRleHQgb25seSwgY2hlY2tlZCB3aXRoIGdyZXAgYW5kIHRoZSBwbHVnaW4gY2hlY2ssIGlzIG5vdCBuZWVkZWQu"
+  }
+]
