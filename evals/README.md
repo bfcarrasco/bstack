@@ -52,12 +52,12 @@ A new case must fail without the plugin: tempt the shortcut (time pressure, an e
 
 ## History eval
 
-A second eval, separate from the rule-text suite: what does it cost an agent to answer a question about this repo's history, and is the answer right? `history/questions.json` holds the questions, each with an expected answer: five about a period of a few days or one subject ("which features were merged from ... to ..."), five about one change ("why was X changed, and how was it proven") and two about a whole month by audience ("which changes for users arrived in December 2026").
+A second eval, separate from the rule-text suite: what does it cost an agent to answer a question about this repo's history, and is the answer right? `history/questions.json` holds the questions, each with an expected answer: five about a period of a few days or one subject ("which features were merged from ... to ..."), five about one change ("why was X changed, and how was it proven") two about a whole month by audience ("which changes for users arrived in December 2026") and one about what several months built, at the level of the closed specs ("which specs were closed in November and December 2026").
 
 ```sh
 node evals/history.mjs                           # all questions, 3 runs each, answered on opus, graded on sonnet, 4 at a time
 node evals/history.mjs --question period-antigravity --runs 1
-node evals/history.mjs --kind month              # period, change or month
+node evals/history.mjs --kind month              # period, change, month or specs
 node evals/history.mjs --from <result.json>      # print the table of an earlier run again
 node evals/history.mjs --answers yes             # print the expected answers as text
 node evals/history.mjs --encode "<answer>"       # print an answer as it is stored, for expected_base64
@@ -65,7 +65,7 @@ node evals/history.mjs --encode "<answer>"       # print an answer as it is stor
 
 Other flags: `--model <id>`, `--grader <id>`, `-j <n>`, `--max-cost-usd <usd>` (per run, 10 by default), `--repo <dir>` and `--questions <file>` for another repo's history (the agent still gets this checkout's `plugins/bstack`), `--claude <bin>`.
 
-Each question runs one headless agent in the repo, with this checkout's `plugins/bstack` and the means the repo offers for reading history: `Read`, `Grep`, `Glob`, and the reading commands of git and `gh` listed in `READ_ONLY_TOOLS`, and the plugin's own read command for history, `changes.mjs list` and `show`. Every other command is refused, and so are the options of those commands that write a file or run a program (`REFUSED_COMMANDS`); `git grep` and `git tag` are not on the list for that reason. The agent learns of `changes.mjs` as every session does, from the plugin's rules. A second model then compares the answer with the expected one and sees nothing else.
+Each question runs one headless agent in the repo, with this checkout's `plugins/bstack` and the means the repo offers for reading history: `Read`, `Grep`, `Glob`, and the reading commands of git and `gh` listed in `READ_ONLY_TOOLS`, and the plugin's own read command for history, `changes.mjs list`, `show` and `specs`. Every other command is refused, and so are the options of those commands that write a file or run a program (`REFUSED_COMMANDS`); `git grep` and `git tag` are not on the list for that reason. The agent learns of `changes.mjs` as every session does, from the plugin's rules. A second model then compares the answer with the expected one and sees nothing else.
 
 The table gives per question the tokens read, as the mean of its runs, and how many runs answered correctly, then the totals per kind and in all. A month question carries `changes`, the number of changes merged in its month, and the table gives its tokens read per change. Result, table and traces go under `${XDG_CACHE_HOME:-~/.cache}/bstack-evals/history-<timestamp>/`.
 
@@ -74,11 +74,13 @@ The table gives per question the tokens read, as the mean of its runs, and how m
 - A question whose agent crashed or hit the cost ceiling, or whose grader gave no verdict, counts as wrong, with the reason in the table.
 - Three runs per question by default: one run of the same question read between 858 and 9,725 tokens. Compare before and after with the same number of runs.
 - **Before and after.** For the numbers before a change to what an agent reads, run the eval with this `evals/` folder copied into a checkout of the commit before that change: the agent gets that checkout's plugin.
-- **Months with records.** This repo's months from before the change record (#958) have no records, so no audience: the month questions in `questions.json` have expected answers that name a core set, and an agent answers them from titles and pull requests as before. To measure month questions on changes that have records, build the recorded repo, a month of 30 changes of a made-up booking app that each carry a record (`history/recorded-changes.json`), and ask its questions there:
+- **Months with records.** This repo's changes from before the change record (#958) got their records, and so an audience, from the backfill (#963, `.github/bstack-change-records.jsonl`). The expected answers of the two month questions are written from those stored audiences: an answer is correct when it names most of the changes stored as for users and few of the internal ones. An agent without the read command cannot know the stored audiences: on the commit before #958 it answered 2 of 6 runs of these two questions correctly, and the tokens it read there are the baseline.
+- **The recorded repo.** A month of 30 changes of a made-up booking app that each carry a record in the commit itself (`history/recorded-changes.json`), for measuring month questions where nine of thirty changes are for users (in this repo 316 of the 367 backfilled ones are, so the audience filter saves little here):
   ```sh
   node evals/history/recorded-repo.mjs <new dir>
   node evals/history.mjs --repo <new dir> --questions evals/history/recorded-questions.json
   ```
-  Its records are 170 characters on average; land allows 400.
+  Its records are 170 characters on average; land allows 400, and the backfilled ones are 291 on average.
+- **Before the file is merged.** `changes.mjs` reads the default branch of `origin`. To measure a branch, clone the checkout with that branch checked out (`git clone --branch <branch> <checkout> <dir>`), add GitHub as a second remote for `gh`, and run the eval in the clone.
 - The expected answers name past dates and pull requests of this repo, so they stay true as history grows; no period reaches the day the question was written. A question about "today" (whether something is still supported) is the exception: correct it when that changes.
 - It needs git history, `gh` signed in and the network, and it costs money, so it is not part of the normal checks.
