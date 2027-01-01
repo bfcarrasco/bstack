@@ -2,7 +2,7 @@
 // Asks an agent a fixed set of questions about a repo's history and prints, per question, the tokens
 // it read and whether its answer matches the expected one. The agent runs headless in the repo with
 // the repo's own plugin and read-only git and gh; a second model grades each answer. Tokens read is
-// the growth of the agent's context while it answered, less what a run that reads nothing grows by.
+// the largest context the agent reached, less the context of a run that reads one line.
 //
 //   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--question <id>] [--kind period|change]
 //                          [--repo <dir>] [--questions <file>] [--max-cost-usd <usd per question>] [--claude <bin>]
@@ -108,8 +108,8 @@ const parseLines = text => text.split('\n').filter(Boolean).flatMap(line => {
 
 const contextSize = usage => (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
 
-// How much the agent's context grew between its first request and its largest: what its tool calls
-// returned, the calls themselves, and what the harness adds once after the first request.
+// The largest context of the run. The first request is not a start to measure from: the harness
+// usually reports it without a block of about 17,000 tokens that every later request holds.
 export function readTrace(trace) {
   const events = parseLines(trace);
   const requests = new Map();
@@ -118,7 +118,7 @@ export function readTrace(trace) {
   }
   const sizes = [...requests.values()];
   const result = events.findLast(e => e.type === 'result');
-  const base = { contextGrowth: sizes.length ? Math.max(...sizes) - sizes[0] : 0, requests: sizes.length, costUsd: result?.total_cost_usd ?? 0 };
+  const base = { context: sizes.length ? Math.max(...sizes) : 0, requests: sizes.length, costUsd: result?.total_cost_usd ?? 0 };
   if (!result) return { ...base, answer: '', error: 'the agent wrote no result' };
   if (result.is_error || result.subtype !== 'success') return { ...base, answer: '', error: `the agent stopped: ${result.subtype ?? 'error'}` };
   return { ...base, answer: String(result.result ?? ''), error: null };
@@ -150,23 +150,22 @@ function run(command, args, cwd) {
 
 export const CALIBRATION_PROMPT = 'Run `git rev-parse --short HEAD` and answer with its output only.';
 
-// The harness adds a fixed block of text to the context after the first request, as large as a small
-// pull request. One run that reads next to nothing measures it, so it is not counted as history read.
-async function measureOverhead(opts, runDir) {
+// The context of a run that reads one line: the rules, the tools and the prompt every run holds before it reads history.
+async function measureBase(opts, runDir) {
   const asked = await run(opts.claude, answerArgs(CALIBRATION_PROMPT, opts), opts.repo);
   fs.writeFileSync(path.join(runDir, 'traces', 'calibration.jsonl'), asked.stdout);
   const read = readTrace(asked.stdout);
   if (read.error || read.requests < 2) throw new Error(`the calibration run failed: ${read.error ?? 'it ran no command'}${asked.stderr.trim() ? `: ${asked.stderr.trim().split('\n').pop()}` : ''}`);
-  return read.contextGrowth;
+  return read.context;
 }
 
-export const tokensRead = (read, overhead) => (read.requests > 1 ? Math.max(0, read.contextGrowth - overhead) : 0);
+export const tokensRead = (read, baseContext) => (read.requests > 1 ? Math.max(0, read.context - baseContext) : 0);
 
-async function askOne(q, opts, runDir, overhead) {
+async function askOne(q, opts, runDir, baseContext) {
   const asked = await run(opts.claude, answerArgs(answerPrompt(q.question), opts), opts.repo);
   fs.writeFileSync(path.join(runDir, 'traces', `${q.id}.jsonl`), asked.stdout);
   const read = readTrace(asked.stdout);
-  const row = { id: q.id, kind: q.kind, tokensRead: tokensRead(read, overhead), requests: read.requests, costUsd: read.costUsd, answer: read.answer, correct: false, why: '', error: read.error };
+  const row = { id: q.id, kind: q.kind, tokensRead: tokensRead(read, baseContext), requests: read.requests, costUsd: read.costUsd, answer: read.answer, correct: false, why: '', error: read.error };
   if (row.error) return { ...row, error: [row.error, asked.stderr.trim().split('\n').pop()].filter(Boolean).join(': ') };
   const verdict = readVerdict((await run(opts.claude, gradeArgs(gradePrompt(q, read.answer), opts), runDir)).stdout);
   return { ...row, correct: verdict.correct, why: verdict.why, error: verdict.error, graderCostUsd: verdict.costUsd };
@@ -189,9 +188,9 @@ const gitHead = repo => spawnSync('git', ['-C', repo, 'rev-parse', '--short', 'H
 export async function runEval(opts, runDir) {
   const questions = selectQuestions(loadQuestions(opts.questions), opts);
   fs.mkdirSync(path.join(runDir, 'traces'), { recursive: true });
-  const overhead = await measureOverhead(opts, runDir);
-  const rows = await pool(questions, Number(opts.concurrency), q => askOne(q, opts, runDir, overhead));
-  return { model: opts.model, grader: opts.grader, head: gitHead(opts.repo), overhead, questions: rows };
+  const baseContext = await measureBase(opts, runDir);
+  const rows = await pool(questions, Number(opts.concurrency), q => askOne(q, opts, runDir, baseContext));
+  return { model: opts.model, grader: opts.grader, head: gitHead(opts.repo), baseContext, questions: rows };
 }
 
 export function summarize(result) {
@@ -208,7 +207,7 @@ export function summarize(result) {
     model: result.model,
     grader: result.grader,
     head: result.head,
-    overhead: result.overhead ?? 0,
+    baseContext: result.baseContext ?? 0,
   };
 }
 
@@ -224,7 +223,7 @@ export function formatTable(summary) {
     `| total | all | ${count(summary.all.tokensRead)} | ${summary.all.correct} of ${summary.all.questions} correct |`,
     '',
     `Answered on ${summary.model}, graded on ${summary.grader}, at commit ${summary.head ?? 'unknown'}. Cost $${summary.costUsd.toFixed(2)}.`,
-    `Not counted: the ${count(summary.overhead)} tokens the harness adds to every run after its first request.`,
+    `Not counted: the ${count(summary.baseContext)} tokens of rules, tools and prompt that a run holds before it reads history.`,
   ].join('\n');
 }
 

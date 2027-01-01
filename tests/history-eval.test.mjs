@@ -80,7 +80,7 @@ test('one command prints tokens read and correct or wrong per question, and the 
   assert.ok(lines.includes('| total change | change | 1,000 | 1 of 1 correct |'), run.stdout);
   assert.ok(lines.includes('| total | all | 41,800 | 2 of 3 correct |'), run.stdout);
   assert.match(run.stdout, /Answered on opus, graded on sonnet, at commit [0-9a-f]{7,}\. Cost \$0\.78\./);
-  assert.ok(lines.includes('Not counted: the 200 tokens the harness adds to every run after its first request.'), run.stdout);
+  assert.ok(lines.includes('Not counted: the 1,702 tokens of rules, tools and prompt that a run holds before it reads history.'), run.stdout);
 });
 
 test('a run writes its result, table and traces under the cache dir, and --from prints the same table again', () => {
@@ -135,10 +135,10 @@ test('an agent that crashes, runs out of budget or gets no verdict counts as wro
   assert.equal(run.calls.filter(c => !c.args.includes('stream-json')).length, 1);
 });
 
-test('what a run that reads nothing grows by is measured once and not counted as history read', () => {
-  assert.equal(tokensRead({ contextGrowth: 30000, requests: 4 }, 18000), 12000);
-  assert.equal(tokensRead({ contextGrowth: 17000, requests: 2 }, 18000), 0);
-  assert.equal(tokensRead({ contextGrowth: 0, requests: 1 }, 18000), 0);
+test('the context of a run that reads one line is measured once and not counted as history read', () => {
+  assert.equal(tokensRead({ context: 40000, requests: 4 }, 28000), 12000);
+  assert.equal(tokensRead({ context: 27000, requests: 2 }, 28000), 0);
+  assert.equal(tokensRead({ context: 90000, requests: 1 }, 28000), 0);
   const question = [{ id: 'c-one', kind: 'change', question: 'Why was it changed?', expected: 'Because.' }];
   const run = fakeRun(question);
   assert.equal(run.calls[0].args[1], CALIBRATION_PROMPT);
@@ -149,7 +149,7 @@ test('what a run that reads nothing grows by is measured once and not counted as
   assert.equal(failed.calls.length, 1);
 });
 
-test('the context growth is read from the first request to the largest, one count per request', () => {
+test('the context of a run is its largest request, one count per request and none for a subagent', () => {
   const trace = [
     JSON.stringify({ type: 'system', subtype: 'init' }),
     request('m1', { input_tokens: 2, cache_creation_input_tokens: 6000, cache_read_input_tokens: 4000 }),
@@ -160,8 +160,8 @@ test('the context growth is read from the first request to the largest, one coun
     request('m3', { input_tokens: 2, cache_creation_input_tokens: 500, cache_read_input_tokens: 40000 }),
     finished('done'),
   ].join('\n');
-  assert.deepEqual(readTrace(trace), { contextGrowth: 30500, requests: 3, costUsd: 0.5, answer: 'done', error: null });
-  assert.deepEqual(readTrace(''), { contextGrowth: 0, requests: 0, costUsd: 0, answer: '', error: 'the agent wrote no result' });
+  assert.deepEqual(readTrace(trace), { context: 40502, requests: 3, costUsd: 0.5, answer: 'done', error: null });
+  assert.deepEqual(readTrace(''), { context: 0, requests: 0, costUsd: 0, answer: '', error: 'the agent wrote no result' });
   assert.equal(readTrace(finished('', { subtype: 'error_max_turns', is_error: true })).error, 'the agent stopped: error_max_turns');
 });
 

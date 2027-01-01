@@ -67,7 +67,7 @@ Each question runs one headless agent in the repo, with the repo's own `plugins/
 
 The table gives per question the tokens read and correct or wrong, and the totals per kind and in all. Result, table and traces go under `${XDG_CACHE_HOME:-~/.cache}/bstack-evals/history-<timestamp>/`.
 
-- **Tokens read** is how much the agent's context grew while it answered: what its commands returned, plus the commands themselves. The harness adds a fixed block to every run after the first request (about 18,000 tokens); one calibration run that reads nothing measures it, and it is subtracted. So an answer that needed one short command reads close to 0.
+- **Tokens read** is the largest context the agent reached, less the context of one calibration run that reads a single line: what the commands returned, plus the commands and the agent's own notes between them. The rules, the tools and the prompt that every run holds before it reads history (about 28,000 tokens) are not counted, so an answer that needed one short command reads close to 0. The growth from a run's first request is not used: the harness usually reports that request about 17,000 tokens smaller than every later one.
 - A question whose agent crashed or hit the cost ceiling, or whose grader gave no verdict, counts as wrong, with the reason in the table.
 - One run per question: a single run can be lucky or unlucky, so compare totals, not single rows.
 - The expected answers name past dates and pull requests of this repo, so they stay true as history grows; no period reaches the day the question was written. A question about "today" (whether something is still supported) is the exception: correct it when that changes.
