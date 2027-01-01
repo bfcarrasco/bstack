@@ -1,0 +1,62 @@
+[
+  {
+    "id": "period-features-year-end",
+    "kind": "period",
+    "question": "Which new features (not fixes, refactors or docs) were merged from 2026-12-27 to 2027-01-01, both days included? Name each pull request and what it gives.",
+    "expected": "Exactly four: #930, the nightly report names only what is new and closes its issue when the night is green; #952, the orchestrator starts lanes in their own project, keeps one builder after a limit and ranks bstack over T3's instructions; #953, the orchestrator hands over when the context is large, asks by card and checks results by schema; #955, the orchestrator starts every lane with delegate_task."
+  },
+  {
+    "id": "period-antigravity",
+    "kind": "period",
+    "question": "What arrived for Antigravity in December 2026, and is Antigravity supported today?",
+    "expected": "Support was added on 2026-12-10: the Antigravity plugin is built from the same source (#410), a pre-tool hook runs the guard (#412), the plugin is installed into every Antigravity profile (#414) and the judge skill runs on Antigravity (#415). Two fixes followed on 2026-12-16 (#480, #494). The support was deleted again on 2026-12-22 (#770, ticket #762), so it is not supported today. Correct needs the arrival around 2026-12-10, the removal in #770 and that it is not supported today; not every number of the added pull requests is needed."
+  },
+  {
+    "id": "period-november-count",
+    "kind": "period",
+    "question": "How many pull requests were merged in November 2026?",
+    "expected": "83 pull requests. The default branch has 86 commits from November 2026; three of them were pushed without a pull request. An answer of 86 pull requests is wrong."
+  },
+  {
+    "id": "period-ui-check-day",
+    "kind": "period",
+    "question": "Which changes were merged on 2026-12-25, and what did they do to how a UI change is checked?",
+    "expected": "Exactly two: #869, builder and judge check a UI change in T3 Code's browser; #870 (ticket #868), bstack's own browser engine, the headless runner and the browser finder, was removed. Since then a UI change is checked only in T3 Code's browser, and without it no check is made."
+  },
+  {
+    "id": "period-land-fixes",
+    "kind": "period",
+    "question": "Which fixes to land were merged from 2026-12-24 to 2026-12-31, both days included? Name each pull request and what it fixed.",
+    "expected": "Exactly six: #855, a fetch that lost the ref lock is run once more; #856, land is named as the next step when only land is left; #933, the worktrees that the judges of a merged pull request left are removed; #940, an agent's worktree is not counted as a change, and land says why the checks posted nothing; #942, a green status from elsewhere is no check of a repo that has none of its own; #943, land asks about a loosened check that the owner's yes did not answer."
+  },
+  {
+    "id": "change-browser-engine",
+    "kind": "change",
+    "question": "Why was bstack's own browser engine removed, and how was the removal proven?",
+    "expected": "Why: since #869 builder and judge check UI in T3 Code's browser, so the engine of about 2,300 lines was needed by nobody. Proof (pull request #870): the full test suite passed, 1,829 tests and 0 failed, and the plugin check and the hooks smoke test were ok. The pull request also says that tests of the deleted code were deleted on purpose, so CI no longer runs the check in a real browser."
+  },
+  {
+    "id": "change-marker-author",
+    "kind": "change",
+    "question": "Why does the merge gate count marker comments only from the posting account, and how was that change proven?",
+    "expected": "Why: anyone who can comment on a pull request could write a marker such as `bstack-user-ok sha=<head>` and lift a merge the gate had stopped; in a public repo that is everyone on GitHub. Proof (pull request #465, issue #109, ADR 0001): the new tests in tests/marker-author.test.mjs fail on main and pass with the change, and the gate was run against real pull requests of this repo with the real gh, where every comment counted for the logged-in account and none for another login."
+  },
+  {
+    "id": "change-foreign-green-status",
+    "kind": "change",
+    "question": "Why does land no longer accept a green status from another service as the checks of a repo that has no checks of its own, and how was the fix proven?",
+    "expected": "Why: in a repo with no .github/bstack-checks.txt and no workflow, one green commit status from elsewhere, such as a deploy preview, made land read the checks as green, so a judged pull request merged with no check of the repo having run, and in an internal repo a low-risk one merged with neither check nor judge. Proof (pull request #942, from the audit in issue #938): a failing test first in tests/land.test.mjs, which on main gave done and merged where fix and no-checks was expected, and passes after the change; the land, fast-lane and tracker tests passed, 157 of 157."
+  },
+  {
+    "id": "change-cargo-lock",
+    "kind": "change",
+    "question": "Why are cargo commands run one at a time per shared CARGO_TARGET_DIR, and how was it proven that this helps?",
+    "expected": "Why: worktrees that share one CARGO_TARGET_DIR overwrite each other's test binaries between build and run, so a local \"tests pass\" can come from another branch. Proof (pull request #160, issue #153): a test with real cargo on two worktrees of one crate whose test fails on only one branch, run one after the other on the shared target dir, where the wrapped run passes in the good worktree and fails in the broken one; a test with a fake cargo and two runs at the same time, where exactly one run waits and each runs its own build, and without the lock one run runs the other's build; and the tests fail when the lock or the forced rebuild is taken out. Correct needs the cause and at least two of these three proofs."
+  },
+  {
+    "id": "change-delegate-task",
+    "kind": "change",
+    "question": "Why was the orchestrator changed to start every lane with delegate_task, and how was the new way of starting a lane proven?",
+    "expected": "Why: T3 Code's delegate_task now takes another project on the same machine as its target, and the old way around it, t3_thread_launch, made a thread that is no child: T3 did not wake the orchestrator when the lane asked, and stopping the orchestrator did not stop the lane. Proof (pull request #955, issue #954): real lanes in T3 Code. Two lanes on a linked machine showed that only `isolation: worktree` gives a lane its own worktree; a lane started in another project ran in its own worktree from origin/main and started a subagent without a permission question; and a lane's question and result woke the thread that started it. The change itself is skill text only, checked with grep and the plugin check."
+  }
+]
