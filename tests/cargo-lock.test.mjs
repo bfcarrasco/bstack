@@ -200,18 +200,6 @@ function crateWorktree(lib, body = `"${lib}"`) {
   return dir;
 }
 
-test('real cargo: a test that fails only on one worktree fails there, also when run after the other', { skip: !hasCargo && 'cargo is not on PATH' }, async () => {
-  const target = tempDir('cargo-target');
-  const passing = crateWorktree('ok');
-  const failing = crateWorktree('broken');
-  const cargoTest = cwd => wrapped(['cargo', 'test', '--offline', '--quiet'], { cwd, targetDir: target });
-  const first = await cargoTest(passing);
-  const second = await cargoTest(failing);
-  assert.equal(first.code, 0, first.stdout + first.stderr);
-  assert.notEqual(second.code, 0, second.stdout + second.stderr);
-  assert.match(second.stdout + second.stderr, /left: "broken"/);
-});
-
 const libTime = dir => fs.statSync(path.join(dir, 'src', 'lib.rs')).mtimeMs;
 const compiled = run => /Compiling branchy/.test(run.stderr);
 

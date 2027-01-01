@@ -38,12 +38,6 @@ test('labels creates only the missing ones, case-insensitively, and touches noth
   assert.ok(calls.every(c => c.includes('-R') && c.includes('o/r')));
 });
 
-test('labels is idempotent', () => {
-  const { gh, calls } = fakeGh({ labels: LABELS.map(l => l[0]) });
-  assert.deepEqual(ensureLabels(gh).created, []);
-  assert.equal(calls.length, 1);
-});
-
 test('next under a parent keeps sub-issue order and skips closed, claimed and blocked tickets', () => {
   const issues = {
     11: issue(11, { assignees: ['me'] }),

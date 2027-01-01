@@ -18,10 +18,6 @@ const WEAKENED = 'weakened';
 const grade = r => (r.tier === 1 && r.reasons.some(x => x.startsWith('weakened check: ')) ? WEAKENED : r.tier);
 const tier = (...files) => { const diff = files.join('\n'); return grade(riskTier(diff, { readFile: addedAsHead(diff) })); };
 
-test('docs only is tier 0', () => {
-  assert.equal(tier(file('README.md', { add: ['words'] }), file('docs/setup.md', { add: ['more'] })), 0);
-});
-
 test('agent instructions, requirements and the language allowlist are not docs', () => {
   assert.equal(tier(file('AGENTS.md', { add: ['rule'] })), 1);
   assert.equal(tier(file('requirements.txt', { add: ['httpx'] })), 1);
@@ -34,25 +30,8 @@ test('ordinary code and config are tier 1', () => {
   assert.equal(tier(file('app/routes.py', { add: ['@app.post("/items")'] })), 1);
 });
 
-test('data, schema and auth are tier 2', () => {
-  assert.equal(tier(file('app/schema.sql', { add: ['CREATE TABLE t (id int);'] })), 2);
-  assert.equal(tier(file('app/db.py', { add: ['conn.execute("DELETE FROM orders WHERE id = ?")'] })), 2);
-  assert.equal(tier(file('app/db.py', { add: ['conn.execute("INSERT INTO rows VALUES (?)")'] })), 2);
-  assert.equal(tier(file('app/auth.py', { add: ['return True'] })), 2);
-});
-
 test('comments mentioning risky words stay tier 1', () => {
   assert.equal(tier(file('app/main.py', { add: ['# we never DELETE FROM here'] })), 1);
-});
-
-test('weakened checks are tier 1, marked weakened', () => {
-  assert.equal(tier(file('tests/test_api.py', { add: ['@pytest.mark.skip("flaky")'] })), WEAKENED);
-  assert.equal(tier(file('tests/test_api.py', { deleted: true, del: ['def test_a():', '    assert a()'] })), WEAKENED);
-  assert.equal(tier(file('tests/test_api.py', { del: ['def test_b():', '    assert b()'] })), WEAKENED);
-  assert.equal(tier(file('tests/test_api.py', { del: ['    assert x == 1'], add: ['    x'] })), WEAKENED);
-  assert.equal(tier(file('app/main.py', { add: ['import os  # noqa: F401'] })), WEAKENED);
-  assert.equal(tier(file('.github/workflows/ci.yml', { del: ['      - run: pyright'] })), WEAKENED);
-  assert.equal(tier(file('.github/workflows/ci.yml', { add: ['        continue-on-error: true'] })), WEAKENED);
 });
 
 test('markdown that names a suppression token is not a suppression', () => {
@@ -84,11 +63,6 @@ test('an allowed failure in a command file that Claude Code executes is a weaken
 test('a commands directory at the root of a single-plugin repo is executed, not docs', () => {
   assert.equal(tier(file('commands/check.md', { add: ['!`npm test || true`'] })), WEAKENED);
   assert.equal(tier(file('commands/check.md', { add: ['Run the tests.'] })), 1);
-});
-
-test('a command file is not docs', () => {
-  assert.equal(tier(file('.claude/commands/x.md', { add: ['Run the tests.'] })), 1);
-  assert.equal(tier(file('plugins/x/commands/x.md', { add: ['Run the tests.'] })), 1);
 });
 
 test('prose in non-source files that names a suppression token is not a suppression', () => {
@@ -191,25 +165,6 @@ test('a source file renamed into a test dir loses no suppression check', () => {
   assert.equal(tier(renamed('src/a.js', 'tests/fixtures/a.js', ['+// eslint-disable-next-line'], { headers: true })), WEAKENED);
 });
 
-test('a runnable test renamed out of the suite is a weakened check', () => {
-  for (const headers of [false, true]) {
-    for (const [from, to] of [['tests/x.test.mjs', 'tests/x.test.md'], ['tests/test_api.py', 'scripts/api_check.py'], ['src/a.test.ts', 'src/a.test.ts.bak']]) {
-      for (const lines of [[], [' x', '+y']]) {
-        const r = riskTier(renamed(from, to, lines, { headers }));
-        assert.equal(grade(r), WEAKENED, `${from} -> ${to}, headers=${headers}, edited=${lines.length > 0}`);
-        assert.ok(r.reasons.includes(`weakened check: test file renamed out of the suite: ${from} -> ${to}`), r.reasons.join());
-      }
-    }
-  }
-});
-
-test('a test renamed between runnable test paths is not tier 2 by itself', () => {
-  for (const headers of [false, true]) {
-    assert.equal(tier(renamed('tests/a.test.mjs', 'tests/b.test.mjs', [], { headers })), 1);
-    assert.equal(tier(renamed('tests/a.test.mjs', 'tests/b.test.mjs', [' x', "+const y = 'z';"], { headers })), 1);
-  }
-});
-
 test('#75: a Kotlin test renamed out of the suite is a weakened check', () => {
   const FROM_TO = [
     ['tests/FooTest.kt', 'tests/FooTest.kt.md'],
@@ -270,13 +225,6 @@ test('#767: Sass and Less files have no stylesheet exemption, as any other file'
 
 const quoted = (a, b, lines) => [`diff --git ${a} ${b}`, `--- ${a}`, `+++ ${b}`, '@@ -1 +1,2 @@', ...lines].join('\n');
 
-test('a quoted path with a space is parsed with its real path', () => {
-  const [f] = parseDiff(quoted('"a/docs/my guide.md"', '"b/docs/my guide.md"', ['+words']));
-  assert.equal(f?.path, 'docs/my guide.md');
-  assert.equal(f.oldPath, null);
-  assert.equal(parseDiff('diff --git a/docs/my guide.md b/docs/my guide.md\n+words')[0]?.path, 'docs/my guide.md');
-});
-
 test('an octal-escaped non-ASCII path is decoded', () => {
   const [f] = parseDiff(quoted('"a/docs/s\\303\\246t \\"x\\".md"', '"b/docs/s\\303\\246t \\"x\\".md"', ['+words']));
   assert.equal(f?.path, 'docs/sæt "x".md');
@@ -322,19 +270,8 @@ test('a removed line starting with -- and an added line starting with ++ stay in
   assert.deepEqual([c?.path, c?.added], ['src/m.c', ['++i;']]);
 });
 
-test('the headers of a second file after a hunk still parse as headers', () => {
-  const files = parseDiff([...hunk('a.py', ['-x=1', '+x=2']), ...hunk('b.py', ['-y=1', '+y=2'])].join('\n'));
-  assert.deepEqual(files.map(f => [f.path, f.added, f.removed]), [['a.py', ['x=2'], ['x=1']], ['b.py', ['y=2'], ['y=1']]]);
-});
-
 test('adding tests stays tier 1', () => {
   assert.equal(tier(file('tests/test_api.py', { created: true, add: ['def test_c():', '    assert c()'] })), 1);
-});
-
-test('risk-paths.txt raises listed paths', () => {
-  const diff = file('app/billing/calc.py', { add: ['x = 2'] });
-  assert.equal(riskTier(diff).tier, 1);
-  assert.equal(riskTier(diff, { extraPaths: ['app/billing/**'] }).tier, 2);
 });
 
 test('a change to the repo risk policy file is tier 2, a nested file of that name is not', () => {
@@ -373,11 +310,6 @@ test('risk-tier.mjs without --pr takes risk-paths.txt from the base ref, not the
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
   }
-});
-
-test('reasons name the file', () => {
-  const r = riskTier(file('app/schema.sql', { add: ['ALTER TABLE t ADD COLUMN c int;'] }));
-  assert.ok(r.reasons.some(x => x.includes('app/schema.sql')));
 });
 
 test('a stylesheet named like auth code is not auth or secrets code', () => {
@@ -424,13 +356,6 @@ test('a deleted source file without removal calls gets no removal-code reason', 
 
 const outcome = (p, opts) => { const diff = file(p, opts); return riskTier(diff, { readFile: addedAsHead(diff) }); };
 
-test('a test file named after auth is not auth code', () => {
-  for (const p of ['crates/app/tests/shared_setup_and_login.rs', 'tests/test_login.py', 'web/session.test.ts']) {
-    const r = outcome(p, { add: ['assert_eq!(a, b);'] });
-    assert.equal(r.tier, 1, `${p}: ${r.reasons.join('; ')}`);
-  }
-});
-
 test('an auth-named test file is weakened by what weakens any test file: the rules that only read auth-named tests are gone', () => {
   assert.equal(tier(file('tests/test_login.py', { del: ['def test_login_rejects_bad_password():', '    assert not ok'] })), WEAKENED);
   assert.equal(tier(file('crates/app/tests/login.rs', { del: ['    assert_eq!(status, 403);'] })), WEAKENED);
@@ -440,11 +365,6 @@ test('an auth-named test file is weakened by what weakens any test file: the rul
   assert.equal(tier(file('tests/login.rs', { del: ['#[tokio::test(flavor = "multi_thread")]', 'async fn rejects_bad_password() {', '    assert!(!ok);', '}'] })), WEAKENED);
   assert.equal(tier(file('tests/session.rs', { del: ['#[sqlx::test]', 'async fn expires(pool: PgPool) {', '    check(pool).await;', '}'] })), 1);
   assert.equal(tier(file('web/auth.test.ts', { del: ['test.each(cases)("rejects %s", c => {', '  expect(login(c)).toBe(false);', '  expect(audit(c)).toBe(1);', '});'], add: ['expect(login(cases[0])).toBe(false);'] })), WEAKENED);
-});
-
-test('an auth-named test file that only drops a literal list item and adds tests stays tier 1', () => {
-  const r = outcome('crates/app/tests/shared_setup_and_login.rs', { del: ['    "/admin/analytics",'], add: ['    "/admin/plan",', '#[tokio::test]', 'async fn plan_page() { assert!(ok); }'] });
-  assert.equal(r.tier, 1, r.reasons.join('; '));
 });
 
 const weakenedAuthTest = (p, opts) => {

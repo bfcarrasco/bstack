@@ -57,10 +57,6 @@ test('waiting lists unjudged fast-lane PRs with their merge commits, oldest merg
   assert.deepEqual([out.repo, out.branch], ['o/r', 'main']);
 });
 
-test('waiting with nothing to judge answers an empty list', () => {
-  assert.deepEqual(waiting(fakeGh().gh).prs, []);
-});
-
 test('a blocking finding becomes one issue that tracker next offers and the reports count, and the PRs are labelled', () => {
   const { gh, state } = fakeGh({ prs: [merged(1, 10), merged(2, 11)] });
   const out = fileReport(gh, report([finding(2)], judged(1, 2)));

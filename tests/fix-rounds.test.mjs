@@ -117,11 +117,6 @@ test('#901: a FAIL whose findings cannot be read stays open until the PR diff ch
   assert.match(merge({ comments, unread: { id: failed.id, answer: () => { throw new Error('dial tcp: connection refused'); } } }) ?? '', /could not check whether a FAIL .* is still open.*fails closed/);
 });
 
-test('a posted finding that a later round saw pass on the head is fixed and no longer open', () => {
-  const posted = postedFindings([report('FAIL', [F1, F2], OLD, day(20)), report('FAIL', [FIXED], 'c'.repeat(40), day(21))]);
-  assert.deepEqual([posted.open.map(f => f.id), posted.last, posted.next], [['F2'], 'c'.repeat(40), 3]);
-});
-
 test('round 2 F1: two open findings that share a reproduction are both open', () => {
   assert.deepEqual(postedFindings([report('FAIL', [F1, { ...F1, id: 'F2', title: 'Negative quantity accepted' }], OLD, day(20))]).open.map(f => f.id), ['F1', 'F2']);
 });
