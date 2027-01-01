@@ -2,7 +2,7 @@
 
 Building one issue. The ticket is the contract: its acceptance criteria are the gate, and the judge judges against them.
 
-**Done when** every acceptance criterion is proven on the real surface, not just in a unit test, the PR's Request section links the ticket and quotes its criteria, with a line `Closes #<n>`, and land answers `done` ([ship](ship.md)).
+**Done when** every acceptance criterion is proven on the real surface, not just in a unit test, the PR's Request section is the link to the ticket and a line `Closes #<n>`, with no quoted criteria, and land answers `done` ([ship](ship.md)).
 
 Before building, in this order, so two sessions never build one ticket:
 1. **Load**: `gh issue view <n> --json number,title,body,labels,assignees,parent,blockedBy,comments` and the parent spec (its sources only where a decision is unclear). Without a number ("the next ticket"), take `next` from `node "<bstack scripts>/tracker.mjs" next [<spec>]`. A status comment from an earlier session means continue its branch or PR (`gh pr list --search "Closes #<n> in:body"`, or the branch it names), not start over.

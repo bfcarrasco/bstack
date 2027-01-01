@@ -59,6 +59,7 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
       if (hub.refuses) throw Object.assign(new Error(hub.refuses), {});
       assert.equal(args[args.indexOf('--match-head-commit') + 1], repo.remote('feat/it'));
       hub.squashBody = args[args.indexOf('--body') + 1];
+      hub.squashSubject = args[args.indexOf('--subject') + 1];
       merged(Number(args[2]), repo.remote('feat/it'));
       if (hub.silent) { hub.down = /./; throw new Error('error connecting to api.github.com'); }
       return '';
@@ -1255,6 +1256,25 @@ test('#958: the squash commit body is the change record, then the spec of the cl
   green(w);
   assert.deepEqual(brief(await w.land()), ['done', 'merged']);
   assert.equal(w.hub.squashBody, `${RECORD}\nSpec: #3\nCloses: #5`);
+});
+
+test('#966: the squash commit subject is the PR title with its number, not the title of the one branch commit', async () => {
+  const { w } = await opened();
+  green(w);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  assert.equal(w.hub.squashSubject, 'feat(app): add it (#1)');
+  const renamed = (await opened()).w;
+  renamed.hub.prs[0].title = 'feat(app): add it from the list';
+  green(renamed);
+  await renamed.land();
+  assert.equal(renamed.hub.squashSubject, 'feat(app): add it from the list (#1)');
+});
+
+test('#961: a ticket\'s PR whose Request is the link and the closing line, with no quoted criteria, is not refused', async () => {
+  const w = world({ body: `## Change\n${RECORD}\n\n## Request\nhttps://github.com/${REPO}/issues/5\n\nCloses #5\n\n## Proof\n1 passed\n` });
+  assert.equal((await w.land(...OPEN)).answer.next, 'judge');
+  green(w);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
 });
 
 test('#958: a ticket with no parent gets no Spec line, a PR that closes nothing no Closes line, and a ticket elsewhere its repo', async () => {

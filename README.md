@@ -55,8 +55,8 @@ The commands you may want to run yourself are in `plugins/bstack/scripts/`; the 
 
 1. **Plan.** A clear change that fits one PR goes straight to a playbook. Anything bigger becomes a spec issue with one ticket per PR, after a few questions to you. Bug reports and requests go through triage.
 2. **Build.** "Take the next ticket" builds the first open ticket that nothing blocks and nobody has claimed. For a whole spec, start a thread in T3 Code with `/bstack:orchestrator kør #318 i owner/repo`.
-3. **Prove.** The PR quotes the ticket's acceptance criteria and shows the proof. The repo's checks run on the builder's machine.
-4. **Judge.** `bstack:judge` judges the PR against those criteria. Findings go back to the builder.
+3. **Prove.** The PR links the ticket and shows the proof. The repo's checks run on the builder's machine.
+4. **Judge.** `bstack:judge` judges the PR against the ticket's acceptance criteria. Findings go back to the builder.
 5. **Merge.** Land merges with squash when the PR has [what it needs](#what-a-merge-needs), and cleans up.
 6. **Deploy.** Always your decision.
 

@@ -17,7 +17,7 @@ Look at the open tickets (`node "<bstack scripts>/tracker.mjs" next <spec> -R <o
 
 - Start each ticket that is ready and does not obviously touch the same code as one that is being built; the other waits for it. Skip one that is claimed or blocked, waits for the owner (`ready-for-human`) or is a question (`plan:*`).
 - A `plan:research` question gets a research lane of its own, unless it is claimed or waits for the owner. The lane claims it, posts the answer on the spec and closes the question.
-- Small related tickets may share one lane and one PR, each claimed, quoted and closed there. A higher-risk ticket gets its own.
+- Small related tickets may share one lane and one PR, each claimed and closed there. A higher-risk ticket gets its own.
 - One builder per machine where builds share a folder (`CARGO_TARGET_DIR`), counting all lanes there, of every project. In doubt, treat it as shared. A lane that ended its turn holds no place.
 - Skip an account at its limit: `rejected` in `node "<bstack scripts>/place.mjs" quota`, until its `resetsAt`. Instances with the same `account` share one limit; an instance has the same id on every machine.
 - Never restart a ticket whose lane is on a machine that went off, also when T3 ended the task for that reason: its state is unknown. The note on the ticket says which machine. The report names it; when the machine is back, read the lane's result.
