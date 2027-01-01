@@ -56,6 +56,8 @@ export function readChanges(cwd) {
   return parseLog(log);
 }
 
+const isShallow = cwd => git(cwd, ['rev-parse', '--is-shallow-repository']).trim() === 'true';
+
 export function formatChange(change, { audience = true } = {}) {
   const head = `${change.id} ${change.day} ${change.title}`;
   if (!change.record) return `${head} ${NO_RECORD}`;
@@ -120,7 +122,12 @@ const runGh = (cwd, args) => execFileSync('gh', args, { cwd, encoding: 'utf8', s
 export function run(argv, { cwd = process.cwd(), gh = runGh } = {}) {
   const [command, ...args] = argv;
   try {
-    if (command === 'list') return { status: 0, out: listChanges(readChanges(cwd), parseList(args)) };
+    if (command === 'list') {
+      const opts = parseList(args);
+      const changes = readChanges(cwd);
+      if (isShallow(cwd)) throw new Refused('this clone is shallow, so older changes are missing: run `git fetch --unshallow` first');
+      return { status: 0, out: listChanges(changes, opts) };
+    }
     if (command === 'show') return { status: 0, out: show(cwd, args, gh) };
     throw new Refused(USAGE);
   } catch (e) {
@@ -133,5 +140,5 @@ if (isMain(import.meta.url)) {
   const { status, out, error } = run(process.argv.slice(2));
   if (error) console.error(error);
   else if (out) console.log(out);
-  process.exit(status);
+  process.exitCode = status;
 }

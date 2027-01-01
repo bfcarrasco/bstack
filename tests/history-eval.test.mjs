@@ -157,7 +157,9 @@ test('the agent may read history and write none of it', () => {
   }
   assert.ok(READ_ONLY_TOOLS.includes('Bash(git log:*)'));
   assert.ok(READ_ONLY_TOOLS.includes('Bash(gh pr view:*)'));
-  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), ['Bash(node *scripts/changes.mjs* list*)', 'Bash(node *scripts/changes.mjs* show*)']);
+  const changes = path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs');
+  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), [`Bash(node "${changes}" list*)`, `Bash(node ${changes} list*)`, `Bash(node "${changes}" show*)`, `Bash(node ${changes} show*)`]);
+  for (const tool of READ_ONLY_TOOLS) assert.doesNotMatch(tool, /^Bash\(node \*/, tool);
   assert.deepEqual(REFUSED_COMMANDS, ['Bash(*--output*)', 'Bash(*--ext-diff*)']);
   assert.ok(gradeArgs('p', opts).includes('--json-schema'));
 });

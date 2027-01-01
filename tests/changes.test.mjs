@@ -166,3 +166,24 @@ test('a commit body is a record only with an effect, a reason and a known audien
   assert.equal(readRecord(''), null);
   assert.equal(readRecord('Effect.\n\nWhy: a reason.\nAudience: internal\n\nCo-authored-by: A <a@example.invalid>').effect, 'Effect.');
 });
+
+test('a list longer than a pipe holds reaches a reader whole', () => {
+  const { run, git, repo } = fixture();
+  const message = path.join(path.dirname(repo), 'message');
+  fs.writeFileSync(message, `feat(cart): a long record (#9)\n\n${record('The basket is kept. '.repeat(20000).trim(), 'a pipe holds 64 KB.', 'user')}\n`);
+  git(['commit', '-q', '--allow-empty', '-F', message], '2027-01-05');
+  const listed = run(['list', '--since', '2027-01-05']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.ok(listed.stdout.length > 400000, String(listed.stdout.length));
+  assert.ok(listed.stdout.endsWith('Why: a pipe holds 64 KB.\nAudience: user\n'), listed.stdout.slice(-80));
+});
+
+test('a shallow clone is refused, since its list would miss changes', () => {
+  const { repo } = fixture();
+  const shallow = path.join(tempFolder('s-'), 'shallow');
+  execFileSync('git', ['clone', '-q', '--depth', '1', `file://${repo}`, shallow], { stdio: 'ignore' });
+  const listed = spawnSync(process.execPath, [script, 'list'], { cwd: shallow, encoding: 'utf8' });
+  assert.equal(listed.status, 2);
+  assert.equal(listed.stdout, '');
+  assert.match(listed.stderr, /^this clone is shallow, so older changes are missing/);
+});

@@ -22,13 +22,16 @@ export const QUESTIONS = path.join(repoRoot, 'evals', 'history', 'questions.json
 // `month` asks for the changes of a whole month by audience; `period` for a few days or one subject.
 export const KINDS = ['period', 'change', 'month'];
 
+// The plugin's read command for history, by the one path the rules give the agent, so that no other node program matches.
+const CHANGES = path.join(repoRoot, 'plugins', 'bstack', 'scripts', 'changes.mjs');
+
 // What the agent may run: reading history, never writing it. A read command the repo gets later is added here.
 // `git grep` and `git tag` are left out: the first runs any program with -O, the second deletes tags.
 export const READ_ONLY_TOOLS = [
   'Read', 'Grep', 'Glob',
   ...['log', 'show', 'diff', 'blame', 'rev-list', 'rev-parse', 'cat-file', 'ls-files'].map(c => `Bash(git ${c}:*)`),
   ...['pr view', 'pr list', 'pr diff', 'pr checks', 'issue view', 'issue list', 'search', 'repo view'].map(c => `Bash(gh ${c}:*)`),
-  ...['list', 'show'].map(c => `Bash(node *scripts/changes.mjs* ${c}*)`),
+  ...['list', 'show'].flatMap(c => [`"${CHANGES}"`, CHANGES].map(script => `Bash(node ${script} ${c}*)`)),
 ];
 // Options of the allowed git commands that write a file or run a program.
 export const REFUSED_COMMANDS = ['--output', '--ext-diff'].map(option => `Bash(*${option}*)`);
