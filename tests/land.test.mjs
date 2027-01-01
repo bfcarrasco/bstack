@@ -26,7 +26,8 @@ for (const name of ['XDG_CACHE_HOME', 'LOCALAPPDATA']) process.env[name] = path.
 
 const REPO = 'o/r';
 const CHECKS = 'bstack/checks';
-const BODY = '## Request\n\nAdd it.\n\nCloses #5\n\n## Verification\n\n```\n1 passed\n```\n';
+const RECORD = 'Orders can be added from the list.\n\nWhy: adding one took three pages.\nAudience: user';
+const BODY = '## Change\n\nOrders can be added from the list.\n\nWhy: adding one took three pages.\nAudience: user\n\n## Request\n\nAdd it.\n\nCloses #5\n\n## Verification\n\n```\n1 passed\n```\n';
 const OPEN = ['--body', 'body.md', '--title', 'feat(app): add it'];
 const LOCKFILE = { 'package-lock.json': '{}\n' };
 let made = 0;
@@ -39,8 +40,8 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
   repo.branch('feat/it');
   let head = repo.commit('change', Object.keys(files).length ? files : { 'b.js': 'export const b = 2;\n' });
 
-  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, tickets: { 5: 'OPEN' }, closes: [5], merges: 0, fetchFails: [], holds: [], reports: {} };
-  const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
+  const hub = { prs: [], statuses: {}, rollup: [], comments: [], mergeable: 'MERGEABLE', down: null, calls: [], pushes: 0, tickets: { 5: 'OPEN' }, closes: [5], merges: 0, parents: {}, fetchFails: [], holds: [], reports: {} };
+  const shaped = pr => ({ ...pr, headRefName: 'feat/it', headRefOid: pr.merged ?? repo.remote('feat/it'), closingIssuesReferences: Object.keys(hub.tickets).map(n => ({ number: Number(n), url: `https://github.com/${hub.ticketHome ?? REPO}/issues/${n}` })), mergeable: hub.mergeable, comments: hub.comments, isCrossRepository: false, statusCheckRollup: [...hub.rollup, ...(hub.statuses[repo.remote('feat/it')] ?? []).slice(0, 1).map(s => ({ __typename: 'StatusContext', context: s.context, state: s.state.toUpperCase() }))] });
   // What GitHub does when PR `n` merges at `sha`.
   const merged = (n, sha) => { hub.merges++; Object.assign(hub.prs[n - 1], { state: 'MERGED', merged: sha, mergeCommit: { oid: repo.squash(sha) } }); for (const ticket of hub.closes) hub.tickets[ticket] = 'CLOSED'; };
   const baseTip = () => repo.remote('main');
@@ -57,10 +58,12 @@ function world({ files = {}, base = {}, body = BODY, real = false } = {}) {
     if (call.startsWith('pr merge')) {
       if (hub.refuses) throw Object.assign(new Error(hub.refuses), {});
       assert.equal(args[args.indexOf('--match-head-commit') + 1], repo.remote('feat/it'));
+      hub.squashBody = args[args.indexOf('--body') + 1];
       merged(Number(args[2]), repo.remote('feat/it'));
       if (hub.silent) { hub.down = /./; throw new Error('error connecting to api.github.com'); }
       return '';
     }
+    if (call.startsWith('issue view') && call.endsWith('--json parent')) return JSON.stringify({ parent: hub.parents[args[2].split('/').at(-1)] ?? null });
     if (call.startsWith('issue view')) return JSON.stringify({ state: hub.tickets[args[2].split('/').at(-1)] });
     if (call.startsWith('pr view')) return JSON.stringify(shaped(hub.prs.find(pr => pr.number === Number(args[2]))));
     if (call.startsWith('api user')) return 'me\n';
@@ -1233,7 +1236,7 @@ test('a PR merged while its lane merges the base in is cleaned up, with the merg
 
 test('#905: a 90-character title and a two-part text ship as they are', async () => {
   const title = `Let the owner see ${'x'.repeat(72)}`;
-  const body = 'Add it.\n\nCloses #5\n\nProof: node --test, 1 passed\n';
+  const body = `## Change\n${RECORD}\n\n## Request\nAdd it.\n\nCloses #5\n\nProof: node --test, 1 passed\n`;
   const w = world({ body });
   assert.equal(title.length, 90);
   assert.equal((await w.land('--body', 'body.md', '--title', title)).answer.next, 'judge');
@@ -1241,6 +1244,79 @@ test('#905: a 90-character title and a two-part text ship as they are', async ()
   w.judge('PASS tier=1');
   w.end('success', '1 command passed');
   assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+});
+
+const recordBody = record => `## Change\n${record}\n\n## Request\nAdd it.\n\nCloses #5\n`;
+const green = w => { w.judge('PASS tier=1'); w.end('success', '1 command passed'); };
+
+test('#958: the squash commit body is the change record, then the spec of the closed ticket and the ticket', async () => {
+  const { w } = await opened();
+  w.hub.parents[5] = { number: 3, url: `https://github.com/${REPO}/issues/3` };
+  green(w);
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  assert.equal(w.hub.squashBody, `${RECORD}\nSpec: #3\nCloses: #5`);
+});
+
+test('#958: a ticket with no parent gets no Spec line, a PR that closes nothing no Closes line, and a ticket elsewhere its repo', async () => {
+  const { w } = await opened();
+  green(w);
+  await w.land();
+  assert.equal(w.hub.squashBody, `${RECORD}\nCloses: #5`);
+  const none = (await opened()).w;
+  none.hub.tickets = {};
+  green(none);
+  await none.land();
+  assert.equal(none.hub.squashBody, RECORD);
+  const far = (await opened()).w;
+  far.hub.ticketHome = 'o/x';
+  far.hub.parents[5] = { number: 3, url: 'https://github.com/o/x/issues/3' };
+  green(far);
+  await far.land();
+  assert.equal(far.hub.squashBody, `${RECORD}\nSpec: o/x#3\nCloses: o/x#5`);
+});
+
+test('#958: a record written over several lines, with Spec and Closes lines of its own, is one record', async () => {
+  const w = world({ body: recordBody('Orders can be added\nfrom the list.\nWhy: adding one took\nthree pages.\nAudience: user\nSpec: #99\nCloses: #98') });
+  await w.land(...OPEN);
+  green(w);
+  await w.land();
+  assert.equal(w.hub.squashBody, `${RECORD}\nCloses: #5`);
+});
+
+test('#958: a fast-lane PR gets the same body', async () => {
+  const { w, first } = await opened({ base: { '.github/bstack-exposure.txt': 'internal\n' } });
+  assert.equal(first.answer.next, 'wait');
+  w.end('success', '1 command passed');
+  assert.deepEqual(brief(await w.land()), ['done', 'merged']);
+  assert.equal(w.hub.squashBody, `${RECORD}\nCloses: #5`);
+});
+
+test('#958: land refuses a PR with no change record, a wrong audience or a record over the limit, and says what is missing', async () => {
+  const REFUSED = {
+    '## Request\nAdd it.\n\nCloses #5\n': [/no change record: add a part `## Change`/],
+    [recordBody('Why: it took three pages.\nAudience: team')]: [/does not say what changes/, /`Audience: team`: write `Audience: user`/],
+    [recordBody('Orders can be added.')]: [/no `Why: <the reason>` line/, /no `Audience: user` or `Audience: internal` line/],
+    [recordBody('Orders can be added.\nWhy:\nAudience: User')]: [/no `Why/, /`Audience: User`/],
+    [recordBody(`${'Orders can be added. '.repeat(20)}\nWhy: it took three pages.\nAudience: internal`)]: [/is 465 characters and the limit is 400/],
+    [`\`\`\`\n## Change\n${RECORD}\n\`\`\`\n\nCloses #5\n`]: [/no change record/],
+  };
+  for (const [body, problems] of Object.entries(REFUSED)) {
+    const w = world({ body });
+    const { answer, code } = await w.land(...OPEN);
+    assert.deepEqual([code, answer.next, answer.state], [2, 'fix', 'refused'], body);
+    assert.equal(answer.problems.length, problems.length, body);
+    problems.forEach((problem, i) => assert.match(answer.problems[i], problem));
+    assert.deepEqual([w.hub.prs.length, w.hub.pushes], [0, 0], 'nothing is pushed or opened');
+  }
+});
+
+test('#958: an open PR whose text loses its change record does not merge', async () => {
+  const { w } = await opened();
+  green(w);
+  w.hub.prs[0].body = '## Request\nAdd it.\n\nCloses #5\n';
+  const { answer, code } = await w.land();
+  assert.deepEqual([code, answer.next, mergeCalls(w)], [2, 'fix', 0]);
+  assert.match(answer.problems[0], /no change record/);
 });
 
 test('a Closes line of the PR stays when a new body leaves it out, once', () => {
