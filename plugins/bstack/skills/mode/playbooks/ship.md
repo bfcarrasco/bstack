@@ -8,11 +8,12 @@ Read your own diff in full (`git diff origin/HEAD...`): remove debug output, dea
 
 Title: `type(scope): subject`, imperative; it becomes the squash commit.
 
-The body has two parts:
+The body has three parts:
+- **Change**, under the heading `## Change`: the change record, which land writes as the body of the squash commit. One or two plain sentences on what changes for the user, then the lines `Why: <the reason>` and `Audience: user` when users see the change, else `Audience: internal`. At most 400 characters; land refuses a PR without one and adds the `Spec:` and `Closes:` lines itself.
 - **Request**: the user's ask, verbatim, or for a ticket its link, its acceptance criteria and `Closes #<issue>`. The judge judges against this.
 - **Proof**: commands and the decisive output lines. Long evidence goes in a comment.
 
-A third part only for a trade-off, a criterion not met or narrowed, a loosened check, or another system that reads the change (other apps, n8n, stored data). The judge may block when that is left out.
+A fourth part only for a trade-off, a criterion not met or narrowed, a loosened check, or another system that reads the change (other apps, n8n, stored data). The judge may block when that is left out.
 
 One term per thing, no sentence that fits any project, numbers true on the landing commit. No AI attribution.
 

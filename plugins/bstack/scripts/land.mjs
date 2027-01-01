@@ -23,6 +23,7 @@ import { realDeps as guardDeps } from './guard.mjs';
 import { policyLines } from './lib/base-policy.mjs';
 import { sameChange, whyMergeBase } from './lib/carry.mjs';
 import { configFileTargetDir } from './lib/cargo.mjs';
+import { changeRecord, commitBody } from './lib/change-record.mjs';
 import { CHECKS_CONTEXT } from './lib/checks-context.mjs';
 import { decisiveLines } from './lib/decisive.mjs';
 import { isMain } from './lib/is-main.mjs';
@@ -52,6 +53,7 @@ const LOCAL_POLL_MS = 1000;
 const GITHUB_POLL_MS = 30 * 1000;
 const SETTLE_MS = 2000;
 const SETTLE_TRIES = 5;
+const TICKET = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)$/;
 const PR_FIELDS = 'number,url,title,body,state,headRefOid,baseRefName,mergeable,statusCheckRollup';
 const MERGED_FIELDS = 'number,url,state,headRefOid,headRefName,baseRefName,mergeCommit,closingIssuesReferences';
 
@@ -469,13 +471,23 @@ async function freshBase(ctx, opts, deps) {
   return answer.next === 'wait' ? { ...answer, then: AGAIN } : answer;
 }
 
+const ticketName = (url, repo) => { const [, home, number] = TICKET.exec(url); return `${home === repo ? '' : home}#${number}`; };
+
+// The change record with the tickets GitHub closes at the merge, and the parent of each as its spec.
+function squashBody({ repo, pr, record }, { gh }) {
+  const tickets = JSON.parse(gh(['pr', 'view', String(pr), '-R', repo, '--json', 'closingIssuesReferences'])).closingIssuesReferences.map(t => t.url);
+  const parents = tickets.map(url => JSON.parse(gh(['issue', 'view', url, '--json', 'parent'])).parent?.url).filter(Boolean);
+  return commitBody(record, { specs: parents.map(url => ticketName(url, repo)), closes: tickets.map(url => ticketName(url, repo)) });
+}
+
 async function merge(ctx, opts, deps) {
   if (whyStale(ctx, deps)) return freshBase(ctx, opts, deps);
   needCleanTree(deps);
+  const body = squashBody(ctx, deps);
   const { reason, busy, held, posted, warning } = await askGateInTurn(ctx, deps);
   const warned = warning ? { warning } : {};
   if (busy) return { state: 'other-merge-running', next: 'wait', ...inBackground(AGAIN, reason), ...factsOf(ctx) };
-  const refused = reason ?? (held ? squash(ctx, held, deps, posted) : null);
+  const refused = reason ?? (held ? squash({ ...ctx, body }, held, deps, posted) : null);
   if (refused) {
     fetchBase(ctx.baseName, deps);
     if (whyStale(ctx, deps)) return freshBase(ctx, opts, deps);
@@ -494,9 +506,8 @@ async function ticketsOf({ closingIssuesReferences: issues }, repo, deps) {
   const stateOf = url => JSON.parse(deps.gh(['issue', 'view', url, '--json', 'state'])).state;
   const tickets = [];
   for (const { number, url } of issues) {
-    const home = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\//.exec(url)[1];
     const closed = await settled(() => stateOf(url) === 'CLOSED', Boolean, deps);
-    tickets.push({ name: `${home === repo ? '' : home}#${number}`, close: `gh issue close ${number} -R ${home}`, closed });
+    tickets.push({ name: ticketName(url, repo), close: `gh issue close ${number} -R ${TICKET.exec(url)[1]}`, closed });
   }
   return tickets;
 }
@@ -544,7 +555,9 @@ function textFor(opts, before, { readFile }) {
     ...(body?.trim() || (before && opts.body === undefined) ? [] : ['a PR needs --body <file> with a text in it']),
   ];
   if (problems.length) refuse(...problems);
-  return { title, body: withClosesKept(body, before?.body) };
+  const record = changeRecord(readBody(body).filter(line => !line.fenced).map(line => line.text));
+  if (record.problems.length) refuse(...record.problems);
+  return { title, body: withClosesKept(body, before?.body), record: record.text };
 }
 
 async function ship(opts, deps) {
@@ -554,7 +567,7 @@ async function ship(opts, deps) {
   const before = prOfBranch({ ...home, ...at }, opts.base, deps);
   if (before?.state === 'MERGED') return clean({ ...home, pr: before.number }, deps);
   const text = textFor(opts, before, deps);
-  let ctx = { ...contextOf(at, home, opts.base ?? before?.baseRefName ?? home.defaultBranch, deps), pr: before?.number, url: before?.url };
+  let ctx = { ...contextOf(at, home, opts.base ?? before?.baseRefName ?? home.defaultBranch, deps), pr: before?.number, url: before?.url, record: text.record };
   if (deps.git(['rev-list', '--count', `${ctx.base}..${ctx.head}`]).trim() === '0') refuse(`${at.branch} has no commit that ${ctx.baseName} lacks`);
   const pushed = remoteHead(ctx, deps) === ctx.head;
   const files = conflicts(ctx, deps);

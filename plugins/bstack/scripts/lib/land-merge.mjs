@@ -61,10 +61,10 @@ export async function askGateInTurn(at, deps) {
   }
 }
 
-// Null, or why GitHub refused. The lock is free afterwards, also when GitHub does not answer.
-export function squash({ repo, pr, head }, held, { gh, gate, now, hold }, posted = null) {
+// Null, or why GitHub refused. `body` becomes the body of the squash commit. The lock is free afterwards, also when GitHub does not answer.
+export function squash({ repo, pr, head, body }, held, { gh, gate, now, hold }, posted = null) {
   const merge = () => {
-    try { gh(['pr', 'merge', String(pr), '-R', repo, '--squash', '--match-head-commit', head]); } catch (e) {
+    try { gh(['pr', 'merge', String(pr), '-R', repo, '--squash', '--match-head-commit', head, '--body', body]); } catch (e) {
       if (unreachable(e)) throw e;
       return firstLine(e);
     }
