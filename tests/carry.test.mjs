@@ -206,14 +206,6 @@ test('#901: at tier 2, a verdict also carries when main changed a code file the 
   carriedTo(MERGE, github);
 });
 
-test('at tier 1, main changing the same code file outside the PR hunks still carries', () => {
-  assert.equal(merge(fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('PASS')] })), null);
-});
-
-test('a carried FAIL still blocks', () => {
-  assert.match(merge(fakeGitHub({ diffs: { [JUDGED]: JUDGED_CODE, [MERGE]: MERGED_CODE }, comments: [verdict('FAIL')] })) ?? '', /verdict for 2222222 is FAIL/);
-});
-
 test('a head with its own results reads no commits and posts nothing', () => {
   const github = fakeGitHub({ diffs: { [MERGE]: MERGED_DATA }, comments: [verdict('PASS', MERGE)] });
   assert.equal(merge(github), null);

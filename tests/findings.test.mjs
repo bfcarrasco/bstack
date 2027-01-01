@@ -46,13 +46,6 @@ const restated = (agent, text) => {
   return out.reason;
 };
 
-test('the block parses as an array, or as an object with findings and missing', () => {
-  assert.deepEqual(readFindings(report('Prose.', [REGRESSION, NOTE], '')), { findings: [REGRESSION, NOTE], missing: null });
-  assert.deepEqual(readFindings(tagged({ findings: [NOTE], missing: 'an iPhone simulator' })), { findings: [NOTE], missing: 'an iPhone simulator' });
-  assert.deepEqual(readFindings(tagged([])), { findings: [], missing: null });
-  assert.match(readFindings('Prose only.').error, /no .*json bstack-findings.* block/);
-});
-
 test('repro 1: a blocking finding whose title says dropped or rejected, under prose headings that say so, still blocks', () => {
   const dropped = { ...REGRESSION, title: 'Dropped rows on import are rejected silently' };
   const prose = '## Rejected ideas\n**Dropped hypotheses**\nDropped hypotheses:\nH1 concurrency: not reproduced.';

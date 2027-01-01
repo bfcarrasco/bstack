@@ -96,6 +96,7 @@ test('#588: a local head the PR never had posts nothing and exits 2 after readin
   assert.equal(w.notPosted().length, 1);
   assert.match(w.notPosted()[0], /^not posted: head differs from the PR head: ccccccc here, aaaaaaa on #12 after 30 s/);
   assert.deepEqual(w.seen.sleep, Array(10).fill(3000));
+  assert.match(w.seen.log.join('\n'), /^bstack\/checks: 1 of 2 failed: npm test$/m);
 });
 
 test('#588: a PR head the API shows late gets the status of the run that already checked it, without running again', () => {
@@ -110,14 +111,6 @@ test('#588: a PR head the API shows late gets the status of the run that already
   assert.equal(w.posts().length, 1);
   assert.equal(w.posts()[0][1], `repos/acme/widgets/statuses/${NEW}`);
   assert.equal(w.field(w.posts()[0], 'state'), 'success');
-});
-
-test('#588: a PR head that stays old for the whole wait exits non-zero with the reason, and a failing run still says it failed', () => {
-  const w = world({ head: 'c'.repeat(40), failing: ['npm run lint'] });
-  assert.notEqual(checks([], w.deps), 0);
-  assert.deepEqual(w.posts(), []);
-  assert.match(w.seen.log.join('\n'), /^bstack\/checks: 1 of 2 failed: npm run lint$/m);
-  assert.match(w.notPosted()[0], /^not posted: head differs from the PR head/);
 });
 
 test('#588: a dirty tree is not waited on', () => {

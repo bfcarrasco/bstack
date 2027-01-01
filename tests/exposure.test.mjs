@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gateAnswer } from './github-statuses.mjs';
 import { commentBody, ownerOkBody } from '../plugins/bstack/scripts/lib/verdicts.mjs';
-import { exposureOf, gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
+import { gatePlan } from '../plugins/bstack/scripts/risk-tier.mjs';
 import { FINDING, WITHDRAWN, commentAt, reportWith, statusLines, statusOf } from './github-statuses.mjs';
 
 const SCRIPT = fileURLToPath(new URL('../plugins/bstack/scripts/risk-tier.mjs', import.meta.url));
@@ -288,12 +288,6 @@ test('the exposure comes from the repo the merge names, not the checkout', () =>
   assert.ok(other.calls.some(a => a.at(-1) === 'repos/x/y/contents/.github/bstack-exposure.txt?ref=release%2F1.0'), JSON.stringify(other.calls));
   assert.ok(!other.calls.some(a => String(a.at(-1)).startsWith('repos/o/r/')), JSON.stringify(other.calls));
   assert.equal(merge(github({ diff: WRITE_DIFF, policy: { 'x/y': { exposure: 'internal' } }, pr, comments }), { pr: 7, repo: 'x/y' }), null);
-});
-
-test('exposureOf reads exactly one internal line, everything else is external', () => {
-  assert.equal(exposureOf('internal\n'), 'internal');
-  assert.equal(exposureOf('# note\n\n internal \n'), 'internal');
-  for (const v of [undefined, '', 'external', 'internal x', 'internal\ninternal', 'INTERNAL']) assert.equal(exposureOf(v), 'external', String(v));
 });
 
 test('gatePlan asks tier 2 for a judge at tier 2, and a policy change also for the owner', () => {

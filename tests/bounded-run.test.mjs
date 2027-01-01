@@ -94,12 +94,6 @@ test('#852: a cache dir that cannot be written leaves the runs in the temp dir',
   assert.equal((await bounded(['wait', done.handle], { env })).code, 0);
 });
 
-test('a command that prints nothing', async () => {
-  const silent = await run('');
-  assert.equal(silent.code, 0, silent.out);
-  assert.match(silent.out, /^\(no output\)$/m);
-});
-
 test('a command that prints megabytes, also without a line break, gives a short answer', async () => {
   const lines = await run(`const line = 'x'.repeat(99) + '\\n'; for (let i = 0; i < 80; i++) process.stdout.write(line.repeat(10000)); for (let i = 0; i < 5000; i++) console.log('error: number ' + i); console.log('5000 failed');`);
   assert.equal(lines.code, 0, lines.out);
@@ -235,7 +229,7 @@ test('which lines of a log decide', () => {
   const killed = [...steps, 'killed'];
   assert.deepEqual(decided(killed.join('\n'), true), last15(killed), 'a failure that names no error: the last lines');
   assert.deepEqual(decided('\x1b[31merror\x1b[0m: red\r\n', true), ['error: red']);
-  assert.deepEqual(decided('', true), ['(no output)']);
+  for (const failed of [true, false]) assert.deepEqual(decided('', failed), ['(no output)']);
 });
 
 test('linters and compilers: each error is shown with its file, not only the count', () => {

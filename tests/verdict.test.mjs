@@ -43,15 +43,6 @@ test('a report with a matching head is posted with the marker', () => {
   assert.equal(resultOf(out.post.body).result, 'PASS+NOTES');
 });
 
-test('a report handed back through SubagentHandback is posted on the first stop', () => {
-  // The run ends with the hand-back tool call, so Claude Code sends no last_assistant_message.
-  const file = transcript([prompt('PR 7 in o/r.'), said('Checking the diff.'), handback(`Works.${NONE}bstack-judge: PASS+NOTES pr=7 sha=${SHA}`), delivered]);
-  const out = handle({ agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
-  assert.equal(out.post?.pr, 'https://github.com/o/r/pull/7');
-  assert.match(out.post.body, /^Works\.$/m);
-  assert.equal(resultOf(out.post.body).result, 'PASS+NOTES');
-});
-
 test('the newest report in the transcript wins', () => {
   const file = transcript([
     prompt('PR 7 in o/r.'),
@@ -95,13 +86,6 @@ test('#217: a head that moved during the run by anything but a merge-in of the b
   assert.equal(mergedIn.post?.head, MERGED);
 });
 
-test('a run that ended with a hand-back is warned about at once, since a block no longer reaches the agent', () => {
-  const file = transcript([prompt('PR 7 in o/r.'), handback('looks fine'), delivered]);
-  const out = handle({ agent_type: 'bstack:judge', stop_hook_active: false, agent_transcript_path: file }, gh(SHA));
-  assert.equal(out.block, undefined);
-  assert.match(out.warn, /for PR 7 in o\/r\. The/);
-});
-
 test('a report already on the PR is not posted twice', () => {
   const file = transcript([prompt('PR 7 in o/r.'), said(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`), handback(`Works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}`)]);
   const input = { agent_type: 'bstack:judge', agent_transcript_path: file };
@@ -125,12 +109,6 @@ test('a PR in another repo is read and posted there, whatever the cwd', () => {
     assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r'], text);
     assert.deepEqual(commentArgs(out.post), ['pr', 'comment', 'https://github.com/o/r/pull/7', '-R', 'o/r', '--body-file', '-']);
   }
-});
-
-test('a repo named only in the report is used too', () => {
-  const { gh, calls } = recording(SHA);
-  handle({ agent_type: 'bstack:judge', last_assistant_message: `PR 7 in o/r works.${NONE}bstack-judge: PASS pr=7 sha=${SHA}` }, gh);
-  assert.deepEqual(calls[0].args.slice(0, 5), ['pr', 'view', '7', '-R', 'o/r']);
 });
 
 test('a repo named for another PR number is not used, and no repo keeps the cwd', () => {

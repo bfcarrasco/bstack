@@ -247,9 +247,10 @@ test('the seed runs once per data folder, before server.json, and again after it
 });
 
 test('a launcher killed the hard way is cleaned up by stop, and by the next start', async () => {
-  const root = scriptRepo('killed', ['--port=8765']);
+  const root = scriptRepo('killed', ['--port=8765', 'a b & c']);
   for (const next of ['stop', 'start']) {
-    const { pid } = await start(root).server();
+    const { pid, url, port } = await start(root).server();
+    assert.deepEqual((await ask(`${url}/env`)).argv, [`--port=${port}`, 'a b & c']);
     process.kill(pid, 'SIGKILL');
     await until('the launcher to die', () => !isAlive(pid));
     const old = appPids(root);
@@ -344,32 +345,12 @@ test('two starts at once give one app', async () => {
   run(root, 'stop');
 });
 
-test('a script launcher such as npm starts, with its arguments whole', async () => {
-  const root = scriptRepo('batch', ['--port=8765', 'a b & c']);
-
-  const started = start(root);
-  const { url, port } = await started.server();
-  assert.deepEqual((await ask(`${url}/env`)).argv, [`--port=${port}`, 'a b & c']);
-  assert.equal(run(root, 'stop').status, 0);
-  assertNothingLeft(root);
-  await started.ended();
-});
-
 test('the port is replaced as a number of its own, and not in the data folder', () => {
-  const root = repo('numbers', { runtimeArgs: ['-p8765', '127.0.0.1:8765', '18765', '87650', '1.8765'], env: { DATA_DIR: '.preview/8765', PORT: 8765 } });
+  const root = repo('numbers-8765', { runtimeArgs: ['${workspaceFolder}/app.mjs', '-p8765', '127.0.0.1:8765', '18765', '87650', '1.8765'], env: { DATA_DIR: '.preview/8765', PORT: 8765 } });
   const app = onPort(readConfig(root), 23456);
-  assert.deepEqual(app.command.slice(1), ['-p23456', '127.0.0.1:23456', '18765', '87650', '1.8765']);
+  assert.deepEqual(app.command.slice(1), [`${root}/app.mjs`, '-p23456', '127.0.0.1:23456', '18765', '87650', '1.8765']);
   assert.equal(app.env.PORT, '23456');
   assert.equal(app.env.DATA_DIR, path.join(root, '.preview', '8765'));
-});
-
-test('a port number in the name of the repo folder stays', async () => {
-  const root = repo('issue-8765', { runtimeArgs: ['${workspaceFolder}/app.mjs', '--port=8765'] });
-  const started = start(root);
-  const { url, port } = await started.server();
-  assert.deepEqual((await ask(url)).argv, [`--port=${port}`]);
-  run(root, 'stop');
-  await started.ended();
 });
 
 test('a seed that never ends is stopped, and the app runs on', async () => {
