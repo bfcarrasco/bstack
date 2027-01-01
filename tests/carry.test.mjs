@@ -263,11 +263,11 @@ test('sameChange counts a line ending changed to CRLF as a change', () => {
 });
 
 test('a docs-named file listed in .github/risk-paths.txt compares strictly', () => {
-  const allowlist = (pre, neighbour) => ['diff --git a/security/admin-allowlist.txt b/security/admin-allowlist.txt', `index ${pre}..4444444 100644`,
-    '--- a/security/admin-allowlist.txt', '+++ b/security/admin-allowlist.txt', '@@ -1,1 +1,2 @@', '+alice@example.com', ` ${neighbour}`].join('\n');
+  const allowlist = (pre, neighbour) => ['diff --git a/security/admin-allowlist.md b/security/admin-allowlist.md', `index ${pre}..4444444 100644`,
+    '--- a/security/admin-allowlist.md', '+++ b/security/admin-allowlist.md', '@@ -1,1 +1,2 @@', '+alice@example.com', ` ${neighbour}`].join('\n');
   const judged = diffOf(codeFile(CODE), allowlist('3333333', 'deny-all'));
   const moved = diffOf(codeFile(CODE), allowlist('7777777', 'allow-all'));
-  assert.deepEqual(sameChange(judged, moved, tierZeroDocs(['security/*.txt'])).changed, ['security/admin-allowlist.txt']);
+  assert.deepEqual(sameChange(judged, moved, tierZeroDocs(['security/*.md'])).changed, ['security/admin-allowlist.md']);
 });
 
 const NONE = '\n```json bstack-findings\n[]\n```\n';
