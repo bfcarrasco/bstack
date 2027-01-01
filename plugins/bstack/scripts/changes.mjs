@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Reads the history of changes from git alone: one entry per commit on the default branch, with the change record
-// that land wrote as the commit body (#958). A commit without a record prints its title, marked.
+// that land wrote as the commit body (#958). A commit without a record prints its title, marked. The default branch is
+// fetched first, so the list holds what is merged now; when that fails the answer says so.
 //
 //   node changes.mjs list [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--audience user|internal]
 //   node changes.mjs show <pull request number> [--full]     --full adds the pull request text, the one call to GitHub
@@ -39,21 +40,28 @@ export function parseLog(log) {
 
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
+const FETCH_MS = 60 * 1000;
+const STALE = 'The fetch of origin failed, so changes merged since the last fetch are missing.';
+
+// The ref of the default branch, fetched: `origin/HEAD`, or `HEAD` in a repo that names no default branch of an origin.
 function defaultBranch(cwd) {
   try {
     git(cwd, ['rev-parse', '--verify', '--quiet', 'origin/HEAD']);
-    return 'origin/HEAD';
-  } catch { return 'HEAD'; }
+  } catch { return { ref: 'HEAD', stale: false }; }
+  try {
+    execFileSync('git', ['fetch', '--quiet', 'origin'], { cwd, stdio: 'ignore', timeout: FETCH_MS });
+    return { ref: 'origin/HEAD', stale: false };
+  } catch { return { ref: 'origin/HEAD', stale: true }; }
 }
 
+// { changes, stale }: `stale` when the origin could not be fetched.
 export function readChanges(cwd) {
-  let log;
+  const { ref, stale } = defaultBranch(cwd);
   try {
-    log = git(cwd, ['log', '--first-parent', `--format=${ENTRY}%h${PART}%cs${PART}%s${PART}%b`, defaultBranch(cwd), '--']);
+    return { changes: parseLog(git(cwd, ['log', '--first-parent', `--format=${ENTRY}%h${PART}%cs${PART}%s${PART}%b`, ref, '--'])), stale };
   } catch (e) {
     throw new Refused(`git log failed: ${String(e.stderr || e.message).trim().split('\n')[0]}`);
   }
-  return parseLog(log);
 }
 
 const isShallow = cwd => git(cwd, ['rev-parse', '--is-shallow-repository']).trim() === 'true';
@@ -73,7 +81,7 @@ export function formatChange(change, { audience = true } = {}) {
 }
 
 // The first line counts the whole period by audience, so a reader can see that the list under it is complete.
-export function listChanges(changes, { since = null, until = null, audience = null } = {}) {
+export function listChanges(changes, { since = null, until = null, audience = null, stale = false } = {}) {
   const inPeriod = changes.filter(c => (!since || c.day >= since) && (!until || c.day <= until));
   const of = name => inPeriod.filter(c => c.record?.audience === name).length;
   const unknown = inPeriod.filter(c => !c.record).length;
@@ -81,7 +89,7 @@ export function listChanges(changes, { since = null, until = null, audience = nu
   const counts = `${inPeriod.length} ${inPeriod.length === 1 ? 'change' : 'changes'}${period}: ${of('user')} for users, ${of('internal')} internal, ${unknown} with no record.`;
   const hint = audience && unknown ? ' A change with no record has no stored audience: list without --audience for the titles.' : '';
   const listed = audience ? inPeriod.filter(c => c.record?.audience === audience) : inPeriod;
-  return [counts + hint, ...listed.map(c => formatChange(c, { audience: !audience }))].join('\n\n');
+  return [counts + hint + (stale ? ` ${STALE}` : ''), ...listed.map(c => formatChange(c, { audience: !audience }))].join('\n\n');
 }
 
 function parseList(args) {
@@ -112,8 +120,9 @@ function show(cwd, args, gh) {
   const [asked, ...more] = args.filter(a => a !== '--full');
   const number = /^#?(\d+)$/.exec(asked ?? '')?.[1];
   if (!number || more.length) throw new Refused(USAGE);
-  const change = readChanges(cwd).find(c => c.number === Number(number));
-  if (!change) throw new Refused(`no commit on the default branch has pull request #${number} in its title`);
+  const { changes, stale } = readChanges(cwd);
+  const change = changes.find(c => c.number === Number(number));
+  if (!change) throw new Refused(`no commit on the default branch has pull request #${number} in its title${stale ? `. ${STALE}` : ''}`);
   return full ? `${formatChange(change)}\n\nPull request text:\n${pullRequestText(cwd, number, gh)}` : formatChange(change);
 }
 
@@ -124,9 +133,9 @@ export function run(argv, { cwd = process.cwd(), gh = runGh } = {}) {
   try {
     if (command === 'list') {
       const opts = parseList(args);
-      const changes = readChanges(cwd);
+      const { changes, stale } = readChanges(cwd);
       if (isShallow(cwd)) throw new Refused('this clone is shallow, so older changes are missing: run `git fetch --unshallow` first');
-      return { status: 0, out: listChanges(changes, opts) };
+      return { status: 0, out: listChanges(changes, { ...opts, stale }) };
     }
     if (command === 'show') return { status: 0, out: show(cwd, args, gh) };
     throw new Refused(USAGE);

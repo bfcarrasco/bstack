@@ -187,3 +187,20 @@ test('a shallow clone is refused, since its list would miss changes', () => {
   assert.equal(listed.stdout, '');
   assert.match(listed.stderr, /^this clone is shallow, so older changes are missing/);
 });
+
+test('a change merged on the origin since the last fetch is listed, and a fetch that fails is said in the answer', () => {
+  const { run, git, repo } = fixture();
+  const origin = path.join(path.dirname(repo), 'origin.git');
+  execFileSync('git', ['clone', '-q', '--bare', repo, origin]);
+  git(['remote', 'add', 'origin', origin]);
+  git(['fetch', '-q', 'origin']);
+  git(['remote', 'set-head', 'origin', 'main']);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit-tree', '-p', 'main', '-m', 'feat(cart): pay by card (#9)', '-m', record('Customers can pay by card.', 'half of them carry no cash.', 'user'), 'main^{tree}'], { cwd: origin, encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: '2027-01-05T12:00:00Z' } })
+    .trim().split('\n').forEach(sha => execFileSync('git', ['update-ref', 'refs/heads/main', sha], { cwd: origin }));
+  assert.match(run(['list', '--since', '2027-01-05']).stdout, /^1 change since 2027-01-05: 1 for users, 0 internal, 0 with no record\.\n\n#9 2027-01-05 feat\(cart\): pay by card\n/);
+  assert.match(run(['show', '9']).stdout, /^#9 2027-01-05 /);
+  git(['remote', 'set-url', 'origin', path.join(path.dirname(repo), 'gone.git')]);
+  const stale = 'The fetch of origin failed, so changes merged since the last fetch are missing.';
+  assert.equal(run(['list', '--since', '2027-01-05', '--audience', 'internal']).stdout, `1 change since 2027-01-05: 1 for users, 0 internal, 0 with no record. ${stale}\n`);
+  assert.equal(run(['show', '10']).stderr, `no commit on the default branch has pull request #10 in its title. ${stale}\n`);
+});
