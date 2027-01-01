@@ -5,7 +5,7 @@
 // the largest context the agent reached, less the context of a run that reads one line. Each question is
 // asked several times, and the table gives the mean.
 //
-//   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--runs 3] [--question <id>] [--kind period|change|month]
+//   node evals/history.mjs [--model opus] [--grader sonnet] [-j 4] [--runs 3] [--question <id>] [--kind period|change|month|specs]
 //                          [--repo <dir>] [--questions <file>] [--max-cost-usd <usd per run>] [--claude <bin>]
 //   node evals/history.mjs --from <result.json>     print the table of an earlier run
 //   node evals/history.mjs --answers yes            print the expected answers as text
@@ -19,8 +19,9 @@ import { cacheRoot } from './run.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const QUESTIONS = path.join(repoRoot, 'evals', 'history', 'questions.json');
-// `month` asks for the changes of a whole month by audience; `period` for a few days or one subject.
-export const KINDS = ['period', 'change', 'month'];
+// `month` asks for the changes of a whole month by audience; `period` for a few days or one subject; `specs` for what
+// several months built, at the level of the closed specs.
+export const KINDS = ['period', 'change', 'month', 'specs'];
 
 // The plugin's read command for history, by the one path the rules give the agent, so that no other node program matches.
 const CHANGES = path.join(repoRoot, 'plugins', 'bstack', 'scripts', 'changes.mjs');
@@ -31,7 +32,7 @@ export const READ_ONLY_TOOLS = [
   'Read', 'Grep', 'Glob',
   ...['log', 'show', 'diff', 'blame', 'rev-list', 'rev-parse', 'cat-file', 'ls-files'].map(c => `Bash(git ${c}:*)`),
   ...['pr view', 'pr list', 'pr diff', 'pr checks', 'issue view', 'issue list', 'search', 'repo view'].map(c => `Bash(gh ${c}:*)`),
-  ...['list', 'show'].flatMap(c => [`"${CHANGES}"`, CHANGES].map(script => `Bash(node ${script} ${c}*)`)),
+  ...['list', 'show', 'specs'].flatMap(c => [`"${CHANGES}"`, CHANGES].map(script => `Bash(node ${script} ${c}*)`)),
 ];
 // Options of the allowed git commands that write a file or run a program.
 export const REFUSED_COMMANDS = ['--output', '--ext-diff'].map(option => `Bash(*${option}*)`);

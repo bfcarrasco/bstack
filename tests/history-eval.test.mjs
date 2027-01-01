@@ -60,10 +60,11 @@ function fakeRun(questions, extra = [], env = {}) {
   return { ...run, calls, cache };
 }
 
-test('the stored questions are at least five about a period and five about one change, each with an expected answer', () => {
+test('the stored questions are at least five about a period, five about one change and one about the specs of several months, each with an expected answer', () => {
   const questions = loadQuestions(QUESTIONS);
   assert.ok(questions.filter(q => q.kind === 'period').length >= 5);
   assert.ok(questions.filter(q => q.kind === 'change').length >= 5);
+  assert.ok(questions.filter(q => q.kind === 'specs').length >= 1);
   for (const q of questions) assert.ok(q.expected.length > 40, q.id);
 });
 
@@ -158,7 +159,7 @@ test('the agent may read history and write none of it', () => {
   assert.ok(READ_ONLY_TOOLS.includes('Bash(git log:*)'));
   assert.ok(READ_ONLY_TOOLS.includes('Bash(gh pr view:*)'));
   const changes = path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs');
-  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), [`Bash(node "${changes}" list*)`, `Bash(node ${changes} list*)`, `Bash(node "${changes}" show*)`, `Bash(node ${changes} show*)`]);
+  assert.deepEqual(READ_ONLY_TOOLS.filter(tool => tool.includes('node')), ['list', 'show', 'specs'].flatMap(c => [`Bash(node "${changes}" ${c}*)`, `Bash(node ${changes} ${c}*)`]));
   for (const tool of READ_ONLY_TOOLS) assert.doesNotMatch(tool, /^Bash\(node \*/, tool);
   assert.deepEqual(REFUSED_COMMANDS, ['Bash(*--output*)', 'Bash(*--ext-diff*)']);
   assert.ok(gradeArgs('p', opts).includes('--json-schema'));
@@ -229,7 +230,7 @@ test('a questions file with a missing answer, a repeated id or an unknown kind i
   const refused = {
     'expected_base64 is missing': [{ ...good, expected: undefined }],
     'id is used twice': [good, good],
-    'kind is one of period, change, month': [{ ...good, kind: 'year' }],
+    'kind is one of period, change, month, specs': [{ ...good, kind: 'year' }],
     'id must be lower-case': [{ ...good, id: '../a' }],
     'no questions': [],
   };
@@ -255,7 +256,7 @@ test('flags choose questions by id and kind, and unknown flags or values are ref
   assert.deepEqual(selectQuestions(questions, parseArgs(['--kind', 'change'])).map(q => q.kind), Array(5).fill('change'));
   assert.deepEqual(selectQuestions(questions, parseArgs(['--question', 'period-antigravity'])).map(q => q.id), ['period-antigravity']);
   assert.throws(() => selectQuestions(questions, parseArgs(['--question', 'nope'])), /no question matches/);
-  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change, month/);
+  assert.throws(() => parseArgs(['--kind', 'year']), /--kind is one of period, change, month, specs/);
   assert.throws(() => parseArgs(['--runs', '0']), /--runs needs a whole number of 1 or more/);
   assert.throws(() => parseArgs(['--runs', '2.5']), /--runs needs a whole number/);
   assert.equal(parseArgs([]).runs, '3');

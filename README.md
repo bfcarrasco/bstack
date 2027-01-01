@@ -47,6 +47,7 @@ The commands you may want to run yourself are in `plugins/bstack/scripts/`; the 
 | `checks.mjs` | Runs the repo's checks and posts the result on the PR. |
 | `risk-tier.mjs` | Prints the risk tier of a change, with the reasons. |
 | `changes.mjs` | Lists what changed in a period, or shows one change, from the change records in git. `specs` lists the specs closed in a period, each with its closing comment. |
+| `backfill-changes.mjs` | Writes, once per repo, the change records of the changes merged before land wrote one: an agent reads each pull request. Costs about as many model tokens as those texts hold. |
 | `tracker.mjs` | Lists the next ticket and what is in flight, and creates the labels. |
 | `fast-lane-batch.mjs` | Lists the merged PRs no judge has seen yet, and files what the batch finds. |
 | `install-status.mjs` | Says whether an install is behind `main`, and how to update it. |

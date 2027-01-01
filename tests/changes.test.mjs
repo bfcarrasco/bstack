@@ -273,3 +273,85 @@ test('a closing comment opens with Built: and has a line Left out:', () => {
   assert.ok(!isClosingComment('Built: the report by mail.'));
   assert.ok(!isClosingComment('Built: the report by mail. Left out: nothing.'));
 });
+
+const BACKFILL = '.github/bstack-change-records.jsonl';
+// Commits the backfill file on the default branch: one line per given HISTORY subject, as backfill-changes.mjs writes it.
+function withBackfill({ repo, git }, records, extraLines = []) {
+  const commitOf = subject => git(['log', '--format=%H', '--fixed-strings', `--grep=${subject}`, 'main']).trim();
+  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
+  fs.writeFileSync(path.join(repo, BACKFILL), [...records.map(({ subject, ...r }) => JSON.stringify({ commit: commitOf(subject), ...r })), ...extraLines, ''].join('\n'));
+  git(['add', BACKFILL]);
+  git(['commit', '-q', '-m', 'chore(history): backfill change records (#9)', '-m', record('Changes merged before the change record list with one.', 'they had none.', 'internal')], '2027-01-03');
+}
+
+test('a commit from before the change record lists with the record the backfill file gives it, like any other', () => {
+  const f = fixture();
+  withBackfill(f, [
+    { subject: 'feat(import): read orders from a CSV file (#3)', number: 3, effect: 'Orders can be read from a CSV file.', why: 'shops sent them as spreadsheets.', audience: 'user', spec: '#1', closes: '#2' },
+    { subject: 'chore: bump the lockfile', effect: 'The lockfile names the newest versions.', why: 'two of them fixed security faults.', audience: 'internal' },
+  ]);
+  const sha = f.git(['log', '--format=%h', '--fixed-strings', '--grep=chore: bump the lockfile', 'main']).trim();
+  const listed = f.run(['list', '--until', '2026-12-20']);
+  assert.equal(listed.stdout, [
+    '4 changes until 2026-12-20: 2 for users, 2 internal, 0 with no record.',
+    '',
+    `${sha} 2026-12-15 chore: bump the lockfile`,
+    'The lockfile names the newest versions.',
+    'Why: two of them fixed security faults.',
+    'Audience: internal',
+    '',
+    '#5 2026-12-10 refactor(db): read orders through one query',
+    'Orders are read through one query.',
+    'Why: the two old queries disagreed on cancelled orders.',
+    'Audience: internal',
+    'Closes: #6',
+    '',
+    '#4 2026-12-01 feat(export): send the monthly report by mail',
+    'Customers get the monthly report by mail on the first of the month.',
+    'Why: they asked for it without signing in.',
+    'Audience: user',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+    '#3 2026-11-30 feat(import): read orders from a CSV file',
+    'Orders can be read from a CSV file.',
+    'Why: shops sent them as spreadsheets.',
+    'Audience: user',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+  ].join('\n'));
+  assert.equal(f.run(['list', '--until', '2026-11-30', '--audience', 'user']).stdout, '1 change until 2026-11-30: 1 for users, 0 internal, 0 with no record.\n\n#3 2026-11-30 feat(import): read orders from a CSV file\nOrders can be read from a CSV file.\nWhy: shops sent them as spreadsheets.\nSpec: #1\nCloses: #2\n');
+  assert.match(f.run(['show', '3']).stdout, /^#3 2026-11-30 feat\(import\): read orders from a CSV file\nOrders can be read from a CSV file\.\n/);
+  assert.deepEqual(f.ghCalls(), []);
+});
+
+test('the record in a commit wins over the backfill file, and a line that is no record leaves its commit marked', () => {
+  const f = fixture();
+  withBackfill(f, [
+    { subject: 'feat(export): send the monthly report by mail (#4)', number: 4, effect: 'Another text.', why: 'another reason.', audience: 'internal' },
+    { subject: 'feat(import): read orders from a CSV file (#3)', number: 3, effect: 'Orders can be read from a CSV file.', why: 'shops sent them as spreadsheets.', audience: 'everyone' },
+  ], ['not json', '{"commit":"abc","effect":"No such commit.","why":"x","audience":"user"}', '[]', 'null']);
+  const listed = f.run(['list', '--until', '2026-12-01']);
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.equal(listed.stdout, [
+    '2 changes until 2026-12-01: 1 for users, 0 internal, 1 with no record.',
+    '',
+    '#4 2026-12-01 feat(export): send the monthly report by mail',
+    'Customers get the monthly report by mail on the first of the month.',
+    'Why: they asked for it without signing in.',
+    'Audience: user',
+    'Spec: #1',
+    'Closes: #2',
+    '',
+    '#3 2026-11-30 feat(import): read orders from a CSV file (no record)',
+    '',
+  ].join('\n'));
+});
+
+test('the backfill file is read from the default branch, not from the checkout', () => {
+  const f = fixture();
+  fs.mkdirSync(path.join(f.repo, '.github'));
+  fs.writeFileSync(path.join(f.repo, BACKFILL), `${JSON.stringify({ commit: f.git(['rev-parse', 'HEAD~2']).trim(), effect: 'Not merged yet.', why: 'it is only in the checkout.', audience: 'user' })}\n`);
+  assert.match(f.run(['list', '--until', '2026-12-20']).stdout, /chore: bump the lockfile \(no record\)/);
+});
