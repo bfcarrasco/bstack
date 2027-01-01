@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 // Reads the history of changes from git alone: one entry per commit on the default branch, with the change record
 // that land wrote as the commit body (#958). A commit without a record prints its title, marked. The default branch is
-// fetched first, so the list holds what is merged now; when that fails the answer says so.
+// fetched first, so the list holds what is merged now; when that fails the answer says so. The closed specs are the
+// layer above the changes, and the only list read from GitHub.
 //
 //   node changes.mjs list [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--audience user|internal]
-//   node changes.mjs show <pull request number> [--full]     --full adds the pull request text, the one call to GitHub
+//   node changes.mjs show <pull request number> [--full]     --full adds the pull request text, from GitHub
+//   node changes.mjs specs [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]     the specs closed in the period, each with its closing comment
 import { execFileSync } from 'node:child_process';
 import { AUDIENCES } from './lib/change-record.mjs';
 import { isMain } from './lib/is-main.mjs';
 
-const USAGE = 'usage: changes.mjs list [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--audience user|internal]\n       changes.mjs show <pull request number> [--full]';
+const USAGE = 'usage: changes.mjs list [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--audience user|internal]\n       changes.mjs show <pull request number> [--full]\n       changes.mjs specs [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>]';
 const NO_RECORD = '(no record)';
+const NO_CLOSING_COMMENT = '(no closing comment)';
+const NOT_PLANNED = '(closed as not planned)';
+const SPEC_LABEL = 'plan:spec';
+const SPEC_LIMIT = 1000;
+// Anyone can comment on a public issue, so a closing comment counts only from someone who can write to the repo.
+const WRITERS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const DAY = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const FIELD = /^(Why|Audience|Spec|Closes):\s*(.*)$/;
 const [ENTRY, PART] = ['\x1e', '\x1f'];
@@ -89,19 +97,60 @@ export function formatChange(change, { audience = true } = {}) {
 
 // The first line counts the whole period by audience, so a reader can see that the list under it is complete.
 export function listChanges(changes, { since = null, until = null, audience = null, stale = false } = {}) {
-  const inPeriod = changes.filter(c => (!since || c.day >= since) && (!until || c.day <= until));
-  const of = name => inPeriod.filter(c => c.record?.audience === name).length;
-  const unknown = inPeriod.filter(c => !c.record).length;
-  const period = since && until ? ` from ${since} to ${until}` : since ? ` since ${since}` : until ? ` until ${until}` : '';
-  const counts = `${inPeriod.length} ${inPeriod.length === 1 ? 'change' : 'changes'}${period}: ${of('user')} for users, ${of('internal')} internal, ${unknown} with no record.`;
+  const merged = changes.filter(inPeriod({ since, until }));
+  const of = name => merged.filter(c => c.record?.audience === name).length;
+  const unknown = merged.filter(c => !c.record).length;
+  const counts = `${merged.length} ${merged.length === 1 ? 'change' : 'changes'}${periodText({ since, until })}: ${of('user')} for users, ${of('internal')} internal, ${unknown} with no record.`;
   const hint = audience && unknown ? ' A change with no record has no stored audience: list without --audience for the titles.' : '';
-  const listed = audience ? inPeriod.filter(c => c.record?.audience === audience) : inPeriod;
+  const listed = audience ? merged.filter(c => c.record?.audience === audience) : merged;
   return [counts + hint + (stale ? ` ${STALE}` : ''), ...listed.map(c => formatChange(c, { audience: !audience }))].join('\n\n');
 }
 
-function parseList(args) {
+const inPeriod = ({ since = null, until = null }) => ({ day }) => (!since || day >= since) && (!until || day <= until);
+const periodText = ({ since = null, until = null }) => (since && until ? ` from ${since} to ${until}` : since ? ` since ${since}` : until ? ` until ${until}` : '');
+
+// The closing comment of a spec opens with `Built:` and has a line `Left out:` (the ticket playbook gives the form).
+export const isClosingComment = body => /^Built:/.test(body.trim()) && /^Left out:/m.test(body);
+
+// One spec per closed issue as `gh issue list --json number,title,closedAt,stateReason,comments` gives it:
+// { number, day, title, planned, closing }. `day` is the UTC day it was closed, `closing` its last closing comment or null.
+export function readSpecs(issues) {
+  return issues.map(({ number, title, closedAt, stateReason, comments = [] }) => ({
+    number,
+    day: closedAt.slice(0, 10),
+    title,
+    planned: stateReason !== 'NOT_PLANNED',
+    closing: comments.filter(c => WRITERS.includes(c.authorAssociation) && isClosingComment(c.body)).at(-1)?.body.trim() ?? null,
+  })).sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : b.number - a.number));
+}
+
+export function listSpecs(specs, period = {}) {
+  const closed = specs.filter(inPeriod(period));
+  const without = closed.filter(s => !s.closing).length;
+  const counts = `${closed.length} ${closed.length === 1 ? 'spec' : 'specs'} closed${periodText(period)}: ${closed.length - without} with a closing comment, ${without} without.`;
+  const cut = specs.length >= SPEC_LIMIT ? ` Only the first ${SPEC_LIMIT} closed specs were read, so the list may miss some.` : '';
+  return [counts + cut, ...closed.map(s => {
+    const head = `#${s.number} ${s.day} ${s.title}${s.planned ? '' : ` ${NOT_PLANNED}`}`;
+    return s.closing ? `${head}\n${s.closing}` : `${head} ${NO_CLOSING_COMMENT}`;
+  })].join('\n\n');
+}
+
+function closedSpecs(cwd, gh) {
+  let answer;
+  try {
+    answer = gh(cwd, ['issue', 'list', '--state', 'closed', '--label', SPEC_LABEL, '--limit', String(SPEC_LIMIT), '--json', 'number,title,closedAt,stateReason,comments']);
+  } catch (e) {
+    throw new Refused(`the closed specs could not be read: ${String(e.stderr || e.message).trim().split('\n')[0]}`);
+  }
+  try {
+    return readSpecs(JSON.parse(answer));
+  } catch {
+    throw new Refused('the closed specs could not be read: gh gave no list of issues');
+  }
+}
+
+function parseList(args, takes = { '--since': 'since', '--until': 'until', '--audience': 'audience' }) {
   const opts = {};
-  const takes = { '--since': 'since', '--until': 'until', '--audience': 'audience' };
   for (let i = 0; i < args.length; i += 2) {
     if (!(args[i] in takes)) throw new Refused(`unknown argument ${args[i]}\n${USAGE}`);
     if (args[i + 1] === undefined) throw new Refused(`${args[i]} needs a value`);
@@ -133,7 +182,7 @@ function show(cwd, args, gh) {
   return full ? `${formatChange(change)}\n\nPull request text:\n${pullRequestText(cwd, number, gh)}` : formatChange(change);
 }
 
-const runGh = (cwd, args) => execFileSync('gh', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const runGh = (cwd, args) => execFileSync('gh', args, { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 
 export function run(argv, { cwd = process.cwd(), gh = runGh } = {}) {
   const [command, ...args] = argv;
@@ -143,6 +192,10 @@ export function run(argv, { cwd = process.cwd(), gh = runGh } = {}) {
       const { changes, stale } = readChanges(cwd);
       if (isShallow(cwd)) throw new Refused('this clone is shallow, so older changes are missing: run `git fetch --unshallow` first');
       return { status: 0, out: listChanges(changes, { ...opts, stale }) };
+    }
+    if (command === 'specs') {
+      const period = parseList(args, { '--since': 'since', '--until': 'until' });
+      return { status: 0, out: listSpecs(closedSpecs(cwd, gh), period) };
     }
     if (command === 'show') return { status: 0, out: show(cwd, args, gh) };
     throw new Refused(USAGE);

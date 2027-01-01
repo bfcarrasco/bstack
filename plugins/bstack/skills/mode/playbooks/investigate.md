@@ -9,5 +9,6 @@ Read-only. No branch, no PR.
 - Run it when running settles it: a request against the app started per the `bstack:verify` skill, a query on fixture data, a script with a crafted input.
 - "Why" comes from history, not guessed intent: `git log -S '<symbol>'`, `git blame -L`, then the change record of the PR that introduced it (`node "<bstack scripts>/changes.mjs" show <pr>`). Its PR text (`show <pr> --full`) and review thread only when the record does not answer.
 - What arrived in a period: `node "<bstack scripts>/changes.mjs" list --since <YYYY-MM-DD> --until <YYYY-MM-DD> [--audience user|internal]`, not a read of every PR.
+- What was built in a period, at the shortest: `node "<bstack scripts>/changes.mjs" specs --since <YYYY-MM-DD> --until <YYYY-MM-DD>` lists the specs closed in it, each with its closing comment. This list is read from GitHub.
 
 If the answer reveals a bug or a risk, say so and offer the matching playbook. Do not start fixing inside an investigation.
