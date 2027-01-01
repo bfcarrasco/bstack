@@ -127,6 +127,21 @@ test('#961: every issue the PR text names as Part of is printed too, once, and n
   assert.match(section(hidden.out, `Part of ${issueUrl(3)}`), /^could not be read/);
 });
 
+test('#961: an issue named after Part of is printed however it is written, and the prose "part of" names none', () => {
+  const issues = [issue(3), issue(4)];
+  const printed = body => judge({ issues, body }).out.match(/^===== Part of \S+/gm)?.map(l => l.split('/').at(-1)) ?? [];
+  assert.deepEqual(printed('Part of #3 and #4'), ['3', '4']);
+  assert.deepEqual(printed('Part of spec #3'), ['3']);
+  assert.deepEqual(printed(`Part of [#3](${issueUrl(3)})`), ['3']);
+  assert.deepEqual(printed('Part of `#3`.\nThis is part of the work.\n#4 is another matter.'), []);
+});
+
+test('#961: beside a Part of issue the Request in the PR body still counts', () => {
+  const { out } = judge({ issues: [{ ...issue(3), body: 'no criteria' }], body: '## Request\nThe ask.\n\nPart of #3' });
+  assert.equal(section(out, 'Closes'), 'no issue: the Request in the PR body is the contract, with what it claims of each issue it is part of');
+  assert.equal(section(out, `Part of ${issueUrl(3)} (OPEN)`), 'no criteria');
+});
+
 test('#961: a criterion edited on the ticket after the PR was opened is the one the packet prints', () => {
   const ticket = issue(1);
   const body = `${issueUrl(1)}\n\nCloses #1`;

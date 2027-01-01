@@ -171,10 +171,8 @@ export function packet({ number, repo, cwd }, deps) {
 
   const diff = readDiff(pr, gh, git);
   const files = jsonLines(gh(['api', '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`, '--jq', FILE_LINES]));
-  const issues = [
-    ...pr.closingIssuesReferences.map(issue => readIssue(issue, gh)).flatMap(issueSections('Closes')),
-    ...partOfIssues(pr, repo, gh).flatMap(issueSections('Part of')),
-  ];
+  const closes = pr.closingIssuesReferences.map(issue => readIssue(issue, gh)).flatMap(issueSections('Closes'));
+  const parts = partOfIssues(pr, repo, gh).flatMap(issueSections('Part of'));
   const reports = postedReports(pr, repo, gh);
   const rounds = roundLines(reports, head, diffReader(pr, repo, gh), diff);
   const { headRefOid: now } = JSON.parse(gh(['pr', 'view', number, '-R', repo, '--json', 'headRefOid']));
@@ -195,7 +193,8 @@ export function packet({ number, repo, cwd }, deps) {
       ].join('\n'),
     },
     { title: 'PR body', text: pr.body || '(empty)' },
-    ...(issues.length ? issues : [{ title: 'Closes', text: 'no issue: the Request in the PR body is the contract' }]),
+    ...(closes.length ? closes : [{ title: 'Closes', text: `no issue: the Request in the PR body is the contract${parts.length ? ', with what it claims of each issue it is part of' : ''}` }]),
+    ...parts,
     { title: 'Checks on the head', text: listed(checkLines(pr.statusCheckRollup)) },
     { title: 'Weakened checks', text: listed(weakenedChecks(diff, p => git(['show', `${head}:${p}`]))) },
     ...(changesSafetyChecks(diff) ? [{ title: 'Does it loosen a check?', text: LOOSENS_QUESTION }] : []),
