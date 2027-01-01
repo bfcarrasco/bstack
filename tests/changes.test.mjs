@@ -43,6 +43,8 @@ test('listing a period with audience user prints only those changes, from git al
   const listed = run(['list', '--since', '2026-12-01', '--until', '2026-12-31', '--audience', 'user']);
   assert.equal(listed.status, 0, listed.stderr);
   assert.equal(listed.stdout, [
+    '4 changes from 2026-12-01 to 2026-12-31: 2 for users, 1 internal, 1 with no record. A change with no record has no stored audience: list without --audience for the titles.',
+    '',
     '#7 2026-12-31 fix(cart): keep the basket after sign-in',
     'The basket is kept when a customer signs in.',
     'Why: it was emptied, and customers ordered less.',
@@ -53,12 +55,10 @@ test('listing a period with audience user prints only those changes, from git al
     'Spec: #1',
     'Closes: #2',
     '',
-    '1 change of the period has no record, so no audience: list without --audience for the title',
-    '',
   ].join('\n'));
   assert.deepEqual(ghCalls(), []);
   const internal = run(['list', '--since', '2026-12-01', '--until', '2026-12-31', '--audience', 'internal']);
-  assert.match(internal.stdout, /^#5 2026-12-10 refactor\(db\): read orders through one query\n/);
+  assert.match(internal.stdout, /\n\n#5 2026-12-10 refactor\(db\): read orders through one query\n/);
   assert.doesNotMatch(internal.stdout, /#4|#7|#8/);
 });
 
@@ -67,6 +67,8 @@ test('a commit with no record is listed by its title and marked, also one pushed
   const sha = git(['rev-parse', '--short', 'HEAD~2']).trim();
   const listed = run(['list', '--until', '2026-12-20']);
   assert.equal(listed.stdout, [
+    '4 changes until 2026-12-20: 1 for users, 1 internal, 2 with no record.',
+    '',
     `${sha} 2026-12-15 chore: bump the lockfile (no record)`,
     '',
     '#5 2026-12-10 refactor(db): read orders through one query',
@@ -86,7 +88,9 @@ test('a commit with no record is listed by its title and marked, also one pushed
     '',
   ].join('\n'));
   assert.equal(run(['list']).stdout.split('\n').filter(line => /^(#\d+|[0-9a-f]{7,}) \d{4}-/.test(line)).length, HISTORY.length);
-  assert.equal(run(['list', '--since', '2027-02-01']).stdout, '');
+  assert.match(run(['list']).stdout, /^6 changes: 3 for users, 1 internal, 2 with no record\.\n/);
+  assert.equal(run(['list', '--since', '2027-02-01']).stdout, '0 changes since 2027-02-01: 0 for users, 0 internal, 0 with no record.\n');
+  assert.equal(run(['list', '--since', '2027-01-02', '--audience', 'user']).stdout.split('\n')[0], '1 change since 2027-01-02: 1 for users, 0 internal, 0 with no record.');
   assert.deepEqual(ghCalls(), []);
 });
 
@@ -123,7 +127,7 @@ test('the history is the default branch, not the branch that is checked out', ()
   git(['checkout', '-q', '-b', 'work']);
   git(['commit', '-q', '--allow-empty', '-m', 'wip: not merged yet'], '2027-01-03');
   assert.doesNotMatch(run(['list']).stdout, /wip/);
-  assert.match(run(['list']).stdout, /^#8 2027-01-02 /);
+  assert.match(run(['list']).stdout, /^6 changes: .*\n\n#8 2027-01-02 /);
 });
 
 test('a wrong day, audience, number or command is refused with what to write, and nothing runs', () => {

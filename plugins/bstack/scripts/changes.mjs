@@ -70,15 +70,16 @@ export function formatChange(change, { audience = true } = {}) {
   ].join('\n');
 }
 
+// The first line counts the whole period by audience, so a reader can see that the list under it is complete.
 export function listChanges(changes, { since = null, until = null, audience = null } = {}) {
   const inPeriod = changes.filter(c => (!since || c.day >= since) && (!until || c.day <= until));
-  if (!audience) return inPeriod.map(c => formatChange(c)).join('\n\n');
-  const listed = inPeriod.filter(c => c.record?.audience === audience);
+  const of = name => inPeriod.filter(c => c.record?.audience === name).length;
   const unknown = inPeriod.filter(c => !c.record).length;
-  return [
-    ...listed.map(c => formatChange(c, { audience: false })),
-    ...(unknown ? [`${unknown} ${unknown === 1 ? 'change' : 'changes'} of the period ${unknown === 1 ? 'has' : 'have'} no record, so no audience: list without --audience for the ${unknown === 1 ? 'title' : 'titles'}`] : []),
-  ].join('\n\n');
+  const period = since && until ? ` from ${since} to ${until}` : since ? ` since ${since}` : until ? ` until ${until}` : '';
+  const counts = `${inPeriod.length} ${inPeriod.length === 1 ? 'change' : 'changes'}${period}: ${of('user')} for users, ${of('internal')} internal, ${unknown} with no record.`;
+  const hint = audience && unknown ? ' A change with no record has no stored audience: list without --audience for the titles.' : '';
+  const listed = audience ? inPeriod.filter(c => c.record?.audience === audience) : inPeriod;
+  return [counts + hint, ...listed.map(c => formatChange(c, { audience: !audience }))].join('\n\n');
 }
 
 function parseList(args) {

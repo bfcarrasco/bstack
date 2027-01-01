@@ -310,7 +310,7 @@ test('the recorded repo holds a month of changes that all have a record, and its
   const changes = JSON.parse(fs.readFileSync(RECORDED_CHANGES, 'utf8'));
   assert.equal(buildRecordedRepo(dir), changes.length);
   const read = args => spawnSync(process.execPath, [path.join(repo, 'plugins', 'bstack', 'scripts', 'changes.mjs'), ...args], { cwd: dir, encoding: 'utf8' }).stdout;
-  assert.doesNotMatch(read(['list']), /no record/);
+  assert.match(read(['list']), /^30 changes: 9 for users, 21 internal, 0 with no record\.\n/);
   const users = read(['list', '--since', '2026-03-01', '--until', '2026-03-31', '--audience', 'user']).split('\n').filter(line => /^#\d+ /.test(line));
   assert.equal(users.length, changes.filter(c => c.audience === 'user').length);
   for (const c of changes) assert.ok(`${c.effect}\n\nWhy: ${c.why}\nAudience: ${c.audience}`.length <= RECORD_LIMIT, `#${c.number}`);
